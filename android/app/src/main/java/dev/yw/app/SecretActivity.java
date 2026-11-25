@@ -9,6 +9,7 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.StyleSpan;
 import android.graphics.Typeface;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -44,6 +45,10 @@ import java.util.List;
  * view, always in sight, drawn from each model), the scrolled content, W05's completions and the app keyboard, whose rows
  * get lower before the bands would give way ({@link Root}). Before, the bands were the first thing in the scrolled body
  * and scrolled away. And no button a finger is on is ever rebuilt ({@link HeldButtons}).
+ *
+ * <p>2026-11-26 A3-0b (spec/15 §9.1): in a window lower than the bands themselves their text gets smaller until every
+ * band is whole ({@link BandFit}); the button row stays at the end of the scrolled content, so that W08's acknowledgement
+ * is reached past the words; and the sizes follow a display density that changes while the window is open.
  */
 public final class SecretActivity extends Activity implements SecretWindows.Win {
     /** The intent extra: the secret session's serial. */
@@ -53,6 +58,9 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
     private static final int MUTED = 0xff59636e;
     private static final int OK = 0xff1a7f37;
     private static final int BAD = 0xffcf222e;
+
+    /** The text size of a warning band. */
+    private static final int BAND_SP = 14;
 
     /** The last instance id handed out in this process (never reused). */
     private static int lastWin;
@@ -71,6 +79,11 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
     /** The warning bands (spec/15 §1.1, §8.2), above and outside the scroll view, and the texts drawn now. */
     private LinearLayout bands;
     private List<String> bandTexts = new ArrayList<>();
+    /** The text size of the bands at the user's font size in px, and the {@link BandFit} step they are drawn at. */
+    private float bandText;
+    private int bandPercent = BandFit.FULL;
+    /** The bands are new: their step is found again at the next measure. */
+    private boolean bandsChanged;
     private LinearLayout content;
     /**
      * 2026-11-25 A2 device run (spec/15 §9.1): {@code content} holds {@code body} and then {@code buttons}, the button
@@ -221,6 +234,8 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
     @Override
     public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
+        density = getResources().getDisplayMetrics().density;
+        keypad.density(density);
         // The bands too: drawn again although their texts are the same (a new font scale).
         bands.removeAllViews();
         if (model != null) {
@@ -336,15 +351,28 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
             return;
         }
         bandTexts = texts;
+        bandsChanged = true;
         bands.removeAllViews();
         for (String value : texts) {
-            TextView view = text(value, 14, false, getColor(R.color.band_text));
+            TextView view = text(value, BAND_SP, false, getColor(R.color.band_text));
             view.setBackgroundColor(getColor(R.color.band_background));
-            view.setPadding(dp(12), dp(8), dp(12), dp(8));
+            bandText = view.getTextSize();
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             params.setMargins(0, 0, 0, dp(2));
             bands.addView(view, params);
+        }
+        sizeBands(BandFit.FULL);
+    }
+
+    /** The bands' text and padding at {@code percent} of their size ({@link BandFit}). */
+    private void sizeBands(int percent) {
+        bandPercent = percent;
+        int edge = dp(8) * percent / BandFit.FULL;
+        for (int at = 0; at < bands.getChildCount(); at++) {
+            TextView view = (TextView) bands.getChildAt(at);
+            view.setTextSize(TypedValue.COMPLEX_UNIT_PX, BandFit.textSize(bandText, percent, density));
+            view.setPadding(dp(12), edge, dp(12), edge);
         }
     }
 
@@ -603,9 +631,14 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
     /**
      * The window's root: the bands and the completions keep their height, the keyboard takes lower rows when little is
      * left ({@link KeyLayout#keyHeight}), and the scrolled content has the rest. A LinearLayout alone would measure the
-     * keyboard against the whole height and, in a low window, lay it out below the screen's end.
+     * keyboard against the whole height and, in a low window, lay it out below the screen's end. The step of the bands
+     * ({@link BandFit}) is found once for a window size and a set of bands: a text changed in a measure asks for another
+     * measure, which must not change it again.
      */
     private final class Root extends LinearLayout {
+        private int fitWidth = -1;
+        private int fitHeight = -1;
+
         Root(android.content.Context context) {
             super(context);
         }
@@ -614,14 +647,27 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         protected void onMeasure(int widthSpec, int heightSpec) {
             int width = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
             int height = MeasureSpec.getSize(heightSpec) - getPaddingTop() - getPaddingBottom();
-            int fixed = 0;
-            for (View view : new View[] {bands, candidates}) {
-                view.measure(MeasureSpec.makeMeasureSpec(Math.max(0, width), MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
-                fixed += view.getMeasuredHeight();
+            if (bandsChanged || width != fitWidth || height != fitHeight) {
+                bandsChanged = false;
+                fitWidth = width;
+                fitHeight = height;
+                BandFit.percent(height, percent -> {
+                    if (percent != bandPercent) {
+                        sizeBands(percent);
+                    }
+                    return natural(bands, width);
+                });
             }
+            int fixed = natural(bands, width) + natural(candidates, width);
             keypad.room(Math.max(0, height - fixed));
             super.onMeasure(widthSpec, heightSpec);
+        }
+
+        /** The height {@code view} takes in {@code width} px when nothing limits it. */
+        private int natural(View view, int width) {
+            view.measure(MeasureSpec.makeMeasureSpec(Math.max(0, width), MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            return view.getMeasuredHeight();
         }
     }
 }

@@ -35,7 +35,7 @@ final class KeyPad extends View {
     private final Sink sink;
     private final Paint keyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final float density;
+    private float density;
     private String mode = "none";
     private int layer = KeyLayout.LOWER;
     private boolean enabled;
@@ -80,13 +80,20 @@ final class KeyPad extends View {
         }
     }
 
+    /** The display density now: it can change while the window is open (2026-11-26 A3-0b). */
+    void density(float now) {
+        density = now;
+        requestLayout();
+        invalidate();
+    }
+
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         int width = MeasureSpec.getSize(widthSpec);
         keyHeight = KeyLayout.keyHeight(room, rows.length, density);
         labelPaint.setTextSize(Math.min(20 * density, keyHeight * 0.5f));
         float pad = KeyLayout.PAD_DP * density;
-        setMeasuredDimension(width, rows.length == 0 ? 0 : Math.round(rows.length * keyHeight + pad));
+        setMeasuredDimension(width, rows.length == 0 ? 0 : Math.min(room, Math.round(rows.length * keyHeight + pad)));
     }
 
     private static int rowSpan(int[] row) {

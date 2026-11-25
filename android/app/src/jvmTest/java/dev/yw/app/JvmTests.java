@@ -39,6 +39,7 @@ public final class JvmTests {
         run("what a touch of a button sends", JvmTests::heldButtonEdges);
         run("two thumbs lose no key", JvmTests::keyTracker);
         run("the keyboard gives way before the bands", JvmTests::keyHeight);
+        run("the bands get smaller only in a window lower than they are", JvmTests::bandFit);
         run("the app is in the background only with no Activity started", JvmTests::startedCount);
         run("the main screen shows only after the check of its own front", JvmTests::frontGate);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
@@ -233,6 +234,29 @@ public final class JvmTests {
             check(height >= 0 && height <= 52 * 2.625f, "bounds at " + room);
             check(height * 4 + 8 * 2.625f <= Math.max(room, 8 * 2.625f) + 0.01f, "fits at " + room);
         }
+    }
+
+    /** 2026-11-26 A3-0b: the bands' step (spec/15 §9.1). */
+    private static void bandFit() {
+        int[] asked = new int[1];
+        BandFit.Bands bands = percent -> {
+            asked[0] = percent;
+            return 7 * percent;
+        };
+        check(BandFit.percent(10000, bands) == 100 && asked[0] == 100, "room");
+        check(BandFit.percent(700, bands) == 100, "exactly");
+        check(BandFit.percent(699, bands) == 90 && asked[0] == 90, "one px short");
+        check(BandFit.percent(350, bands) == 50 && BandFit.percent(349, bands) == 40, "half");
+        check(BandFit.percent(280, bands) == 40 && asked[0] == 40, "lowest");
+        check(BandFit.percent(0, bands) == 40 && asked[0] == 40, "never below the lowest");
+        for (int room = 280; room < 1000; room++) {
+            int percent = BandFit.percent(room, bands);
+            check(7 * percent <= room && asked[0] == percent, "fits at " + room);
+            check(percent == 100 || 7 * (percent + BandFit.STEP) > room, "no smaller than needed at " + room);
+        }
+        check(BandFit.textSize(64f, 100, 2f) == 64f && BandFit.textSize(64f, 50, 2f) == 32f, "scaled");
+        check(BandFit.textSize(28f, 40, 2f) == 18f, "not below 9 dp");
+        check(BandFit.textSize(16f, 40, 2f) == 16f, "a smaller font stays");
     }
 
     /** 2026-11-25 A2-7: the same bytes as yw-android secret_wire's and secret_keys' tests. */
