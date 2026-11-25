@@ -3,9 +3,9 @@
 //! the Java side sent (the interim facts input, `crate::interim::facts`) and the build's
 //! test-build constant.
 //!
-//! - [`TEST_BUILD`]: every build before A5 is a test build (spec/15 §17: no tap-jacking or
-//!   accessibility defences yet), so every screen shows the test-build band. A build-time
-//!   constant, never a setting; A5 changes it.
+//! - [`TEST_BUILD`]: every build before A7-9 is a test build (spec/15 §17, §18 51; before
+//!   2026-11-26: before A5), so every screen shows the test-build band. A build-time constant,
+//!   never a setting; only A7-9 changes it, together with the status line of spec/15 §17.
 //! - [`bands_with`]: the bands of a surface from the facts that came with this open, never from
 //!   facts kept from before (2026-11-25 A2-5 review, A2 plan critic 25: `adb_enabled` and
 //!   `adb_wifi_enabled` change while the app runs, so a secret or approval screen that forgot to
@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use yw_engine::logging::{self, Field};
 use yw_engine::protection::{self, Band, DeviceFacts, Surface};
 
-/// Every build before A5 is a test build (module doc).
+/// Every build before A7-9 is a test build (module doc).
 pub const TEST_BUILD: bool = true;
 
 /// The newest facts.
@@ -76,7 +76,7 @@ mod tests {
     /// 2026-11-25T00:00:00Z.
     const NOW: u64 = 1_795_564_800_000;
 
-    /// spec/15 §17: every build before A5 shows the test-build band. A5 turns this off together
+    /// spec/15 §17: every build before A7-9 shows the test-build band; A7-9 turns it off together
     /// with this test.
     #[test]
     fn builds_before_a5_are_test_builds() {

@@ -6,8 +6,8 @@
 //!
 //! - [`Tier`]: from the API level alone (spec/15 §1.1 table): 36+ `완전`, 34–35 `기본`, 31–33
 //!   `약함`, below 31 `시험용` (the build's floor is API 29; anything lower reads as `시험용` too).
-//! - [`Band::TestBuild`]: every screen of every build before A5 (spec/15 §17: no tap-jacking or
-//!   accessibility defences yet); the shell passes `test_build` from a build-time constant.
+//! - [`Band::TestBuild`]: every screen of every build before A7-9 (spec/15 §17; 2026-11-26: was A5,
+//!   §18 51); the shell passes `test_build` from a build-time constant.
 //! - [`Band::WeakDevice`]: every screen when the tier is `약함` or `시험용`, or the security patch
 //!   (`Build.VERSION.SECURITY_PATCH`) is more than one year before today, or unknown (fail toward
 //!   the warning: a patch string the shell could not read never hides it). It warns and never
@@ -36,7 +36,7 @@ pub mod text {
         TIER_WEAK = "약함" / "Weak";
         /// Tier name, API 29–30.
         TIER_TEST = "시험용" / "Test only";
-        /// The band of every build before A5 (spec/15 §17): no real phrase, no real funds.
+        /// The band of every build before A7-9 (spec/15 §17): no real phrase, no real funds.
         BAND_TEST_BUILD = "시험용 빌드입니다. 실제 복구 단어와 실제 자금을 쓰지 마세요"
             / "This is a test build. Do not use a real recovery phrase or real funds.";
         /// The weak-protection band (spec/15 §1.1).
@@ -228,7 +228,7 @@ pub enum Surface {
 /// One warning band (spec/15 §1.1, §8.2, §17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Band {
-    /// A build before A5.
+    /// A build before A7-9.
     TestBuild,
     /// Tier `약함`/`시험용` or an old (or unknown) security patch.
     WeakDevice,
