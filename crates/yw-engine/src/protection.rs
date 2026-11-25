@@ -488,7 +488,7 @@ mod tests {
             assert_eq!(
                 bands(Some(&facts), surface, false, NOW),
                 without,
-                "after A5: {facts:?} {surface:?}"
+                "after A7-9: {facts:?} {surface:?}"
             );
         }
     }

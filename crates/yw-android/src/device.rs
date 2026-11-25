@@ -79,7 +79,7 @@ mod tests {
     /// spec/15 §17: every build before A7-9 shows the test-build band; A7-9 turns it off together
     /// with this test.
     #[test]
-    fn builds_before_a5_are_test_builds() {
+    fn builds_before_a7_9_are_test_builds() {
         const { assert!(TEST_BUILD) };
     }
 
