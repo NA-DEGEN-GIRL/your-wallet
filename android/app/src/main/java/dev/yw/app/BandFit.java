@@ -4,8 +4,9 @@ package dev.yw.app;
  * The text size of a secret window's warning bands (spec/15 §9.1; 2026-11-26 A3-0b). The bands never give way to the
  * content, the completions or the keyboard; but in a window that is lower than the bands themselves (a split screen with
  * the largest font) the last band was cut off at the window's end. There, and only there, the bands' text and padding
- * are drawn smaller, in steps, until every band is whole. A window that cannot hold them even at the lowest step shows
- * nothing but bands: neither the content nor the keyboard has any height ({@link KeyLayout#keyHeight}).
+ * are drawn smaller, in steps, until every band is whole. A window that cannot hold them even at the lowest step cuts
+ * them from the bottom and shows nothing else: neither the content nor the keyboard has any height there
+ * ({@link KeyLayout#keyHeight}).
  *
  * <p>Platform-neutral: tested by the JVM runner (JvmTests.bandFit).
  */

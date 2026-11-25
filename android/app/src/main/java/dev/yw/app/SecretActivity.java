@@ -47,8 +47,9 @@ import java.util.List;
  * and scrolled away. And no button a finger is on is ever rebuilt ({@link HeldButtons}).
  *
  * <p>2026-11-26 A3-0b (spec/15 §9.1): in a window lower than the bands themselves their text gets smaller until every
- * band is whole ({@link BandFit}); the button row stays at the end of the scrolled content, so that W08's acknowledgement
- * is reached past the words; and the sizes follow a display density that changes while the window is open.
+ * band is whole ({@link BandFit}; below its lowest step they are cut from the bottom); the button row stays at the end of
+ * the scrolled content, so that W08's acknowledgement is reached past the words; and the sizes follow a display density
+ * that changes while the window is open (2026-11-26 A3-0b review: those of the kept views too, {@link #sizes}).
  */
 public final class SecretActivity extends Activity implements SecretWindows.Win {
     /** The intent extra: the secret session's serial. */
@@ -143,15 +144,14 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         ScrollView scroll = new ScrollView(this);
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        int padding = dp(16);
-        content.setPadding(padding, padding, padding, padding);
         body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         content.addView(body);
         buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setGravity(Gravity.END);
-        content.addView(buttons, spaced());
+        content.addView(buttons);
+        sizes();
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         candidates = new LinearLayout(this);
@@ -236,6 +236,7 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         super.onConfigurationChanged(config);
         density = getResources().getDisplayMetrics().density;
         keypad.density(density);
+        sizes();
         // The bands too: drawn again although their texts are the same (a new font scale).
         bands.removeAllViews();
         if (model != null) {
@@ -615,6 +616,13 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
             view.setTypeface(Typeface.DEFAULT_BOLD);
         }
         return view;
+    }
+
+    /** The sizes of the kept views at {@link #density} (every other view is made anew by {@link #draw}). */
+    private void sizes() {
+        int padding = dp(16);
+        content.setPadding(padding, padding, padding, padding);
+        buttons.setLayoutParams(spaced());
     }
 
     private LinearLayout.LayoutParams spaced() {
