@@ -24,8 +24,9 @@ final class IoFrame {
     static final int OP_UNWRAP = 2;
     static final int OP_MEMORY = 3;
     /**
-     * Make the device key when there is none (kind 0, no body): the only op that makes it; a wrap and an unwrap
-     * never do (spec/15 §5.2; 2026-11-25 A2-4b review, before a wrap made a missing key).
+     * Make a new device key under a new alias number (kind 0, no body): the only op that makes one; a wrap and an
+     * unwrap never do (spec/15 §5.2; 2026-11-25 A2-4b review, before a wrap made a missing key). 2026-11-26 A3-1b
+     * (D22): always a new number, never over an alias; before, "when there is none" under the one alias.
      */
     static final int OP_CREATE = 4;
 
@@ -47,7 +48,123 @@ final class IoFrame {
     static final int BAD_REQUEST = 5;
     static final int OTHER = 6;
 
+    /**
+     * The Keystore aliases of the device keys are this prefix and a number: yw.device.v1, v2, ... (spec/15 §5.2,
+     * §18 71 D22; 2026-11-26 A3-1b: before, the one alias yw.device.v1, which a false "missing" followed by a new
+     * key would have overwritten). A new key always takes a new number, a wrap uses the newest, an unwrap tries
+     * every present one newest first, and nothing deletes one (only uninstalling the app does).
+     */
+    static final String ALIAS_PREFIX = "yw.device.v";
+    /** The largest alias number this build reads or makes (a larger one is not ours; past it no key is made). */
+    static final int ALIAS_MAX = 9999;
+
     private IoFrame() {}
+
+    /** The alias of device key number (1..ALIAS_MAX). */
+    static String alias(int number) {
+        return ALIAS_PREFIX + number;
+    }
+
+    /**
+     * The number of a device-key alias: the prefix and 1..ALIAS_MAX in decimal without a leading zero; 0 for any
+     * other name (not a device key: never used, never made over).
+     */
+    static int aliasNumber(String name) {
+        if (name == null || !name.startsWith(ALIAS_PREFIX)) {
+            return 0;
+        }
+        int length = name.length() - ALIAS_PREFIX.length();
+        if (length < 1 || length > 4 || name.charAt(ALIAS_PREFIX.length()) == '0') {
+            return 0;
+        }
+        int number = 0;
+        for (int at = ALIAS_PREFIX.length(); at < name.length(); at++) {
+            char digit = name.charAt(at);
+            if (digit < '0' || digit > '9') {
+                return 0;
+            }
+            number = number * 10 + (digit - '0');
+        }
+        return number;
+    }
+
+    /** The device-key numbers among names, newest (largest) first, each once; other names are left out. */
+    static int[] newestFirst(Iterable<String> names) {
+        java.util.TreeSet<Integer> numbers = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
+        for (String name : names) {
+            int number = aliasNumber(name);
+            if (number != 0) {
+                numbers.add(number);
+            }
+        }
+        int[] out = new int[numbers.size()];
+        int at = 0;
+        for (int number : numbers) {
+            out[at++] = number;
+        }
+        return out;
+    }
+
+    /**
+     * The number a new device key takes: one above both the newest alias present and mark, the highest number this
+     * install ever made (so a listing that misses an alias still never names it again); 0 when that would pass
+     * ALIAS_MAX or mark is out of range (no key is made, fail closed).
+     */
+    static int nextNumber(int[] newestFirst, int mark) {
+        if (mark < 0 || mark > ALIAS_MAX) {
+            return 0;
+        }
+        int newest = newestFirst.length == 0 ? 0 : newestFirst[0];
+        int next = Math.max(newest, mark) + 1;
+        return next > ALIAS_MAX ? 0 : next;
+    }
+
+    /** One unwrap with the key of an alias number: OK or a failure status. */
+    interface Trial {
+        int attempt(int number);
+    }
+
+    /**
+     * Tries the aliases newest first until one answers OK. No alias at all is KEY_MISSING; when every one failed, the
+     * answer is the failure that says most about the right key ({@link #worse}): a locked device or an unknown error
+     * (the right key may be that one, try again later) before an unusable key, a key gone since the listing, and last
+     * a refused GCM tag (none of the present keys wrapped it).
+     */
+    static int tryNewestFirst(int[] newestFirst, Trial trial) {
+        int status = KEY_MISSING;
+        boolean tried = false;
+        for (int number : newestFirst) {
+            int answer = trial.attempt(number);
+            if (answer == OK) {
+                return OK;
+            }
+            status = tried ? worse(status, answer) : answer;
+            tried = true;
+        }
+        return status;
+    }
+
+    /** The more telling of two unwrap failures (see {@link #tryNewestFirst}). */
+    static int worse(int first, int second) {
+        return rank(second) > rank(first) ? second : first;
+    }
+
+    private static int rank(int status) {
+        switch (status) {
+            case DEVICE_LOCKED:
+                return 5;
+            case OTHER:
+                return 4;
+            case KEY_FAILED:
+                return 3;
+            case KEY_MISSING:
+                return 2;
+            case CRYPTO_FAILED:
+                return 1;
+            default:
+                return 0;
+        }
+    }
 
     /** Whether frame is an I/O request this build reads: the frame kind, a known op and that op's body length. */
     static boolean valid(byte[] frame) {

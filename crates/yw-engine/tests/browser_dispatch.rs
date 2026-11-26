@@ -873,6 +873,79 @@ fn locked_revoke_answers_at_once_and_drops_the_grant_at_unlock() -> TestResult {
     Ok(())
 }
 
+/// spec/05 §4.4, spec/15 §5.2 (2026-11-26 A3-1b, F-1): a grant the session revoked — by S13 or
+/// by the site while unlocked — is remembered at the lock, so when the lock's meta write was
+/// refused (meta still holds it: Android's device key at a screen-off lock) the next unlock drops
+/// it before any event and returns it so the UI writes meta. A write that landed leaves nothing to
+/// drop (no write asked), and a site connected again in the same session is not remembered.
+#[test]
+fn a_revoke_the_lock_could_not_write_stays_revoked_at_the_next_unlock() -> TestResult {
+    use yw_core::policy::Family;
+    let mut h = Harness::with(VaultView::Unlocked, &Settings::default());
+    let _ = h.send(SITE, 1, "eth_chainId", json("[]"));
+    let _ = h.send(OTHER, 2, "eth_chainId", json("[]"));
+    let meta = vec![grant(SITE, &[A0], SEPOLIA)?, grant(OTHER, &[A0], SEPOLIA)?];
+    assert!(h.core.unlock_wallet(meta.clone()).is_empty());
+    assert!(!h.core.unlock_chains(Vec::new(), Vec::new()));
+    // S13 disconnects the site; the other site revokes itself.
+    assert!(h.core.remove_grant(&origin(SITE)?));
+    let revoke = h.send(
+        OTHER,
+        2,
+        "wallet_revokePermissions",
+        json(r#"[{"eth_accounts":{}}]"#),
+    );
+    assert_eq!(text(&single(&h, &revoke)?), "null");
+    h.core.lock_wallet();
+    h.core
+        .set_wallet(wallet(VaultView::Locked, &Settings::default()));
+    assert_eq!(
+        h.core.locked_revocations(),
+        vec![(origin(SITE)?, Family::Evm), (origin(OTHER)?, Family::Evm)]
+    );
+    h.out.take();
+    h.sink.take();
+    // The lock's write was refused: meta still holds both grants.
+    h.core
+        .set_wallet(wallet(VaultView::Unlocked, &Settings::default()));
+    let changed = h.core.unlock_wallet(meta.clone());
+    assert_eq!(
+        changed
+            .iter()
+            .map(|site| site.origin.as_str())
+            .collect::<Vec<_>>(),
+        vec![SITE, OTHER],
+        "dropped, so the UI writes meta"
+    );
+    assert!(!h.core.unlock_chains(Vec::new(), Vec::new()));
+    let out = h.out.take();
+    assert!(events_of(&out, 1).is_empty(), "never told its accounts");
+    assert!(events_of(&out, 2).is_empty(), "never told its accounts");
+    let accounts = h.send(SITE, 1, "eth_accounts", json("[]"));
+    assert_eq!(text(&single(&h, &accounts)?), "[]");
+    assert!(h.core.grants().is_empty());
+    assert!(h.core.locked_revocations().is_empty());
+    // That unlock's write was refused too: the next lock remembers the drops again.
+    h.core.lock_wallet();
+    assert_eq!(
+        h.core.locked_revocations(),
+        vec![(origin(SITE)?, Family::Evm), (origin(OTHER)?, Family::Evm)]
+    );
+    // The write landed (meta without both): nothing to drop, no write asked.
+    assert!(h.core.unlock_wallet(Vec::new()).is_empty());
+    assert!(!h.core.unlock_chains(Vec::new(), Vec::new()));
+    // Revoked and connected again in one session: the grant is held at the lock.
+    h.core.upsert_grant(grant(SITE, &[A0], SEPOLIA)?);
+    assert!(h.core.remove_grant(&origin(SITE)?));
+    h.core.upsert_grant(grant(SITE, &[A1], SEPOLIA)?);
+    h.core.lock_wallet();
+    assert!(h.core.locked_revocations().is_empty());
+    let changed = h.core.unlock_wallet(vec![grant(SITE, &[A1], SEPOLIA)?]);
+    assert!(changed.is_empty());
+    assert_eq!(h.core.grants().len(), 1);
+    Ok(())
+}
+
 /// spec/02 §7.5: a session opened with an unverified BIP39 passphrase refuses connect and
 /// signing requests with 4100 and the reason (no window), while reads continue.
 #[test]

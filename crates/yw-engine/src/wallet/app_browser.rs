@@ -514,6 +514,14 @@ impl Wallet {
     /// 잠금") that `Lock` writes it before its wipe (`KeyQueue::take_saves_before`). From F16
     /// until F22 the worker kept it only if it had taken it before that `Lock`, which cancelled
     /// what was still queued.
+    /// 2026-11-26 (A3-1b, F-1; spec/05 §4.4, spec/15 §5.2): that write can be refused (on Android
+    /// the device key is not usable once the phone is locked, which a screen-off lock races; it is
+    /// logged `meta.lock_save_failed` and its answer, of an older epoch, is dropped). The revokes
+    /// stay revoked anyway: the dispatcher's lock (`BrowserCore::lock_wallet`, reached from
+    /// [`Wallet::sync_browser`]) remembers every grant the session held and no longer holds, and
+    /// the next unlock in this process drops it from the meta it reads and writes meta again.
+    /// After the process ends the revoke is lost, as on Windows when the process is killed before
+    /// the write.
     pub(crate) fn flush_grant_writes(&mut self) {
         if self
             .browser

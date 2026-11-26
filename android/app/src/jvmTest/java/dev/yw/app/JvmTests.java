@@ -23,6 +23,8 @@ public final class JvmTests {
         run("I/O statuses and kind strings are Rust's", JvmTests::ioConstants);
         run("memory facts are the bytes Rust parses", JvmTests::memoryFacts);
         run("only the create request may make the device key", JvmTests::createFrame);
+        run("device-key aliases are numbered, newest first and never named again", JvmTests::deviceAliases);
+        run("an unwrap tries every alias and reports the most telling failure", JvmTests::aliasTrials);
         run("facts input is the bytes Rust parses", JvmTests::factsInput);
         run("bands answer is strict UTF-8 lines", JvmTests::bandsAnswer);
         run("an unreadable debugging setting reads as on", JvmTests::settingOn);
@@ -574,6 +576,69 @@ public final class JvmTests {
         create[0] = 0x02;
         check(!IoFrame.makesKey(create), "another frame kind");
         check(!IoFrame.makesKey(null), "null");
+    }
+
+    private static void deviceAliases() {
+        // spec/15 §5.2, §18 71 (D22; 2026-11-26 A3-1b): yw.device.v1, v2, ...
+        check(IoFrame.alias(1).equals("yw.device.v1") && IoFrame.alias(12).equals("yw.device.v12"), "names");
+        check(IoFrame.aliasNumber("yw.device.v1") == 1 && IoFrame.aliasNumber("yw.device.v9999") == 9999, "numbers");
+        // Damaged or foreign names are not device keys: never used, never made over.
+        String[] foreign = {null, "", "yw.device.v", "yw.device.v0", "yw.device.v01", "yw.device.v10000",
+            "yw.device.v1x", "yw.device.v-1", "yw.device.v+1", "yw.device.v 1", "yw.device.v1 ", "yw.bio.v1",
+            "yw.confirm.v1", "YW.DEVICE.V1", "xyw.device.v1", "yw.device.v\u0661"};
+        for (String name : foreign) {
+            check(IoFrame.aliasNumber(name) == 0, "not a device key: " + name);
+        }
+        // Two aliases (and others): newest first, each once.
+        int[] two = IoFrame.newestFirst(Arrays.asList("yw.bio.v1", "yw.device.v1", "yw.device.v2", "yw.device.v01"));
+        check(Arrays.equals(two, new int[] {2, 1}), "two aliases, newest first");
+        check(Arrays.equals(IoFrame.newestFirst(Arrays.asList("yw.device.v10", "yw.device.v9", "yw.device.v10")),
+            new int[] {10, 9}), "numeric order, once");
+        // Lost: no alias at all.
+        check(IoFrame.newestFirst(Arrays.asList("yw.bio.v1")).length == 0, "no device key");
+        // A new key is always one above the newest alias and the highest number this install made.
+        check(IoFrame.nextNumber(new int[0], 0) == 1, "first key");
+        check(IoFrame.nextNumber(two, 0) == 3, "above the newest");
+        check(IoFrame.nextNumber(new int[] {1}, 2) == 3, "a v2 left out of the listing is never named again");
+        check(IoFrame.nextNumber(new int[0], 4) == 5, "a listing that misses every alias still takes a new number");
+        check(IoFrame.nextNumber(new int[] {7}, 3) == 8, "the newest alias wins over a lower mark");
+        check(IoFrame.nextNumber(new int[] {IoFrame.ALIAS_MAX}, 0) == 0, "no number past the largest");
+        check(IoFrame.nextNumber(new int[0], IoFrame.ALIAS_MAX) == 0, "mark at the largest");
+        check(IoFrame.nextNumber(new int[0], -1) == 0 && IoFrame.nextNumber(new int[0], IoFrame.ALIAS_MAX + 1) == 0,
+            "a mark out of range makes no key");
+    }
+
+    private static void aliasTrials() {
+        java.util.List<Integer> tried = new java.util.ArrayList<>();
+        // The file was wrapped by v1: v2 refuses the tag, v1 opens it.
+        int status = IoFrame.tryNewestFirst(new int[] {2, 1}, number -> {
+            tried.add(number);
+            return number == 1 ? IoFrame.OK : IoFrame.CRYPTO_FAILED;
+        });
+        check(status == IoFrame.OK && tried.equals(Arrays.asList(2, 1)), "newest first until one opens it");
+        tried.clear();
+        status = IoFrame.tryNewestFirst(new int[] {2, 1}, number -> {
+            tried.add(number);
+            return IoFrame.OK;
+        });
+        check(status == IoFrame.OK && tried.equals(Arrays.asList(2)), "the newest alone when it opens it");
+        check(IoFrame.tryNewestFirst(new int[0], number -> IoFrame.OK) == IoFrame.KEY_MISSING, "no alias: missing");
+        // When every key fails: the failure that says most about the right key.
+        int[][] cases = {
+            {IoFrame.CRYPTO_FAILED, IoFrame.CRYPTO_FAILED, IoFrame.CRYPTO_FAILED},
+            {IoFrame.CRYPTO_FAILED, IoFrame.KEY_FAILED, IoFrame.KEY_FAILED},
+            {IoFrame.KEY_FAILED, IoFrame.CRYPTO_FAILED, IoFrame.KEY_FAILED},
+            {IoFrame.KEY_MISSING, IoFrame.CRYPTO_FAILED, IoFrame.KEY_MISSING},
+            {IoFrame.KEY_FAILED, IoFrame.KEY_MISSING, IoFrame.KEY_FAILED},
+            {IoFrame.CRYPTO_FAILED, IoFrame.DEVICE_LOCKED, IoFrame.DEVICE_LOCKED},
+            {IoFrame.DEVICE_LOCKED, IoFrame.OTHER, IoFrame.DEVICE_LOCKED},
+            {IoFrame.KEY_FAILED, IoFrame.OTHER, IoFrame.OTHER},
+        };
+        for (int[] row : cases) {
+            int got = IoFrame.tryNewestFirst(new int[] {2, 1}, number -> number == 2 ? row[0] : row[1]);
+            check(got == row[2], "v2 " + row[0] + ", v1 " + row[1] + " -> " + got);
+        }
+        check(IoFrame.tryNewestFirst(new int[] {1}, number -> IoFrame.KEY_FAILED) == IoFrame.KEY_FAILED, "one lost key");
     }
 
     private static void memoryFacts() {

@@ -9,16 +9,20 @@
 //!   other name is refused for reading and writing ([`NOT_SEALED`]): nothing else may pass
 //!   through this type unsealed (settings and logs use the plain `Files`).
 //! - Each write seals with a fresh file key ([`envelope::seal`]); each read unwraps again.
-//! - The device key is made here and nowhere else (spec/15 §5.2, spec/02 §5.5; 2026-11-25 A2-4b
-//!   review): when a write's wrap answers "key missing" ([`DeviceCode::KEY_MISSING`]) and the
-//!   folder of the file holds no file with a sealed name (any of the four names above, alone or
-//!   with a suffix, `.corrupt-<t>` copies included; a folder that cannot be listed counts as
-//!   holding one), [`MakeKey::make_key`] makes it and the write seals again. That is the first
-//!   write of a new data folder (or one whose files the user moved away). With any sealed file
-//!   there, the write fails with "key missing" and writes nothing: a lost key is reported as lost
-//!   and never replaced by a new one without a word (the old files would then answer "crypto
-//!   failed", and a false "missing" would make every file unreadable for good). A read never
-//!   makes the key.
+//! - A device key is made here and nowhere else (spec/15 §5.2, spec/02 §5.5; 2026-11-25 A2-4b
+//!   review): when a write's wrap answers "key missing" ([`DeviceCode::KEY_MISSING`]) or, since
+//!   2026-11-26 A3-1b, "key failed" ([`DeviceCode::KEY_FAILED`]: the newest key is unusable, e.g.
+//!   invalidated) and the folder of the file holds no file with a sealed name (any of the four
+//!   names above, alone or with a suffix, `.corrupt-<t>` copies included; a folder that cannot be
+//!   listed counts as holding one), [`MakeKey::make_key`] makes a new one and the write seals
+//!   again. That is the first write of a new data folder (or one whose files the user moved away,
+//!   the restore from the recovery words included). With any sealed file there, the write fails
+//!   with its error and writes nothing: a lost key is reported as lost and never replaced by a new
+//!   one without a word. A read never makes a key. A new key takes a new Keystore alias and every
+//!   old one stays (D22, [`crate::device_key`]), so files of an old key still open — before A3-1b
+//!   there was one alias, and only "key missing" made a key: one made over a falsely missing key
+//!   would have made every file unreadable for good, and after an invalidated key no wallet could
+//!   be made again on this install.
 //! - A file that is no envelope of its kind, or whose payload tag fails, reads as **zero bytes**:
 //!   no inner format parses an empty file (the vault header, meta and journal decoders all refuse
 //!   it), so spec/02's handling of a damaged file applies unchanged (E-VLT-006 for a sidecar, the
@@ -117,16 +121,19 @@ impl<F: Files, D: MakeKey + Send> SealedFiles<F, D> {
         }
     }
 
-    /// Seals `bytes` as `kind` and writes them create-new to `path`, synced. Makes the device key
-    /// first only when it is missing and the folder holds no sealed file (module doc).
+    /// Seals `bytes` as `kind` and writes them create-new to `path`, synced. Makes a new device
+    /// key first only when the wrap found none usable and the folder holds no sealed file (module
+    /// doc).
     ///
     /// # Errors
     ///
-    /// A device-key error (`KEY_MISSING` when the key is missing and sealed files exist; nothing is
-    /// written then) or the plain write's error.
+    /// A device-key error (`KEY_MISSING`/`KEY_FAILED` when no usable key exists and sealed files
+    /// do; nothing is written then) or the plain write's error.
     pub fn write_sealed(&self, path: &Path, kind: SealKind, bytes: &[u8]) -> Result<(), FsError> {
         let sealed = match envelope::seal(kind, bytes, &self.device) {
-            Err(EnvelopeError::Device(DeviceCode::KEY_MISSING)) if self.holds_no_sealed(path) => {
+            Err(EnvelopeError::Device(DeviceCode::KEY_MISSING | DeviceCode::KEY_FAILED))
+                if self.holds_no_sealed(path) =>
+            {
                 self.device.make_key().map_err(device_error)?;
                 envelope::seal(kind, bytes, &self.device)
             }
@@ -316,11 +323,13 @@ pub(crate) mod testing {
     }
 
     /// A stand-in device key (XOR with a pad and the kind byte); `refuse` fails every call;
-    /// `missing` answers `KEY_MISSING` to a wrap and an unwrap until `make_key` (counted in `made`).
+    /// `missing` answers `KEY_MISSING` and `failed` `KEY_FAILED` (an unusable newest key) to a
+    /// wrap and an unwrap until `make_key` (counted in `made`).
     #[derive(Debug, Default)]
     pub(crate) struct FakeKey {
         pub(crate) refuse: Cell<Option<u32>>,
         pub(crate) missing: Cell<bool>,
+        pub(crate) failed: Cell<bool>,
         pub(crate) made: Cell<u32>,
         pub(crate) calls: Cell<u32>,
     }
@@ -330,6 +339,9 @@ pub(crate) mod testing {
             self.calls.set(self.calls.get() + 1);
             if let Some(code) = self.refuse.get() {
                 return Err(EnvelopeError::Device(code));
+            }
+            if self.failed.get() {
+                return Err(EnvelopeError::Device(DeviceCode::KEY_FAILED));
             }
             if self.missing.get() {
                 return Err(EnvelopeError::Device(DeviceCode::KEY_MISSING));
@@ -343,8 +355,9 @@ pub(crate) mod testing {
             if let Some(code) = self.refuse.get() {
                 return Err(EnvelopeError::Device(code));
             }
-            if self.missing.get() {
+            if self.missing.get() || self.failed.get() {
                 self.missing.set(false);
+                self.failed.set(false);
                 self.made.set(self.made.get() + 1);
             }
             Ok(())

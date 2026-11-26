@@ -1,6 +1,11 @@
-//! The Keystore device key `yw.device.v1` as yw-core's [`DeviceKey`] (spec/15 §5.2, §3.2, §18 42
-//! N9, §18 44; 2026-11-25 A2-4b), and the memory facts of [`crate::kdf_gate`], both through
-//! [`IoBroker`] requests that Java's I/O thread serves. Rust never calls Java.
+//! The Keystore device keys `yw.device.v1`, `v2`, … as yw-core's [`DeviceKey`] (spec/15 §5.2, §3.2,
+//! §18 42 N9, §18 44, §18 71; 2026-11-25 A2-4b), and the memory facts of [`crate::kdf_gate`], both
+//! through [`IoBroker`] requests that Java's I/O thread serves. Rust never calls Java.
+//!
+//! The aliases are Java's (`DeviceKeys`, `IoFrame`; 2026-11-26 A3-1b, D22; before, the one alias
+//! `yw.device.v1`): a wrap uses the newest, an unwrap tries every present one newest first, a new
+//! key always takes a new number and never replaces an alias, and nothing deletes one. Rust sees
+//! one device key; the statuses below are the answer over all aliases.
 //!
 //! The wrap request's body is the plain 32-byte file key and the unwrap answer's body is that key
 //! again; both are wiped by the broker when dropped, and the copy here is a `Zeroizing` array.
@@ -10,11 +15,12 @@
 //! Every failure is an error code ([`DeviceCode`]), never a damaged file: a missing or unusable
 //! key, a Keystore refusal, a locked device or no answer in time must not lead to a quarantine.
 //!
-//! The key is made only by [`MakeKey::make_key`] (the I/O op `Create`), which only
-//! [`crate::sealed_files::SealedFiles`] asks for, and only when a wrap found no key and the data
-//! folder holds no sealed file (spec/15 §5.2; 2026-11-25 A2-4b review: before, Java's wrap made a
-//! missing key itself, so after a real key loss the first write would have made a new key without
-//! a word, and the old files would have answered "crypto failed" instead of "key missing").
+//! A key is made only by [`MakeKey::make_key`] (the I/O op `Create`), which only
+//! [`crate::sealed_files::SealedFiles`] asks for, and only when a wrap found no usable key
+//! (`KEY_MISSING`, or since 2026-11-26 A3-1b `KEY_FAILED`) and the data folder holds no sealed file
+//! (spec/15 §5.2; 2026-11-25 A2-4b review: before, Java's wrap made a missing key itself, so after a
+//! real key loss the first write would have made a new key without a word, and the old files would
+//! have answered "crypto failed" instead of "key missing").
 //! Platform-neutral: tested on the Windows gate with a Java stand-in thread.
 #![forbid(unsafe_code)]
 
@@ -40,8 +46,13 @@ pub struct DeviceCode;
 impl DeviceCode {
     /// The common prefix (`"yw"`).
     pub const BASE: u32 = 0x7977_0000;
-    /// Java's status `KEY_MISSING`: the device key does not exist.
+    /// Java's status `KEY_MISSING`: no device key exists (no alias).
     pub const KEY_MISSING: u32 = Self::BASE + 0x01;
+    /// Java's status `KEY_FAILED`: the device key cannot be used (permanently invalidated, not a
+    /// secret key, the Keystore cannot be read). A wrap's `KEY_FAILED` lets a write into a folder
+    /// with no sealed file make a new key (2026-11-26 A3-1b): the new key takes a new alias, so
+    /// the unusable one is kept.
+    pub const KEY_FAILED: u32 = Self::BASE + 0x02;
     /// No answer in time.
     pub const TIMEOUT: u32 = Self::BASE + 0x100;
     /// Too many requests waiting.
@@ -65,10 +76,13 @@ impl DeviceCode {
     }
 }
 
-/// Making the device key (module doc): only [`crate::sealed_files::SealedFiles`] calls it, when a
-/// wrap answered [`DeviceCode::KEY_MISSING`] and the data folder holds no sealed file.
+/// Making a device key (module doc): only [`crate::sealed_files::SealedFiles`] calls it, when a
+/// wrap answered [`DeviceCode::KEY_MISSING`] or [`DeviceCode::KEY_FAILED`] and the data folder
+/// holds no sealed file.
 pub trait MakeKey: DeviceKey {
-    /// Makes the device key when there is none; an existing key is kept, never replaced.
+    /// Makes a new device key under a new alias number, which wraps from then on; every existing
+    /// alias is kept, never replaced (2026-11-26 A3-1b, D22; before, "when there is none" under
+    /// the one alias).
     ///
     /// # Errors
     ///
@@ -294,6 +308,10 @@ mod tests {
         assert_eq!(
             DeviceCode::KEY_MISSING,
             DeviceCode::of(crate::io_request::IoError::Status(status::KEY_MISSING))
+        );
+        assert_eq!(
+            DeviceCode::KEY_FAILED,
+            DeviceCode::of(crate::io_request::IoError::Status(status::KEY_FAILED))
         );
     }
 

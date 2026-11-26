@@ -63,7 +63,7 @@ final class IoLoop implements Runnable {
             } else if (IoFrame.op(frame) == IoFrame.OP_UNWRAP) {
                 answer = DeviceKeys.unwrap(context, frame);
             } else if (IoFrame.makesKey(frame)) {
-                answer = DeviceKeys.make(frame);
+                answer = DeviceKeys.make(context, frame);
             } else {
                 answer = DeviceKeys.memory(context);
             }

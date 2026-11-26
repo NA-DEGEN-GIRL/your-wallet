@@ -267,11 +267,12 @@ mod tests {
     use crate::sealed_files::SealedFiles;
     use crate::sealed_files::testing::{FakeKey, MemFiles};
 
-    /// The state of a [`SharedKey`]: [`FakeKey`]'s `refuse`, `missing` and `made`.
+    /// The state of a [`SharedKey`]: [`FakeKey`]'s `refuse`, `missing`, `failed` and `made`.
     #[derive(Debug, Default)]
     struct KeyState {
         refuse: Option<u32>,
         missing: bool,
+        failed: bool,
         made: u32,
     }
 
@@ -288,6 +289,16 @@ mod tests {
             self.0.lock().unwrap().missing = true;
         }
 
+        /// The newest key becomes unusable (`KEY_FAILED`, e.g. invalidated).
+        fn fail(&self) {
+            self.0.lock().unwrap().failed = true;
+        }
+
+        /// A key that only seemed missing is there again (no key was made).
+        fn back(&self) {
+            self.0.lock().unwrap().missing = false;
+        }
+
         fn made(&self) -> u32 {
             self.0.lock().unwrap().made
         }
@@ -298,8 +309,10 @@ mod tests {
             let fake = FakeKey::default();
             fake.refuse.set(state.refuse);
             fake.missing.set(state.missing);
+            fake.failed.set(state.failed);
             let out = call(&fake);
             state.missing = fake.missing.get();
+            state.failed = fake.failed.get();
             state.made += fake.made.get();
             out
         }
@@ -526,6 +539,79 @@ mod tests {
         assert!(!store.write_sealed_keys(b"x"));
         assert!(files.names().is_empty());
         assert_eq!(key.made(), 2);
+    }
+
+    /// spec/15 §5.2 (2026-11-26 A3-1b, D22): an unusable newest key (`KEY_FAILED`, e.g. one the
+    /// Keystore invalidated) is an error like a lost one while sealed files exist — nothing written,
+    /// no key made — and, once the folder holds no sealed file (the restore from the recovery
+    /// words), the next write makes a new key under a new alias. Before A3-1b only "key missing"
+    /// made a key, so after an invalidated key no wallet could be made again on this install.
+    #[test]
+    fn an_unusable_device_key_is_kept_and_a_new_one_made_only_into_an_empty_folder() {
+        let files = MemFiles::default();
+        let key = SharedKey::default();
+        let mut storage = sealed_storage(&files, &key);
+        let inner = sidecar(META_MAGIC, FileKind::Meta, 1);
+        storage.commit(FileKind::Meta, None, &inner).unwrap();
+        assert_eq!(key.made(), 0, "the key was there");
+        key.fail();
+        let failed = StorageError::Io(DeviceCode::KEY_FAILED);
+        assert_eq!(failed, StorageError::Io(0x7977_0002));
+        let before = files.names();
+        assert_eq!(storage.load(FileKind::Meta), Err(failed));
+        assert_eq!(
+            storage.commit(
+                FileKind::Journal,
+                None,
+                &sidecar(JOURNAL_MAGIC, FileKind::Journal, 1)
+            ),
+            Err(failed)
+        );
+        let store = DataStore::new(files.clone(), key.clone(), Path::new(DIR));
+        assert!(!store.write_sealed_keys(b"rpc:keys"));
+        assert_eq!(files.names(), before, "nothing written");
+        assert_eq!(key.made(), 0, "no new key while sealed files exist");
+        // The old files set aside: the next write makes a new key and seals with it.
+        files.0.lock().unwrap().clear();
+        assert!(store.write_sealed_keys(b"rpc:keys"));
+        assert_eq!(key.made(), 1);
+        assert_eq!(files.names(), ["apikeys.ks"]);
+    }
+
+    /// spec/15 §5.2 (2026-11-26 A3-1b, D22): a key that only seemed missing for a while (the
+    /// Keystore answered "no alias" with sealed files there) makes no key and writes nothing; once
+    /// it answers again, the old files open and writes go on with the same key.
+    #[test]
+    fn a_transient_missing_key_writes_nothing_and_makes_no_key() {
+        let files = MemFiles::default();
+        let key = SharedKey::default();
+        let mut storage = sealed_storage(&files, &key);
+        let inner = sidecar(META_MAGIC, FileKind::Meta, 1);
+        storage.commit(FileKind::Meta, None, &inner).unwrap();
+        let before = files.raw(&Path::new(DIR).join("meta.ywm")).unwrap();
+        key.lose();
+        let missing = StorageError::Io(DeviceCode::KEY_MISSING);
+        assert_eq!(storage.load(FileKind::Meta), Err(missing));
+        assert_eq!(
+            storage.commit(
+                FileKind::Meta,
+                Some(1),
+                &sidecar(META_MAGIC, FileKind::Meta, 2)
+            ),
+            Err(missing)
+        );
+        assert_eq!(
+            files.raw(&Path::new(DIR).join("meta.ywm")).unwrap(),
+            before,
+            "the file is untouched"
+        );
+        assert_eq!(files.names(), ["meta.ywm"]);
+        key.back();
+        assert_eq!(storage.load(FileKind::Meta).unwrap().unwrap(), inner);
+        let next = sidecar(META_MAGIC, FileKind::Meta, 2);
+        storage.commit(FileKind::Meta, Some(1), &next).unwrap();
+        assert_eq!(storage.load(FileKind::Meta).unwrap().unwrap(), next);
+        assert_eq!(key.made(), 0, "never a new key");
     }
 
     /// A folder that cannot be listed counts as holding sealed files: no key is made.

@@ -233,10 +233,16 @@ struct State {
     /// Monotonic ms until which unconnected origins cannot reopen the dApp unlock window.
     unlock_cooldown_until_ms: u64,
     /// `wallet_revokePermissions`/`sol_disconnect`/`btc_disconnect` received while locked (the
-    /// grants are not loaded): applied before any account event by [`BrowserCore::unlock_wallet`]
-    /// (EVM) and [`BrowserCore::unlock_chains`] (Solana, Bitcoin; it clears the list), in memory
-    /// only, at most [`MAX_LOCKED_REVOCATIONS`], oldest dropped first.
+    /// grants are not loaded), and since 2026-11-26 (A3-1b, F-1) every grant of the session that
+    /// was gone when it locked ([`BrowserCore::lock_wallet`]): applied before any account event by
+    /// [`BrowserCore::unlock_wallet`] (EVM) and [`BrowserCore::unlock_chains`] (Solana, Bitcoin; it
+    /// clears the list), in memory only, at most [`MAX_LOCKED_REVOCATIONS`], oldest dropped first.
     revoked_while_locked: Vec<(BrowserOrigin, Family)>,
+    /// The grants this unlocked session held at some time — loaded at the unlock (those the merge
+    /// dropped included) or added since — as `(origin, family)`, in memory only, at most
+    /// [`MAX_LOCKED_REVOCATIONS`], oldest dropped first; [`BrowserCore::lock_wallet`] turns the ones
+    /// gone by then into remembered revocations and clears it (2026-11-26, A3-1b, F-1).
+    session_grants: Vec<(BrowserOrigin, Family)>,
     /// Virtual connections (the `WalletConnect` bridge, spec/13 §5): not counted as browser pipes.
     virtual_conns: std::collections::HashSet<ConnId>,
 }
@@ -251,6 +257,23 @@ impl State {
     fn remember_revocation(&mut self, origin: &BrowserOrigin, family: Family) {
         let list = &mut self.revoked_while_locked;
         list.retain(|(known, which)| !(known == origin && *which == family));
+        if list.len() >= MAX_LOCKED_REVOCATIONS {
+            list.remove(0);
+        }
+        list.push((origin.clone(), family));
+    }
+
+    /// Notes that this unlocked session holds (or held) `origin`'s `family` grant
+    /// ([`State::session_grants`]): once per origin and family, the oldest dropped past
+    /// [`MAX_LOCKED_REVOCATIONS`].
+    fn note_session_grant(&mut self, origin: &BrowserOrigin, family: Family) {
+        let list = &mut self.session_grants;
+        if list
+            .iter()
+            .any(|(known, which)| known == origin && *which == family)
+        {
+            return;
+        }
         if list.len() >= MAX_LOCKED_REVOCATIONS {
             list.remove(0);
         }
@@ -355,6 +378,7 @@ impl BrowserCore {
                 locked_connected: Vec::new(),
                 unlock_cooldown_until_ms: 0,
                 revoked_while_locked: Vec::new(),
+                session_grants: Vec::new(),
                 virtual_conns: std::collections::HashSet::new(),
             }),
             reads_ready: Condvar::new(),
@@ -618,8 +642,30 @@ impl BrowserCore {
 
     /// Wallet locked: grants are forgotten and every connected origin gets
     /// `accountsChanged([])` (spec/05 §4.4).
+    ///
+    /// 2026-11-26 (A3-1b, F-1; spec/05 §4.4, spec/04 §5.3, spec/15 §5.2): every grant this session
+    /// held and no longer holds — revoked by the site, S13, a removed account or key, while
+    /// unlocked — is remembered as a revocation received while locked, so the next unlock drops it
+    /// from the meta it reads again. The lock writes those revokes to meta before its wipe, but on
+    /// Android that write can be refused (the device key is not usable once the phone is locked):
+    /// then meta still holds the grant, and without this the site would get its accounts back at
+    /// the next unlock in this process. When the write did land the merge finds nothing to drop
+    /// and writes nothing. In memory only: after the process ends the revoke is lost, as on
+    /// Windows when the process is killed before the write. Before, only a disconnect received
+    /// while locked was remembered.
     pub fn lock_wallet(&self) {
         let mut state = self.lock();
+        let session = std::mem::take(&mut state.session_grants);
+        for (origin, family) in session {
+            let held = match family {
+                Family::Evm => state.grants.iter().any(|site| site.origin == origin),
+                Family::Solana => state.sol_grants.iter().any(|grant| grant.origin == origin),
+                Family::Bitcoin => state.btc_grants.iter().any(|grant| grant.origin == origin),
+            };
+            if !held {
+                state.remember_revocation(&origin, family);
+            }
+        }
         let mut origins: Vec<BrowserOrigin> =
             state.grants.iter().map(|s| s.origin.clone()).collect();
         state.grants.clear();
@@ -673,9 +719,13 @@ impl BrowserCore {
         let mut state = self.lock();
         state.locked_connected.clear();
         state.unlock_cooldown_until_ms = 0;
+        // The session's grants (F-1, [`BrowserCore::lock_wallet`]): every grant read from meta,
+        // the ones the merge drops too, so a drop whose write fails is remembered again.
+        state.session_grants.clear();
         let mut changed_grants = Vec::new();
         let mut merged = Vec::with_capacity(grants.len());
         for mut site in grants {
+            state.note_session_grant(&site.origin, Family::Evm);
             if state
                 .revoked_while_locked
                 .iter()
@@ -723,6 +773,7 @@ impl BrowserCore {
         } else {
             state.grants.push(site);
         }
+        state.note_session_grant(&origin, Family::Evm);
         Self::emit_locked(&state, &origin, &BrowserEvent::AccountsChanged(accounts));
     }
 
@@ -750,6 +801,13 @@ impl BrowserCore {
     pub fn unlock_chains(&self, sol: Vec<SolGrant>, btc: Vec<BtcGrant>) -> bool {
         let mut state = self.lock();
         let revoked = std::mem::take(&mut state.revoked_while_locked);
+        // The session's grants (F-1): all read from meta, the dropped ones too.
+        for grant in &sol {
+            state.note_session_grant(&grant.origin, Family::Solana);
+        }
+        for grant in &btc {
+            state.note_session_grant(&grant.origin, Family::Bitcoin);
+        }
         let kept = |origin: &BrowserOrigin, family: Family| {
             !revoked
                 .iter()
@@ -783,7 +841,8 @@ impl BrowserCore {
         changed
     }
 
-    /// The disconnects received while locked and not yet applied (tests).
+    /// The disconnects received while locked, and the session's grants gone at its lock, not yet
+    /// applied (tests).
     #[must_use]
     pub fn locked_revocations(&self) -> Vec<(BrowserOrigin, Family)> {
         self.lock().revoked_while_locked.clone()
@@ -835,6 +894,7 @@ impl BrowserCore {
         }
         state.sol_grants.retain(|known| known.origin != origin);
         state.sol_grants.push(grant);
+        state.note_session_grant(&origin, Family::Solana);
         Self::emit_locked(
             &state,
             &origin,
@@ -855,6 +915,7 @@ impl BrowserCore {
         let event = BrowserEvent::BtcAccountsChanged(btc_addresses(&state, &grant));
         state.btc_grants.retain(|known| known.origin != origin);
         state.btc_grants.push(grant);
+        state.note_session_grant(&origin, Family::Bitcoin);
         Self::emit_locked(&state, &origin, &event);
         true
     }

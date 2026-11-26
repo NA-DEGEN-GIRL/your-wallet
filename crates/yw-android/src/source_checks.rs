@@ -95,38 +95,98 @@ fn the_device_test_is_cfg_gated() {
     }
 }
 
-/// spec/15 §5.2 (2026-11-25 A2-4b review): Java makes the device key only in the create
-/// request's handler `DeviceKeys.make`; its wrap and unwrap never call `create()` (a missing key
-/// is `KEY_MISSING` for both), and the I/O thread sends only a create frame there.
+/// spec/15 §5.2 (2026-11-25 A2-4b review): Java makes a device key only in the create request's
+/// handler `DeviceKeys.make`; its wrap and unwrap never call `create(` (no key is `KEY_MISSING`
+/// for both), and the I/O thread sends only a create frame there. 2026-11-26 A3-1b (D22): `make`
+/// calls `create(alias)` right after its guard (an alias that exists, or a highest number that
+/// could not be written, makes no key); before, `create()` under the one alias.
 #[test]
 fn only_the_create_request_makes_the_device_key() {
     let java = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../android/app/src/main/java/dev/yw/app");
     let keys = std::fs::read_to_string(java.join("DeviceKeys.java")).unwrap();
+    let lines: Vec<&str> = code_lines(&keys).collect();
     let mut method = "";
     let mut makers = Vec::new();
-    for line in code_lines(&keys) {
+    for (at, line) in lines.iter().enumerate() {
         if line.starts_with("static Answer ") || line.starts_with("private static ") {
             method = line;
         }
-        if line.contains("create()") && !line.starts_with("private static SecretKey create()") {
-            makers.push((method, line));
+        if line.contains("create(")
+            && !line.starts_with("private static void create(String alias) throws Exception {")
+        {
+            let guard = at
+                .checked_sub(3)
+                .and_then(|before| lines.get(before))
+                .copied();
+            makers.push((method, guard, *line));
         }
     }
     assert_eq!(
         makers,
-        [("static Answer make(byte[] frame) {", "create();")],
+        [(
+            "static Answer make(Context context, byte[] frame) {",
+            Some("if (store.containsAlias(alias) || !marks.edit().putInt(MARK, next).commit()) {"),
+            "create(alias);"
+        )],
         "DeviceKeys.java"
     );
     let io = std::fs::read_to_string(java.join("IoLoop.java")).unwrap();
     let calls: Vec<&str> = code_lines(&io)
         .filter(|line| line.contains("DeviceKeys.make("))
         .collect();
-    assert_eq!(calls, ["answer = DeviceKeys.make(frame);"]);
+    assert_eq!(calls, ["answer = DeviceKeys.make(context, frame);"]);
     let guard: Vec<&str> = code_lines(&io)
         .filter(|line| line.contains("IoFrame.makesKey("))
         .collect();
     assert_eq!(guard, ["} else if (IoFrame.makesKey(frame)) {"]);
+}
+
+/// spec/15 §5.2, §18 71 (D22; 2026-11-26 A3-1b): no Java code deletes a Keystore entry, a key spec
+/// is built only in `DeviceKeys.create` with the alias it is given, and that alias is a new number
+/// (`IoFrame.nextNumber`); the alias names are only `IoFrame`'s.
+#[test]
+fn no_device_key_is_deleted_or_made_over() {
+    let java = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../android/app/src/main/java/dev/yw/app");
+    let mut builders = Vec::new();
+    let mut read = 0;
+    for entry in std::fs::read_dir(&java).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(&path).unwrap();
+        read += 1;
+        for line in code_lines(&text) {
+            assert!(!line.contains("deleteEntry"), "{name}: {line}");
+            if line.contains("KeyGenParameterSpec.Builder(") {
+                builders.push((name.clone(), line.to_owned()));
+            }
+            if line.contains("\"yw.device") {
+                assert_eq!(name, "IoFrame.java", "{line}");
+            }
+        }
+    }
+    assert!(read >= 10, "the Java sources were read");
+    assert_eq!(builders.len(), 1, "{builders:?}");
+    assert_eq!(builders[0].0, "DeviceKeys.java");
+    assert!(
+        builders[0].1.starts_with(
+            "generator.init(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT"
+        ),
+        "{builders:?}"
+    );
+    let keys = std::fs::read_to_string(java.join("DeviceKeys.java")).unwrap();
+    let names: Vec<&str> = code_lines(&keys)
+        .filter(|line| line.contains("IoFrame.alias(") || line.contains("IoFrame.nextNumber("))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "key = store.getKey(IoFrame.alias(number), null);",
+            "int next = IoFrame.nextNumber(numbers(store), marks.getInt(MARK, 0));",
+            "String alias = IoFrame.alias(next);",
+        ]
+    );
 }
 
 /// Rust never calls Java (spec/15 §3.2): no thread attach, no global reference, no method call

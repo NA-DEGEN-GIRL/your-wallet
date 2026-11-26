@@ -414,6 +414,50 @@ fn lock_unlock_disconnect_and_states() -> TestResult {
     Ok(())
 }
 
+/// spec/05 §4.9, spec/15 §5.2 (2026-11-26 A3-1b, F-1): Solana and Bitcoin grants the session
+/// removed are remembered at the lock like EVM ones, so meta that still holds them (the lock's
+/// write refused) loses them at the next unlock, before any event; one connected again is not.
+#[test]
+fn chain_revokes_the_lock_could_not_write_stay_revoked() -> TestResult {
+    use yw_core::policy::Family;
+    let mut h = Harness::new();
+    let first = h.send(SITE, 1, "sol_accounts", json("[]"));
+    let _ = single(&h, &first)?;
+    let sol = vec![sol_grant(SITE)?, sol_grant(OTHER)?];
+    let btc = vec![btc_grant(SITE, BtcNetwork::Mainnet)?];
+    assert!(!h.core.unlock_chains(sol.clone(), btc.clone()));
+    assert!(h.core.remove_sol_grant(&origin(SITE)?));
+    assert!(h.core.remove_btc_grant(&origin(SITE)?));
+    // Removed and connected again: held at the lock.
+    assert!(h.core.remove_sol_grant(&origin(OTHER)?));
+    assert!(h.core.upsert_sol_grant(sol_grant(OTHER)?));
+    h.core.lock_wallet();
+    assert_eq!(
+        h.core.locked_revocations(),
+        vec![
+            (origin(SITE)?, Family::Solana),
+            (origin(SITE)?, Family::Bitcoin)
+        ]
+    );
+    h.out.take();
+    assert!(h.core.unlock_chains(sol, btc), "dropped: meta is written");
+    assert_eq!(
+        h.core
+            .sol_grants()
+            .iter()
+            .map(|grant| grant.origin.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        vec![OTHER.to_owned()]
+    );
+    assert!(h.core.btc_grants().is_empty());
+    assert!(
+        events_of(&h.out.take(), 1).is_empty(),
+        "never told its accounts"
+    );
+    assert!(h.core.locked_revocations().is_empty());
+    Ok(())
+}
+
 fn two_address_grant(site: &str) -> TestResult<BtcGrant> {
     let mut grant = btc_grant(site, BtcNetwork::Mainnet)?;
     let key = yw_core::hex::decode_array::<33>(
