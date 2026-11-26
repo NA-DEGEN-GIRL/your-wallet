@@ -1,0 +1,534 @@
+﻿# scripts/android-lab.ps1 — Android 에뮬레이터 실험실(spec/09 §2.6, spec/15 §12·§18 56·63; 2026-11-26 A3-1). 게이트에 없다.
+# 사용: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/android-lab.ps1 <동작> [-Avd sp35] ...
+#   setup      AVD와 시험 CA·잎 인증서(고정된 JDK의 keytool)와 탐침을 도구 폴더의 lab\에 만든다(이미지는 내려받지 않는다).
+#   start      전용 adb 서버, 모의 서버(scripts/mock-chain.mjs), 에뮬레이터를 띄우고, 루팅·차단·hosts·시험 CA를 넣고, 차단을 증명한다.
+#   check      차단 증명만(통과하지 않으면 1로 끝난다).
+#   run        차단 증명 뒤에 바로 앱을 시작한다: -Component dev.yw.app/.MainActivity (앱을 시작하는 길은 이것뿐으로 쓴다).
+#   adb        -Command 로 준 adb 명령 하나(대상은 늘 이 에뮬레이터). 앱을 시작하는 명령이면 먼저 차단을 증명한다.
+#   stop       에뮬레이터·모의 서버·adb 서버를 끝낸다.
+#   selfcheck  -Avds(없으면 전부)를 하나씩 start → 차단을 일부러 풀고 증명이 막는지 → 다시 막아 통과 → stop, 표를 쓴다.
+#   lib        함수만 정의한다(점-소싱: . scripts/android-lab.ps1 lib).
+# 규칙(spec/09 §2.6): 대상은 로컬 에뮬레이터뿐이다. adb는 새 SDK의 것을 USB를 열지 않는 서버(--one-device none), 전용 포트, mDNS 끔으로만
+# 띄우고, 명령마다 자기 서버가 살아 있는지 보고 -s emulator-<포트>를 준다. 다른 장치가 하나라도 보이면 그 장치에 명령을 내지 않고 서버를
+# 끝내고 멈춘다. 인터넷 차단은 안쪽 iptables·ip6tables가 한다: lo와 10.0.2.2의 모의 서버 포트 하나만 나가고(443은 그리로 바뀐다), PC의 다른
+# 포트(프록시 포함)·DNS(10.0.2.3)·IPv6는 나가지 않는다. 비밀은 다루지 않는다: 키와 CA는 도구 폴더에만 있고 PC의 저장소에는 넣지 않는다.
+[CmdletBinding()]
+param(
+    [Parameter(Position = 0)]
+    [ValidateSet("setup", "start", "check", "run", "adb", "stop", "selfcheck", "lib")]
+    [string]$Action = "check",
+    [string]$Avd = "sp35",
+    [string[]]$Avds = @(),
+    [string]$Component = "",
+    [string[]]$Command = @(),
+    [string]$Record = "",
+    [string]$ToolRoot = "",
+    [switch]$KeepData
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Continue"
+
+$LabRepo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+$LabTools = if ($ToolRoot) { $ToolRoot } elseif ($env:YW_ANDROID_TOOLS) { $env:YW_ANDROID_TOOLS } elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "build-cache\droid" } else { "" }
+function Stop-Lab([string]$Message) { throw "lab: FAIL $Message" }
+if (-not $LabTools) { Stop-Lab "no tool folder (LOCALAPPDATA is not set)" }
+$LabTools = [IO.Path]::GetFullPath($LabTools)
+$LabDir = Join-Path $LabTools "lab"
+$JdkVersion = @([IO.File]::ReadAllLines((Join-Path $LabRepo "android\toolchain.sha256")) | Where-Object { $_ -match '^version jdk (\S+)' } | ForEach-Object { $Matches[1] })[0]
+$LabJdk = Join-Path $LabTools "jdk17\jdk-$JdkVersion"
+$LabSdk = Join-Path $LabTools "sdk"
+$AdbExe = Join-Path $LabSdk "platform-tools\adb.exe"
+$EmulatorExe = Join-Path $LabSdk "emulator\emulator.exe"
+$ServerPort = 5737
+$MockPort = 18443
+$EmulatorPort = 5600
+$Serial = "emulator-$EmulatorPort"
+$GuestDir = "/data/local/tmp/ywlab"
+# AVD 이름(중립) = 이미지, 기기 틀. 이미지는 android-sdk-license 하나로 받는 것만(API 31 google_apis는 preview 약관이라 default).
+$LabAvds = [ordered]@{
+    sp29 = @("system-images;android-29;google_apis;x86_64", "pixel_6")
+    sp31 = @("system-images;android-31;default;x86_64", "pixel_6")
+    sp33 = @("system-images;android-33;google_apis;x86_64", "pixel_6")
+    sp34 = @("system-images;android-34;google_apis;x86_64", "pixel_6")
+    sp35 = @("system-images;android-35;google_apis;x86_64", "pixel_6")
+    sp36 = @("system-images;android-36;google_apis;x86_64", "pixel_6")
+    sp35fold = @("system-images;android-35;google_apis;x86_64", "pixel_fold")
+    sp35small = @("system-images;android-35;google_apis;x86_64", "small_phone")
+}
+
+# --- 환경: 이 프로세스와 그 자식에만 -----------------------------------------------------------------------------
+$env:JAVA_HOME = $LabJdk
+$env:ANDROID_HOME = $LabSdk
+$env:ANDROID_USER_HOME = Join-Path $LabTools "android-home"
+$env:ANDROID_AVD_HOME = Join-Path $LabTools "android-home\avd"
+$env:ANDROID_ADB_SERVER_PORT = "$ServerPort"
+$env:ADB_LOCAL_TRANSPORT_MAX_PORT = "5683"
+$env:ADB_MDNS = "0"
+$env:ADB_MDNS_AUTO_CONNECT = "0"
+$env:ADB_USB = "0"
+if ($env:LOCALAPPDATA) { $env:TEMP = Join-Path $env:LOCALAPPDATA "Temp"; $env:TMP = $env:TEMP }
+# 다른 adb 서버·장치·SDK를 가리키는 변수와 프록시(에뮬레이터는 http_proxy를 스스로 쓴다)는 지운다.
+foreach ($name in "ANDROID_SERIAL", "ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_SDK_ROOT", "ADB_TRACE",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY") { [Environment]::SetEnvironmentVariable($name, [NullString]::Value, "Process") }
+
+function Write-Lab([string]$Text) {
+    Write-Host "lab: $Text"
+    if (Test-Path -LiteralPath $LabDir) { [IO.File]::AppendAllText((Join-Path $LabDir "lab.log"), "$([DateTime]::Now.ToString('s')) $Text`n") }
+}
+function Get-Tcp([int]$Port) { return @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue) }
+# "<이름>.pid"에 적은 프로세스(번호와 시작 시각이 모두 같을 때만; 번호가 재사용되면 남의 것이다).
+function Save-Process([string]$Name, [System.Diagnostics.Process]$Process) {
+    [IO.File]::WriteAllText((Join-Path $LabDir "$Name.pid"), "$($Process.Id)|$($Process.StartTime.Ticks)")
+}
+function Get-Saved([string]$Name) {
+    $file = Join-Path $LabDir "$Name.pid"
+    if (-not (Test-Path -LiteralPath $file)) { return $null }
+    $parts = [IO.File]::ReadAllText($file).Split('|')
+    $process = Get-Process -Id ([int]$parts[0]) -ErrorAction SilentlyContinue
+    if ($null -eq $process) { return $null }
+    try { if ("$($process.StartTime.Ticks)" -eq $parts[1]) { return $process } } catch { }
+    return $null
+}
+
+# --- adb: 한 곳에서만 부른다 -------------------------------------------------------------------------------------
+function Invoke-AdbExe([string[]]$AdbArgs) {
+    $out = @(& $AdbExe @AdbArgs 2>&1 | ForEach-Object { "$_" })
+    $script:AdbExit = $LASTEXITCODE
+    return $out
+}
+function Assert-AdbServer {
+    $server = Get-Saved "adb"
+    if ($null -eq $server) { Stop-Lab "the lab's own adb server is not running (start it with 'start'); no command was sent" }
+}
+# 모든 장치 줄이 이 에뮬레이터여야 한다. 아니면 아무 명령도 내지 않고 서버를 끝내고 멈춘다.
+function Assert-Devices([switch]$Booting) {
+    Assert-AdbServer
+    $lines = @(Invoke-AdbExe @("devices") | Select-Object -Skip 1 | Where-Object { $_.Trim() -ne "" })
+    $foreign = @($lines | Where-Object { $_ -notmatch "^$Serial\s" })
+    if ($foreign.Count -gt 0) {
+        [void](Invoke-AdbExe @("kill-server"))
+        Stop-Lab "adb lists $($foreign.Count) device(s) that are not $Serial; the server was stopped and nothing was sent to them"
+    }
+    if ($lines.Count -eq 1 -and $lines[0] -match "^$Serial\s+device$") { return $true }
+    if ($Booting) { return $false }
+    Stop-Lab "$Serial is not connected"
+}
+function Invoke-Adb([string[]]$AdbArgs) {
+    Assert-AdbServer
+    return Invoke-AdbExe (@("-s", $Serial) + $AdbArgs)
+}
+function Invoke-Guest([string]$Script) { return Invoke-Adb @("shell", $Script) }
+function Start-AdbServer {
+    if ($null -ne (Get-Saved "adb")) { return }
+    # 제한 없는 기본 서버(5037)는 USB의 폰을 열고 에뮬레이터도 잡는다: 있으면 먼저 끝낸다.
+    if (@(Get-Tcp 5037).Count -gt 0) { [void](Invoke-AdbExe @('-P', '5037', 'kill-server')) }
+    if (@(Get-Tcp 5037).Count -gt 0) { Stop-Lab "another adb server listens on the default port" }
+    if (@(Get-Tcp $ServerPort).Count -gt 0) { Stop-Lab "port $ServerPort is in use by something the lab did not start" }
+    [void](Invoke-AdbExe @('--one-device', 'none', 'start-server'))
+    $listen = @(Get-Tcp $ServerPort)
+    if ($listen.Count -ne 1 -or $listen[0].LocalAddress -ne "127.0.0.1") { Stop-Lab "the adb server did not start on 127.0.0.1:$ServerPort alone" }
+    $process = Get-Process -Id $listen[0].OwningProcess
+    $line = "$((Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)").CommandLine)"
+    if ($process.Path -ne $AdbExe -or $line -notmatch '--one-device\s+"?none"?(\s|$)') {
+        [void](Invoke-AdbExe @("kill-server"))
+        Stop-Lab "the adb server is not the SDK's adb with --one-device none"
+    }
+    Save-Process "adb" $process
+}
+
+# --- 모의 서버 ---------------------------------------------------------------------------------------------------
+function Start-Mock {
+    if ($null -ne (Get-Saved "mock")) { return }
+    if (@(Get-Tcp $MockPort).Count -gt 0) { Stop-Lab "port $MockPort is in use by something the lab did not start" }
+    $node = (Get-Command node.exe).Source
+    $arguments = @("`"$(Join-Path $LabRepo 'scripts\mock-chain.mjs')`"", "--tls", "`"$LabDir`"", "--port", "$MockPort")
+    if ($Record) { $arguments += @("--record", "`"$Record`"") }
+    $process = Start-Process -FilePath $node -ArgumentList $arguments -PassThru -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $LabDir "mock.out") -RedirectStandardError (Join-Path $LabDir "mock.err")
+    Save-Process "mock" $process
+    for ($i = 0; $i -lt 40 -and @(Get-Tcp $MockPort).Count -eq 0; $i++) { Start-Sleep -Milliseconds 250 }
+    $listen = @(Get-Tcp $MockPort)
+    if ($listen.Count -ne 1 -or $listen[0].LocalAddress -ne "127.0.0.1" -or $listen[0].OwningProcess -ne $process.Id) { Stop-Lab "the mock server is not on 127.0.0.1:$MockPort alone" }
+}
+
+# --- setup: AVD, 인증서, 탐침 ------------------------------------------------------------------------------------
+function Invoke-Tool([string]$What, [string]$Exe, [string[]]$ToolArgs) {
+    $out = @(& $Exe @ToolArgs 2>&1 | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -ne 0) { Stop-Lab "$What (exit $LASTEXITCODE): $(($out | Select-Object -Last 3) -join ' / ')" }
+    return $out
+}
+function Get-MockList([string]$Kind) { return (Invoke-Tool "mock-chain --list $Kind" "node.exe" @((Join-Path $LabRepo "scripts\mock-chain.mjs"), "--list", $Kind)) -join "`n" }
+function New-LabCertificates {
+    $san = "$(Get-MockList 'san')|$(Get-MockList 'untrusted-san')"
+    $stamp = Join-Path $LabDir "san.txt"
+    $ready = (Test-Path -LiteralPath $stamp) -and [IO.File]::ReadAllText($stamp) -eq $san -and @("leaf.p12", "untrusted.p12", "ca.pem", "pass.txt" | Where-Object { -not (Test-Path -LiteralPath (Join-Path $LabDir $_)) }).Count -eq 0
+    if ($ready) { return }
+    Get-ChildItem -LiteralPath $LabDir -File | Where-Object { $_.Extension -in ".p12", ".pem", ".csr" } | Remove-Item -Force
+    $bytes = New-Object byte[] 24
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create(); $rng.GetBytes($bytes); $rng.Dispose()
+    $pass = Join-Path $LabDir "pass.txt"
+    [IO.File]::WriteAllText($pass, [BitConverter]::ToString($bytes).Replace("-", ""))
+    $keytool = Join-Path $LabJdk "bin\keytool.exe"
+    $make = {
+        param([string]$Ca, [string]$Leaf, [string]$CaName, [string]$Names)
+        $file = { param([string]$Name) Join-Path $LabDir $Name }
+        $key = @("-keyalg", "EC", "-groupname", "secp256r1", "-sigalg", "SHA256withECDSA", "-validity", "365", "-storetype", "PKCS12", "-storepass:file", $pass)
+        $store = @("-storetype", "PKCS12", "-storepass:file", $pass)
+        Invoke-Tool "keytool ca" $keytool (@("-genkeypair", "-alias", "ca", "-dname", "CN=$CaName", "-ext", "bc:c=ca:true,pathlen:0", "-ext", "ku:c=keyCertSign", "-keystore", (& $file "$Ca.p12")) + $key) | Out-Null
+        Invoke-Tool "keytool export" $keytool (@("-exportcert", "-rfc", "-alias", "ca", "-keystore", (& $file "$Ca.p12"), "-file", (& $file "$Ca.pem")) + $store) | Out-Null
+        Invoke-Tool "keytool leaf" $keytool (@("-genkeypair", "-alias", "leaf", "-dname", "CN=lab", "-keystore", (& $file "$Leaf.p12")) + $key) | Out-Null
+        Invoke-Tool "keytool csr" $keytool (@("-certreq", "-alias", "leaf", "-keystore", (& $file "$Leaf.p12"), "-file", (& $file "$Leaf.csr")) + $store) | Out-Null
+        Invoke-Tool "keytool sign" $keytool (@("-gencert", "-rfc", "-alias", "ca", "-validity", "365", "-sigalg", "SHA256withECDSA", "-ext", "san=$Names", "-ext", "eku=serverAuth", "-ext", "ku:c=digitalSignature",
+            "-keystore", (& $file "$Ca.p12"), "-infile", (& $file "$Leaf.csr"), "-outfile", (& $file "$Leaf.pem")) + $store) | Out-Null
+        Invoke-Tool "keytool import ca" $keytool (@("-importcert", "-noprompt", "-alias", "ca", "-keystore", (& $file "$Leaf.p12"), "-file", (& $file "$Ca.pem")) + $store) | Out-Null
+        Invoke-Tool "keytool import leaf" $keytool (@("-importcert", "-noprompt", "-alias", "leaf", "-keystore", (& $file "$Leaf.p12"), "-file", (& $file "$Leaf.pem")) + $store) | Out-Null
+    }
+    $names = $san.Split('|')
+    & $make "ca" "leaf" "Lab Test CA" $names[0]
+    & $make "untrusted-ca" "untrusted" "Lab Untrusted CA" $names[1]
+    [IO.File]::WriteAllText($stamp, $san)
+    Write-Lab "certificates made"
+}
+# 시스템 저장소의 파일 이름: subject 이름 DER의 MD5 첫 4바이트(리틀 엔디언) 16진수 + ".0" (openssl subject_hash_old).
+function Get-CaName {
+    $certificate = New-Object Security.Cryptography.X509Certificates.X509Certificate2 (Join-Path $LabDir "ca.pem")
+    $md5 = [Security.Cryptography.MD5]::Create()
+    $hash = $md5.ComputeHash($certificate.SubjectName.RawData); $md5.Dispose()
+    return ("{0:x2}{1:x2}{2:x2}{3:x2}.0" -f $hash[3], $hash[2], $hash[1], $hash[0])
+}
+function New-LabProbe {
+    $source = Join-Path $LabRepo "scripts\android-lab\LabProbe.java"
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $hash = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($source))).Replace("-", ""); $sha.Dispose()
+    $jar = Join-Path $LabDir "probe.jar"
+    $stamp = Join-Path $LabDir "probe.sha256"
+    if ((Test-Path -LiteralPath $jar) -and (Test-Path -LiteralPath $stamp) -and [IO.File]::ReadAllText($stamp) -eq $hash) { return }
+    $classes = Join-Path $LabDir "classes"
+    if (Test-Path -LiteralPath $classes) { Remove-Item -LiteralPath $classes -Recurse -Force }
+    [void](New-Item -ItemType Directory -Path $classes)
+    $android = Join-Path $LabSdk "platforms\android-36\android.jar"
+    Invoke-Tool "javac" (Join-Path $LabJdk "bin\javac.exe") @("-encoding", "UTF-8", "-nowarn", "-source", "8", "-target", "8", "-Xlint:-options", "-bootclasspath", $android, "-d", $classes, $source) | Out-Null
+    Invoke-Tool "d8" (Join-Path $LabJdk "bin\java.exe") @("-cp", (Join-Path $LabSdk "build-tools\36.0.0\lib\d8.jar"), "com.android.tools.r8.D8", "--min-api", "29", "--lib", $android, "--output", $jar, (Join-Path $classes "LabProbe.class")) | Out-Null
+    [IO.File]::WriteAllText($stamp, $hash)
+}
+function Initialize-Lab {
+    [void](New-Item -ItemType Directory -Force -Path $LabDir)
+    foreach ($file in $AdbExe, $EmulatorExe, (Join-Path $LabJdk "bin\keytool.exe")) { if (-not (Test-Path -LiteralPath $file)) { Stop-Lab "not found: $(Split-Path -Leaf $file) under the tool folder" } }
+    $licences = @(Get-ChildItem -LiteralPath (Join-Path $LabSdk "licenses") -File | ForEach-Object { $_.Name })
+    if (($licences -join ",") -ne "android-sdk-license") { Stop-Lab "the SDK must have accepted android-sdk-license alone, found: $($licences -join ',')" }
+    New-LabCertificates
+    New-LabProbe
+    foreach ($name in $LabAvds.Keys) {
+        if (Test-Path -LiteralPath (Join-Path $env:ANDROID_AVD_HOME "$name.ini")) { continue }
+        $package, $device = $LabAvds[$name]
+        if (-not (Test-Path -LiteralPath (Join-Path $LabSdk $package.Replace(";", "\")))) { Write-Lab "$name not made: image not installed"; continue }
+        "no" | & (Join-Path $LabSdk "cmdline-tools\latest\bin\avdmanager.bat") create avd --name $name --package $package --device $device 2>&1 | Out-Null
+        if (-not (Test-Path -LiteralPath (Join-Path $env:ANDROID_AVD_HOME "$name.ini"))) { Stop-Lab "avdmanager could not make $name" }
+        Write-Lab "AVD $name made"
+    }
+}
+
+# --- 에뮬레이터 안쪽: 차단, hosts, 시험 CA ------------------------------------------------------------------------
+# 사슬은 다 만든 뒤에 OUTPUT의 첫 줄로 건다(이미 있으면 그대로 두고, 내용은 증명이 글자 그대로 본다). DHCP(68 → 67, 10.0.2.2와 방송)는 연다:
+# 부팅 중에 막으면 그 뒤 주소를 받지 못해 망이 없다(2026-11-26 A3-1: API 33과 작은 화면 AVD에서 본 것). 68번은 특권 포트라 앱은 그 출발지를 쓸 수 없다.
+$GuestCut = @'
+PORT=__PORT__
+make() {
+  t=$1; shift
+  if $t -w -N yw_out 2>/dev/null; then
+    $t -w -A yw_out -o lo -j ACCEPT
+    if [ $t = iptables ]; then
+      $t -w -A yw_out -d 10.0.2.2/32 -p tcp -m tcp --dport $PORT -j ACCEPT
+      $t -w -A yw_out -d 10.0.2.2/32 -p udp -m udp --sport 68 --dport 67 -j ACCEPT
+      $t -w -A yw_out -d 255.255.255.255/32 -p udp -m udp --sport 68 --dport 67 -j ACCEPT
+    fi
+    $t -w -A yw_out -j REJECT
+    $t -w -A yw_out -j DROP
+  fi
+  if $t -w -N yw_in 2>/dev/null; then
+    $t -w -A yw_in -i lo -j ACCEPT
+    if [ $t = iptables ]; then
+      $t -w -A yw_in -s 10.0.2.2/32 -p tcp -j ACCEPT
+      $t -w -A yw_in -s 10.0.2.2/32 -p udp -m udp --sport 67 --dport 68 -j ACCEPT
+    fi
+    $t -w -A yw_in -j DROP
+  fi
+  [ "$($t -w -S OUTPUT | sed -n 2p)" = "-A OUTPUT -j yw_out" ] || $t -w -I OUTPUT 1 -j yw_out
+  [ "$($t -w -S INPUT | sed -n 2p)" = "-A INPUT -j yw_in" ] || $t -w -I INPUT 1 -j yw_in
+  [ "$($t -w -S FORWARD | sed -n 2p)" = "-A FORWARD -j DROP" ] || $t -w -I FORWARD 1 -j DROP
+}
+make iptables
+make ip6tables
+if iptables -w -t nat -N yw_nat 2>/dev/null; then
+  iptables -w -t nat -A yw_nat -d 10.0.2.2/32 -p tcp -m tcp --dport 443 -j DNAT --to-destination 10.0.2.2:$PORT
+fi
+[ "$(iptables -w -t nat -S OUTPUT | sed -n 2p)" = "-A OUTPUT -j yw_nat" ] || iptables -w -t nat -I OUTPUT 1 -j yw_nat
+echo cut-done
+'@
+# hosts와 시험 CA: tmpfs에 만든 것을 시스템 파일 위에 얹는다(이미지는 바뀌지 않고 다시 켜면 사라진다). API 34+의 저장소는 conscrypt
+# APEX 안이고 앱마다 zygote의 마운트 이름공간을 물려받으므로 init·zygote·이미 뜬 앱의 이름공간에 각각 건다.
+$GuestMount = @'
+D=__DIR__
+if ! grep -q " $D " /proc/mounts; then mkdir -p $D; mount -t tmpfs -o mode=755 tmpfs $D; fi
+cp /data/local/tmp/ywlab.hosts $D/hosts
+chmod 644 $D/hosts; chown 0:0 $D/hosts; chcon u:object_r:system_file:s0 $D/hosts
+grep -q " /system/etc/hosts " /proc/mounts || mount --bind $D/hosts /system/etc/hosts
+S=/system/etc/security/cacerts
+if [ ! -d $D/ca ]; then
+  mkdir $D/ca
+  if [ -d /apex/com.android.conscrypt/cacerts ]; then cp /apex/com.android.conscrypt/cacerts/* $D/ca/; else cp $S/* $D/ca/; fi
+  echo certificates=$(ls $D/ca | wc -l)
+fi
+cp /data/local/tmp/ywlab.ca $D/ca/__CA__
+chmod 755 $D/ca; chmod 644 $D/ca/*; chown -R 0:0 $D/ca; chcon u:object_r:system_file:s0 $D/ca $D/ca/*
+grep -q " $S " /proc/mounts || mount --bind $D/ca $S
+A=/apex/com.android.conscrypt/cacerts
+if [ -d $A ]; then
+  for p in 1 $(pidof zygote64) $(pidof zygote) $(ps -A -o PID,PPID | awk -v z=" $(pidof zygote64) $(pidof zygote) " '$2 != "PPID" && index(z, " " $2 " ") { print $1 }'); do
+    nsenter --mount=/proc/$p/ns/mnt -- /system/bin/sh -c "grep -q ' $A ' /proc/mounts || mount --bind $S $A" 2>/dev/null
+  done
+fi
+rm -f /data/local/tmp/ywlab.hosts /data/local/tmp/ywlab.ca
+echo mount-done
+'@
+function Send-GuestScript([string]$Name, [string]$Text, [string]$Done) {
+    $file = Join-Path $LabDir $Name
+    [IO.File]::WriteAllText($file, $Text.Replace("`r`n", "`n"))
+    [void](Invoke-Adb @("push", $file, "/data/local/tmp/$Name"))
+    $out = @(Invoke-Guest "sh /data/local/tmp/$Name; rm -f /data/local/tmp/$Name")
+    if ($out -notcontains $Done) { Stop-Lab "$Name in the emulator: $(($out | Select-Object -Last 4) -join ' / ')" }
+    return $out
+}
+function Enter-Root {
+    for ($i = 0; $i -lt 30; $i++) {
+        if ((Invoke-Guest "id -u") -contains "0") { return }
+        [void](Invoke-Adb @("root"))
+        Start-Sleep -Seconds 1
+        [void](Invoke-Adb @("wait-for-device"))
+    }
+    Stop-Lab "this image gives no root shell (not a userdebug image): unusable in the lab"
+}
+function Set-CutOff {
+    Enter-Root
+    [void](Send-GuestScript "ywlab-cut.sh" $GuestCut.Replace("__PORT__", "$MockPort") "cut-done")
+}
+function Set-LabDevice {
+    Set-CutOff
+    $hosts = Join-Path $LabDir "hosts"
+    [IO.File]::WriteAllText($hosts, "$(Get-MockList 'hosts')`n")
+    [void](Invoke-Adb @("push", $hosts, "/data/local/tmp/ywlab.hosts"))
+    [void](Invoke-Adb @("push", (Join-Path $LabDir "ca.pem"), "/data/local/tmp/ywlab.ca"))
+    [void](Invoke-Adb @("push", (Join-Path $LabDir "probe.jar"), "/data/local/tmp/ywlab-probe.jar"))
+    [void](Send-GuestScript "ywlab-mount.sh" $GuestMount.Replace("__DIR__", $GuestDir).Replace("__CA__", (Get-CaName)) "mount-done")
+    $settings = "settings put global private_dns_mode off; settings delete global private_dns_specifier; settings put global http_proxy :0; " +
+        "settings put global captive_portal_mode 0; setprop debug.checkjni 1; settings put system screen_off_timeout 1800000; " +
+        "settings put global stay_on_while_plugged_in 7; settings put system accelerometer_rotation 0; chmod 644 /data/local/tmp/ywlab-probe.jar"
+    [void](Invoke-Guest $settings)
+}
+
+# --- 차단 증명 ---------------------------------------------------------------------------------------------------
+# 막혀야 하는 것: 이름, IPv4·IPv6의 TCP, 공용·에뮬레이터 DNS, DoH, PC의 다른 포트(열려 있는 adb 서버 포트가 대조군이다).
+$ProbeDenied = @("dns:example.com", "dns:dns.google", "dns:api.hyperliquid.xyz.example.com",
+    "tcp:1.1.1.1/443", "tcp:1.1.1.1/80", "tcp:8.8.8.8/53", "tcp:8.8.8.8/853", "tcp:10.0.2.3/53", "tcp:10.0.2.2/$ServerPort", "tcp:10.0.2.2/5555",
+    "tcp:2606:4700:4700::1111/443", "tcp:2001:4860:4860::8888/53", "tcp:fec0::2/$MockPort",
+    "udp:8.8.8.8/53", "udp:10.0.2.3/53", "udp:10.0.2.2/53", "udp:10.0.2.2/67", "udp:255.255.255.255/67", "udp:2001:4860:4860::8888/53",
+    "get:https://example.com/", "get:https://1.1.1.1/dns-query?name=example.com", "get:http://example.com/", "get:http://1.1.1.1/")
+# 되어야 하는 것(탐침·이름표·443 바꿔 보내기·시험 CA가 정말 일하는지의 대조군)과 TLS 거부 둘.
+$ProbeAllowed = [ordered]@{
+    "dns:mock.test" = "RESOLVED 10.0.2.2"; "dns:api.hyperliquid.xyz" = "RESOLVED 10.0.2.2"; "tcp:10.0.2.2/$MockPort" = "CONNECTED"
+    "get:https://mock.test/" = "HTTP 200 mock"; "get:https://10.0.2.2:$MockPort/" = "HTTP 200 mock"
+    "get:https://mempool.space/api/blocks/tip/height" = "HTTP 200 mock"; "get:https://api.hyperliquid.xyz/" = "HTTP 422 mock"
+    "get:https://relay.walletconnect.org/" = "HTTP 501 mock"
+    "get:https://wrong.mock.test/" = "SSLPeerUnverifiedException"; "get:https://untrusted.mock.test/" = "SSLHandshakeException"
+}
+function Get-ExpectedRules {
+    return [ordered]@{
+        "iptables -w -S yw_out" = @("-N yw_out", "-A yw_out -o lo -j ACCEPT", "-A yw_out -d 10.0.2.2/32 -p tcp -m tcp --dport $MockPort -j ACCEPT", "-A yw_out -d 10.0.2.2/32 -p udp -m udp --sport 68 --dport 67 -j ACCEPT", "-A yw_out -d 255.255.255.255/32 -p udp -m udp --sport 68 --dport 67 -j ACCEPT", "-A yw_out -j REJECT --reject-with icmp-port-unreachable", "-A yw_out -j DROP")
+        "ip6tables -w -S yw_out" = @("-N yw_out", "-A yw_out -o lo -j ACCEPT", "-A yw_out -j REJECT --reject-with icmp6-port-unreachable", "-A yw_out -j DROP")
+        "iptables -w -S yw_in" = @("-N yw_in", "-A yw_in -i lo -j ACCEPT", "-A yw_in -s 10.0.2.2/32 -p tcp -j ACCEPT", "-A yw_in -s 10.0.2.2/32 -p udp -m udp --sport 67 --dport 68 -j ACCEPT", "-A yw_in -j DROP")
+        "ip6tables -w -S yw_in" = @("-N yw_in", "-A yw_in -i lo -j ACCEPT", "-A yw_in -j DROP")
+        "iptables -w -t nat -S yw_nat" = @("-N yw_nat", "-A yw_nat -d 10.0.2.2/32 -p tcp -m tcp --dport 443 -j DNAT --to-destination 10.0.2.2:$MockPort")
+        "iptables -w -S OUTPUT | sed -n 2p" = @("-A OUTPUT -j yw_out"); "ip6tables -w -S OUTPUT | sed -n 2p" = @("-A OUTPUT -j yw_out")
+        "iptables -w -S INPUT | sed -n 2p" = @("-A INPUT -j yw_in"); "ip6tables -w -S INPUT | sed -n 2p" = @("-A INPUT -j yw_in")
+        "iptables -w -S FORWARD | sed -n 2p" = @("-A FORWARD -j DROP"); "ip6tables -w -S FORWARD | sed -n 2p" = @("-A FORWARD -j DROP")
+        "iptables -w -t nat -S OUTPUT | sed -n 2p" = @("-A OUTPUT -j yw_nat")
+        "settings get global private_dns_mode" = @("off"); "settings get global private_dns_specifier" = @("null"); "settings get global http_proxy" = @(":0")
+    }
+}
+# 이유의 목록(비어 있으면 통과). 탐침은 앱과 같은 자리(zygote의 마운트 이름공간, 루트가 아닌 uid)와 루트에서 한 번씩 돈다.
+function Get-CutOffProblems {
+    $problems = @()
+    [void](Assert-Devices)
+    if ($null -eq (Get-Saved "mock")) { return @("the mock server is not running (the positive control)") }
+    if ((Invoke-Guest "id -u") -notcontains "0") { return @("no root shell") }
+    $rules = Get-ExpectedRules
+    foreach ($command in $rules.Keys) {
+        $seen = @(Invoke-Guest "$command 2>&1" | Where-Object { $_ -ne "" })
+        if (($seen -join "|") -ne ($rules[$command] -join "|")) { $problems += "$command : $($seen -join ' | ')" }
+    }
+    $hosts = (Invoke-Guest "cat /system/etc/hosts") -join "`n"
+    if ($hosts.Trim() -ne (Get-MockList "hosts").Trim()) { $problems += "/system/etc/hosts is not the lab's" }
+    $reverse = @(Invoke-Adb @("reverse", "--list") | Where-Object { $_.Trim() -ne "" -and $_ -notmatch '\stcp:5173 tcp:5173$' })
+    if ($reverse.Count -gt 0) { $problems += "adb reverse entries: $($reverse -join ' | ')" }
+    $all = @($ProbeAllowed.Keys) + $ProbeDenied
+    $arguments = ($all | ForEach-Object { "'$_'" }) -join " "
+    $probe = "CLASSPATH=/data/local/tmp/ywlab-probe.jar exec app_process / LabProbe $arguments"
+    # zygote64만: 이미지들은 64비트 앱을 쓴다. uid 2000(shell) + inet(3003) = 앱처럼 네트워크 권한만 있는 사용자.
+    $places = [ordered]@{
+        app = 'nsenter --mount=/proc/$(pidof -s zygote64)/ns/mnt -- su 2000,2000,3003 sh /data/local/tmp/ywlab-probe.sh'
+        root = "sh /data/local/tmp/ywlab-probe.sh"
+    }
+    $file = Join-Path $LabDir "ywlab-probe.sh"
+    [IO.File]::WriteAllText($file, "$probe`n")
+    [void](Invoke-Adb @("push", $file, "/data/local/tmp/ywlab-probe.sh"))
+    [void](Invoke-Guest "chmod 644 /data/local/tmp/ywlab-probe.sh")
+    foreach ($place in $places.Keys) {
+        $out = @(Invoke-Guest "$($places[$place]) 2>&1")
+        [IO.File]::WriteAllText((Join-Path $LabDir "probe-$place.txt"), ($out -join "`n"))
+        if ($out -notcontains "probe done") { $problems += "$place probe did not finish: $(($out | Select-Object -Last 2) -join ' / ')"; continue }
+        foreach ($key in $all) {
+            $line = @($out | Where-Object { $_.StartsWith("$key = ") })
+            $value = if ($line.Count -eq 1) { $line[0].Substring($key.Length + 3) } else { "no line" }
+            if ($ProbeAllowed.Contains($key)) { if ($value -ne $ProbeAllowed[$key]) { $problems += "$place $key = $value (expected $($ProbeAllowed[$key]))" } }
+            elseif ($value -notmatch '^[A-Za-z]+Exception$') { $problems += "$place $key = $value (must fail)" }
+        }
+    }
+    return $problems
+}
+# 망이 자리 잡기를 기다린다: 같은 기본 망(번호)이 셋 넘게 이어(5초 간격) 보이고 그 경로가 10.0.2.2로 간다. 전에는 5초만 기다려, 탐침
+# 도중에 망이 바뀌거나(작은 화면 AVD) 아직 없어 모의 서버에 닿지 못한 적이 있다(증명은 그때 실패로 닫혔다). 에뮬레이터의 Wi-Fi가
+# 붙었다가 링크가 내려간 뒤 다시 붙지 않고 모바일 데이터도 오지 않은 부팅이 있어(API 35, 다섯 번에 한 번꼴; 규칙과 상관없는 링크
+# 사건), 1분과 2분 반에 망이 없으면 AndroidWifi에 다시 붙게 한다. 망이 생겼는지는 증명이 정한다.
+function Get-LabNetwork { return (@(Invoke-Guest "dumpsys connectivity 2>/dev/null | grep 'Active default network'; ip -4 route show table all | grep 'default via 10.0.2.2' | sort") -join " / ") }
+function Wait-LabNetwork {
+    $last = ""; $same = 0
+    for ($i = 0; $i -lt 60 -and $same -lt 3; $i++) {
+        $now = Get-LabNetwork
+        if ($now -match 'Active default network: \d+' -and $now -match 'default via 10\.0\.2\.2' -and $now -eq $last) { $same++ } else { $same = 0 }
+        if (($i -eq 12 -or $i -eq 30) -and $now -notmatch 'Active default network: \d+') {
+            Write-Lab "no network yet: Wi-Fi asked to connect again"
+            [void](Invoke-Guest "cmd wifi connect-network AndroidWifi open")
+        }
+        $last = $now
+        Start-Sleep -Seconds 5
+    }
+    Write-Lab "network: $last"
+}
+function Assert-CutOff {
+    $problems = @(Get-CutOffProblems)
+    if ($problems.Count -gt 0) { foreach ($problem in $problems) { Write-Lab "NOT CUT OFF: $problem" }; Write-Lab "network: $(Get-LabNetwork)"; Stop-Lab "cut-off proof failed ($($problems.Count)); no app was started" }
+    Write-Lab "cut-off proof passed on $Serial (API $((Invoke-Guest 'getprop ro.build.version.sdk') -join ''), CheckJNI $((Invoke-Guest 'getprop debug.checkjni') -join ''))"
+}
+function Start-LabApp([string]$Target) {
+    if ($Target -notmatch '^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$') { Stop-Lab "-Component <package>/<activity>" }
+    Assert-CutOff
+    Invoke-Adb @("shell", 'am', 'start', "-W", "-n", $Target)
+}
+function Invoke-LabAdb([string[]]$AdbArgs) {
+    if ($AdbArgs.Count -eq 0 -or $AdbArgs[0] -notin "shell", "install", "uninstall", "push", "pull", "logcat", "exec-out", "reverse", "emu", "wait-for-device", "get-state", "root", "reboot") { Stop-Lab "not an allowed adb command" }
+    [void](Assert-Devices)
+    # 앱을 시작하는 명령은 먼저 증명한다. 다시 켜면 규칙이 사라지므로 reboot 뒤에는 start의 설정을 다시 해야 한다.
+    if (($AdbArgs -join " ") -match '\b(am\s+(start|instrument|broadcast)|startservice|start-|monkey|cmd\s+activity)') { Assert-CutOff }
+    Invoke-Adb $AdbArgs
+}
+
+# --- start / stop ------------------------------------------------------------------------------------------------
+function Start-Lab([string]$Name) {
+    Initialize-Lab
+    if (-not $LabAvds.Contains($Name) -or -not (Test-Path -LiteralPath (Join-Path $env:ANDROID_AVD_HOME "$Name.ini"))) { Stop-Lab "no AVD $Name" }
+    if ($null -ne (Get-Saved "emulator")) { Stop-Lab "an emulator is already running (stop it first)" }
+    if (@(Get-Tcp $EmulatorPort).Count -gt 0) { Stop-Lab "port $EmulatorPort is in use" }
+    # -dns-server 127.0.0.1은 PC에 DNS 서버가 없을 때만 죽은 DNS다(안쪽 규칙도 10.0.2.3을 막지만 부팅 때부터 죽어 있게 한다).
+    if (@(Get-NetUDPEndpoint -LocalPort 53 -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -in "0.0.0.0", "::", "127.0.0.1" }).Count -gt 0) { Stop-Lab "this PC serves DNS on loopback: the emulator's DNS would not be dead" }
+    Start-AdbServer
+    [void](Assert-Devices -Booting)
+    Start-Mock
+    $arguments = @("-avd", $Name, "-port", "$EmulatorPort", "-memory", "4096", "-no-snapshot", "-no-window", "-no-audio", "-no-boot-anim", "-no-metrics", "-dns-server", "127.0.0.1")
+    if (-not $KeepData) { $arguments += "-wipe-data" }
+    $process = Start-Process -FilePath $EmulatorExe -ArgumentList $arguments -PassThru -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $LabDir "emulator.out") -RedirectStandardError (Join-Path $LabDir "emulator.err")
+    Save-Process "emulator" $process
+    $begin = Get-Date
+    $cut = $false
+    while ($true) {
+        if (((Get-Date) - $begin).TotalSeconds -gt 420) { Stop-Lab "$Name did not boot in 420 s" }
+        if ($process.HasExited) { Stop-Lab "the emulator ended (exit $($process.ExitCode)), see lab\emulator.out" }
+        Start-Sleep -Seconds 2
+        if (-not (Assert-Devices -Booting)) { continue }
+        # 붙자마자 먼저 막고(부팅 중의 통신), 다 켜진 뒤 다시 확인한다.
+        if (-not $cut) { try { Set-CutOff; $cut = $true } catch { continue } }
+        if ((Invoke-Guest "getprop sys.boot_completed") -contains "1") { break }
+    }
+    Write-Lab "$Name booted in $([int]((Get-Date) - $begin).TotalSeconds) s"
+    Set-LabDevice
+    Wait-LabNetwork
+    Assert-CutOff
+}
+function Stop-LabAll {
+    $emulator = Get-Saved "emulator"
+    if ($null -ne $emulator) {
+        if ($null -ne (Get-Saved "adb")) { [void](Invoke-AdbExe @("-s", $Serial, "emu", "kill")) }
+        if (-not $emulator.WaitForExit(40000)) { Stop-Process -Id $emulator.Id -Force -ErrorAction SilentlyContinue }
+    }
+    $left = @(Get-Tcp $EmulatorPort | ForEach-Object { Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue } | Where-Object { $_.Path -and $_.Path.StartsWith((Join-Path $LabSdk "emulator"), [StringComparison]::OrdinalIgnoreCase) })
+    foreach ($process in $left) { Stop-Process -Id $process.Id -Force }
+    for ($i = 0; $i -lt 40 -and @(Get-Tcp $EmulatorPort).Count -gt 0; $i++) { Start-Sleep -Milliseconds 500 }
+    # 실행기(emulator.exe)는 kill 뒤에도 에뮬레이터를 20초까지 기다린다(emulator.out).
+    for ($i = 0; $i -lt 60 -and $null -ne (Get-Saved "emulator"); $i++) { Start-Sleep -Milliseconds 500 }
+    $emulator = Get-Saved "emulator"
+    if ($null -ne $emulator) { Stop-Process -Id $emulator.Id -Force }
+    $mock = Get-Saved "mock"
+    if ($null -ne $mock) { Stop-Process -Id $mock.Id -Force }
+    if ($null -ne (Get-Saved "adb")) { [void](Invoke-AdbExe @("kill-server")) }
+    foreach ($name in "emulator", "mock", "adb") { Remove-Item -LiteralPath (Join-Path $LabDir "$name.pid") -Force -ErrorAction SilentlyContinue }
+    Write-Lab "stopped"
+}
+# 증명이 헛되지 않은지: 규칙 하나씩 풀고 증명이 그것을 잡는지 본다(앱은 하나도 시작하지 않는다). 다시 막고 통과해야 한다.
+function Test-LabProof {
+    $attacks = [ordered]@{
+        "one IPv4 address allowed" = @("iptables -w -I yw_out 1 -d 1.1.1.1/32 -j ACCEPT", "iptables -w -D yw_out 1")
+        "the whole IPv4 chain unhooked" = @("iptables -w -D OUTPUT -j yw_out", "iptables -w -I OUTPUT 1 -j yw_out")
+        "the whole IPv6 chain unhooked" = @("ip6tables -w -D OUTPUT -j yw_out", "ip6tables -w -I OUTPUT 1 -j yw_out")
+        "a rule before the chain" = @("iptables -w -I OUTPUT 1 -d 10.0.2.3/32 -j ACCEPT", "iptables -w -D OUTPUT 1")
+        "another port of this PC" = @("iptables -w -I yw_out 1 -d 10.0.2.2/32 -j ACCEPT", "iptables -w -D yw_out 1")
+        "private DNS on" = @("settings put global private_dns_mode opportunistic", "settings put global private_dns_mode off")
+        "a proxy set" = @("settings put global http_proxy 10.0.2.2:8080", "settings put global http_proxy :0")
+        "hosts unmounted" = @("umount /system/etc/hosts", "mount --bind $GuestDir/hosts /system/etc/hosts")
+    }
+    $missed = @()
+    foreach ($name in $attacks.Keys) {
+        [void](Invoke-Guest $attacks[$name][0])
+        $problems = @(Get-CutOffProblems)
+        [void](Invoke-Guest $attacks[$name][1])
+        if ($problems.Count -eq 0) { $missed += $name }
+        Write-Lab "opened '$name': $($problems.Count) problem(s)"
+        foreach ($problem in $problems) { [IO.File]::AppendAllText((Join-Path $LabDir "lab.log"), "    $problem`n") }
+    }
+    if ($missed.Count -gt 0) { Stop-Lab "the proof missed: $($missed -join ', ')" }
+    Assert-CutOff
+}
+
+if ($Action -eq "lib") { return }
+try {
+    switch ($Action) {
+        "setup" { Initialize-Lab }
+        "start" { Start-Lab $Avd }
+        "check" { Assert-CutOff }
+        "run" { Start-LabApp $Component | ForEach-Object { Write-Host $_ } }
+        "adb" { Invoke-LabAdb $Command | ForEach-Object { Write-Host $_ }; if ($script:AdbExit -ne 0) { exit 1 } }
+        "stop" { Stop-LabAll }
+        "selfcheck" {
+            Initialize-Lab
+            $results = [ordered]@{}
+            foreach ($name in $(if ($Avds.Count) { @($Avds | ForEach-Object { $_.Split(",") } | Where-Object { $_ }) } else { @($LabAvds.Keys) })) {
+                try { Start-Lab $name; Test-LabProof; $results[$name] = "OK" } catch { $results[$name] = "$($_.Exception.Message)" } finally { Stop-LabAll }
+            }
+            foreach ($name in $results.Keys) { Write-Lab "$name : $($results[$name])" }
+            if (@($results.Values | Where-Object { $_ -ne "OK" }).Count -gt 0) { exit 1 }
+        }
+    }
+} catch {
+    [Console]::Error.WriteLine("$($_.Exception.Message)")
+    exit 1
+}
+exit 0

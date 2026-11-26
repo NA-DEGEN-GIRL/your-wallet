@@ -156,7 +156,7 @@
 - 기기에서 앱을 시작하기 전에 화면을 깨운다(꺼진 화면에서는 `am start -W`가 밀기 잠금 화면 뒤에서 기다렸다).
 - (2026-11-26, A2 끝) 기기가 `unauthorized`이면 멈춘다: 기기 화면의 "USB 디버깅 허용"은 주인만 누른다. 시험 기기가 USB에 붙어 있는 동안의 에뮬레이터 실행은 adb 명령마다 `-s emulator-<포트>`를 주거나 `--one-device`로 시작한 adb 서버를 써서 시험 기기에 닿지 않는다. 시험 기기에서 큰 파일(스크린숏)은 한 번에 받지 않고 기기 안에서 작은 조각으로 나눠 받는다(약 0.5 MB의 `adb pull` 한 번에 USB 연결이 끊기고 허용까지 풀렸다). 최근 앱 화면의 캡처에는 다른 앱이 들어 있으므로 앱의 카드만 남기고 원본을 지운다.
 
-**2026-11-26부터(A3–A7)**(주인 결정(2026-11-26) [15] §18 78, 주인 위임 결정(2026-11-26) §18 50·56·63·74). 아래는 앞으로의 규칙이다: 이름 댄 이미지·모의 서버·스크립트는 A3-1이 만들고, 이 글을 쓴 때에는 API 35·36 이미지만 있다.
+**2026-11-26부터(A3–A7)**(주인 결정(2026-11-26) [15] §18 78, 주인 위임 결정(2026-11-26) §18 50·56·63·74). 아래는 앞으로의 규칙이다: 이름 댄 이미지·모의 서버·스크립트는 A3-1이 만들고, 이 글을 쓴 때에는 API 35·36 이미지만 있다. (2026-11-26 A3-1: 만들었다 — API 29·31·33·34 이미지를 더 받았고, 도구는 아래 '실험실' 줄, 결과는 A3-1 기록.)
 
 - **시험 대상은 로컬 에뮬레이터뿐이다.** 시험 기기(LG G7)는 주인이 닿을 수 없어 쓰지 않는다; 주인의 폰에는 시험하지 않고 끝난 앱만 간다([15] §14.1). 에이전트는 어느 실기기에도, 어떤 길(USB, 무선 디버깅, 그 밖의 네트워크)로도 닿지 않는다. adb는 새 SDK의 것만 쓰고 아래 규칙대로 시작한다. `ANDROID_USER_HOME`·`ANDROID_AVD_HOME`은 도구 폴더다([15] §4.4).
   - 서버: **`adb --one-device none start-server`** — 옵션이 명령보다 **앞**이다. 전용 포트에서 시작하고(`ANDROID_ADB_SERVER_PORT`, 5037이 아닌 값; 에뮬레이터도 같은 환경에서 띄운다), 기본 포트의 서버가 있으면 먼저 `adb -P 5037 kill-server`로 끝낸다(제한 없는 서버는 USB의 폰을 스스로 열고 에뮬레이터도 잡는다). `--one-device`는 USB만 막고, adb는 페어링된 무선 디버깅 폰에 mDNS로 저절로 붙으므로(`ADB_MDNS_AUTO_CONNECT`의 기본값 `adb-tls-connect`) 같은 환경에 `ADB_MDNS=0`·`ADB_MDNS_AUTO_CONNECT=0`을, 덧대어 `ADB_USB=0`을 둔다 — 빈 값은 Windows에서 변수가 없는 것과 같아 쓰지 않는다. `ADB_MDNS`·`ADB_USB`는 도움말에 없는 변수라 덧댄 층일 뿐이다.
@@ -172,7 +172,7 @@
   | 36 | 등급 '완전', 제스처 주입 차단, 인증서 투명성 | 기능 표(아래) 전부 |
   | 34 | `accessibilityDataSensitive`, `shortService`, 스크린샷 감지 | 고른 것 |
   | 33 | Back 콜백, 최근 앱 축소판, 알림 권한을 청하지 않음 | 고른 것 |
-  | 31 | 겹침 창 숨기기·신뢰하지 않는 터치 차단의 첫 API, 새 Keystore, PIN 없애기 | 고른 것 |
+  | 31 | 겹침 창 숨기기·신뢰하지 않는 터치 차단의 첫 API, 새 Keystore, PIN 없애기(이미지는 `default`: x86_64 `google_apis`는 `android-sdk-preview-license`를 묻는다, 2026-11-26 A3-1) | 고른 것 |
   | 29 | 빌드 하한, P0-11, 겹침 창 숨기기 없음, 오래된 WebView, 유형 없는 전경 서비스 | 고른 것 |
   | 35 폴더블, 작은 화면 | 접힘·분할 화면·글꼴 | 고른 것 |
 
@@ -204,6 +204,16 @@
   | + | Android에만: 지문 잠금 해제·지문 승인([15] §6; '모름' 상태 포함 §6.4), 보호 등급·띠(§1.1), `다른 기기에서도 씀`(§1.2), 첫 실행 안내와 키 잃음 화면, 모두 본 뒤 arm(§8.5), NFC(§10) | A3-7, A5-2–A5-6, A6, A7-4, A7-7 |
 
 - **모의 서버와 인터넷 차단**: APK에 `INTERNET`이 생기는 A3-2부터, 앱을 시작할 때마다(release도) 그 전에 실험실 자체 검사가 통과해야 한다 — 공개 이름이 풀리지 않고 공개 IPv4·IPv6에 연결되지 않으며 사설 DNS가 꺼져 있다(`iptables`·`ip6tables`는 호스트의 모의 서버만 허용). 통과하지 않으면 시작하지 않고 멈춘다(HyperCore는 기본으로 메인넷 고정 호스트를 부른다). 상대는 PC의 127.0.0.1에만 여는 로컬 HTTPS 모의 서버(Node 내장 모듈만, 공개 벡터, 보내기 끝점은 기록하고 답할 뿐 어디에도 넘기지 않음)뿐이고, 시험 CA·키는 도구 폴더에만 있으며 저장소와 APK에 넣지 않는다([15] §12). 실제 RPC·인덱서·릴레이·LLM에 닿지 않고 전송하지 않는다.
+- **실험실**(2026-11-26 A3-1; `scripts/android-lab.ps1`, 탐침 `scripts/android-lab/LabProbe.java`, 모의 서버 `scripts/mock-chain.mjs`와 `scripts/lib/mock-crypto.mjs`, 시험 `scripts/mock-chain.test.mjs`; 게이트에 들어가지 않는 도구이고 그 시험만 게이트의 script-test에 있다):
+  - `setup`: AVD 여덟(`sp29` `sp31` `sp33` `sp34` `sp35` `sp36`, `sp35fold` = `pixel_fold`(접힘 센서), `sp35small` = `small_phone`(720x1280, 320dpi))과 도구 폴더 `lab\`의 시험 CA·잎 인증서(고정된 JDK의 `keytool`, P-256, 365일, CA는 `pathlen:0`, 무작위 암호 파일)와 탐침(`javac` + `d8`)을 만든다. 이미지는 받지 않고, 약관 파일이 `android-sdk-license` 하나가 아니면 멈춘다. 키·인증서는 저장소에 없다(시험이 확인). 잎의 이름은 `mock-chain.mjs --list san` — 모의 서버의 이름 `mock.test`·`app.mock.test`, 앱이 스스로 부르는 실제 고정 호스트(`api.hyperliquid.xyz`, `api.hyperliquid-testnet.xyz`, `mempool.space`, WalletConnect 릴레이·Verify의 `.org`·`.com`), `10.0.2.2` — 이고 목록이 바뀌면 다시 만든다. `wrong.mock.test`는 그 잎으로 답하되 이름에 없고, `untrusted.mock.test`는 어느 저장소에도 없는 다른 CA의 잎으로 답한다(A3-2의 거부 시험).
+  - `start -Avd <이름>`: 위 adb 규칙대로 전용 서버(포트 5737 — adb가 에뮬레이터를 찾는 5555–5683 밖; 듣는 프로세스가 SDK의 adb이고 명령줄에 `--one-device none`이 있음을 확인), 모의 서버(PC의 127.0.0.1:18443), 에뮬레이터(`-port 5600 -memory 4096 -no-snapshot -wipe-data -no-window -no-audio -no-metrics -dns-server 127.0.0.1`; PC가 루프백에서 DNS를 받으면 죽은 DNS가 아니므로 멈춘다)를 띄운다. adb가 붙자마자 루트로 차단 규칙을 넣고(부팅 중의 통신), 부팅이 끝나면 hosts·시험 CA·설정(`private_dns_mode off`, `http_proxy :0`, `captive_portal_mode 0`, `debug.checkjni 1`)을 넣고, 기본 망이 자리 잡기(같은 망이 5초 간격으로 셋 넘게 이어 보이고 그 경로가 `10.0.2.2`로 감; 1분과 2분 반에 망이 없으면 Wi-Fi에 다시 붙게 함)를 기다린 뒤 증명한다.
+  - 차단 규칙(안쪽 `iptables`·`ip6tables`; 사슬을 다 만든 뒤 `OUTPUT`·`INPUT`의 첫 줄로 걸고 `FORWARD`의 첫 줄은 DROP): IPv4로 나가는 것은 lo, `10.0.2.2`의 TCP 18443, DHCP(UDP 68 → 67, `10.0.2.2`와 방송)뿐이고 나머지는 REJECT, IPv6는 lo뿐이다. 들어오는 것은 lo와 `10.0.2.2`의 TCP·DHCP 답뿐이다. `nat` 표가 `10.0.2.2:443`을 18443으로 보낸다. 그래서 PC의 다른 포트(adb 서버, PC에 있을 수 있는 로컬 프록시)·`10.0.2.3`의 DNS·공용 주소·DoH에 닿지 않는다. DHCP는 처음에 막았는데, 부팅 중에 막힌 API 33과 작은 화면 AVD가 주소를 받지 못해 망이 없었다(DHCP 제공 둘이 `INPUT`에서 버려짐); 68번은 특권 포트라 앱은 그 출발지로 보낼 수 없고, 탐침이 `10.0.2.2:67`·방송 67에 보내지 못함을 확인한다.
+  - hosts와 시험 CA: tmpfs에 만든 hosts(모의 서버의 이름 모두 → `10.0.2.2`)를 `/system/etc/hosts`에, 시스템 CA 목록 + 시험 CA(`<subject_hash_old>.0`)를 `/system/etc/security/cacerts`에 bind mount하고, API 34+에서는 그것을 `/apex/com.android.conscrypt/cacerts`에도 init·zygote·zygote의 자식(이미 뜬 앱) 마운트 이름공간마다 건다. 이미지와 APK는 바뀌지 않고 다시 켜면 사라진다([15] §18 56 (다)).
+  - 증명(`check`; `run`과 `adb`의 앱 시작 명령 앞마다): (1) `adb devices`가 이 에뮬레이터 하나; (2) 모의 서버가 산다(양성 대조); (3) 규칙과 설정의 글이 기대와 글자 그대로 같다 — 사슬의 내용, 각 표의 첫 줄, `private_dns_mode`·`private_dns_specifier`·`http_proxy`; (4) `/system/etc/hosts`가 실험실의 것; (5) `adb reverse`는 test-dapp의 `tcp:5173` 말고 없음; (6) 탐침(`app_process`)이 zygote64의 마운트 이름공간에서 uid 2000(+ `inet`)으로, 그리고 루트로 한 번씩 — 되어야 하는 10개(두 이름이 `10.0.2.2`, 18443 연결, `https://mock.test/`·`https://10.0.2.2:18443/`·`mempool.space`·`api.hyperliquid.xyz`(443 → 18443)·릴레이가 모의 서버의 `x-mock` 머리글과 함께 답함, `wrong.mock.test`는 `SSLPeerUnverifiedException`, `untrusted.mock.test`는 `SSLHandshakeException`)와 실패해야 하는 23개(공용 이름 셋, 공용 IPv4 TCP 넷, `10.0.2.3:53`, PC의 adb 서버 포트, `10.0.2.2:5555`, 공용 IPv6 TCP 둘과 `fec0::2`, UDP DNS 셋(공용·`10.0.2.3`·`10.0.2.2`)과 공용 IPv6 UDP, 68번이 아닌 출발지의 `10.0.2.2:67`·방송 67, HTTPS·DoH·HTTP 넷). 하나라도 다르면 이유를 모두 적고 앱을 시작하지 않는다.
+  - 앱을 시작하는 길은 `run -Component <패키지>/<활동>` 하나다(증명 바로 뒤의 `am start`; 시험이 원천을 본다). `adb -Command …`는 정한 하위 명령만 받고, 앱을 시작하는 셸 명령이면 먼저 증명한다. 다시 켜면 규칙이 사라지므로 `stop`·`start`로 다시 한다.
+  - `selfcheck [-Avds a,b]`: AVD마다 start → 증명 → 구멍 여덟을 하나씩 일부러 열고(공용 주소 하나 허용, IPv4 사슬 떼기, IPv6 사슬 떼기, 사슬 앞의 허용 줄, PC의 다른 포트 허용, 사설 DNS 켬, 프록시, hosts 떼기) 증명이 매번 잡는지 → 닫고 다시 통과 → stop. 앱은 시작하지 않는다.
+  - 모의 서버: Node 내장 모듈만, PC의 127.0.0.1에만 열고(주소를 고르는 옵션이 없다) 자기 이름에만 답한다 — 다른 Host, 절대 형식 대상, CONNECT, 업그레이드는 421이거나 닫는다. 나가는 연결을 만들 API를 들여오지 않음은 원천 검사다. 길: `/evm/<chainId>`(내장 7개의 chainId·genesis, `eth_simulateV1`(네이티브 전송·ERC-20 Transfer·Approval 로그), 수수료·가스·토큰 질의, `eth_sendRawTransaction`은 type 2를 풀어 보낸 주소를 복구하고 keccak 해시로 답하며 nonce와 바꿔 보내기를 따른다), `/sol/<mainnet|devnet>`, `/btc/<mainnet|testnet4>`(Core JSON-RPC, Blockbook REST `/api/v2/…`와 `bb_*`), `/esplora/<net>`과 `mempool.space`의 `/api`·`/testnet4/api`, `/zec/<mainnet|testnet>`(업그레이드 표, `getaddressutxos`, ZIP 244 txid), HyperCore `/info`·`/exchange`, OpenAI 모양 `/llm/v1/chat/completions`, 전송 오류 `/fault/{redirect,status/<n>,oversize,slow,stall,close,short}`(A3-2). 보낸 거래는 기억하고 바이트에서 계산한 txid로 답할 뿐 어디에도 넘기지 않는다; 4초 뒤 확인됨(`/control/confirm`로 바꿈). `--record <저장소 밖 파일>`은 요청마다 한 줄이고 머리글은 이름만 남긴다. 값은 공개 벡터다: Bitcoin은 공개 시험 니모닉의 첫 받기 주소 둘(`bc1qcr8te4…`, `tb1q6rz28…`)만 동전이 있고(간격 검색이 끝나도록), Zcash는 묻는 주소마다 동전 하나다. 체인 상수가 yw-core와 같음, 공개 벡터(Besu type 2 거래의 해시·보낸 주소, BIP173, ZIP 244의 빈 Sapling 다이제스트, BLAKE2b-512)를 시험이 본다.
+  - 남는 것: 차단은 에뮬레이터 안의 규칙이라 루트 프로세스는 풀 수 있다(앱은 못 한다). 증명은 앱 시작 앞마다이지 계속 감시하지 않는다. adb가 처음 붙기 전 부팅의 몇십 초는 죽은 DNS뿐이다(`-wipe-data`라 그때 우리 앱은 없다; `-KeepData`로 띄운 AVD에 이미 깔린 앱이 부팅 때 스스로 시작하면 그 앞이다). 이 PC에서는 사슬을 뗀 채로도 공용 IPv4·IPv6에 연결되지 않았다(PC 쪽 망) — 그래서 증명이 새는 길을 실제로 잡는 행동 대조는 PC에 열린 adb 서버 포트이고, 공용 주소에 대해서는 규칙의 글과 거부(REJECT)로 확인한다.
 - **시험용 앱**(겹침 창, 접근성 서비스, assist)은 `android/testapps/`의 글 소스이고 자기 스크립트로 따로 컴파일한다. 지갑 APK에는 들어가지 않으며 APK 검사가 그것을 본다.
 - **에뮬레이터의 결과는 기능 확인이다.** 하드웨어 Keystore·StrongBox·실제 센서·NFC·제조사 창 관리자·전력 관리는 없다. arm64 release는 이미지의 ARM 번역으로 돌리며 그것은 arm64 하드웨어가 아니다. 에뮬레이터에서만 본 것은 에뮬레이터에서만 봤다고 적고, 주인만 할 수 있는 확인을 했다고 적지 않는다.
 
@@ -298,6 +308,23 @@
   - 함께 본 것: 시험 기기 크기·글꼴 2.0에서 앱 키보드로 W10·W02에 친 글자가 들어감, W08의 단추를 눌러 W10(누르는 동안 눌린 채), W01의 보기 1.4초 동안 눌린 채, W05의 체크 상자 0.15·0.5·1초에 매번 바뀜, W05에 친 공개 니모닉의 첫 주소 = `0x9858EfFD232B4033E47d90003D41EC34EcaEda94`, 시험 기기 크기·글꼴 2.0의 W02로 잠금 해제. 처음의 잘림 시험은 무효였다: 잘림 오버레이를 켜면 시스템이 Activity를 다시 만들어 비밀 창이 닫혔다(닫히는 쪽으로 실패, [15] §9.1) — 켠 뒤에 다시 열어 보았다. logcat 85 718줄에 `JNI DETECTED ERROR` 0, 치명 줄 0, 친 비밀번호·단어 0.
   - 돌리지 않은 것: API 29·31·33·34·36, 실제 폴더블, arm64, 한국어 W02, 영어 W01·W05·W08·W10, 띠가 줄어든 창에서 손가락을 누른 채의 크기 변경, 가장 낮은 단계로도 들어가지 않는 창(다음 줄의 검토 실행이 W01만 봄). 에뮬레이터의 패키지를 지우고 크기·밀도·글꼴을 되돌린 뒤 에뮬레이터와 adb 서버를 껐다.
   - 검토 실행(2026-11-26, A3-0b 검토 수정 `fix(android): A3-0b review findings`; 같은 AVD·서버 규칙·망 끊기, x86_64 release APK SHA-256 `e4398db55170b7756b1f42e6416b5426da64411551b8eeafcd0ab6732f01158f`, 한국어 W01만): 창이 열린 채 밀도 420 → 560 → 320 → 420에서 내용의 안쪽 여백(16dp)이 56·32·42 px, 본문과 버튼 줄 사이(4dp)가 14·8·11 px(고치기 전에는 코드로 보아 열 때의 값). `보기`를 누른 채 420 → 480으로 바꾸면 눌린 채 남고 그 여백만 새 밀도, 뗀 뒤 본문이 새 밀도. 글꼴 2.0에서 720x300·720x240은 띠 셋이 온전(720x240은 내용 0, 키보드 6 px); 720x200은 가장 낮은 단계로도 들어가지 않아 디버깅 띠가 42 px 가운데 8 px만 남고 앞의 두 띠는 온전, 내용과 키보드의 높이 0. logcat 60 311줄에 `JNI DETECTED ERROR` 0, 치명 줄 0.
+- A3-1(2026-11-26, `test(android): emulator lab and local mock chain server`, 이 절의 '실험실' 줄; 지갑 코드 없음): 이미지는 새 SDK의 `sdkmanager`로 받았고 약관 질문에는 모두 아니라고 답했다 — 약관 폴더는 그대로 `android-sdk-license` 하나. `android-29;google_apis` rev 13, `android-31;default` rev 5, `android-33;google_apis` rev 17, `android-34;google_apis` rev 14(모두 `android-sdk-license`). `android-31;google_apis;x86_64`(rev 14)는 `android-sdk-preview-license`라 받지 않았다. 게이트: `scripts/mock-chain.test.mjs` 16개(script-test). **에뮬레이터만**(로컬 AVD, 다른 기기에는 닿지 않음; adb 서버는 매번 `--one-device none`, 포트 5737, `adb devices`에는 `emulator-5600` 하나):
+
+  | AVD | 이미지 | 부팅(s) | 증명 | 일부러 연 구멍 8개 | CheckJNI |
+  |---|---|---|---|---|---|
+  | `sp29` | 29 `google_apis` | 45 | 통과 | 모두 잡음 | 1 |
+  | `sp31` | 31 `default` | 53 | 통과 | 모두 잡음 | 1 |
+  | `sp33` | 33 `google_apis` | 88 | 통과 | 모두 잡음 | 1 |
+  | `sp34` | 34 `google_apis` | 72 | 통과 | 모두 잡음 | 1 |
+  | `sp35` | 35 `google_apis` | 119 | 통과 | 모두 잡음 | 1 |
+  | `sp36` | 36 `google_apis` | 112 | 통과 | 모두 잡음 | 1 |
+  | `sp35fold` | 35, `pixel_fold` | 79 | 통과 | 모두 잡음 | 1 |
+  | `sp35small` | 35, `small_phone` | 87 | 통과 | 모두 잡음 | 1 |
+
+  - 구멍마다 증명이 낸 문제 수(여덟 AVD 모두 같음): 공용 주소 하나 허용 1(사슬의 글), IPv4 사슬 떼기 3(글 + 두 곳의 탐침이 PC의 adb 서버 포트에 연결됨), IPv6 사슬 떼기 1, 사슬 앞의 허용 줄 1, PC의 다른 포트 허용 3, 사설 DNS 1, 프록시 1, hosts 떼기 17(글 + 이름에 기대는 탐침 16). 닫은 뒤에는 매번 다시 통과.
+  - 마지막 스크립트로 여덟을 한 번에 돈 결과다. 그 전의 돌림에서 찾아 고친 것: (1) DHCP를 막아 부팅 중에 막힌 AVD(API 33, 작은 화면)가 주소를 받지 못함 → DHCP만 엶; (2) 망이 자리 잡기 전에 탐침이 돌아 실패(작은 화면) → 같은 기본 망이 이어 보일 때까지 기다림; (3) API 35에서 다섯 부팅에 한 번꼴로 Wi-Fi 링크가 내려간 뒤 다시 붙지 않고 모바일 데이터도 없음(로그의 `interfaceLinkStateChanged: down`, 규칙과 상관없음) → 망이 없으면 Wi-Fi에 다시 붙게 함(마지막 돌림에서는 필요 없었다); (4) 느린 에뮬레이터에서 4초 시간 제한이 양성 대조를 한 번 놓침 → 8초. 어느 경우에도 증명은 실패로 닫혔고 앱을 시작하지 않았다.
+  - API 36에서도 탐침의 `HttpsURLConnection`이 시스템 저장소의 시험 CA로 모의 서버에 붙었다. 탐침은 앱 문맥과 network security config가 없으므로 이것은 앱의 인증서 투명성 확인이 아니다(A3-2가 잰다).
+  - 돌리지 않은 것: 앱은 하나도 시작하지 않았다(A3-1에는 앱의 할 일이 없고 `INTERNET`은 A3-2). arm64 release, WebView·Chrome 자신의 DoH(주소로 막힘을 보였을 뿐), 다시 켠 뒤의 규칙(사라지므로 `start`부터), 모의 서버의 체인 흐름을 앱으로 끝까지(A3-2 이후 각 단계). 끝에 에뮬레이터·모의 서버·adb 서버를 끄고 AVD는 남겼다(`-wipe-data`라 다음 시작에 지워진다).
 
 **주인 Android 체크리스트**(에이전트가 하지 않는 것. 결과는 날짜와 함께 이 표 아래와 [15]의 해당 절에 적는다. 2026-11-26 §18 50: 단계마다의 기한이던 것을 전달 뒤 **실자금 전**의 한 목록으로 모았고, 잃는 것은 [15] §16의 예외 표에 있다 — 전의 기한은 "언제까지" 칸에 남긴다. 순서: AND-R1 → AND-F1 → AND-K1·K2 → 나머지. 모두 시험용 지갑·시험넷 자금으로 하고, '실자금 전' 항목이 하나라도 남아 있으면 실자금을 넣지 않는다. 실제로 돌려 결과를 적은 것만 마친 것이다(2026-11-26 A3-0 검토))
 

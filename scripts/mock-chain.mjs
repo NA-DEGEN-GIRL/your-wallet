@@ -1,0 +1,784 @@
+// scripts/mock-chain.mjs — Android 에뮬레이터 시험의 로컬 모의 체인 서버(spec/09 §2.6, spec/15 §12·§18 56; 2026-11-26 A3-1).
+// 실행: node scripts/mock-chain.mjs --tls <도구 폴더의 lab> [--port 18443] [--record <저장소 밖 파일>]
+//       node scripts/mock-chain.mjs --list hosts | san | untrusted-san   (실험실 스크립트 android-lab.ps1이 읽는 이름 목록)
+// - PC의 127.0.0.1에만 열고(주소를 고르는 옵션이 없다) 에뮬레이터는 10.0.2.2로 온다. Node 내장 모듈만 쓴다.
+// - 나가는 연결이 없다: 이 파일은 요청을 만들거나 넘기는 API를 하나도 들여오지 않는다(mock-chain.test.mjs가 소스를 확인).
+//   보내기 끝점은 거래를 기억하고 txid를 답할 뿐이고, 어떤 거래도 어디에도 전달되지 않는다.
+// - 값은 공개 시험 벡터와 가짜 값뿐이다. 인증서·키는 저장소에 두지 않는다(--tls는 저장소 밖만). 기록에는 인증 머리글의 이름만 남는다.
+import { appendFileSync, readFileSync, realpathSync } from "node:fs";
+import { createServer } from "node:https";
+import path from "node:path";
+import { createSecureContext } from "node:tls";
+import { fileURLToPath } from "node:url";
+import {
+  base58CheckDecode, base58Decode, base58Encode, blake2b, hex, keccak256, recoverAddress, rlpDecode, rlpEncode, segwitScript, sha256, sha256d,
+} from "./lib/mock-crypto.mjs";
+
+export const BIND = "127.0.0.1";
+export const GUEST = "10.0.2.2";
+export const DEFAULT_PORT = 18443;
+const MAX_BODY = 1_048_576;
+const CONFIRM_MS = 4_000;
+
+// The leaf certificate's names. `wrong.mock.test` is served with this leaf but is not in it; `untrusted.mock.test` gets a
+// leaf of a CA that is in no store. The fixed hosts are the live hosts the app knows by itself (spec/04 §6.1, spec/08 §4,
+// spec/13): in the lab they must be the mock, never the Internet.
+export const MOCK_HOST = "mock.test";
+export const APP_HOST = "app.mock.test";
+export const WRONG_HOST = "wrong.mock.test";
+export const UNTRUSTED_HOST = "untrusted.mock.test";
+export const FIXED_HOSTS = [
+  "api.hyperliquid.xyz", "api.hyperliquid-testnet.xyz", "mempool.space",
+  "relay.walletconnect.org", "relay.walletconnect.com", "verify.walletconnect.org", "verify.walletconnect.com",
+];
+export const LEAF_HOSTS = [MOCK_HOST, APP_HOST, ...FIXED_HOSTS];
+export const ALL_HOSTS = [...LEAF_HOSTS, WRONG_HOST, UNTRUSTED_HOST];
+
+// Public chain constants (the same as yw-core evm/chain.rs, btc/network.rs, zec/network.rs and rpc/mod.rs; the test compares them).
+export const EVM_GENESIS = new Map([
+  [1, "d4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3"],
+  [11155111, "25a5cc106eea7138acab33231d7160d69cb777ee0c2c553fcddf5138993e6dd9"],
+  [42161, "7ee576b35482195fc49205cec9af72ce14f003b9ae69f6ba0faef4514be8b442"],
+  [8453, "f712aa9241cc24369b143cf6dce85f0902a9731e70d66818a3a5845b296c73dd"],
+  [56, "0d21840abff46b96c84b2ac9e10e4f5cdaeb5693cb665db62a2f3b02d2d57b5b"],
+  [4663, "aad15f3d702aaea00caf3e9bb56395efe9127bc3b31b24921abf1eee3409305c"],
+  [999, null],
+]);
+export const SOL_GENESIS = { mainnet: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d", devnet: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG" };
+export const BTC = {
+  mainnet: { chain: "main", genesis: "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f", height: 975_000 },
+  testnet4: { chain: "testnet4", genesis: "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043", height: 120_000 },
+};
+export const ZEC = {
+  mainnet: { chain: "main", genesis: "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08", height: 3_600_000, upgrades: [1_687_104, 2_726_400, 3_146_400, 3_364_600, 3_428_143, 3_543_405] },
+  testnet: { chain: "test", genesis: "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38", height: 4_500_000, upgrades: [1_842_420, 2_976_000, 3_536_500, 4_052_000, 4_134_000, 4_465_026] },
+};
+const ZEC_BRANCHES = ["c2d6d0b4", "c8e71055", "4dec4df0", "5437f330", "37a5165b", "77190ad9"];
+// The first receive address of the public test mnemonic (BIP84 vector and its testnet twin): the only Bitcoin addresses with
+// coins, so that a gap-limit scan ends.
+export const BTC_FUNDED = ["bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu", "tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl"];
+const BTC_VALUE = 1_000_000n;
+const ZEC_VALUE = 200_000_000n;
+const TOPIC_TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const TOPIC_APPROVAL = "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925";
+const NATIVE_LOG = `0x${"ee".repeat(20)}`;
+const SYSTEM_PROGRAM = "11111111111111111111111111111111";
+const ETHER = 10n ** 18n;
+
+const quantity = (value) => `0x${BigInt(value).toString(16)}`;
+const word = (value) => BigInt(value).toString(16).padStart(64, "0");
+const pad = (address) => `0x${address.slice(2).toLowerCase().padStart(64, "0")}`;
+const number = (bytes) => (bytes.length === 0 ? 0n : BigInt(`0x${hex(bytes)}`));
+const reversed = (bytes) => hex(Buffer.from(bytes).reverse());
+const evmHash = (...parts) => `0x${hex(keccak256(parts.join(":")))}`;
+
+class RpcError extends Error {
+  constructor(code, message, data) { super(message); this.code = code; this.data = data; }
+}
+const unknownMethod = () => new RpcError(-32601, "the method does not exist");
+
+function freshState(options) {
+  return {
+    started: Date.now(), confirmMs: options.confirmMs ?? CONFIRM_MS, requests: [], sends: [],
+    evm: new Map(), sol: new Map(), btc: new Map(), zec: new Map(), hc: [],
+  };
+}
+const bucket = (map, key, make) => { if (!map.has(key)) map.set(key, make()); return map.get(key); };
+const confirmed = (state, entry) => Date.now() - entry.at >= state.confirmMs;
+const elapsed = (state) => Math.floor((Date.now() - state.started) / 1_000);
+function remember(state, kind, network, id, raw) {
+  const entry = { kind, network, id, raw, at: Date.now() };
+  state.sends.push(entry);
+  return entry;
+}
+
+// --- EVM -----------------------------------------------------------------------------------------------------------
+function decodeEvm(raw, chain) {
+  const bytes = Buffer.from(raw.replace(/^0x/u, ""), "hex");
+  if (bytes[0] !== 2) throw new RpcError(-32000, "transaction type not supported");
+  const fields = rlpDecode(bytes.subarray(1));
+  if (!Array.isArray(fields) || fields.length !== 12) throw new RpcError(-32000, "rlp: wrong field count");
+  if (number(fields[0]) !== BigInt(chain)) throw new RpcError(-32000, "invalid chain id for signer");
+  const digest = keccak256(Buffer.concat([Buffer.from([2]), rlpEncode(fields.slice(0, 9))]));
+  return {
+    hash: `0x${hex(keccak256(bytes))}`, from: recoverAddress(digest, Number(number(fields[9])), number(fields[10]), number(fields[11])),
+    nonce: number(fields[1]), tip: number(fields[2]), maxFee: number(fields[3]), gas: number(fields[4]),
+    to: `0x${hex(fields[5])}`, value: number(fields[6]), input: `0x${hex(fields[7])}`,
+  };
+}
+function evmCallResult(call) {
+  const input = call.input ?? call.data ?? "0x";
+  const text = (value) => `0x${word(32)}${word(value.length)}${hex(Buffer.from(value)).padEnd(64, "0")}`;
+  switch (input.slice(0, 10)) {
+    case "0x70a08231": return `0x${word(5_000_000_000n)}`;            // balanceOf
+    case "0x313ce567": return `0x${word(6)}`;                         // decimals
+    case "0x95d89b41": return text("MOCK");                           // symbol
+    case "0x06fdde03": return text("Mock Token");                     // name
+    case "0xdd62ed3e": return `0x${word(0)}`;                         // allowance
+    case "0x49948e0e": return `0x${word(10n ** 12n)}`;                // OP-stack getL1Fee
+    default: return "0x";
+  }
+}
+const isContractCall = (call) => (call.input ?? call.data ?? "0x").length > 2;
+function simulatedLogs(call) {
+  const input = call.input ?? "0x";
+  const logs = [];
+  if (BigInt(call.value ?? "0x0") > 0n) logs.push({ address: NATIVE_LOG, topics: [TOPIC_TRANSFER, pad(call.from), pad(call.to)], data: `0x${word(call.value)}` });
+  if (/^0xa9059cbb[0-9a-f]{128}$/u.test(input)) logs.push({ address: call.to, topics: [TOPIC_TRANSFER, pad(call.from), `0x${input.slice(10, 74)}`], data: `0x${input.slice(74)}` });
+  if (/^0x095ea7b3[0-9a-f]{128}$/u.test(input)) logs.push({ address: call.to, topics: [TOPIC_APPROVAL, pad(call.from), `0x${input.slice(10, 74)}`], data: `0x${input.slice(74)}` });
+  return logs;
+}
+function evm(state, chain, method, params) {
+  const ledger = bucket(state.evm, chain, () => ({ txs: new Map(), tokens: new Set() }));
+  const height = 20_000_000 + Math.floor(elapsed(state) / 12);
+  const baseFee = 10n ** 9n;
+  const blockHash = (at) => (at === 0 ? `0x${EVM_GENESIS.get(chain) ?? evmHash("genesis", chain).slice(2)}` : evmHash("block", chain, at));
+  const heightOf = (entry) => height - Math.floor((Date.now() - entry.at - state.confirmMs) / 12_000);
+  // The nonce of a sender: the highest of its remembered transactions plus one ("latest": confirmed ones only).
+  const count = (address, tag) => [...ledger.txs.values()].reduce((next, { tx, entry }) => (
+    tx.from === address.toLowerCase() && (tag === "pending" || confirmed(state, entry)) && tx.nonce >= next ? tx.nonce + 1n : next), 0n);
+  const known = (hash) => ledger.txs.get(String(hash).toLowerCase());
+  switch (method) {
+    case "eth_chainId": return quantity(chain);
+    case "net_version": return String(chain);
+    case "eth_blockNumber": return quantity(height);
+    case "eth_gasPrice": return quantity(2n * baseFee);
+    case "eth_maxPriorityFeePerGas": return quantity(baseFee);
+    case "eth_getBalance": return quantity(10n * ETHER);
+    case "eth_getTransactionCount": return quantity(count(params[0], params[1]));
+    // An address that was asked a token question (eth_call) is a contract, any other address an EOA.
+    case "eth_getCode": return ledger.tokens.has(String(params[0]).toLowerCase()) ? "0x6080" : "0x";
+    case "eth_getLogs": return [];
+    case "eth_call": {
+      const result = evmCallResult(params[0]);
+      if (result !== "0x") ledger.tokens.add(String(params[0].to).toLowerCase());
+      return result;
+    }
+    case "eth_estimateGas": return quantity(isContractCall(params[0]) ? 65_000 : 21_000);
+    case "eth_feeHistory": {
+      const blocks = Math.min(Number(params[0]), 1_024);
+      return {
+        oldestBlock: quantity(height - blocks + 1), baseFeePerGas: Array(blocks + 1).fill(quantity(baseFee)),
+        gasUsedRatio: Array(blocks).fill(0.5), reward: Array(blocks).fill((params[2] ?? []).map(() => quantity(baseFee))),
+      };
+    }
+    case "eth_getBlockByNumber": {
+      const at = /^0x[0-9a-f]+$/u.test(params[0]) ? Number(params[0]) : params[0] === "earliest" ? 0 : height;
+      if (at > height) return null;
+      return {
+        number: quantity(at), hash: blockHash(at), parentHash: at === 0 ? `0x${"00".repeat(32)}` : blockHash(at - 1),
+        timestamp: quantity(Math.floor(Date.now() / 1_000) - 12 * (height - at)), baseFeePerGas: quantity(baseFee),
+        gasLimit: quantity(60_000_000), gasUsed: quantity(30_000_000), transactions: [],
+      };
+    }
+    case "eth_simulateV1": {
+      const call = params[0]?.blockStateCalls?.[0]?.calls?.[0];
+      if (!call) throw new RpcError(-32602, "invalid params");
+      const gasUsed = quantity(isContractCall(call) ? 50_000 : 21_000);
+      const logs = simulatedLogs(call).map((log, index) => ({ ...log, logIndex: quantity(index), removed: false }));
+      return [{
+        number: quantity(height + 1), hash: blockHash(height + 1), parentHash: blockHash(height),
+        timestamp: quantity(Math.floor(Date.now() / 1_000)), baseFeePerGas: quantity(baseFee), gasLimit: quantity(60_000_000), gasUsed,
+        calls: [{ status: "0x1", returnData: isContractCall(call) ? `0x${word(1)}` : "0x", gasUsed, maxUsedGas: gasUsed, logs }],
+      }];
+    }
+    case "eth_sendRawTransaction": {
+      const tx = decodeEvm(params[0], chain);
+      if (ledger.txs.has(tx.hash)) throw new RpcError(-32000, "already known");
+      if (tx.nonce < count(tx.from, "latest")) throw new RpcError(-32000, "nonce too low");
+      const rival = [...ledger.txs].find(([, other]) => other.tx.from === tx.from && other.tx.nonce === tx.nonce);
+      if (rival) {
+        if (tx.maxFee < (rival[1].tx.maxFee * 11n) / 10n) throw new RpcError(-32000, "replacement transaction underpriced");
+        ledger.txs.delete(rival[0]);
+      }
+      ledger.txs.set(tx.hash, { tx, entry: remember(state, "evm", chain, tx.hash, params[0]) });
+      return tx.hash;
+    }
+    case "eth_getTransactionByHash": {
+      const found = known(params[0]);
+      return found ? { hash: found.tx.hash, from: found.tx.from, to: found.tx.to, nonce: quantity(found.tx.nonce), value: quantity(found.tx.value), input: found.tx.input, type: "0x2", blockNumber: null, blockHash: null } : null;
+    }
+    case "eth_getTransactionReceipt": {
+      const found = known(params[0]);
+      if (!found || !confirmed(state, found.entry)) return null;
+      const at = heightOf(found.entry);
+      return {
+        transactionHash: found.tx.hash, from: found.tx.from, to: found.tx.to, status: "0x1", blockNumber: quantity(at), blockHash: blockHash(at),
+        gasUsed: quantity(found.tx.input.length > 2 ? 50_000 : 21_000), effectiveGasPrice: quantity(2n * baseFee), logs: [], type: "0x2",
+      };
+    }
+    default: throw unknownMethod();
+  }
+}
+
+// --- Solana --------------------------------------------------------------------------------------------------------
+function solana(state, cluster, method, params) {
+  const ledger = bucket(state.sol, cluster, () => ({ txs: new Map(), funded: new Set() }));
+  const slot = 300_000_000 + Math.floor(elapsed(state) * 2.5);
+  const height = slot - 20_000_000;
+  const context = (value) => ({ context: { apiVersion: "2.0.0", slot }, value });
+  const account = (address) => (ledger.funded.has(address)
+    ? { data: ["", "base64"], executable: false, lamports: 5_000_000_000, owner: SYSTEM_PROGRAM, rentEpoch: 0, space: 0 } : null);
+  switch (method) {
+    case "getGenesisHash": return SOL_GENESIS[cluster];
+    case "getHealth": return "ok";
+    case "getSlot": return slot;
+    case "getBlockHeight": return height;
+    case "getEpochInfo": return { absoluteSlot: slot, blockHeight: height, epoch: 700, slotIndex: 1, slotsInEpoch: 432_000 };
+    // An address whose balance was asked is the wallet's own and has coins; any other address is empty (a new account).
+    case "getBalance": ledger.funded.add(params[0]); return context(5_000_000_000);
+    case "getAccountInfo": return context(account(params[0]));
+    case "getMultipleAccounts": return context(params[0].map(account));
+    case "getMinimumBalanceForRentExemption": return (128 + params[0]) * 6_960;
+    case "getRecentPrioritizationFees": return [{ slot: slot - 1, prioritizationFee: 1_000 }, { slot, prioritizationFee: 1_000 }];
+    case "getLatestBlockhash": return context({ blockhash: base58Encode(sha256(`mock blockhash ${cluster}`)), lastValidBlockHeight: height + 150 });
+    case "isBlockhashValid": return context(true);
+    case "getFeeForMessage": return context(5_000);
+    case "simulateTransaction": return context({ err: null, logs: [], unitsConsumed: 450, accounts: params[1]?.accounts ? params[1].accounts.addresses.map(account) : null, returnData: null });
+    case "getSignaturesForAddress": return [];
+    case "getTransaction": return null;
+    case "sendTransaction": {
+      const bytes = Buffer.from(params[0], "base64");
+      if (bytes.length < 66 || bytes[0] < 1) throw new RpcError(-32602, "failed to deserialize transaction");
+      const signature = base58Encode(bytes.subarray(1, 65));
+      if (!ledger.txs.has(signature)) ledger.txs.set(signature, { slot, entry: remember(state, "sol", cluster, signature, params[0]) });
+      return signature;
+    }
+    case "getSignatureStatuses": return context(params[0].map((signature) => {
+      const found = ledger.txs.get(signature);
+      if (!found) return null;
+      const done = confirmed(state, found.entry);
+      return { slot: found.slot, confirmations: done ? null : 0, err: null, confirmationStatus: done ? "finalized" : "processed", status: { Ok: null } };
+    }));
+    default: throw unknownMethod();
+  }
+}
+
+// --- Bitcoin (Core JSON-RPC, Blockbook REST and JSON-RPC, Esplora) ---------------------------------------------------
+const varint = (value) => {
+  if (value < 0xfd) return Buffer.from([value]);
+  const out = Buffer.alloc(3);
+  out[0] = 0xfd;
+  out.writeUInt16LE(value, 1);
+  return out;
+};
+const le32 = (value) => { const out = Buffer.alloc(4); out.writeUInt32LE(value); return out; };
+const le64 = (value) => { const out = Buffer.alloc(8); out.writeBigUInt64LE(value); return out; };
+function reader(bytes) {
+  let at = 0;
+  const take = (size) => {
+    if (at + size > bytes.length) throw new RpcError(-22, "TX decode failed");
+    at += size;
+    return bytes.subarray(at - size, at);
+  };
+  const compact = () => {
+    const head = take(1)[0];
+    if (head < 0xfd) return head;
+    if (head === 0xfd) return take(2).readUInt16LE();
+    if (head === 0xfe) return take(4).readUInt32LE();
+    throw new RpcError(-22, "TX decode failed");
+  };
+  return { take, compact, left: () => bytes.length - at };
+}
+/** Inputs, outputs, txid, wtxid and vsize of a raw Bitcoin transaction. */
+export function decodeBtc(raw) {
+  const bytes = Buffer.from(raw, "hex");
+  const read = reader(bytes);
+  const version = read.take(4);
+  const segwit = bytes[4] === 0 && bytes[5] === 1;
+  if (segwit) read.take(2);
+  const inputs = Array.from({ length: read.compact() }, () => {
+    const outpoint = read.take(36);
+    const script = read.take(read.compact());
+    return { outpoint, script, sequence: read.take(4), witness: [] };
+  });
+  const outputs = Array.from({ length: read.compact() }, () => ({ value: read.take(8).readBigUInt64LE(), script: read.take(read.compact()) }));
+  if (segwit) for (const input of inputs) input.witness = Array.from({ length: read.compact() }, () => read.take(read.compact()));
+  const lock = read.take(4);
+  if (read.left() !== 0) throw new RpcError(-22, "TX decode failed");
+  const base = Buffer.concat([
+    version, varint(inputs.length), ...inputs.flatMap((input) => [input.outpoint, varint(input.script.length), input.script, input.sequence]),
+    varint(outputs.length), ...outputs.flatMap((output) => [le64(output.value), varint(output.script.length), output.script]), lock,
+  ]);
+  return {
+    inputs, outputs, txid: reversed(sha256d(base)), wtxid: reversed(sha256d(bytes)), vsize: Math.ceil((base.length * 3 + bytes.length) / 4),
+    prevouts: inputs.map(({ outpoint }) => ({ txid: reversed(outpoint.subarray(0, 32)), vout: outpoint.readUInt32LE(32) })),
+  };
+}
+/** The deterministic funding transaction of a funded address (a real, parseable transaction whose txid is its hash). */
+export function fundingTx(address) {
+  const script = segwitScript(address);
+  return hex(Buffer.concat([
+    le32(2), varint(1), sha256(`mock funding ${address}`), le32(0), varint(1), Buffer.from([0x51]), le32(0xffffffff),
+    varint(1), le64(BTC_VALUE), varint(script.length), script, le32(0),
+  ]));
+}
+const btcText = (sats) => { const text = sats.toString().padStart(9, "0"); return `${text.slice(0, -8)}.${text.slice(-8)}`; };
+// JSON numbers with exactly eight decimals, as Core writes amounts (JSON.stringify cannot).
+class Literal { constructor(text) { this.text = text; } }
+const amount = (sats) => new Literal(btcText(sats));
+function bitcoin(state, net) {
+  const info = BTC[net];
+  const ledger = bucket(state.btc, net, () => {
+    const txs = new Map();
+    for (const address of BTC_FUNDED.filter((funded) => funded.startsWith(net === "mainnet" ? "bc1" : "tb1"))) {
+      const raw = fundingTx(address);
+      const tx = decodeBtc(raw);
+      txs.set(tx.txid, { raw, tx, entry: null, height: info.height - 100 });
+    }
+    return { txs };
+  });
+  const height = info.height + Math.floor(elapsed(state) / 600);
+  const live = () => [...ledger.txs.values()];
+  const spent = (txid, vout) => live().some(({ tx }) => tx.prevouts.some((prevout) => prevout.txid === txid && prevout.vout === vout));
+  const heightOf = (found) => (found.entry === null ? found.height : confirmed(state, found.entry) ? height : null);
+  const blockHash = (at) => (at === 0 ? info.genesis : hex(sha256(`mock ${net} block ${at}`)));
+  const blockTime = (at) => Math.floor(Date.now() / 1_000) - 600 * (height - at) - 60;
+  const status = (found) => {
+    const at = heightOf(found);
+    return at === null ? { confirmed: false } : { confirmed: true, block_height: at, block_hash: blockHash(at), block_time: blockTime(at) };
+  };
+  const scriptOf = (address) => hex(segwitScript(address));
+  const ownOutputs = (address) => live().flatMap((found) => found.tx.outputs.map((output, vout) => ({ found, output, vout })))
+    .filter(({ output }) => hex(output.script) === scriptOf(address));
+  const addressOf = (script) => BTC_FUNDED.find((address) => scriptOf(address) === script);
+  const prevout = ({ txid, vout }) => ledger.txs.get(txid)?.tx.outputs[vout];
+  const touching = (address) => live().filter(({ tx }) => tx.outputs.some((output) => hex(output.script) === scriptOf(address))
+    || tx.prevouts.some((outpoint) => { const output = prevout(outpoint); return output && hex(output.script) === scriptOf(address); }));
+  const checkAddress = (address) => {
+    try {
+      if (!address.startsWith(net === "mainnet" ? "bc1" : "tb1")) throw new Error("network");
+      segwitScript(address);
+      return true;
+    } catch { return false; }
+  };
+  const accept = (raw) => {
+    const tx = decodeBtc(raw);
+    let reason = null;
+    if (ledger.txs.has(tx.txid)) reason = "txn-already-in-mempool";
+    else if (tx.prevouts.some((outpoint) => !prevout(outpoint))) reason = "missing-inputs";
+    const total = tx.prevouts.reduce((sum, outpoint) => sum + (prevout(outpoint)?.value ?? 0n), 0n);
+    return { tx, reason, fee: total - tx.outputs.reduce((sum, output) => sum + output.value, 0n) };
+  };
+  const send = (raw) => {
+    const { tx, reason } = accept(raw);
+    if (reason === "missing-inputs") throw new RpcError(-25, "bad-txns-inputs-missingorspent");
+    if (reason !== null) throw new RpcError(-27, "txn-already-in-mempool");
+    for (const [id, other] of ledger.txs) {
+      const conflict = other.entry !== null && other.tx.prevouts.some((a) => tx.prevouts.some((b) => a.txid === b.txid && a.vout === b.vout));
+      if (!conflict) continue;
+      if (confirmed(state, other.entry)) throw new RpcError(-25, "bad-txns-inputs-missingorspent");
+      ledger.txs.delete(id);   // BIP125 replacement; the fee rule is not checked here
+    }
+    ledger.txs.set(tx.txid, { raw, tx, entry: remember(state, "btc", net, tx.txid, raw), height: null });
+    return tx.txid;
+  };
+  const utxos = (address) => ownOutputs(address).filter(({ found, vout }) => !spent(found.tx.txid, vout));
+  return { info, ledger, height, spent, heightOf, blockHash, blockTime, status, ownOutputs, addressOf, prevout, touching, checkAddress, accept, send, utxos };
+}
+function bbUtxos(chain, address) {
+  return chain.utxos(address).map(({ found, output, vout }) => {
+    const at = chain.heightOf(found);
+    return { txid: found.tx.txid, vout, value: output.value.toString(), confirmations: at === null ? 0 : chain.height - at + 1, ...(at === null ? {} : { height: at }) };
+  });
+}
+function bbTx(chain, found) {
+  const at = chain.heightOf(found);
+  const side = (output, n) => {
+    const address = chain.addressOf(hex(output.script));
+    return { n, value: output.value.toString(), isAddress: address !== undefined, ...(address ? { addresses: [address] } : {}) };
+  };
+  return {
+    txid: found.tx.txid, version: 2, hex: found.raw, confirmations: at === null ? 0 : chain.height - at + 1, blockHeight: at ?? -1, blockTime: at === null ? 0 : chain.blockTime(at),
+    vin: found.tx.prevouts.map((outpoint, n) => { const output = chain.prevout(outpoint); return output ? { ...outpoint, ...side(output, n) } : { n, coinbase: "51" }; }),
+    vout: found.tx.outputs.map(side),
+  };
+}
+function bbAddress(chain, address, details) {
+  const own = chain.utxos(address);
+  const sum = (mined) => own.filter(({ found }) => (chain.heightOf(found) !== null) === mined).reduce((total, { output }) => total + output.value, 0n).toString();
+  const txs = chain.touching(address);
+  const pending = txs.filter((found) => chain.heightOf(found) === null).length;
+  return {
+    address, balance: sum(true), unconfirmedBalance: sum(false), unconfirmedTxs: pending, txs: txs.length - pending,
+    ...(details === "txs" ? { page: 1, totalPages: 1, itemsOnPage: 50, transactions: txs.map((found) => bbTx(chain, found)) } : {}),
+  };
+}
+function bitcoinRpc(state, net, method, params) {
+  const chain = bitcoin(state, net);
+  const tx = (txid) => {
+    const found = chain.ledger.txs.get(txid);
+    if (!found) throw new RpcError(-5, "No such mempool or blockchain transaction");
+    return found;
+  };
+  switch (method) {
+    case "getblockhash": return chain.blockHash(params[0]);
+    case "getblockchaininfo": return {
+      chain: chain.info.chain, blocks: chain.height, headers: chain.height, bestblockhash: chain.blockHash(chain.height),
+      initialblockdownload: false, mediantime: Math.floor(Date.now() / 1_000) - 3_600, verificationprogress: 1, pruned: false,
+    };
+    case "getblockcount": return chain.height;
+    case "getrawtransaction": return tx(params[0]).raw;
+    case "estimatesmartfee": return { feerate: amount(2_000n), blocks: params[0] };
+    case "getmempoolinfo": return { loaded: true, mempoolminfee: amount(1_000n), minrelaytxfee: amount(1_000n), incrementalrelayfee: amount(1_000n) };
+    case "testmempoolaccept": {
+      const { tx: decoded, reason, fee } = chain.accept(params[0][0]);
+      const head = { txid: decoded.txid, wtxid: decoded.wtxid };
+      return [reason === null ? { ...head, allowed: true, vsize: decoded.vsize, fees: { base: amount(fee) } } : { ...head, allowed: false, "reject-reason": reason }];
+    }
+    case "sendrawtransaction": return chain.send(params[0]);
+    case "gettxout": {
+      const found = chain.ledger.txs.get(params[0]);
+      const output = found?.tx.outputs[params[1]];
+      if (!output || chain.spent(params[0], params[1])) return null;
+      const at = chain.heightOf(found);
+      return { bestblock: chain.blockHash(chain.height), confirmations: at === null ? 0 : chain.height - at + 1, value: amount(output.value), scriptPubKey: { hex: hex(output.script) }, coinbase: false };
+    }
+    case "getmempoolentry": {
+      const found = chain.ledger.txs.get(params[0]);
+      if (!found || chain.heightOf(found) !== null) throw new RpcError(-5, "Transaction not in mempool");
+      return { vsize: found.tx.vsize };
+    }
+    case "bb_getUTXOs": return bbUtxos(chain, params[0]);
+    case "bb_getAddress": return bbAddress(chain, params[0], params[1]?.details);
+    case "bb_getTx": return bbTx(chain, tx(params[0]));
+    case "bb_getBlockHash": return { blockHash: chain.blockHash(Number(params[0])) };
+    default: throw unknownMethod();
+  }
+}
+/** Blockbook REST (`/api/v2/…`) and Esplora paths; `[status, type, body]`. */
+function bitcoinGet(state, net, kind, parts, query) {
+  const chain = bitcoin(state, net);
+  const json = (value) => [200, "application/json", value];
+  const text = (value) => [200, "text/plain", String(value)];
+  const missing = [404, "text/plain", "Transaction not found"];
+  const bad = [400, "text/plain", "Invalid address"];
+  if (parts[0] === "address" || parts[0] === "utxo") if (!chain.checkAddress(parts[1] ?? "")) return bad;
+  const found = parts[0] === "tx" ? chain.ledger.txs.get(parts[1]) : undefined;
+  if (kind === "blockbook") {
+    if (parts[0] === "utxo") return json(bbUtxos(chain, parts[1]));
+    if (parts[0] === "address") return json(bbAddress(chain, parts[1], query.get("details")));
+    if (parts[0] === "tx") return found ? json(bbTx(chain, found)) : [400, "application/json", { error: "Transaction not found" }];
+    if (parts[0] === "block-index") return json({ blockHash: chain.blockHash(Number(parts[1])) });
+    return missing;
+  }
+  const route = parts.join("/");
+  if (route === "block-height/0") return text(chain.blockHash(0));
+  if (route === "blocks/tip/height") return text(chain.height);
+  if (parts[0] === "tx") {
+    if (!found) return missing;
+    if (parts[2] === "status") return json(chain.status(found));
+    if (parts[2] === "hex") return text(found.raw);
+  }
+  if (parts[0] !== "address") return missing;
+  const address = parts[1];
+  if (parts[2] === "utxo") return json(chain.utxos(address).map(({ found: at, output, vout }) => ({ txid: at.tx.txid, vout, value: Number(output.value), status: chain.status(at) })));
+  if (parts[2] === "txs") {
+    return json(chain.touching(address).map((at) => ({
+      txid: at.tx.txid, version: 2, locktime: 0, status: chain.status(at), fee: 0, size: at.raw.length / 2, weight: at.tx.vsize * 4,
+      vin: at.tx.prevouts.map((outpoint) => {
+        const output = chain.prevout(outpoint);
+        const script = output && hex(output.script);
+        return { ...outpoint, is_coinbase: !output, prevout: output ? { scriptpubkey: script, scriptpubkey_address: chain.addressOf(script), value: Number(output.value) } : null };
+      }),
+      vout: at.tx.outputs.map((output) => ({ scriptpubkey: hex(output.script), scriptpubkey_address: chain.addressOf(hex(output.script)), value: Number(output.value) })),
+    })));
+  }
+  const stats = (mined) => {
+    const txs = chain.touching(address).filter((at) => (chain.heightOf(at) !== null) === mined);
+    const funded = chain.ownOutputs(address).filter(({ found: at }) => txs.includes(at));
+    const spentOnes = chain.ownOutputs(address).filter(({ found: at, vout }) => txs.some(({ tx }) => tx.prevouts.some((p) => p.txid === at.tx.txid && p.vout === vout)));
+    const sum = (list) => Number(list.reduce((total, { output }) => total + output.value, 0n));
+    return { funded_txo_count: funded.length, funded_txo_sum: sum(funded), spent_txo_count: spentOnes.length, spent_txo_sum: sum(spentOnes), tx_count: txs.length };
+  };
+  return json({ address, chain_stats: stats(true), mempool_stats: stats(false) });
+}
+
+// --- Zcash (transparent, v5) -----------------------------------------------------------------------------------------
+/** Prevouts and the ZIP 244 txid of a v5 transaction with transparent parts only. */
+export function decodeZec(raw) {
+  const bytes = Buffer.from(raw, "hex");
+  const read = reader(bytes);
+  const header = read.take(20);
+  if (header.readUInt32LE(0) !== 0x80000005 || header.readUInt32LE(4) !== 0x26a7270a) throw new RpcError(-22, "TX decode failed");
+  const inputs = Array.from({ length: read.compact() }, () => {
+    const outpoint = read.take(36);
+    read.take(read.compact());
+    return { outpoint, sequence: read.take(4) };
+  });
+  const outputs = Array.from({ length: read.compact() }, () => {
+    const value = read.take(8);
+    const script = read.take(read.compact());
+    return Buffer.concat([value, varint(script.length), script]);
+  });
+  if (hex(read.take(3)) !== "000000" || read.left() !== 0) throw new RpcError(-22, "TX decode failed");
+  const transparent = blake2b(Buffer.concat([
+    blake2b(Buffer.concat(inputs.map(({ outpoint }) => outpoint)), 32, "ZTxIdPrevoutHash"),
+    blake2b(Buffer.concat(inputs.map(({ sequence }) => sequence)), 32, "ZTxIdSequencHash"),
+    blake2b(Buffer.concat(outputs), 32, "ZTxIdOutputsHash"),
+  ]), 32, "ZTxIdTranspaHash");
+  const txid = blake2b(Buffer.concat([
+    blake2b(header, 32, "ZTxIdHeadersHash"), transparent, blake2b("", 32, "ZTxIdSaplingHash"), blake2b("", 32, "ZTxIdOrchardHash"),
+  ]), 32, Buffer.concat([Buffer.from("ZcashTxHash_"), header.subarray(8, 12)]));
+  return { txid: reversed(txid), prevouts: inputs.map(({ outpoint }) => `${reversed(outpoint.subarray(0, 32))}:${outpoint.readUInt32LE(32)}`) };
+}
+function zcashUtxos(state, net, address) {
+  const ledger = bucket(state.zec, net, () => ({ txs: new Map() }));
+  const body = base58CheckDecode(address);
+  if (body.length !== 22) throw new RpcError(-5, "Invalid address");
+  // Every address has one coin (the wallet has one address per account: no gap scan) until a remembered transaction spends it.
+  const txid = hex(sha256(`mock zcash ${net} ${address}`));
+  if ([...ledger.txs.values()].some(({ tx }) => tx.prevouts.includes(`${txid}:0`))) return [];
+  return [{ address, txid, outputIndex: 0, script: `76a914${hex(body.subarray(2))}88ac`, satoshis: Number(ZEC_VALUE), height: ZEC[net].height - 1_000 }];
+}
+function zcash(state, net, method, params) {
+  const info = ZEC[net];
+  const ledger = bucket(state.zec, net, () => ({ txs: new Map() }));
+  const height = info.height + Math.floor(elapsed(state) / 25);
+  switch (method) {
+    case "getblockhash": return params[0] === 0 ? info.genesis : hex(sha256(`mock zcash ${net} block ${params[0]}`));
+    case "getblockchaininfo": return {
+      chain: info.chain, blocks: height, headers: height, consensus: { chaintip: ZEC_BRANCHES.at(-1), nextblock: ZEC_BRANCHES.at(-1) },
+      upgrades: Object.fromEntries(ZEC_BRANCHES.map((branch, index) => [branch, { name: `NU${index}`, activationheight: info.upgrades[index], status: "active" }])),
+    };
+    case "getaddressutxos": return params[0].addresses.flatMap((address) => zcashUtxos(state, net, address));
+    case "getaddressdeltas": return [];
+    case "getrawmempool": return [...ledger.txs.values()].filter(({ entry }) => !confirmed(state, entry)).map(({ tx }) => tx.txid);
+    case "gettxout": {
+      const spent = [...ledger.txs.values()].some(({ tx }) => tx.prevouts.includes(`${params[0]}:${params[1]}`));
+      return spent ? null : { confirmations: 1_000, value: 2, coinbase: false };
+    }
+    case "getrawtransaction": {
+      const found = ledger.txs.get(params[0]);
+      if (!found) throw new RpcError(-5, "No such mempool or main chain transaction");
+      return { txid: params[0], hex: found.raw, vin: [], vout: [], ...(confirmed(state, found.entry) ? { height, confirmations: 1 } : {}) };
+    }
+    case "sendrawtransaction": {
+      const tx = decodeZec(params[0]);
+      if (ledger.txs.has(tx.txid)) throw new RpcError(-27, "transaction already in block chain");
+      if ([...ledger.txs.values()].some((other) => other.tx.prevouts.some((prevout) => tx.prevouts.includes(prevout)))) throw new RpcError(-26, "txn-mempool-conflict");
+      ledger.txs.set(tx.txid, { raw: params[0], tx, entry: remember(state, "zec", net, tx.txid, params[0]) });
+      return tx.txid;
+    }
+    default: throw unknownMethod();
+  }
+}
+
+// --- HyperCore, LLM ------------------------------------------------------------------------------------------------
+const HC_TOKENS = [
+  { name: "USDC", szDecimals: 8, weiDecimals: 8, index: 0, tokenId: "0x6d1e7cde53ba9467b783cb7c530ce054", isCanonical: true, evmContract: null, fullName: null },
+  { name: "HYPE", szDecimals: 2, weiDecimals: 8, index: 150, tokenId: "0x0d01dc56dcaaca66ad901c959b4011ec", isCanonical: false, evmContract: { address: `0x${"00".repeat(20)}`, evm_extra_wei_decimals: 10 }, fullName: "Hyperliquid" },
+];
+function hypercoreInfo(body) {
+  switch (body.type) {
+    case "spotMeta": return { tokens: HC_TOKENS, universe: [] };
+    case "spotClearinghouseState": return { balances: [{ coin: "USDC", token: 0, hold: "0.0", total: "250.5", entryNtl: "0.0" }, { coin: "HYPE", token: 150, hold: "0.0", total: "12.25", entryNtl: "0.0" }] };
+    case "clearinghouseState": return { assetPositions: [], marginSummary: { accountValue: "100.5", totalMarginUsed: "0.0", totalNtlPos: "0.0", totalRawUsd: "100.5" }, withdrawable: "100.5", time: Date.now() };
+    case "userNonFundingLedgerUpdates": return [];
+    default: return null;
+  }
+}
+const LLM_CONTENT = JSON.stringify({ summary: "Mock explanation.", actions: [], unknowns: [] });
+const llmAnswer = (body) => ({
+  id: "mock", object: "chat.completion", created: 1_700_000_000, model: typeof body.model === "string" ? body.model : "mock",
+  choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: LLM_CONTENT, refusal: null } }],
+  usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+});
+
+// --- HTTP ----------------------------------------------------------------------------------------------------------
+/** `JSON.stringify` with [`Literal`] numbers written as they are. */
+function encode(value) {
+  if (value instanceof Literal) return value.text;
+  if (Array.isArray(value)) return `[${value.map(encode).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    return `{${Object.entries(value).filter(([, item]) => item !== undefined).map(([key, item]) => `${JSON.stringify(key)}:${encode(item)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+function rpcAnswer(call, request) {
+  const id = request?.id ?? null;
+  try {
+    if (typeof request?.method !== "string" || !Array.isArray(request.params ?? [])) throw new RpcError(-32600, "invalid request");
+    return { jsonrpc: "2.0", id, result: call(request.method, request.params ?? []) };
+  } catch (error) {
+    if (error instanceof RpcError) return { jsonrpc: "2.0", id, error: { code: error.code, message: error.message, ...(error.data === undefined ? {} : { data: error.data }) } };
+    return { jsonrpc: "2.0", id, error: { code: -32602, message: "invalid params" } };
+  }
+}
+const FAULT_SLOW_MS = 120_000;
+/** Broken answers for the transport tests (A3-2): every body is fixed and nothing is read from the request. */
+function fault(response, kind, argument) {
+  const body = Buffer.from('{"jsonrpc":"2.0","id":1,"result":"0x1"}');
+  if (kind === "status") { response.writeHead(Math.min(599, Math.max(200, Number(argument) || 500)), { "content-type": "application/json" }); response.end(body); return; }
+  if (kind === "redirect") { response.writeHead(307, { location: `https://${MOCK_HOST}/evm/1`, "content-length": 0 }); response.end(); return; }
+  if (kind === "oversize") {
+    response.writeHead(200, { "content-type": "application/json" });
+    const chunk = Buffer.alloc(65_536, 0x20);
+    let left = 320;   // 20 MiB: over every cap of the app
+    const write = () => { while (left > 0) { left -= 1; if (!response.write(chunk)) { response.once("drain", write); return; } } response.end(); };
+    response.on("error", () => { left = 0; });
+    write();
+    return;
+  }
+  if (kind === "slow") {
+    response.writeHead(200, { "content-type": "application/json", "content-length": body.length });
+    let at = 0;
+    const timer = setInterval(() => { if (at >= body.length) { clearInterval(timer); response.end(); } else { response.write(body.subarray(at, at + 1)); at += 1; } }, FAULT_SLOW_MS / body.length);
+    timer.unref();
+    response.on("close", () => clearInterval(timer));
+    return;
+  }
+  if (kind === "stall") { const timer = setTimeout(() => response.destroy(), FAULT_SLOW_MS); timer.unref(); response.on("close", () => clearTimeout(timer)); return; }
+  if (kind === "close") { response.writeHead(200, { "content-type": "application/json", "content-length": body.length, connection: "close" }); response.end(body, () => response.socket?.destroy()); return; }
+  if (kind === "short") { response.writeHead(200, { "content-type": "application/json", "content-length": body.length * 2 }); response.write(body, () => response.socket?.destroy()); return; }
+  response.writeHead(404); response.end();
+}
+async function readBody(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > MAX_BODY) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+/** The request handler and its state; `options.record(line)` gets one JSON-able entry per request. */
+export function createMock(options = {}) {
+  const state = freshState(options);
+  const names = new Set([...ALL_HOSTS, GUEST, BIND, "localhost"]);
+  async function handle(request, response) {
+    const host = String(request.headers.host ?? "").toLowerCase().replace(/:\d+$/u, "");
+    const target = String(request.url ?? "");
+    const send = (status, type, value) => {
+      const body = Buffer.from(typeof value === "string" ? value : encode(value));
+      response.writeHead(status, { "content-type": type, "content-length": body.length, "x-mock": "1" });
+      response.end(body);
+    };
+    // Only a plain origin-form request for one of our own names: never a proxy for anything else.
+    if (!names.has(host) || !target.startsWith("/") || target.startsWith("//")) { send(421, "text/plain", "not served"); return; }
+    const url = new URL(target, `https://${host}`);
+    const parts = url.pathname.split("/").filter((part) => part !== "");
+    const body = await readBody(request);
+    if (body === null) { response.writeHead(413, { connection: "close" }); response.end(); return; }
+    let json;
+    try { json = body.length === 0 ? undefined : JSON.parse(body.toString("utf8")); } catch { json = undefined; }
+    const entry = {
+      n: state.requests.length + 1, host, http: request.method, path: url.pathname, bytes: body.length,
+      rpc: typeof json?.method === "string" ? json.method : typeof json?.type === "string" ? json.type : undefined,
+      headers: Object.keys(request.headers).sort(), userAgent: request.headers["user-agent"],
+    };
+    if (parts[0] !== "control") { state.requests.push(entry); options.record?.(entry); }
+    const before = state.sends.length;
+    const rpc = (call) => {
+      if (request.method !== "POST" || json === undefined) { send(400, "text/plain", "bad request"); return; }
+      send(200, "application/json", Array.isArray(json) ? json.map((one) => rpcAnswer(call, one)) : rpcAnswer(call, json));
+    };
+    const btc = (net, kind, rest) => {
+      if (request.method === "POST" && kind === "esplora" && rest.join("/") === "tx") {
+        try { send(200, "text/plain", bitcoin(state, net).send(body.toString("utf8").trim())); } catch { send(400, "text/plain", "sendrawtransaction RPC error"); }
+      } else if (request.method === "GET") send(...bitcoinGet(state, net, kind, rest, url.searchParams));
+      else send(400, "text/plain", "bad request");
+    };
+    const route = () => {
+      if (parts[0] === "fault") { fault(response, parts[1], parts[2]); return; }
+      if (host.startsWith("api.hyperliquid")) {
+        if (request.method !== "POST" || json === undefined) { send(422, "text/plain", "bad request"); return; }
+        if (url.pathname === "/info") { const answer = hypercoreInfo(json); if (answer === null) send(422, "text/plain", "unknown type"); else send(200, "application/json", answer); return; }
+        if (url.pathname === "/exchange") { state.hc.push(json); remember(state, "hc", host, json.nonce, body.toString("utf8")); send(200, "application/json", { status: "ok", response: { type: "default" } }); return; }
+        send(404, "text/plain", "not found"); return;
+      }
+      if (host === "mempool.space") {
+        const net = parts[0] === "testnet4" ? "testnet4" : "mainnet";
+        const rest = net === "testnet4" ? parts.slice(1) : parts;
+        if (rest[0] === "api") btc(net, "esplora", rest.slice(1)); else send(404, "text/plain", "not found");
+        return;
+      }
+      if (FIXED_HOSTS.includes(host)) { send(501, "text/plain", "not implemented in the mock"); return; }
+      const [root, network, ...rest] = parts;
+      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "")) rpc((method, params) => evm(state, Number(network), method, params));
+      else if (root === "sol" && Object.hasOwn(SOL_GENESIS, network ?? "")) rpc((method, params) => solana(state, network, method, params));
+      else if (root === "btc" && Object.hasOwn(BTC, network ?? "")) {
+        if (rest[0] === "api" && rest[1] === "v2") btc(network, "blockbook", rest.slice(2));
+        else rpc((method, params) => bitcoinRpc(state, network, method, params));
+      } else if (root === "esplora" && Object.hasOwn(BTC, network ?? "")) btc(network, "esplora", rest);
+      else if (root === "zec" && Object.hasOwn(ZEC, network ?? "")) {
+        if (rest.join("/").startsWith("api/v2/utxo/")) {
+          try { send(200, "application/json", zcashUtxos(state, network, rest[3] ?? "").map((utxo) => ({ txid: utxo.txid, vout: 0, value: String(utxo.satoshis), height: utxo.height, confirmations: 1_000 }))); } catch { send(400, "application/json", { error: "invalid address" }); }
+        } else rpc((method, params) => zcash(state, network, method, params));
+      } else if (url.pathname === "/llm/v1/chat/completions" && request.method === "POST" && json !== undefined) send(200, "application/json", llmAnswer(json));
+      else if (url.pathname === "/control/log" && request.method === "GET") send(200, "application/json", { requests: state.requests, sends: state.sends });
+      else if (url.pathname === "/control/confirm" && request.method === "POST" && Number.isSafeInteger(json?.ms) && json.ms >= 0) { state.confirmMs = json.ms; send(200, "application/json", { ok: true }); }
+      else if (url.pathname === "/") send(200, "text/plain", "mock");
+      else send(404, "text/plain", "not found");
+    };
+    route();
+    for (const sent of state.sends.slice(before)) options.record?.({ n: entry.n, send: sent.kind, network: sent.network, id: sent.id });
+  }
+  const listener = (request, response) => {
+    handle(request, response).catch(() => { if (!response.headersSent) response.writeHead(500); response.end(); });
+  };
+  return { state, listener };
+}
+/** Starts the TLS server on 127.0.0.1 (the only address); `tls.leaf`/`tls.untrusted` are `{ pfx, passphrase }` or `{ key, cert }`. */
+export function startMock({ tls, port = 0, ...options }) {
+  const mock = createMock(options);
+  const other = createSecureContext(tls.untrusted ?? tls.leaf);
+  const server = createServer({
+    ...tls.leaf, minVersion: "TLSv1.2", ALPNProtocols: ["http/1.1"],
+    SNICallback: (name, done) => done(null, name === UNTRUSTED_HOST ? other : undefined),
+  }, mock.listener);
+  server.on("connect", (_request, socket) => socket.destroy());   // CONNECT (a proxy request) and protocol upgrades are closed
+  server.on("upgrade", (_request, socket) => socket.destroy());
+  server.on("clientError", (_error, socket) => socket.destroy());
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen({ host: BIND, port, exclusive: true }, () => resolve({ server, port: server.address().port, ...mock }));
+  });
+}
+
+function outsideRepo(target, what) {
+  const root = realpathSync(fileURLToPath(new URL("../", import.meta.url)));
+  let real = path.resolve(target);
+  try { real = realpathSync(real); } catch { real = path.join(realpathSync(path.dirname(real)), path.basename(real)); }
+  const relative = path.relative(root, real);
+  if (relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) {
+    throw new Error(`${what} must be outside the repository`);
+  }
+  return real;
+}
+export function parseArguments(argv) {
+  const out = { port: DEFAULT_PORT };
+  for (let index = 0; index < argv.length; index += 2) {
+    const [name, value] = [argv[index], argv[index + 1]];
+    if (value === undefined) throw new Error(`no value for ${name}`);
+    if (name === "--list" && ["hosts", "san", "untrusted-san"].includes(value)) out.list = value;
+    else if (name === "--tls") out.tls = value;
+    else if (name === "--record") out.record = value;
+    else if (name === "--port" && /^[1-9]\d{3,4}$/u.test(value) && Number(value) <= 65_535) out.port = Number(value);
+    else throw new Error(`unknown argument ${name}`);
+  }
+  return out;
+}
+export function listText(kind) {
+  if (kind === "hosts") return ["127.0.0.1 localhost", "::1 ip6-localhost", ...ALL_HOSTS.map((name) => `${GUEST} ${name}`)].join("\n");
+  const names = kind === "san" ? LEAF_HOSTS : [UNTRUSTED_HOST];
+  return [...names.map((name) => `dns:${name}`), ...(kind === "san" ? [`ip:${GUEST}`] : [])].join(",");
+}
+async function main() {
+  const options = parseArguments(process.argv.slice(2));
+  if (options.list) { process.stdout.write(`${listText(options.list)}\n`); return; }
+  if (!options.tls) throw new Error("--tls <folder> is required");
+  const folder = outsideRepo(options.tls, "--tls");
+  const record = options.record ? outsideRepo(options.record, "--record") : null;
+  const passphrase = readFileSync(path.join(folder, "pass.txt"), "utf8").trim();
+  const store = (name) => ({ pfx: readFileSync(path.join(folder, name)), passphrase });
+  const { port } = await startMock({
+    tls: { leaf: store("leaf.p12"), untrusted: store("untrusted.p12") }, port: options.port,
+    record: record === null ? undefined : (line) => appendFileSync(record, `${JSON.stringify(line)}\n`),
+  });
+  process.stdout.write(`mock-chain: ${BIND}:${port}\n`);
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => { process.stderr.write(`mock-chain: ${error.message}\n`); process.exitCode = 1; });
+}
