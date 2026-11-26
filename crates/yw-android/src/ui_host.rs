@@ -71,7 +71,10 @@
 //! rest to the secret host as before. A press hands the wallet the host as its `CredSource`
 //! (`Wallet::on_input_with`). Every model this host sends is followed by the dot counts of the
 //! drawn credential edits (`{"t":"cred_dots",…}`, a frame of that model) and wipes the buffers of
-//! fields it no longer draws; `Effect::ClearCred`, the lock and `life back` wipe them too (before
+//! fields it no longer draws, and every buffer when its control list is not the last model's
+//! (2026-11-27 A3-3 review, as Windows re-creates every masked edit then; this is also how the
+//! wallet's own locks, which never reach [`UiHost::lock`], wipe them); `Effect::ClearCred`, the
+//! lock and `life back` wipe them too (before
 //! A3-3 `ClearCred` did nothing here: the boxes held no text). A secret window's open closes the
 //! credential window first. The resync keeps both kinds of window (one `s_keep`).
 #![forbid(unsafe_code)]
@@ -270,7 +273,8 @@ impl UiHost {
     }
 
     /// Draws the screen into `frames` (`Wallet::draw`), then the credential edits' dot counts
-    /// and the wipe of the buffers it no longer draws (2026-11-27 A3-3, `crate::cred`).
+    /// and the wipe of the buffers it no longer draws or of every buffer after a changed control
+    /// list (2026-11-27 A3-3 and its review, `crate::cred`).
     fn draw_into(&mut self, frames: &mut Vec<Vec<u8>>) {
         frames.push(self.wallet.draw(&self.facts));
         if let Some(drawn) = self.wallet.drawn() {

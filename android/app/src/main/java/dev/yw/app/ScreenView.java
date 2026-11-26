@@ -172,7 +172,16 @@ final class ScreenView {
             }
         } else if ("reveal".equals(kind)) {
             View view = controls.get(slot);
-            if (view != null) {
+            if (view != null && creds.containsKey(slot)) {
+                // 2026-11-27 (A3-3 review): a credential box takes no focus (no system keyboard comes to it), so it is
+                // only scrolled into view, after its model's layout; the user taps it to open its window (before, the
+                // focus request failed and the box stayed wherever it was).
+                scroll.post(() -> {
+                    if (view.isAttachedToWindow()) {
+                        scroll.scrollToDescendant(view);
+                    }
+                });
+            } else if (view != null) {
                 view.requestFocus();
                 if (view instanceof EditText) {
                     ((EditText) view).setSelection(((EditText) view).length());

@@ -8,16 +8,16 @@ use yw_core::lang::Lang;
 use yw_core::vault::FileKind;
 use yw_engine::apikeys::{ApiKeys, TemplateCred};
 use yw_engine::app_store::{AppStore, SealedRead};
-use yw_engine::cmd::{CorePress, Press};
-use yw_engine::effect::Effect;
+use yw_engine::cmd::{CorePress, Press, Row, RpcRowAction};
 use yw_engine::form::{CredField, CredSource};
 use yw_engine::screen::SettingsSection;
 use yw_engine::screen::model::Act;
-use yw_engine::secret::{SecretEffect, SecretKind};
+use yw_engine::secret::SecretKind;
 use yw_engine::services::Services;
 use yw_engine::settings::{RpcTemplate, Settings};
+use yw_engine::testkit::WalletTestExt;
 use yw_engine::wallet::lock::LockReason;
-use yw_engine::wallet::{AppMode, Screen, Wallet};
+use yw_engine::wallet::{AppMode, Purpose, Screen, Wallet};
 use yw_engine::wire::InputOutcome;
 
 use super::{CredHost, SERIAL_BASE, dots_frame};
@@ -56,9 +56,33 @@ impl AppStore for Store {
     }
 }
 
+/// A clock the test moves (2026-11-27 A3-3 review: the wallet's own idle lock).
+#[derive(Debug, Default)]
+struct ManualClock(std::sync::atomic::AtomicU64);
+
+impl yw_platform::clock::Clock for ManualClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn now_unix_ms(&self) -> u64 {
+        1_794_873_600_000
+    }
+
+    fn sleep_ms(&self, _ms: u64) {}
+}
+
 /// An unlocked wallet on the network settings with `template` (no workers).
 fn host(template: RpcTemplate, store: &Store) -> UiHost {
-    let clock = Arc::new(crate::clock::AndroidClock::new());
+    host_with(template, store, Arc::new(crate::clock::AndroidClock::new()))
+}
+
+/// [`host`] with `clock`.
+fn host_with(
+    template: RpcTemplate,
+    store: &Store,
+    clock: Arc<dyn yw_platform::clock::Clock>,
+) -> UiHost {
     let settings = Settings {
         rpc_template: template,
         ..Settings::default()
@@ -112,7 +136,9 @@ fn input(host: &mut UiHost, bytes: &str) -> (InputOutcome, Vec<String>) {
     (outcome, texts(&frames))
 }
 
-/// Taps `field`'s edit and answers the window's ready: the window id `win`.
+/// Taps `field`'s edit and answers the window's ready: the window id `win`. The ready's device
+/// facts do not parse (2026-11-27 A3-3 review): a parsed one is kept process-wide
+/// (`crate::device::bands_with`), and `device::tests` must stay the only test that records.
 fn open(host: &mut UiHost, field: CredField, win: u32) -> Vec<String> {
     let slot = slot_of(host, Act::Cred(field));
     let tap = format!(r#"{{"t":"cred","rev":{},"slot":{slot}}}"#, rev(host));
@@ -129,7 +155,7 @@ fn open(host: &mut UiHost, field: CredField, win: u32) -> Vec<String> {
         "{frames:?}"
     );
     let ready = format!(
-        r#"{{"t":"s_ready","serial":{serial},"win":{win},"secure":true,"sdk":35,"patch":"2026-11-01","adb":false,"adbw":false}}"#
+        r#"{{"t":"s_ready","serial":{serial},"win":{win},"secure":true,"sdk":"x","patch":"","adb":false,"adbw":false}}"#
     );
     let (_, frames) = input(host, &ready);
     assert_eq!(host.cred().open_win(), Some(win));
@@ -314,7 +340,7 @@ fn stale_wrong_and_late_inputs_open_and_type_nothing() {
     let serial = SERIAL_BASE + 1;
     let ready = |win: u32, secure: bool, serial: u64| {
         format!(
-            r#"{{"t":"s_ready","serial":{serial},"win":{win},"secure":{secure},"sdk":35,"patch":"","adb":false,"adbw":false}}"#
+            r#"{{"t":"s_ready","serial":{serial},"win":{win},"secure":{secure},"sdk":"x","patch":"","adb":false,"adbw":false}}"#
         )
     };
     let (_, frames) = input(&mut host, &ready(3, false, serial));
@@ -417,14 +443,10 @@ fn lock_background_and_screen_change_wipe_the_buffers() {
     // A secret window's open closes the credential window, which keeps its text.
     let _ = open(&mut host, CredField::QnName, 2);
     typed(&mut host, 2, "kept");
+    // 2026-11-27 A3-3 review: a session the wallet really opened (before, an `OpenInput` of no
+    // session, which the secret host refuses at once, so nothing was asked).
     host.wallet_mut()
-        .emit(Effect::Secret(SecretEffect::OpenInput {
-            serial: 7,
-            kind: SecretKind::Unlock,
-            step: None,
-            topmost: false,
-            lang: Lang::Ko,
-        }));
+        .open_input(SecretKind::Mnemonic, Purpose::ImportMnemonic, false);
     host.drain();
     let frames = texts(&host.take_frames());
     assert!(
@@ -436,6 +458,134 @@ fn lock_background_and_screen_change_wipe_the_buffers() {
     );
     assert_eq!(host.cred().open_win(), None);
     assert_eq!(host.cred().len(CredField::QnName), 4);
+    // 2026-11-27 A3-3 review: while that secret window is asked, and then open, a tap on a drawn
+    // credential edit is resolved but opens no credential window.
+    let refused = |host: &mut UiHost| {
+        let (outcome, frames) = send(host, "cred", slot_of(host, Act::Cred(CredField::QnName)));
+        assert!(
+            matches!(
+                outcome,
+                InputOutcome::Cred {
+                    field: CredField::QnName,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        let all = frames
+            .into_iter()
+            .chain(texts(&host.take_frames()))
+            .collect::<Vec<_>>();
+        assert!(
+            !all.iter()
+                .any(|frame| frame.starts_with(r#"{"t":"s_open""#)),
+            "{all:?}"
+        );
+        assert_eq!(host.cred().window_field(), None);
+    };
+    let serial = host.secret().asked_serial().unwrap();
+    refused(&mut host);
+    let _ = input(
+        &mut host,
+        &format!(
+            r#"{{"t":"s_ready","serial":{serial},"win":3,"secure":true,"sdk":"x","patch":"","adb":false,"adbw":false}}"#
+        ),
+    );
+    assert!(host.secret().open_window().is_some());
+    refused(&mut host);
+}
+
+/// 2026-11-27 A3-3 review (spec/15 §9.2): a model whose control list changed wipes every buffer
+/// and closes the window, as Windows re-creates every masked edit empty then. `교체` on another
+/// network moves the replacement field: what was typed for row 0 is gone, so row 1's `저장`
+/// stores nothing; `교체` on the same row again draws the same list and keeps the text.
+#[test]
+fn moving_the_replacement_field_wipes_its_buffer() {
+    let store = Store::default();
+    let mut host = host(RpcTemplate::Manual, &store);
+    let _ = host.start();
+    let replace = |row: u16| {
+        Act::Press(Press::Core(CorePress::RpcRow(
+            Row(row),
+            RpcRowAction::Replace,
+        )))
+    };
+    let slot = slot_of(&host, replace(0));
+    let _ = send(&mut host, "press", slot);
+    let _ = open(&mut host, CredField::RpcReplace, 1);
+    let typed_url = "https://a.example.com/secret-token";
+    typed(&mut host, 1, typed_url);
+    assert_eq!(host.cred().len(CredField::RpcReplace), typed_url.len());
+    // The same row again: the same control list, the text stays (and so does the window).
+    let slot = slot_of(&host, replace(0));
+    let _ = send(&mut host, "press", slot);
+    assert_eq!(host.cred().len(CredField::RpcReplace), typed_url.len());
+    assert_eq!(host.cred().open_win(), Some(1));
+    // Another row: the field moved, the buffer is wiped and the window closed.
+    let slot = slot_of(&host, replace(1));
+    let (_, frames) = send(&mut host, "press", slot);
+    assert_eq!(host.cred().len(CredField::RpcReplace), 0);
+    assert_eq!(host.cred().open_win(), None);
+    let all = frames
+        .into_iter()
+        .chain(texts(&host.take_frames()))
+        .collect::<Vec<_>>();
+    assert!(
+        all.contains(&format!(
+            r#"{{"t":"s_close","serial":{}}}"#,
+            SERIAL_BASE + 1
+        )),
+        "{all:?}"
+    );
+    assert!(host.cred().units(CredField::RpcReplace).is_empty());
+    // Row 1's `저장` reads an empty field: nothing is stored.
+    let save = slot_of(&host, Act::Press(Press::Core(CorePress::ReplaceSave)));
+    let _ = send(&mut host, "press", save);
+    assert_eq!(*store.0.lock().unwrap(), 0);
+    assert!(
+        host.wallet().url_networks().iter().all(|network| host
+            .wallet()
+            .apikeys
+            .rpc_url(*network)
+            .is_none())
+    );
+}
+
+/// 2026-11-27 A3-3 review: the wallet's own locks (here the idle lock of the main timer's tick,
+/// as the `잠금` press, a reset and a cancelled passphrase lock through `Wallet::lock_wallet`, not
+/// `UiHost::lock`) close the credential window and wipe its buffer through the model they draw.
+#[test]
+fn the_wallets_own_lock_wipes_the_buffers() {
+    let store = Store::default();
+    let clock = Arc::new(ManualClock::default());
+    let mut host = host_with(
+        RpcTemplate::QuickNode,
+        &store,
+        Arc::clone(&clock) as Arc<dyn yw_platform::clock::Clock>,
+    );
+    let _ = host.start();
+    let _ = open(&mut host, CredField::QnToken, 1);
+    typed(&mut host, 1, "token");
+    let _ = host.take_frames();
+    let limit = u64::from(host.wallet().settings.auto_lock_minutes) * 60_000;
+    clock
+        .0
+        .store(2 * limit, std::sync::atomic::Ordering::SeqCst);
+    let (_, frames) = input(&mut host, r#"{"t":"tick"}"#);
+    assert_eq!(host.wallet().mode, AppMode::Locked);
+    assert_eq!(host.cred().open_win(), None);
+    assert_eq!(host.cred().len(CredField::QnToken), 0);
+    let all = frames
+        .into_iter()
+        .chain(texts(&host.take_frames()))
+        .collect::<Vec<_>>();
+    assert!(
+        all.contains(&format!(
+            r#"{{"t":"s_close","serial":{}}}"#,
+            SERIAL_BASE + 1
+        )),
+        "{all:?}"
+    );
 }
 
 /// The dots frame is a frame of its model (dropped with it from a full queue) and carries only a

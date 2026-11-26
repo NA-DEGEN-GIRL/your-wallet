@@ -29,10 +29,17 @@
 //! - **Clearing.** A buffer is wiped by `Effect::ClearCred` (the handler's own clear, as Windows
 //!   empties the edit), by the lock, by the app going to the background, and by every model that
 //!   no longer draws its field (a screen change: the Windows edit is gone with its screen); its
-//!   window closes with it. A tap of another model's revision opens nothing (the engine's
-//!   `Stale`). While a secret window of the wallet is asked or open no credential window opens,
-//!   and a secret window's open closes the credential window first (spec/15 D27's rule for the
-//!   approval window: nothing opens over a typing finger).
+//!   window closes with it. 2026-11-27 (A3-3 review): every buffer is also wiped, and the window
+//!   closed, by a model whose control list differs from the last one's (the same controls in the
+//!   same order, compared as Windows compares them: [`same_controls`]), because Windows then
+//!   re-creates every masked edit empty (yw-app `ui::main_window` `keeps_edit` never keeps one);
+//!   before, a buffer stayed while its field was drawn, so a network's replacement address typed
+//!   for one row was read by another row's `저장` or `테스트` after `교체` moved the field. A tap
+//!   of another model's revision opens nothing (the engine's `Stale`) and wipes nothing: a press
+//!   reads only the fields the model drawn now draws, and a model that moved or dropped a field
+//!   already wiped it. While a secret window of the wallet is asked or open no credential window
+//!   opens, and a secret window's open closes the credential window first (spec/15 D27's rule for
+//!   the approval window: nothing opens over a typing finger).
 //!
 //! No frame, log line or `Debug` here carries a field's text (the `Debug` of [`CredHost`] counts
 //! units). Platform-neutral (no `unsafe`): the gate's Windows build tests it.
@@ -45,7 +52,7 @@ use yw_core::secret::Zeroizing;
 use yw_engine::form::{CredField, CredSource};
 use yw_engine::logging;
 use yw_engine::protection::{Band, DeviceFacts};
-use yw_engine::screen::model::Act;
+use yw_engine::screen::model::{Act, CtlKind};
 use yw_engine::secret::input::SecretButton;
 use yw_engine::secret::text;
 use yw_engine::secure_field::{Charset, SecretField};
@@ -106,6 +113,8 @@ pub struct CredHost {
     open: Option<OpenWin>,
     last_serial: u64,
     last_win: u32,
+    /// The control list of the last model drawn ([`same_controls`]; `None` before the first).
+    controls: Option<Vec<(Act, CtlKind)>>,
 }
 
 /// Fields and unit counts, the windows' serials: never a text.
@@ -128,6 +137,7 @@ impl fmt::Debug for CredHost {
             )
             .field("last_serial", &self.last_serial)
             .field("last_win", &self.last_win)
+            .field("controls", &self.controls.as_ref().map(Vec::len))
             .finish()
     }
 }
@@ -158,6 +168,7 @@ impl CredHost {
             open: None,
             last_serial: SERIAL_BASE,
             last_win: 0,
+            controls: None,
         }
     }
 
@@ -264,10 +275,20 @@ impl CredHost {
     }
 
     /// After every model the shell sends (module doc): the buffers of fields `drawn` no longer
-    /// draws are wiped (and their window closes), and the drawn edits of a field that holds text
-    /// get their dot count.
+    /// draws are wiped (and their window closes), every buffer when its control list is not the
+    /// last model's (2026-11-27 A3-3 review, [`same_controls`]), and the drawn edits of a field
+    /// that holds text get their dot count.
     pub fn after_draw(&mut self, drawn: &Drawn, frames: &mut Vec<Vec<u8>>) {
-        let shown = |field: CredField| drawn.slots_of(Act::Cred(field)).next().is_some();
+        let controls: Vec<(Act, CtlKind)> = (0_u32..)
+            .map_while(|slot| drawn.slot(slot).map(|info| (info.act, info.kind)))
+            .collect();
+        let rebuilt = self
+            .controls
+            .as_ref()
+            .is_some_and(|last| !same_controls(last, &controls));
+        self.controls = Some(controls);
+        let shown =
+            |field: CredField| !rebuilt && drawn.slots_of(Act::Cred(field)).next().is_some();
         if self.window_field().is_some_and(|field| !shown(field)) {
             self.close(frames);
         }
@@ -579,6 +600,29 @@ impl CredHost {
         ]);
         yw_json::to_vec(&frame)
     }
+}
+
+/// Whether two models draw the same control list (2026-11-27 A3-3 review): the same number of
+/// controls, each doing the same thing (a check box's state set aside, `Press::same_control`) with
+/// the same kind (a button's look set aside) — yw-app's `ControlSet::signature`, `(id, kind)` per
+/// control with `kind_class`, on the neutral model, whose acts map one to one to the control ids.
+/// A changed list re-creates every masked Windows edit empty, so it wipes every buffer here.
+#[must_use]
+pub fn same_controls(last: &[(Act, CtlKind)], now: &[(Act, CtlKind)]) -> bool {
+    last.len() == now.len()
+        && last
+            .iter()
+            .zip(now)
+            .all(|((last_act, last_kind), (act, kind))| {
+                let same_act = match (*last_act, *act) {
+                    (Act::Press(was), Act::Press(is)) => was.same_control(is),
+                    (was, is) => was == is,
+                };
+                let same_kind =
+                    matches!((last_kind, kind), (CtlKind::Button(_), CtlKind::Button(_)))
+                        || last_kind == kind;
+                same_act && same_kind
+            })
 }
 
 /// `{"t":"cred_dots","rev":R,"slot":S,"n":N}`: the credential edit at `slot` of model `rev` holds
