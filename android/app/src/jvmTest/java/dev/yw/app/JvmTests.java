@@ -606,6 +606,15 @@ public final class JvmTests {
         check(IoFrame.nextNumber(new int[0], IoFrame.ALIAS_MAX) == 0, "mark at the largest");
         check(IoFrame.nextNumber(new int[0], -1) == 0 && IoFrame.nextNumber(new int[0], IoFrame.ALIAS_MAX + 1) == 0,
             "a mark out of range makes no key");
+        // 2026-11-26 A3-1b review: a listing raises the mark to the newest alias (an A2 install's v1 had none).
+        check(IoFrame.raisedMark(new int[] {1}, 0) == 1, "an A2 install's v1 is marked");
+        check(IoFrame.nextNumber(new int[0], IoFrame.raisedMark(new int[] {1}, 0)) == 2,
+            "once marked, a listing that misses v1 never names it again");
+        check(IoFrame.raisedMark(two, 1) == 2 && IoFrame.raisedMark(two, 0) == 2, "raised to the newest");
+        check(IoFrame.raisedMark(two, 2) == 0 && IoFrame.raisedMark(two, 5) == 0, "never lowered, no needless write");
+        check(IoFrame.raisedMark(new int[0], 0) == 0, "nothing listed, nothing written");
+        check(IoFrame.raisedMark(two, -1) == 0 && IoFrame.raisedMark(two, IoFrame.ALIAS_MAX + 1) == 0,
+            "a mark out of range is kept (no key is made)");
     }
 
     private static void aliasTrials() {

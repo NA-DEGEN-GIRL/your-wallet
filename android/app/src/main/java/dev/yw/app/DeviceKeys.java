@@ -30,7 +30,8 @@ import javax.crypto.spec.GCMParameterSpec;
  * newest alias ({@link IoFrame#newestFirst}), an unwrap tries every present alias newest first
  * ({@link IoFrame#tryNewestFirst}; the GCM tag tells a wrong key), and only the create request
  * ({@link IoFrame#OP_CREATE}, {@link #make}) makes a key, always under a new number ({@link IoFrame#nextNumber},
- * above the newest alias and the highest number this install ever made, which is written before the key is made)
+ * above the newest alias and the highest number this install ever made, which is written before the key is made
+ * and, since the 2026-11-26 A3-1b review, raised to the newest alias each wrap or unwrap lists, {@link #remember})
  * and never over an existing alias. Nothing here deletes an alias. A wrap and an unwrap never make a key: no alias
  * at all is KEY_MISSING for both (the files cannot be opened, fail closed, and no new key replaces the lost one
  * silently). Rust sends the create request only when a wrap answered KEY_MISSING or KEY_FAILED and the data folder
@@ -80,6 +81,23 @@ final class DeviceKeys {
     /** The device-key numbers present, newest first. */
     private static int[] numbers(KeyStore store) throws Exception {
         return IoFrame.newestFirst(Collections.list(store.aliases()));
+    }
+
+    /**
+     * Raises the highest number this install made to the newest alias the listing found ({@link IoFrame#raisedMark}),
+     * best effort: no secret, a failed write changes no answer, and the mark only grows (2026-11-26 A3-1b review;
+     * spec/15 §5.2). Before, only {@link #make} wrote it, so a key made before the mark existed had none.
+     */
+    private static void remember(Context context, int[] numbers) {
+        try {
+            SharedPreferences marks = context.getSharedPreferences(MARKS, Context.MODE_PRIVATE);
+            int raised = IoFrame.raisedMark(numbers, marks.getInt(MARK, 0));
+            if (raised != 0) {
+                marks.edit().putInt(MARK, raised).commit();
+            }
+        } catch (Throwable error) {
+            // The mark stays as it was.
+        }
     }
 
     /**
@@ -148,6 +166,7 @@ final class DeviceKeys {
         if (numbers.length == 0) {
             return Answer.of(IoFrame.KEY_MISSING);
         }
+        remember(context, numbers);
         SecretKey[] key = new SecretKey[1];
         int loaded = load(store, numbers[0], key);
         if (loaded != IoFrame.OK) {
@@ -184,6 +203,7 @@ final class DeviceKeys {
         } catch (Throwable error) {
             return Answer.of(IoFrame.KEY_FAILED);
         }
+        remember(context, numbers);
         byte[][] plain = new byte[1][];
         int status = IoFrame.tryNewestFirst(numbers, number -> {
             SecretKey[] key = new SecretKey[1];

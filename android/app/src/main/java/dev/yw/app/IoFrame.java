@@ -119,6 +119,20 @@ final class IoFrame {
         return next > ALIAS_MAX ? 0 : next;
     }
 
+    /**
+     * The mark to store after a listing found the aliases newestFirst: the newest number when it is above mark, else
+     * 0 (keep mark; a mark out of range is kept too, so {@link #nextNumber} still makes no key). 2026-11-26 (A3-1b
+     * review): a key made before the mark existed (an A2 install's yw.device.v1) is marked the first time a wrap or an
+     * unwrap lists it, so a later listing that misses it never names it again; before, only a key this build made was.
+     */
+    static int raisedMark(int[] newestFirst, int mark) {
+        if (mark < 0 || mark > ALIAS_MAX || newestFirst.length == 0) {
+            return 0;
+        }
+        int newest = newestFirst[0];
+        return newest > mark && newest <= ALIAS_MAX ? newest : 0;
+    }
+
     /** One unwrap with the key of an alias number: OK or a failure status. */
     interface Trial {
         int attempt(int number);

@@ -946,6 +946,128 @@ fn a_revoke_the_lock_could_not_write_stays_revoked_at_the_next_unlock() -> TestR
     Ok(())
 }
 
+/// spec/05 §4.4 (2026-11-26 A3-1b review, F-1): a grant first connected in the session and then
+/// revoked is remembered at the lock like a loaded one (its connect's write landed, the lock's
+/// was refused), and pages cannot push the lock's record out: 1100 locked disconnects from other
+/// origins fill the capped page list, and the next unlock still drops the site's grant.
+#[test]
+fn a_session_grant_revoked_stays_revoked_however_many_pages_disconnect() -> TestResult {
+    use yw_core::policy::Family;
+    let mut h = Harness::with(VaultView::Unlocked, &Settings::default());
+    let _ = h.send(SITE, 1, "eth_chainId", json("[]"));
+    assert!(h.core.unlock_wallet(Vec::new()).is_empty());
+    assert!(!h.core.unlock_chains(Vec::new(), Vec::new()));
+    h.core.upsert_grant(grant(SITE, &[A0], SEPOLIA)?);
+    assert!(h.core.remove_grant(&origin(SITE)?));
+    h.core.lock_wallet();
+    h.core
+        .set_wallet(wallet(VaultView::Locked, &Settings::default()));
+    assert_eq!(
+        h.core.locked_revocations(),
+        vec![(origin(SITE)?, Family::Evm)]
+    );
+    let flood = yw_engine::browser::dispatch::MAX_LOCKED_REVOCATIONS + 76;
+    for page in 0..flood {
+        // One token of the document's bucket (spec/05 §6.3) per send.
+        h.clock.advance(50);
+        let revoke = h.send(
+            &format!("https://p{page}.example"),
+            1,
+            "wallet_revokePermissions",
+            json(r#"[{"eth_accounts":{}}]"#),
+        );
+        assert_eq!(text(&single(&h, &revoke)?), "null");
+    }
+    let remembered = h.core.locked_revocations();
+    assert_eq!(
+        remembered.len(),
+        yw_engine::browser::dispatch::MAX_LOCKED_REVOCATIONS + 1
+    );
+    assert!(remembered.contains(&(origin(SITE)?, Family::Evm)));
+    h.out.take();
+    h.sink.take();
+    // The lock's write was refused: meta still holds the grant its connect wrote.
+    h.core
+        .set_wallet(wallet(VaultView::Unlocked, &Settings::default()));
+    let changed = h.core.unlock_wallet(vec![grant(SITE, &[A0], SEPOLIA)?]);
+    assert_eq!(
+        changed
+            .iter()
+            .map(|site| site.origin.as_str())
+            .collect::<Vec<_>>(),
+        vec![SITE],
+        "dropped, so the UI writes meta"
+    );
+    assert!(!h.core.unlock_chains(Vec::new(), Vec::new()));
+    assert!(
+        events_of(&h.out.take(), 1).is_empty(),
+        "never told its accounts"
+    );
+    assert!(h.core.grants().is_empty());
+    assert!(h.core.locked_revocations().is_empty());
+    Ok(())
+}
+
+/// spec/05 §4.4 (2026-11-26 A3-1b review, F-1): a grant the session held in another form at the
+/// lock — connected again to other accounts, or narrowed by a hidden account — comes back at the
+/// next unlock as the lock held it when the lock's write was refused (meta still holds the old
+/// form): the site is told only the accounts it was last given, and meta is written. When the
+/// write landed nothing changes.
+#[test]
+fn a_grant_changed_in_the_session_comes_back_as_the_lock_held_it() -> TestResult {
+    let mut h = Harness::with(VaultView::Unlocked, &Settings::default());
+    let _ = h.send(SITE, 1, "eth_chainId", json("[]"));
+    let _ = h.send(OTHER, 2, "eth_chainId", json("[]"));
+    let meta = vec![
+        grant(SITE, &[A0], SEPOLIA)?,
+        grant(OTHER, &[A0, A1], SEPOLIA)?,
+    ];
+    assert!(h.core.unlock_wallet(meta.clone()).is_empty());
+    assert!(!h.core.unlock_chains(Vec::new(), Vec::new()));
+    // The site connects again choosing A1; then A0 is hidden, which narrows the other grant.
+    h.core.upsert_grant(grant(SITE, &[A1], SEPOLIA)?);
+    let _ = h.core.remove_account(&account(A0)?);
+    assert_eq!(
+        h.core.grants(),
+        vec![grant(SITE, &[A1], SEPOLIA)?, grant(OTHER, &[A1], SEPOLIA)?]
+    );
+    h.core.lock_wallet();
+    assert!(h.core.locked_revocations().is_empty());
+    h.out.take();
+    // The lock's write was refused: meta still holds both grants as they were.
+    let changed = h.core.unlock_wallet(meta.clone());
+    assert_eq!(
+        changed
+            .iter()
+            .map(|site| site.origin.as_str())
+            .collect::<Vec<_>>(),
+        vec![SITE, OTHER],
+        "put back, so the UI writes meta"
+    );
+    assert!(!h.core.unlock_chains(Vec::new(), Vec::new()));
+    let out = h.out.take();
+    assert_eq!(
+        events_of(&out, 1),
+        vec![BrowserEvent::AccountsChanged(vec![
+            *account(A1)?.as_bytes()
+        ])]
+    );
+    assert_eq!(
+        events_of(&out, 2),
+        vec![BrowserEvent::AccountsChanged(vec![
+            *account(A1)?.as_bytes()
+        ])]
+    );
+    let accounts = h.send(SITE, 1, "eth_accounts", json("[]"));
+    assert_eq!(text(&single(&h, &accounts)?), format!(r#"["{A1}"]"#));
+    // The next lock's write landed: meta is what the lock held, nothing to change.
+    let landed = h.core.grants();
+    h.core.lock_wallet();
+    assert!(h.core.unlock_wallet(landed).is_empty());
+    assert!(!h.core.unlock_chains(Vec::new(), Vec::new()));
+    Ok(())
+}
+
 /// spec/02 §7.5: a session opened with an unverified BIP39 passphrase refuses connect and
 /// signing requests with 4100 and the reason (no window), while reads continue.
 #[test]

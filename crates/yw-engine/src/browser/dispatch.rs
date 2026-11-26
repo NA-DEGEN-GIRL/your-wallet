@@ -233,16 +233,24 @@ struct State {
     /// Monotonic ms until which unconnected origins cannot reopen the dApp unlock window.
     unlock_cooldown_until_ms: u64,
     /// `wallet_revokePermissions`/`sol_disconnect`/`btc_disconnect` received while locked (the
-    /// grants are not loaded), and since 2026-11-26 (A3-1b, F-1) every grant of the session that
-    /// was gone when it locked ([`BrowserCore::lock_wallet`]): applied before any account event by
+    /// grants are not loaded): applied before any account event by
     /// [`BrowserCore::unlock_wallet`] (EVM) and [`BrowserCore::unlock_chains`] (Solana, Bitcoin; it
     /// clears the list), in memory only, at most [`MAX_LOCKED_REVOCATIONS`], oldest dropped first.
+    /// Only what pages send (2026-11-26, A3-1b review): the lock's own record is
+    /// [`State::lock_record`], which no page can push out. From A3-1b until its review the lock put
+    /// the session's gone grants here too, so 1024 locked disconnects from other origins dropped
+    /// them.
     revoked_while_locked: Vec<(BrowserOrigin, Family)>,
     /// The grants this unlocked session held at some time — loaded at the unlock (those the merge
     /// dropped included) or added since — as `(origin, family)`, in memory only, at most
-    /// [`MAX_LOCKED_REVOCATIONS`], oldest dropped first; [`BrowserCore::lock_wallet`] turns the ones
-    /// gone by then into remembered revocations and clears it (2026-11-26, A3-1b, F-1).
+    /// [`MAX_LOCKED_REVOCATIONS`], oldest dropped first (only meta loads and approved connects add
+    /// to it, no page); [`BrowserCore::lock_wallet`] reads it into [`State::lock_record`] and
+    /// clears it (2026-11-26, A3-1b, F-1).
     session_grants: Vec<(BrowserOrigin, Family)>,
+    /// What the last lock knew of this process's grants (2026-11-26, A3-1b review, F-1; spec/05
+    /// §4.4): applied by the next unlock's merges and taken by [`BrowserCore::unlock_chains`];
+    /// never trimmed (bounded by the grant limits and [`State::session_grants`]).
+    lock_record: LockRecord,
     /// Virtual connections (the `WalletConnect` bridge, spec/13 §5): not counted as browser pipes.
     virtual_conns: std::collections::HashSet<ConnId>,
 }
@@ -250,6 +258,47 @@ struct State {
 /// Bound of the disconnects remembered while locked (one per origin and family; more than the
 /// EVM, Solana and Bitcoin grant limits together).
 pub const MAX_LOCKED_REVOCATIONS: usize = 4 * MAX_CHAIN_GRANTS;
+
+/// The grants as the last lock left them (2026-11-26, A3-1b review, F-1; spec/05 §4.4). The lock
+/// writes the session's grant changes to meta before its wipe, but on Android that write can be
+/// refused (the device key is not usable once the phone is locked); then meta still holds the
+/// grants as they were, and the next unlock in this process reads them through this record: a
+/// grant the session had and no longer held is dropped, and one the lock held in another form
+/// (connected again to other accounts, an account hidden) is put back as the lock held it. A
+/// grant the lock held that meta lacks is not added (its connect's own write failed; the site
+/// connects again). When the write landed, meta equals the record and nothing changes. A lock of
+/// a session that loaded nothing (an unverified passphrase) keeps what it does not know.
+#[derive(Default)]
+struct LockRecord {
+    /// Grants the session had and no longer held at the lock, as `(origin, family)`.
+    gone: Vec<(BrowserOrigin, Family)>,
+    /// The EVM grants the lock held.
+    evm: Vec<ConnectedSite>,
+    /// The Solana grants the lock held.
+    sol: Vec<SolGrant>,
+    /// The Bitcoin grants the lock held.
+    btc: Vec<BtcGrant>,
+}
+
+impl LockRecord {
+    /// Whether the lock found `origin`'s `family` grant gone.
+    fn is_gone(&self, origin: &BrowserOrigin, family: Family) -> bool {
+        self.gone
+            .iter()
+            .any(|(known, which)| known == origin && *which == family)
+    }
+
+    /// Forgets what the record says of `origin`'s `family` grant (a later lock knows better).
+    fn forget(&mut self, origin: &BrowserOrigin, family: Family) {
+        self.gone
+            .retain(|(known, which)| !(known == origin && *which == family));
+        match family {
+            Family::Evm => self.evm.retain(|site| site.origin != *origin),
+            Family::Solana => self.sol.retain(|grant| grant.origin != *origin),
+            Family::Bitcoin => self.btc.retain(|grant| grant.origin != *origin),
+        }
+    }
+}
 
 impl State {
     /// Remembers a disconnect of `origin`'s `family` grant received while locked (spec/05 §4.4,
@@ -379,6 +428,7 @@ impl BrowserCore {
                 unlock_cooldown_until_ms: 0,
                 revoked_while_locked: Vec::new(),
                 session_grants: Vec::new(),
+                lock_record: LockRecord::default(),
                 virtual_conns: std::collections::HashSet::new(),
             }),
             reads_ready: Condvar::new(),
@@ -653,9 +703,31 @@ impl BrowserCore {
     /// and writes nothing. In memory only: after the process ends the revoke is lost, as on
     /// Windows when the process is killed before the write. Before, only a disconnect received
     /// while locked was remembered.
+    ///
+    /// 2026-11-26 (A3-1b review): the lock's record is [`State::lock_record`], apart from the
+    /// disconnects pages send while locked (whose capped list pages could fill, pushing the lock's
+    /// entries out), and it also keeps the grants the lock held, so a grant connected again to
+    /// other accounts or narrowed by a hidden account comes back as the lock held it, not as the
+    /// meta the refused write left. Before the review only the gone grants were remembered.
     pub fn lock_wallet(&self) {
         let mut state = self.lock();
         let session = std::mem::take(&mut state.session_grants);
+        let mut record = std::mem::take(&mut state.lock_record);
+        for (origin, family) in &session {
+            record.forget(origin, *family);
+        }
+        for site in &state.grants {
+            record.forget(&site.origin, Family::Evm);
+            record.evm.push(site.clone());
+        }
+        for grant in &state.sol_grants {
+            record.forget(&grant.origin, Family::Solana);
+            record.sol.push(grant.clone());
+        }
+        for grant in &state.btc_grants {
+            record.forget(&grant.origin, Family::Bitcoin);
+            record.btc.push(grant.clone());
+        }
         for (origin, family) in session {
             let held = match family {
                 Family::Evm => state.grants.iter().any(|site| site.origin == origin),
@@ -663,9 +735,10 @@ impl BrowserCore {
                 Family::Bitcoin => state.btc_grants.iter().any(|grant| grant.origin == origin),
             };
             if !held {
-                state.remember_revocation(&origin, family);
+                record.gone.push((origin, family));
             }
         }
+        state.lock_record = record;
         let mut origins: Vec<BrowserOrigin> =
             state.grants.iter().map(|s| s.origin.clone()).collect();
         state.grants.clear();
@@ -714,7 +787,9 @@ impl BrowserCore {
     /// grant chains become `evmChainId`) and `accountsChanged(accounts)` plus `chainChanged`
     /// where the origin chain changed are sent. Returns the grants whose stored form changed — a
     /// moved `chain_id`, or a dropped grant (no longer in [`BrowserCore::grants`]) — so the
-    /// caller writes meta when it is not empty.
+    /// caller writes meta when it is not empty. 2026-11-26 (A3-1b, F-1, and its review): also the
+    /// grants the last lock found gone (dropped) or held in another form (put back as it held
+    /// them, before any event; [`State::lock_record`]).
     pub fn unlock_wallet(&self, grants: Vec<ConnectedSite>) -> Vec<ConnectedSite> {
         let mut state = self.lock();
         state.locked_connected.clear();
@@ -730,9 +805,23 @@ impl BrowserCore {
                 .revoked_while_locked
                 .iter()
                 .any(|(origin, family)| *origin == site.origin && *family == Family::Evm)
+                || state.lock_record.is_gone(&site.origin, Family::Evm)
             {
                 changed_grants.push(site);
                 continue;
+            }
+            // As the last lock held it (F-1, A3-1b review): the whole grant, before the chain
+            // cache merge below.
+            let mut restored = false;
+            if let Some(held) = state
+                .lock_record
+                .evm
+                .iter()
+                .find(|held| held.origin == site.origin)
+                && *held != site
+            {
+                site = held.clone();
+                restored = true;
             }
             let cached = state.chain_cache.get(&site.origin).copied();
             let previous_origin_chain = cached;
@@ -744,6 +833,8 @@ impl BrowserCore {
             state.cache_chain(&site.origin, target);
             if site.chain_id != target {
                 site.chain_id = target;
+                changed_grants.push(site.clone());
+            } else if restored {
                 changed_grants.push(site.clone());
             }
             let accounts: Vec<[u8; 20]> = site.accounts.iter().map(|a| *a.as_bytes()).collect();
@@ -797,10 +888,14 @@ impl BrowserCore {
     /// ([`WalletView::sol_usable`]/[`WalletView::btc_usable`]: hidden or removed account, another
     /// Bitcoin network, Bitcoin off) is kept but exposes nothing. Call after
     /// [`BrowserCore::set_wallet`] with the account lists. Returns whether a locked-time
-    /// disconnect removed a grant (meta must be written).
+    /// disconnect removed a grant (meta must be written). 2026-11-26 (A3-1b, F-1, and its
+    /// review): the last lock's record ([`State::lock_record`]) is applied like the EVM one in
+    /// [`BrowserCore::unlock_wallet`] — a grant it found gone is dropped, one it held in another
+    /// form is put back as it held it (both make meta be written) — and taken here.
     pub fn unlock_chains(&self, sol: Vec<SolGrant>, btc: Vec<BtcGrant>) -> bool {
         let mut state = self.lock();
         let revoked = std::mem::take(&mut state.revoked_while_locked);
+        let record = std::mem::take(&mut state.lock_record);
         // The session's grants (F-1): all read from meta, the dropped ones too.
         for grant in &sol {
             state.note_session_grant(&grant.origin, Family::Solana);
@@ -812,17 +907,37 @@ impl BrowserCore {
             !revoked
                 .iter()
                 .any(|(known, which)| known == origin && *which == family)
+                && !record.is_gone(origin, family)
         };
         let before = sol.len() + btc.len();
+        let mut restored = false;
         state.sol_grants = sol
             .into_iter()
             .filter(|grant| kept(&grant.origin, Family::Solana))
+            .map(
+                |grant| match record.sol.iter().find(|held| held.origin == grant.origin) {
+                    Some(held) if *held != grant => {
+                        restored = true;
+                        held.clone()
+                    }
+                    _ => grant,
+                },
+            )
             .collect();
         state.btc_grants = btc
             .into_iter()
             .filter(|grant| kept(&grant.origin, Family::Bitcoin))
+            .map(
+                |grant| match record.btc.iter().find(|held| held.origin == grant.origin) {
+                    Some(held) if *held != grant => {
+                        restored = true;
+                        held.clone()
+                    }
+                    _ => grant,
+                },
+            )
             .collect();
-        let changed = state.sol_grants.len() + state.btc_grants.len() != before;
+        let changed = restored || state.sol_grants.len() + state.btc_grants.len() != before;
         for grant in &state.sol_grants {
             if state.wallet.sol_usable(grant) {
                 Self::emit_locked(
@@ -841,11 +956,14 @@ impl BrowserCore {
         changed
     }
 
-    /// The disconnects received while locked, and the session's grants gone at its lock, not yet
-    /// applied (tests).
+    /// The disconnects received while locked, then the session's grants the last lock found gone
+    /// ([`State::lock_record`]), not yet applied (tests).
     #[must_use]
     pub fn locked_revocations(&self) -> Vec<(BrowserOrigin, Family)> {
-        self.lock().revoked_while_locked.clone()
+        let state = self.lock();
+        let mut list = state.revoked_while_locked.clone();
+        list.extend(state.lock_record.gone.iter().cloned());
+        list
     }
 
     /// Whether one more Solana/Bitcoin grant fits (an origin that already has one of `family`

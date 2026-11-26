@@ -144,12 +144,25 @@ fn only_the_create_request_makes_the_device_key() {
 
 /// spec/15 §5.2, §18 71 (D22; 2026-11-26 A3-1b): no Java code deletes a Keystore entry, a key spec
 /// is built only in `DeviceKeys.create` with the alias it is given, and that alias is a new number
-/// (`IoFrame.nextNumber`); the alias names are only `IoFrame`'s.
+/// (`IoFrame.nextNumber`); the alias names are only `IoFrame`'s. 2026-11-26 (A3-1b review): every
+/// other way to write over an alias is refused too — no line of any Java file names `setEntry(`,
+/// `setKeyEntry(`, `KeyProtection` or `SecretKeyEntry` (an import over an existing alias), the one
+/// `generateKey(` is `DeviceKeys.create`'s, the alias prefix and `IoFrame.alias` are named only in
+/// `IoFrame.java` and the pinned `DeviceKeys.java` lines, and `make` refuses a 0 right after
+/// `nextNumber`; before, only `deleteEntry` and the builder line were checked.
 #[test]
 fn no_device_key_is_deleted_or_made_over() {
+    const REFUSED: [&str; 5] = [
+        "deleteEntry",
+        "setEntry(",
+        "setKeyEntry(",
+        "KeyProtection",
+        "SecretKeyEntry",
+    ];
     let java = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../android/app/src/main/java/dev/yw/app");
     let mut builders = Vec::new();
+    let mut generators = Vec::new();
     let mut read = 0;
     for entry in std::fs::read_dir(&java).unwrap() {
         let path = entry.unwrap().path();
@@ -157,12 +170,20 @@ fn no_device_key_is_deleted_or_made_over() {
         let text = std::fs::read_to_string(&path).unwrap();
         read += 1;
         for line in code_lines(&text) {
-            assert!(!line.contains("deleteEntry"), "{name}: {line}");
+            for refused in REFUSED {
+                assert!(!line.contains(refused), "{name}: {line}");
+            }
             if line.contains("KeyGenParameterSpec.Builder(") {
                 builders.push((name.clone(), line.to_owned()));
             }
-            if line.contains("\"yw.device") {
+            if line.contains("generateKey(") {
+                generators.push((name.clone(), line.to_owned()));
+            }
+            if line.contains("\"yw.device") || line.contains("ALIAS_PREFIX") {
                 assert_eq!(name, "IoFrame.java", "{line}");
+            }
+            if line.contains("IoFrame.alias") {
+                assert_eq!(name, "DeviceKeys.java", "{line}");
             }
         }
     }
@@ -175,9 +196,19 @@ fn no_device_key_is_deleted_or_made_over() {
         ),
         "{builders:?}"
     );
+    assert_eq!(
+        generators,
+        [(
+            "DeviceKeys.java".to_owned(),
+            "generator.generateKey();".to_owned()
+        )]
+    );
     let keys = std::fs::read_to_string(java.join("DeviceKeys.java")).unwrap();
-    let names: Vec<&str> = code_lines(&keys)
-        .filter(|line| line.contains("IoFrame.alias(") || line.contains("IoFrame.nextNumber("))
+    let lines: Vec<&str> = code_lines(&keys).collect();
+    let names: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| line.contains("IoFrame.alias") || line.contains("IoFrame.nextNumber("))
         .collect();
     assert_eq!(
         names,
@@ -186,6 +217,21 @@ fn no_device_key_is_deleted_or_made_over() {
             "int next = IoFrame.nextNumber(numbers(store), marks.getInt(MARK, 0));",
             "String alias = IoFrame.alias(next);",
         ]
+    );
+    let next = lines
+        .iter()
+        .position(|line| line.contains("IoFrame.nextNumber("))
+        .unwrap();
+    assert_eq!(
+        lines.get(next + 1..next + 5),
+        Some(
+            &[
+                "if (next == 0) {",
+                "return Answer.of(IoFrame.KEY_FAILED);",
+                "}",
+                "String alias = IoFrame.alias(next);",
+            ][..]
+        )
     );
 }
 

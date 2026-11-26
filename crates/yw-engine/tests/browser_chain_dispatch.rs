@@ -458,6 +458,72 @@ fn chain_revokes_the_lock_could_not_write_stay_revoked() -> TestResult {
     Ok(())
 }
 
+/// spec/05 §4.4, §4.9 (2026-11-26 A3-1b review, F-1): Solana and Bitcoin grants first connected
+/// in the session follow the lock's record too. Connected and disconnected again: remembered as
+/// gone, so meta that still holds what the connect wrote loses them at the next unlock.
+/// Connected again in another form: put back as the lock held them, never the form meta kept.
+/// When the lock's write landed nothing changes.
+#[test]
+fn chain_grants_of_the_session_come_back_as_the_lock_held_them() -> TestResult {
+    use yw_core::policy::Family;
+    let mut h = Harness::new();
+    let first = h.send(SITE, 1, "sol_accounts", json("[]"));
+    let _ = single(&h, &first)?;
+    let second = h.send(OTHER, 2, "sol_accounts", json("[]"));
+    let _ = single(&h, &second)?;
+    assert!(!h.core.unlock_chains(Vec::new(), Vec::new()));
+    // Connected in this session (those writes landed), then disconnected.
+    assert!(h.core.upsert_sol_grant(sol_grant(SITE)?));
+    assert!(
+        h.core
+            .upsert_btc_grant(btc_grant(SITE, BtcNetwork::Mainnet)?)
+    );
+    assert!(h.core.remove_sol_grant(&origin(SITE)?));
+    assert!(h.core.remove_btc_grant(&origin(SITE)?));
+    // Connected in this session, then connected again in another form.
+    let mut moved = sol_grant(OTHER)?;
+    moved.public = [7; 32];
+    assert!(h.core.upsert_sol_grant(sol_grant(OTHER)?));
+    assert!(h.core.upsert_sol_grant(moved.clone()));
+    assert!(
+        h.core
+            .upsert_btc_grant(btc_grant(OTHER, BtcNetwork::Mainnet)?)
+    );
+    let wider = two_address_grant(OTHER)?;
+    assert!(h.core.upsert_btc_grant(wider.clone()));
+    h.core.lock_wallet();
+    assert_eq!(
+        h.core.locked_revocations(),
+        vec![
+            (origin(SITE)?, Family::Solana),
+            (origin(SITE)?, Family::Bitcoin)
+        ]
+    );
+    h.out.take();
+    // The lock's write was refused: meta holds what the first connects wrote.
+    assert!(h.core.unlock_chains(
+        vec![sol_grant(SITE)?, sol_grant(OTHER)?],
+        vec![
+            btc_grant(SITE, BtcNetwork::Mainnet)?,
+            btc_grant(OTHER, BtcNetwork::Mainnet)?
+        ],
+    ));
+    assert_eq!(h.core.sol_grants(), vec![moved]);
+    assert_eq!(h.core.btc_grants(), vec![wider]);
+    let out = h.out.take();
+    assert!(events_of(&out, 1).is_empty(), "never told its accounts");
+    assert!(
+        !events_of(&out, 2).contains(&BrowserEvent::SolAccountsChanged(vec![sol_public()?])),
+        "never told the account it was moved from"
+    );
+    assert!(h.core.locked_revocations().is_empty());
+    // The next lock's write landed: meta is what the lock held.
+    let (sol, btc) = (h.core.sol_grants(), h.core.btc_grants());
+    h.core.lock_wallet();
+    assert!(!h.core.unlock_chains(sol, btc));
+    Ok(())
+}
+
 fn two_address_grant(site: &str) -> TestResult<BtcGrant> {
     let mut grant = btc_grant(site, BtcNetwork::Mainnet)?;
     let key = yw_core::hex::decode_array::<33>(
