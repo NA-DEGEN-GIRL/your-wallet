@@ -628,6 +628,16 @@ function fault(response, kind, argument, headers = {}) {
     response.on("close", () => clearInterval(timer));
     return;
   }
+  // 2026-11-27 A3-2 review: a declared length over every cap of the app (20 MiB), 64 KiB of it, then nothing until the
+  // client closes (or 120 s): a client that refuses the answer by its declared length must still close the stream.
+  if (kind === "declared") {
+    response.writeHead(200, { "content-type": "application/json", "content-length": 20 * 1_048_576 });
+    response.write(Buffer.alloc(65_536, 0x20));
+    const timer = setTimeout(() => response.destroy(), FAULT_SLOW_MS);
+    timer.unref();
+    response.on("close", () => clearTimeout(timer));
+    return;
+  }
   if (kind === "stall") { const timer = setTimeout(() => response.destroy(), FAULT_SLOW_MS); timer.unref(); response.on("close", () => clearTimeout(timer)); return; }
   if (kind === "close") { response.writeHead(200, { "content-type": "application/json", "content-length": body.length, connection: "close" }); response.end(body, () => response.socket?.destroy()); return; }
   if (kind === "short") { response.writeHead(200, { "content-type": "application/json", "content-length": body.length * 2 }); response.write(body, () => response.socket?.destroy()); return; }

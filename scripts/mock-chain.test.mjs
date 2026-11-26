@@ -407,7 +407,24 @@ test("faults for the transport tests", async () => {
     assert.equal((await headers({ cookie: "a=b" })).status, 418);
     assert.equal((await headers({ referer: "https://x.example.com/" })).status, 418);
     assert.equal((await headers({ origin: "https://x.example.com" })).status, 418);
-    assert.equal(state.requests.length, 13);
+    // 2026-11-27 A3-2 review: `declared` names 20 MiB, sends 64 KiB and waits for the client to close.
+    const declared = await new Promise((resolve, reject) => {
+      const request = httpsRequest({
+        host: BIND, port, servername: MOCK_HOST, ca: leaf.cert, method: "GET", path: "/fault/declared", agent: false,
+        headers: { host: `${MOCK_HOST}:${port}` },
+      }, (response) => {
+        let bytes = 0;
+        response.on("error", () => {});
+        response.on("data", (chunk) => {
+          bytes += chunk.length;
+          if (bytes >= 65_536) { request.destroy(); resolve({ status: response.statusCode, length: response.headers["content-length"], bytes }); }
+        });
+      });
+      request.on("error", reject);
+      request.end();
+    });
+    assert.deepEqual(declared, { status: 200, length: String(20 * 1_048_576), bytes: 65_536 });
+    assert.equal(state.requests.length, 14);
     assert.equal((await ask(port, { target: "/evm/1", body: " ".repeat(1_048_577) }).catch(() => ({ status: 413 }))).status, 413);
     assert.equal((await ask(port, { target: "/evm/1", body: "{" })).status, 400);
     assert.equal((await ask(port, { target: "/evm/0", body: {} })).status, 404);

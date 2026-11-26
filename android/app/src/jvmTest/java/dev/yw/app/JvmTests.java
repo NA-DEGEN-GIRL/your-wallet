@@ -594,7 +594,10 @@ public final class JvmTests {
         }
         check(!HttpFrame.reserved("Accept") && !HttpFrame.reserved("Authorization")
                 && !HttpFrame.reserved("Content-Type"), "allowed headers");
-        check(HttpFrame.RESERVED.length == 17, "Rust's RESERVED_HEADERS has 17 names");
+        // 2026-11-27 A3-2 review: the exact list, as yw-android http_io::tests::PINNED_RESERVED (before: the count).
+        check(String.join(",", HttpFrame.RESERVED).equals("host,content-length,transfer-encoding,connection,"
+                + "keep-alive,upgrade,te,trailer,expect,cookie,cookie2,origin,referer,user-agent,accept-encoding,"
+                + "proxy-authorization,proxy-connection"), "Rust's RESERVED_HEADERS, in order");
         // The answer: status 200, "application/json", "[1]" (yw-android http_io::tests::answer).
         byte[] answer = HttpFrame.answer(200, "application/json", ascii("[1]xx"), 3);
         check(Arrays.equals(answer, fromHex("c8001000" + "6170706c69636174696f6e2f6a736f6e" + "5b315d")), "answer");

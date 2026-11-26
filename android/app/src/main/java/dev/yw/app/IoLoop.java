@@ -60,14 +60,25 @@ final class IoLoop implements Runnable {
         long id = IoFrame.id(frame);
         // 2026-11-26 A3-2 (spec/15 §12): an HTTP request goes to the HTTP pool, which owns the frame from here (it
         // answers and zeroes it); a cancel disconnects one and gets no answer. Neither runs on this thread, so a slow
-        // server never delays a Keystore op.
+        // server never delays a Keystore op. 2026-11-27 A3-2 review: nothing thrown there ends this thread (an error
+        // while starting a pool thread, or HttpWorker's class failing to load): the request is answered OTHER, so Rust
+        // gives its pool place back, and a cancel is dropped (the request ends with its own timeouts).
         if (IoFrame.valid(frame) && IoFrame.op(frame) == IoFrame.OP_HTTP) {
-            HttpWorker.submit(id, frame);
+            try {
+                HttpWorker.submit(id, frame);
+            } catch (Throwable notRun) {
+                Arrays.fill(frame, (byte) 0);
+                Native.ioComplete(id, IoFrame.OTHER, null);
+            }
             return;
         }
         if (IoFrame.valid(frame) && IoFrame.op(frame) == IoFrame.OP_CANCEL) {
             Arrays.fill(frame, (byte) 0);
-            HttpWorker.cancel(id);
+            try {
+                HttpWorker.cancel(id);
+            } catch (Throwable ignored) {
+                // Nothing to report (above).
+            }
             return;
         }
         DeviceKeys.Answer answer;

@@ -262,12 +262,20 @@ const NEXT_WAIT_MAX_MS: u64 = 10_000;
 /// Rust copy of the frame is wiped once the Java array holds it (the wrap request carries the
 /// plain file key, spec/15 §3.2). 2026-11-25 A2-6: and the UI frames of the screen host
 /// ([`io_request::FRAME_UI`]: the screen model and the effects Java applies, `crate::ui_host`),
-/// after any waiting I/O request.
+/// after any waiting I/O request. 2026-11-27 A3-2 review: a frame whose Java array cannot be
+/// made is reported to the broker (`IoBroker::undelivered`), which answers a lost HTTP request
+/// so that its pool place comes back; before, the place stayed taken for the life of the process.
 extern "C" fn next(jni: JniEnv, _class: JObject, timeout_ms: i64) -> JObject {
     when_loaded(core::ptr::null_mut(), || {
         let wait = u64::try_from(timeout_ms).map_or(0, |ms| ms.min(NEXT_WAIT_MAX_MS));
         match crate::shell::BROKER.take(core::time::Duration::from_millis(wait)) {
-            Some(frame) => new_byte_array(jni, &frame),
+            Some(frame) => {
+                let array = new_byte_array(jni, &frame);
+                if array.is_null() {
+                    crate::shell::BROKER.undelivered(&frame);
+                }
+                array
+            }
             None => core::ptr::null_mut(),
         }
     })

@@ -474,6 +474,21 @@ impl IoBroker {
         }
     }
 
+    /// `next` took `frame` from [`IoBroker::take`] but could not hand it to Java (the Java array
+    /// could not be made, e.g. no memory for a frame of about 1 MiB; 2026-11-27 A3-2 review). An
+    /// HTTP request (op 5) is answered [`status::OTHER`] at once and its pool place given back:
+    /// Java never saw it, so no answer would ever come, and four such losses would have closed the
+    /// HTTP lane for the life of the process. Any other frame is left as before (a Keystore
+    /// request ends at its deadline; a lost cancel leaves the request to Java's own timeouts and
+    /// repeated disconnects; a UI frame is gone).
+    pub fn undelivered(&self, frame: &[u8]) {
+        if let Some((op, _kind, id, _body)) = parse_frame(frame)
+            && op == Op::Http.number()
+        {
+            self.complete(id, status::OTHER, Zeroizing::new(Vec::new()));
+        }
+    }
+
     /// The most answer bytes Rust reads for `id` (2026-11-26 A3-2; spec/15 §3.2): its own limit
     /// while it waits unanswered ([`ANSWER_MAX`] on the Keystore lane, its cap on the HTTP lane),
     /// else 0 (a late, unknown or second answer: its body is not read).
@@ -845,6 +860,43 @@ mod tests {
             broker.request(Op::Cancel, 0, &[], SHORT).map(|_| ()),
             Err(IoError::Busy)
         );
+    }
+
+    /// 2026-11-27 A3-2 review: an HTTP frame taken but not handed to Java (`next` could not make
+    /// the Java array) is answered OTHER and gives its pool place back; another frame does not.
+    #[test]
+    fn a_frame_taken_but_not_delivered_gives_its_place_back() {
+        let broker = Arc::new(IoBroker::new());
+        let requester = std::thread::spawn({
+            let broker = Arc::clone(&broker);
+            move || broker.request_http(b"lost", 64, LONG).map(|_| ())
+        });
+        let frame = broker.take(LONG).unwrap();
+        assert_eq!(broker.http_held(), 1);
+        broker.undelivered(&frame);
+        assert_eq!(
+            requester.join().unwrap(),
+            Err(IoError::Status(status::OTHER))
+        );
+        assert_eq!((broker.waiting(), broker.http_held()), (0, 0));
+        // A second report of the same frame, a Keystore frame, a cancel and garbage change nothing.
+        broker.undelivered(&frame);
+        let keystore = std::thread::spawn({
+            let broker = Arc::clone(&broker);
+            move || broker.request(Op::Memory, 0, &[], Duration::from_millis(200))
+        });
+        let taken = broker.take(LONG).unwrap();
+        broker.undelivered(&taken);
+        broker.undelivered(&[FRAME_IO, Op::Cancel.number(), 0, 9, 0, 0, 0, 0, 0, 0, 0]);
+        broker.undelivered(&[0xff; 3]);
+        assert_eq!(broker.waiting(), 1, "the Keystore request still waits");
+        let (_, _, id, _) = parse_frame(&taken).unwrap();
+        assert!(broker.complete(id, status::OK, Zeroizing::new(vec![1])));
+        assert_eq!(
+            keystore.join().unwrap().map(|body| body.to_vec()),
+            Ok(vec![1])
+        );
+        assert_eq!((broker.waiting(), broker.http_held()), (0, 0));
     }
 
     /// 2026-11-26 A3-2: the Keystore lane reads at most `ANSWER_MAX` answer bytes; an unknown id

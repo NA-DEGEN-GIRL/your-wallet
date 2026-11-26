@@ -13,8 +13,8 @@ use yw_platform::http::{
 };
 
 use super::{
-    ANSWER_HEADER, HttpIo, MAX_HEADERS, METHOD_GET, METHOD_POST, answer_max, decode_answer,
-    encode_request, error_of, os,
+    ANSWER_HEADER, HttpIo, MAX_HEADERS, METHOD_GET, METHOD_POST, RESERVED_HEADERS, answer_max,
+    decode_answer, encode_request, error_of, os,
 };
 use crate::io_request::{IoBroker, IoError, Op, parse_frame, status};
 
@@ -44,6 +44,18 @@ pub(super) const PINNED_REQUEST: &str = "0102\
     6170706c69636174696f6e2f6a736f6e\
     02000000\
     7b7d";
+
+/// The reserved header names in order, joined with commas: `JvmTests.httpFrames` compares Java's
+/// `HttpFrame.RESERVED` with the same string, so the two lists stay equal (2026-11-27 A3-2 review:
+/// before, Java checked only the count).
+pub(super) const PINNED_RESERVED: &str = "host,content-length,transfer-encoding,connection,\
+    keep-alive,upgrade,te,trailer,expect,cookie,cookie2,origin,referer,user-agent,accept-encoding,\
+    proxy-authorization,proxy-connection";
+
+#[test]
+fn the_reserved_header_list_is_pinned() {
+    assert_eq!(RESERVED_HEADERS.join(","), PINNED_RESERVED);
+}
 
 #[test]
 fn the_request_layout() {
