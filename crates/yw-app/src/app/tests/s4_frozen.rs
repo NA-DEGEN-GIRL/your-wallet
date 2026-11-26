@@ -898,7 +898,14 @@ const ENDED: [&str; 69] = [
 /// spec/15 §18 40 (1)): none. A later plan that must change a frozen line adds its step's word
 /// here, with the owner's approval, in the commit that also re-records [`CLOSED_DIGEST`]; a rule
 /// that names such a word names only such words.
-const PLANNED: [&str; 0] = [];
+/// 2026-11-26 (A3-0c; spec/15 §18 40 (1), 주인 위임 결정(2026-11-26)): 0 → 1, `A3-0c`, the
+/// test-only fix of a date-triggered failure: the frozen harness `impl Harness` of
+/// `yw-app/tests/btc_app_flow.rs` gave its key worker the system clock while its records are
+/// written at the manual clock's `NOW_UNIX_SECS`, so the unchanged frozen test
+/// `reimported_key_must_conflict_with_its_abandoned_send` failed once the real date passed the
+/// 30-day abandon window (2026-11-26). The commit re-recorded that one `mutable` line and
+/// [`CLOSED_DIGEST`]; no test body, golden or production code changed. No rule names the word.
+const PLANNED: [&str; 1] = ["A3-0c"];
 
 /// The commit-list rules of `frozen-helpers.txt` at S5's end (the source checks S1–S3,
 /// [`SOURCE_CHECKS`]): the only rules that may name a word of [`ENDED`] (2026-11-24, S5 final
@@ -917,7 +924,9 @@ const ENDED_LISTS: [&str; 3] = [
 /// Z-e review's probe: `deliver_keys` changed, its line re-recorded and `Z-e` added to S3's list
 /// left the six `s4_frozen` tests green). A later step that must change a frozen line changes this
 /// in the same owner-approved commit that adds its word to [`PLANNED`].
-const CLOSED_DIGEST: &str = "bca0a2e19fba4c8f";
+/// 2026-11-26 (A3-0c, 주인 위임 결정(2026-11-26)): `bca0a2e19fba4c8f` → this, the re-recorded
+/// `impl Harness` line of `btc_app_flow.rs` (see [`PLANNED`]).
+const CLOSED_DIGEST: &str = "6816a4dafd10c93b";
 
 /// A frozen test file whose non-test items are pinned: its F-A path, the name prefix of the
 /// pinned items (`tests::` = only the inline test module), the drivers (the code that runs a

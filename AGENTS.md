@@ -135,7 +135,9 @@ ext-test 25 → script-test 26 → privacy 27 → audit-ext 28 → icons 30 → 
   rest only re-recorded by a planned S4 or S5 commit that names the line; after S5 by none until a later plan adds its
   step names to `PLANNED` with the owner's approval and re-records `CLOSED_DIGEST`, spec/15 §18 40; since the
   2026-11-24 S5 final review code holds this: `CLOSED_DIGEST` pins both frozen files whole, and the S4/S5 step words
-  are the closed set `ENDED`, valid only in the three commit lists of S5's end) are checked in the test step (spec/09 §2.1).
+  are the closed set `ENDED`, valid only in the three commit lists of S5's end; 2026-11-26 A3-0c, spec/15 §18 79: `PLANNED`
+  holds `A3-0c`, which re-recorded the `impl Harness` line of `btc_app_flow.rs` when its key worker got the harness's
+  manual clock) are checked in the test step (spec/09 §2.1).
 - **build** produces `<target>\debug\yw-host.exe`, which the extension process test needs. The gate sets
   `YW_CHECK=1` so that test fails instead of being skipped.
 - Precondition failures:

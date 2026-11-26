@@ -491,11 +491,19 @@ impl Harness {
             ..BitcoinSettings::default()
         };
         let harness = Self {
+            // 2026-11-26 (spec/15 §18 40 (1), 주인 위임 결정(2026-11-26)): the key worker reads the
+            // harness's manual clock like the RPC worker. Before, it had the system clock, so
+            // `btc_imported_busy` compared records written at `NOW_UNIX_SECS` with the real date,
+            // and `reimported_key_must_conflict_with_its_abandoned_send` failed once the real
+            // date passed the 30-day abandon window (2026-11-26).
             key: KeyWorker::new(
                 &dir,
-                yw_app::store::WinKeyPlatform::deps_with_cards(Box::new(
-                    yw_engine::yubikey::NoReaders,
-                )),
+                yw_engine::workers::key::platform::KeyDeps {
+                    clock: Box::new(ClockRef(Arc::clone(&clock))),
+                    ..yw_app::store::WinKeyPlatform::deps_with_cards(Box::new(
+                        yw_engine::yubikey::NoReaders,
+                    ))
+                },
             ),
             dir,
             rpc,
