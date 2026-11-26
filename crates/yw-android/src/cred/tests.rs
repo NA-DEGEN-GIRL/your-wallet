@@ -1,0 +1,455 @@
+//! The credential windows on the gate's Windows build (2026-11-27 A3-3, spec/15 §9.2): a wallet
+//! with no workers on the network settings, the frames the screen host hands Java, the keys and
+//! buttons of the window, and what a press reads.
+
+use std::sync::{Arc, Mutex};
+
+use yw_core::lang::Lang;
+use yw_core::vault::FileKind;
+use yw_engine::apikeys::{ApiKeys, TemplateCred};
+use yw_engine::app_store::{AppStore, SealedRead};
+use yw_engine::cmd::{CorePress, Press};
+use yw_engine::effect::Effect;
+use yw_engine::form::{CredField, CredSource};
+use yw_engine::screen::SettingsSection;
+use yw_engine::screen::model::Act;
+use yw_engine::secret::{SecretEffect, SecretKind};
+use yw_engine::services::Services;
+use yw_engine::settings::{RpcTemplate, Settings};
+use yw_engine::wallet::lock::LockReason;
+use yw_engine::wallet::{AppMode, Screen, Wallet};
+use yw_engine::wire::InputOutcome;
+
+use super::{CredHost, SERIAL_BASE, dots_frame};
+use crate::secret_host::{FillItem, handle};
+use crate::secret_keys::field_token;
+use crate::ui_host::UiHost;
+
+/// Records the sealed-key writes (their count only).
+#[derive(Clone, Default)]
+struct Store(Arc<Mutex<u32>>);
+
+impl AppStore for Store {
+    fn write_settings(&self, _json: &[u8]) -> bool {
+        true
+    }
+
+    fn read_sealed_keys(&self) -> SealedRead {
+        SealedRead::NotFound
+    }
+
+    fn write_sealed_keys(&self, _plain: &[u8]) -> bool {
+        *self.0.lock().unwrap() += 1;
+        true
+    }
+
+    fn vault_file_info(&self) -> Option<(u64, u64)> {
+        None
+    }
+
+    fn prev_exists(&self, _kind: FileKind) -> bool {
+        false
+    }
+
+    fn reset_candidates(&self, _include_settings: bool) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// An unlocked wallet on the network settings with `template` (no workers).
+fn host(template: RpcTemplate, store: &Store) -> UiHost {
+    let clock = Arc::new(crate::clock::AndroidClock::new());
+    let settings = Settings {
+        rpc_template: template,
+        ..Settings::default()
+    };
+    let mut wallet = Wallet::new(
+        Box::new(store.clone()),
+        Services {
+            llm: Arc::new(|_endpoint| None),
+            walletconnect: None,
+            ua_platform: "android",
+        },
+        false,
+        settings,
+        ApiKeys::default(),
+        clock,
+        0,
+    );
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.screen = Screen::Settings(SettingsSection::Network);
+    UiHost::new(wallet)
+}
+
+fn texts(frames: &[Vec<u8>]) -> Vec<String> {
+    frames
+        .iter()
+        .map(|frame| String::from_utf8(frame.clone()).unwrap())
+        .collect()
+}
+
+fn rev(host: &UiHost) -> u64 {
+    host.wallet().drawn().unwrap().rev()
+}
+
+fn slot_of(host: &UiHost, act: Act) -> u32 {
+    host.wallet()
+        .drawn()
+        .and_then(|drawn| drawn.slots_of(act).next())
+        .unwrap()
+}
+
+/// A press or a tap of `slot` in the model drawn now.
+fn send(host: &mut UiHost, kind: &str, slot: u32) -> (InputOutcome, Vec<String>) {
+    let bytes = format!(r#"{{"t":"{kind}","rev":{},"slot":{slot}}}"#, rev(host));
+    input(host, &bytes)
+}
+
+fn input(host: &mut UiHost, bytes: &str) -> (InputOutcome, Vec<String>) {
+    let (outcome, frames) = host.on_wire_input(bytes.as_bytes()).unwrap();
+    (outcome, texts(&frames))
+}
+
+/// Taps `field`'s edit and answers the window's ready: the window id `win`.
+fn open(host: &mut UiHost, field: CredField, win: u32) -> Vec<String> {
+    let slot = slot_of(host, Act::Cred(field));
+    let tap = format!(r#"{{"t":"cred","rev":{},"slot":{slot}}}"#, rev(host));
+    let (outcome, frames) = input(host, &tap);
+    assert!(
+        matches!(outcome, InputOutcome::Cred { field: got, .. } if got == field),
+        "{outcome:?}"
+    );
+    let serial = SERIAL_BASE + u64::from(win);
+    assert!(
+        frames
+            .iter()
+            .any(|frame| *frame == format!(r#"{{"t":"s_open","serial":{serial}}}"#)),
+        "{frames:?}"
+    );
+    let ready = format!(
+        r#"{{"t":"s_ready","serial":{serial},"win":{win},"secure":true,"sdk":35,"patch":"2026-11-01","adb":false,"adbw":false}}"#
+    );
+    let (_, frames) = input(host, &ready);
+    assert_eq!(host.cred().open_win(), Some(win));
+    frames
+}
+
+fn typed(host: &mut UiHost, win: u32, text: &str) {
+    for unit in text.encode_utf16() {
+        let _ = host.on_secret_key(field_token(win, 0), i32::from(unit));
+    }
+}
+
+fn units(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// A tap opens the field's secure window (two-phase, its own serial range); its model is the
+/// secret windows' with the field's name, a handle, the `url` keyboard and no text; keys go into
+/// the buffer, the main screen gets the dot count only, and the fill gives dots unless `보기` is
+/// held.
+#[test]
+fn a_tap_opens_the_window_and_keys_fill_the_buffer() {
+    let store = Store::default();
+    let mut host = host(RpcTemplate::Alchemy, &store);
+    let _ = host.start();
+    let frames = open(&mut host, CredField::AlchemyKey, 1);
+    let model = frames
+        .iter()
+        .find(|frame| frame.starts_with(r#"{"t":"s_model","#))
+        .unwrap();
+    assert!(model.contains(r#""kind":"cred""#), "{model}");
+    assert!(model.contains(r#""keys":"url""#), "{model}");
+    assert!(
+        model.contains(&format!(
+            r#""title":"{}""#,
+            CredField::AlchemyKey.label(Lang::Ko)
+        )),
+        "{model}"
+    );
+    assert!(model.contains(r#""right":"0/256""#), "{model}");
+    let secret = "abcdEFGH1234-_.:/xyz";
+    typed(&mut host, 1, secret);
+    assert_eq!(host.cred().len(CredField::AlchemyKey), secret.len());
+    // No frame carries the text; the main screen's edit gets its count.
+    let (_, frames) = input(
+        &mut host,
+        r#"{"t":"s_btn","win":1,"b":"field","i":0,"e":"down"}"#,
+    );
+    let all = texts(&host.take_frames()).join("\n") + &frames.join("\n");
+    assert!(!all.contains(secret), "{all}");
+    let slot = slot_of(&host, Act::Cred(CredField::AlchemyKey));
+    let last = host.on_secret_key(field_token(1, 0), 0x08);
+    let last = texts(&last);
+    assert!(
+        last.contains(&String::from_utf8(dots_frame(rev(&host), slot, secret.len() - 1)).unwrap()),
+        "{last:?}"
+    );
+    assert!(
+        last.iter()
+            .any(|frame| frame.contains(r#""right":"19/256""#)),
+        "{last:?}"
+    );
+    typed(&mut host, 1, "z");
+    let field = i64::try_from(handle(1, FillItem::Field(0))).unwrap();
+    assert_eq!(
+        host.secret_fill(field).unwrap().as_slice(),
+        vec![0x25CF_u16; secret.len()].as_slice()
+    );
+    let _ = input(
+        &mut host,
+        r#"{"t":"s_btn","win":1,"b":"reveal","i":0,"e":"down"}"#,
+    );
+    assert_eq!(
+        host.secret_fill(field).unwrap().as_slice(),
+        units(secret).as_slice()
+    );
+    // Focus lost ends the reveal; `out` too.
+    let _ = input(&mut host, r#"{"t":"s_focus","win":1,"on":false}"#);
+    assert_eq!(host.secret_fill(field).unwrap()[0], 0x25CF);
+    let _ = input(&mut host, r#"{"t":"s_focus","win":1,"on":true}"#);
+    let _ = input(
+        &mut host,
+        r#"{"t":"s_btn","win":1,"b":"reveal","i":0,"e":"down"}"#,
+    );
+    let _ = input(
+        &mut host,
+        r#"{"t":"s_btn","win":1,"b":"reveal","i":0,"e":"out"}"#,
+    );
+    assert_eq!(host.secret_fill(field).unwrap()[0], 0x25CF);
+    // Another window's handle and another item fill nothing.
+    assert!(
+        host.secret_fill(i64::try_from(handle(2, FillItem::Field(0))).unwrap())
+            .is_none()
+    );
+    assert!(
+        host.secret_fill(i64::try_from(handle(1, FillItem::Shown)).unwrap())
+            .is_none()
+    );
+    // `Debug` counts.
+    let shown = format!("{:?}", host.cred());
+    assert!(!shown.contains("abcd"), "{shown}");
+    // Enter closes the window; the text stays for the press.
+    let frames = texts(&host.on_secret_key(field_token(1, 0), 0x0D));
+    assert!(
+        frames.contains(&format!(
+            r#"{{"t":"s_close","serial":{}}}"#,
+            SERIAL_BASE + 1
+        )),
+        "{frames:?}"
+    );
+    assert_eq!(host.cred().open_win(), None);
+    assert_eq!(host.cred().len(CredField::AlchemyKey), secret.len());
+    assert_eq!(
+        host.cred().units(CredField::AlchemyKey).as_slice(),
+        units(secret).as_slice()
+    );
+}
+
+/// The press that reads the field saves it (`apikeys.ks` is written, the store's call), and the
+/// handler's own `ClearCred` wipes the buffer and the dots; a press that reads no credential
+/// leaves the buffer as it is.
+#[test]
+fn the_press_reads_the_buffer_and_clear_cred_wipes_it() {
+    let store = Store::default();
+    let mut host = host(RpcTemplate::Alchemy, &store);
+    let _ = host.start();
+    let _ = open(&mut host, CredField::AlchemyKey, 1);
+    typed(&mut host, 1, "abcdefgh12345678wxyz");
+    let _ = host.on_secret_key(field_token(1, 0), 0x0D);
+    let _ = host.take_frames();
+    // `모두 테스트` reads no credential: the text stays.
+    let test_all = slot_of(&host, Act::Press(Press::Core(CorePress::TestAll)));
+    let _ = send(&mut host, "press", test_all);
+    assert_eq!(host.cred().len(CredField::AlchemyKey), 20);
+    let save = slot_of(&host, Act::Press(Press::Core(CorePress::TemplateSave)));
+    let (outcome, frames) = send(&mut host, "press", save);
+    assert_eq!(outcome, InputOutcome::Done);
+    assert!(matches!(
+        host.wallet().apikeys.credential(RpcTemplate::Alchemy),
+        Some(TemplateCred::Alchemy { .. })
+    ));
+    assert!(*store.0.lock().unwrap() >= 1);
+    assert_eq!(host.cred().len(CredField::AlchemyKey), 0);
+    assert!(!frames.join("\n").contains("abcdefgh"), "{frames:?}");
+    let slot = slot_of(&host, Act::Cred(CredField::AlchemyKey));
+    // The drawn edit shows no dot after the clear (the frame with 0, or a model with none after).
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.starts_with(r#"{"t":"model","#))
+            || frames.contains(&String::from_utf8(dots_frame(rev(&host), slot, 0)).unwrap()),
+        "{frames:?}"
+    );
+}
+
+/// A stale tap opens nothing; a press slot, a plain edit and the pairing link are no credential
+/// edits; a key of another field or window is dropped; a ready of another serial, an older
+/// window or one that is not secure opens nothing; no ready in 10 s closes the ask.
+#[test]
+fn stale_wrong_and_late_inputs_open_and_type_nothing() {
+    let store = Store::default();
+    let mut host = host(RpcTemplate::QuickNode, &store);
+    let _ = host.start();
+    let name = slot_of(&host, Act::Cred(CredField::QnName));
+    let (outcome, frames) = input(
+        &mut host,
+        &format!(r#"{{"t":"cred","rev":0,"slot":{name}}}"#),
+    );
+    assert_eq!(outcome, InputOutcome::Stale);
+    assert!(frames.is_empty());
+    let save = slot_of(&host, Act::Press(Press::Core(CorePress::TemplateSave)));
+    let (outcome, _) = send(&mut host, "cred", save);
+    assert_eq!(outcome, InputOutcome::Refused);
+    assert_eq!(host.cred().window_field(), None);
+    // A ready that is not secure closes the window and opens nothing.
+    let (_, frames) = send(&mut host, "cred", name);
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.starts_with(r#"{"t":"s_open""#))
+    );
+    let serial = SERIAL_BASE + 1;
+    let ready = |win: u32, secure: bool, serial: u64| {
+        format!(
+            r#"{{"t":"s_ready","serial":{serial},"win":{win},"secure":{secure},"sdk":35,"patch":"","adb":false,"adbw":false}}"#
+        )
+    };
+    let (_, frames) = input(&mut host, &ready(3, false, serial));
+    assert!(frames.contains(&format!(r#"{{"t":"s_close","serial":{serial}}}"#)));
+    assert_eq!(host.cred().open_win(), None);
+    // A late ready of that serial (another instance) only closes its window.
+    let (_, frames) = input(&mut host, &ready(4, true, serial));
+    assert!(frames.contains(&format!(
+        r#"{{"t":"s_close_win","serial":{serial},"win":4}}"#
+    )));
+    assert_eq!(host.cred().open_win(), None);
+    // Open properly; an older window id is refused even for the asked serial.
+    let _ = send(&mut host, "cred", name);
+    let serial = SERIAL_BASE + 2;
+    let (_, frames) = input(&mut host, &ready(2, true, serial));
+    assert!(frames.contains(&format!(
+        r#"{{"t":"s_close_win","serial":{serial},"win":2}}"#
+    )));
+    // The ask still waits: a fresh window opens it.
+    let _ = input(&mut host, &ready(5, true, serial));
+    assert_eq!(host.cred().open_win(), Some(5));
+    // A key of another window, and one naming field 1, are dropped; a unit outside printable
+    // ASCII too.
+    let _ = host.on_secret_key(field_token(6, 0), i32::from(b'a'));
+    let _ = host.on_secret_key(field_token(5, 1), i32::from(b'a'));
+    let _ = host.on_secret_key(field_token(5, 0), 0xAC00);
+    let _ = host.on_secret_key(field_token(5, 0), 0x09);
+    assert_eq!(host.cred().len(CredField::QnName), 0);
+    typed(&mut host, 5, "node");
+    assert_eq!(host.cred().len(CredField::QnName), 4);
+    assert_eq!(host.cred().len(CredField::QnToken), 0);
+    // The other field's buffer is its own: the token reads empty.
+    assert!(host.cred().units(CredField::QnToken).is_empty());
+    // A second tap (another field) closes this window first and asks again.
+    let token = slot_of(&host, Act::Cred(CredField::QnToken));
+    let (_, frames) = send(&mut host, "cred", token);
+    assert!(
+        frames.contains(&format!(r#"{{"t":"s_close","serial":{serial}}}"#)),
+        "{frames:?}"
+    );
+    assert_eq!(host.cred().window_field(), Some(CredField::QnToken));
+    // No ready within the wait: the ask is closed by the tick.
+    let mut cred = CredHost::new();
+    let mut frames = Vec::new();
+    cred.ask(CredField::LlmKey, 512, Lang::En, 1_000, &mut frames);
+    frames.clear();
+    cred.tick(1_000 + super::OPEN_WAIT_MS - 1, &mut frames);
+    assert!(frames.is_empty());
+    cred.tick(1_000 + super::OPEN_WAIT_MS, &mut frames);
+    assert_eq!(
+        texts(&frames),
+        [format!(r#"{{"t":"s_close","serial":{}}}"#, SERIAL_BASE + 1)]
+    );
+    assert_eq!(cred.window_field(), None);
+}
+
+/// The lock, the background, a screen that no longer draws the field and a secret window's open
+/// end the window; the first three wipe the buffer too (the secret window keeps it); no tap opens
+/// a credential window while a secret window is asked.
+#[test]
+fn lock_background_and_screen_change_wipe_the_buffers() {
+    let store = Store::default();
+    let mut host = host(RpcTemplate::QuickNode, &store);
+    let _ = host.start();
+    let _ = open(&mut host, CredField::QnName, 1);
+    typed(&mut host, 1, "node");
+    host.lock(LockReason::Manual);
+    assert_eq!(host.cred().len(CredField::QnName), 0);
+    assert_eq!(host.cred().open_win(), None);
+    let frames = texts(&host.take_frames());
+    assert!(frames.contains(&format!(
+        r#"{{"t":"s_close","serial":{}}}"#,
+        SERIAL_BASE + 1
+    )));
+    // The background.
+    let mut host = self::host(RpcTemplate::QuickNode, &store);
+    let _ = host.start();
+    let _ = open(&mut host, CredField::QnToken, 1);
+    typed(&mut host, 1, "token");
+    let _ = input(&mut host, r#"{"t":"life","e":"back"}"#);
+    assert_eq!(host.cred().len(CredField::QnToken), 0);
+    assert_eq!(host.cred().open_win(), None);
+    // A screen change (to `기타`): the field is not drawn any more.
+    let mut host = self::host(RpcTemplate::QuickNode, &store);
+    let _ = host.start();
+    let _ = open(&mut host, CredField::QnName, 1);
+    typed(&mut host, 1, "node");
+    let _ = host.on_secret_key(field_token(1, 0), 0x0D);
+    let other = slot_of(&host, Act::Press(Press::Core(CorePress::SectionOther)));
+    let _ = send(&mut host, "press", other);
+    assert_eq!(host.cred().len(CredField::QnName), 0);
+    // Back on the network section, the edit is empty (no dots frame).
+    let network = slot_of(&host, Act::Press(Press::Core(CorePress::SectionNetwork)));
+    let (_, frames) = send(&mut host, "press", network);
+    assert!(
+        !frames
+            .iter()
+            .any(|frame| frame.starts_with(r#"{"t":"cred_dots""#))
+    );
+    // A secret window's open closes the credential window, which keeps its text.
+    let _ = open(&mut host, CredField::QnName, 2);
+    typed(&mut host, 2, "kept");
+    host.wallet_mut()
+        .emit(Effect::Secret(SecretEffect::OpenInput {
+            serial: 7,
+            kind: SecretKind::Unlock,
+            step: None,
+            topmost: false,
+            lang: Lang::Ko,
+        }));
+    host.drain();
+    let frames = texts(&host.take_frames());
+    assert!(
+        frames.contains(&format!(
+            r#"{{"t":"s_close","serial":{}}}"#,
+            SERIAL_BASE + 2
+        )),
+        "{frames:?}"
+    );
+    assert_eq!(host.cred().open_win(), None);
+    assert_eq!(host.cred().len(CredField::QnName), 4);
+}
+
+/// The dots frame is a frame of its model (dropped with it from a full queue) and carries only a
+/// count.
+#[test]
+fn the_dots_frame() {
+    assert_eq!(
+        dots_frame(3, 7, 12),
+        br#"{"t":"cred_dots","rev":3,"slot":7,"n":12}"#
+    );
+    assert_eq!(
+        crate::ui_host::ui_kind(&dots_frame(3, 7, 12)),
+        crate::io_request::UiKind::OfModel
+    );
+    assert!(CredHost::owns_serial(SERIAL_BASE));
+    assert!(!CredHost::owns_serial(SERIAL_BASE - 1));
+}

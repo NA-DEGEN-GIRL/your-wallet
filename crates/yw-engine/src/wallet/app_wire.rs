@@ -2,16 +2,22 @@
 //! shell draws ([`Wallet::draw`]) and the inputs resolved against it ([`Wallet::on_input`]). The
 //! rules are `crate::wire`'s module doc. Windows draws through [`Wallet::screen`] and its control
 //! ids, never through these.
+//!
+//! 2026-11-27 (spec/15 §9.2, §17 A3-3): a tapped credential edit ([`Input::Cred`]) is resolved
+//! like a press and handed back to the shell ([`InputOutcome::Cred`]), and a press reads the
+//! credential edits its handler uses from the shell's buffers ([`Wallet::on_input_with`],
+//! `form::creds_for`); before, every press carried an empty input and a credential edit took no
+//! input at all.
 
 use yw_core::secret::Zeroizing;
 
 use crate::cmd::{Cmd, Press};
 use crate::effect::Effect;
-use crate::form::PressInput;
+use crate::form::{CredSource, CredUnits, NoCreds, PressInput, creds_for};
 use crate::screen::facts::ScreenFacts;
 use crate::screen::model::{Act, CtlKind};
 use crate::wallet::Wallet;
-use crate::wire::{self, Drawn, EditSync, Input, InputOutcome};
+use crate::wire::{self, Drawn, EditSync, Input, InputOutcome, SlotInfo};
 
 impl Wallet {
     /// Builds the current screen ([`Wallet::screen`], which also keeps the plan of the plain
@@ -86,10 +92,45 @@ impl Wallet {
     /// a render's answer as `Cmd::Rendered` with the focused field (and the edit texts to hand
     /// back, [`Self::take_edit_sync`]), a timer as `Cmd::Timer`, the lifetime events as
     /// `Cmd::MainHidden`. `facts` are the shell's, for the rebuild that checks a pressed control's
-    /// item.
+    /// item. A shell that keeps no credential text: [`Self::on_input_with`] with every drawn
+    /// credential edit empty.
     pub fn on_input(&mut self, input: Input, facts: &dyn ScreenFacts) -> InputOutcome {
+        self.on_input_with(input, facts, &NoCreds)
+    }
+
+    /// [`Self::on_input`] for a shell that keeps the credential edits' text (2026-11-27 A3-3,
+    /// `crate::wire` module doc): a press carries, from `creds`, the fields its handler reads
+    /// (`form::creds_for`) that the model drew, and a tap on a credential edit comes back as
+    /// [`InputOutcome::Cred`].
+    pub fn on_input_with(
+        &mut self,
+        input: Input,
+        facts: &dyn ScreenFacts,
+        creds: &dyn CredSource,
+    ) -> InputOutcome {
         match input {
-            Input::Press { rev, slot } => self.wire_press(rev, slot, facts),
+            Input::Press { rev, slot } => self.wire_press(rev, slot, facts, creds),
+            Input::Cred { rev, slot } => {
+                let Some(drawn) = self.current_slot(rev) else {
+                    return InputOutcome::Stale;
+                };
+                match drawn.slot(slot).filter(|info| wire::takes_cred(info)) {
+                    Some(&SlotInfo {
+                        act: Act::Cred(field),
+                        ..
+                    }) => {
+                        let drawn_limit = drawn
+                            .limit(slot)
+                            .and_then(|limit| usize::try_from(limit).ok())
+                            .unwrap_or(usize::MAX);
+                        InputOutcome::Cred {
+                            field,
+                            limit: drawn_limit.min(field.cap()),
+                        }
+                    }
+                    _ => InputOutcome::Refused,
+                }
+            }
             Input::Edit { rev, slot, text } => {
                 let Some(field) = self.current_slot(rev).map(|drawn| {
                     drawn
@@ -170,8 +211,15 @@ impl Wallet {
 
     /// `Input::Press`: the drawn control's press, if it takes one and its item is built the same
     /// now; a check box's press carries the state the click leaves it in (the drawn state turned
-    /// over).
-    fn wire_press(&mut self, rev: u64, slot: u32, facts: &dyn ScreenFacts) -> InputOutcome {
+    /// over), and (2026-11-27 A3-3) the text of the credential edits its handler reads, from
+    /// `creds` for each one the model drew, `Absent` for one it did not.
+    fn wire_press(
+        &mut self,
+        rev: u64,
+        slot: u32,
+        facts: &dyn ScreenFacts,
+        creds: &dyn CredSource,
+    ) -> InputOutcome {
         let Some(drawn) = self.current_slot(rev) else {
             return InputOutcome::Stale;
         };
@@ -196,10 +244,20 @@ impl Wallet {
             CtlKind::Check => press.with_check(Some(!info.checked.unwrap_or(false))),
             CtlKind::Button(_) | CtlKind::Radio { .. } | CtlKind::Edit { .. } => press,
         };
-        self.on_cmd(Cmd::Press {
-            press,
-            input: PressInput::default(),
-        });
+        let input = PressInput::new(
+            creds_for(press)
+                .iter()
+                .map(|&field| {
+                    let units = if drawn.slots_of(Act::Cred(field)).next().is_some() {
+                        CredUnits::Units(creds.units(field))
+                    } else {
+                        CredUnits::Absent
+                    };
+                    (field, units)
+                })
+                .collect(),
+        );
+        self.on_cmd(Cmd::Press { press, input });
         InputOutcome::Done
     }
 }

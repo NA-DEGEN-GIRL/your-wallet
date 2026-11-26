@@ -34,6 +34,18 @@
 //! text, takes no input), its text is wiped from the drawn record, and no field write names it,
 //! until the §12.2 pairing path exists (2026-11-25 A2-6 review).
 //!
+//! A credential edit takes no text this way; a tap on one is the input [`Input::Cred`], which the
+//! engine resolves like a press (the model drawn last, a slot whose control is an enabled,
+//! writable credential edit) and hands back to the shell as [`InputOutcome::Cred`] with the field
+//! and its drawn limit: the shell then opens its secure window that types it with the app
+//! keyboard and keeps the text in its own wiped buffer (spec/15 §9.2; 2026-11-27 A3-3). A press
+//! whose handler reads credential edits gets their text from that buffer through
+//! [`Wallet::on_input_with`](crate::wallet::Wallet::on_input_with) and a
+//! [`CredSource`](crate::form::CredSource): only the fields the engine's rule
+//! [`creds_for`](crate::form::creds_for) names for the press, and only those drawn in the model
+//! (an undrawn one is `Absent`, as the Windows read of a missing edit). The `WalletConnect`
+//! pairing link, drawn like a credential, is a plain field: a tap on it is refused (§12.2, A7-3).
+//!
 //! There is no decoder of `Cmd::Approval` here or anywhere on the wire (spec/15 §18 8, §11.4 S4
 //! end): an approval window's input is made only by the Android shell's own mapper from touch
 //! facts (A3), as Windows makes it only in `ui::approval_input`. Source check
@@ -49,7 +61,7 @@ use yw_json::{Limits, Value};
 
 use crate::cmd::TickPart;
 use crate::effect::TimerId;
-use crate::form::EditField;
+use crate::form::{CredField, EditField};
 use crate::screen::model::{Act, CtlKind, Item};
 
 pub mod model;
@@ -169,6 +181,14 @@ pub enum Input {
         /// Whether the text reached the clipboard.
         ok: bool,
     },
+    /// `{"t":"cred","rev":R,"slot":S}`: the credential edit at `slot` of model `rev` was tapped
+    /// (2026-11-27 A3-3, module doc): never its text.
+    Cred {
+        /// The model's revision.
+        rev: u64,
+        /// The edit's slot.
+        slot: u32,
+    },
 }
 
 /// Kinds, numbers and lengths only (D28): never an edit's text.
@@ -198,6 +218,11 @@ impl fmt::Debug for Input {
                 .debug_struct("Copied")
                 .field("id", id)
                 .field("ok", ok)
+                .finish(),
+            Self::Cred { rev, slot } => formatter
+                .debug_struct("Cred")
+                .field("rev", rev)
+                .field("slot", slot)
                 .finish(),
         }
     }
@@ -259,11 +284,14 @@ pub fn decode_input(bytes: &[u8]) -> Result<Input, WireError> {
         u32::try_from(number(name, SLOT_MAX)?).map_err(|_| WireError::Shape)
     };
     match kind {
-        "press" => {
+        // 2026-11-27 A3-3: a tap on a credential edit has the press's members.
+        "press" | "cred" => {
             members(&["rev", "slot"])?;
-            Ok(Input::Press {
-                rev: number("rev", u64::MAX)?,
-                slot: slot("slot")?,
+            let (rev, slot) = (number("rev", u64::MAX)?, slot("slot")?);
+            Ok(if kind == "press" {
+                Input::Press { rev, slot }
+            } else {
+                Input::Cred { rev, slot }
             })
         }
         "edit" => {
@@ -350,6 +378,15 @@ pub enum InputOutcome {
     /// Not the engine's input: a copy answer (the shell keeps the copy's mark) or the main timer
     /// (the shell sends its parts, [`TICK_PARTS`]).
     NotMine,
+    /// A tapped credential edit (2026-11-27 A3-3, module doc): the shell opens its window that
+    /// types `field`, at most `limit` units (the drawn edit's limit, never above
+    /// [`CredField::cap`]). Nothing reached the logic.
+    Cred {
+        /// The field.
+        field: CredField,
+        /// The most units it takes.
+        limit: usize,
+    },
 }
 
 /// The engine's wire state: the revision counter and the model drawn last.
@@ -419,6 +456,20 @@ pub(crate) fn takes_press(slot: &SlotInfo) -> bool {
 pub(crate) fn takes_edit(slot: &SlotInfo) -> bool {
     slot.enabled
         && matches!(slot.act, Act::Field(field) if field_on_wire(field))
+        && matches!(
+            slot.kind,
+            CtlKind::Edit {
+                readonly: false,
+                ..
+            }
+        )
+}
+
+/// See [`takes_press`]: an enabled, writable credential edit (2026-11-27 A3-3). The pairing link,
+/// a plain field drawn like a credential, is not one.
+pub(crate) fn takes_cred(slot: &SlotInfo) -> bool {
+    slot.enabled
+        && matches!(slot.act, Act::Cred(_))
         && matches!(
             slot.kind,
             CtlKind::Edit {

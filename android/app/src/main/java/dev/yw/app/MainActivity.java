@@ -77,6 +77,12 @@ public final class MainActivity extends Activity {
                 Screen.send(input);
                 return input != null;
             }
+
+            @Override
+            public void cred(long rev, long slot) {
+                // 2026-11-27 A3-3: Rust opens the field's secure window (spec/15 §9.2).
+                Screen.send(UiWire.cred(rev, slot));
+            }
         });
         setContentView(root);
     }

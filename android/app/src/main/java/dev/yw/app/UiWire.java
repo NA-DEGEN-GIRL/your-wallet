@@ -18,6 +18,9 @@ import java.util.Arrays;
  * <p>2026-11-25 A2-8: the shell's frames {@code events}, {@code wake} and {@code shown} and its inputs {@code events} and
  * {@code wake} (yw-android ui_host; spec/15 §5.4).
  *
+ * <p>2026-11-27 A3-3 (spec/15 §9.2): the input {@code cred} (a credential edit was tapped) and the frame {@code cred_dots}
+ * (how many units a drawn credential edit holds: a count, never its text; yw-android cred).
+ *
  * <p>Platform-neutral: tested by the JVM runner; Rust's tests pin the same bytes.
  */
 final class UiWire {
@@ -94,6 +97,29 @@ final class UiWire {
     /** {@code {"t":"wake"}}: the background wake fired (2026-11-25 A2-8; yw-android ui_host). */
     static byte[] wake() {
         return utf8("{\"t\":\"wake\"}");
+    }
+
+    /** {@code {"t":"cred","rev":R,"slot":S}}: a credential edit was tapped (2026-11-27 A3-3). */
+    static byte[] cred(long rev, long slot) {
+        return utf8("{\"t\":\"cred\",\"rev\":" + rev + ",\"slot\":" + slot + "}");
+    }
+
+    /** The most dots a credential edit's box shows (a longer text shows this many and an ellipsis). */
+    static final int DOTS_MAX = 32;
+
+    /** The text of a credential edit's box that holds {@code count} units: dots only (2026-11-27 A3-3). */
+    static String dots(long count) {
+        if (count <= 0) {
+            return "";
+        }
+        StringBuilder dots = new StringBuilder();
+        for (long at = 0; at < Math.min(count, DOTS_MAX); at++) {
+            dots.append('●');
+        }
+        if (count > DOTS_MAX) {
+            dots.append('…');
+        }
+        return dots.toString();
     }
 
     /** {@code {"t":"copied","id":N,"ok":B}}. */

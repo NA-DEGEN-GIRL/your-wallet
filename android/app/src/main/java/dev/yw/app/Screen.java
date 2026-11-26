@@ -33,6 +33,10 @@ import java.util.Map;
  * while the process is not frozen) and {@code shown} ({@link FrontGate}: the main screen's content is hidden from
  * {@code life back} until Rust's {@code shown} of the next {@code front}, so nothing drawn before the time-away check is
  * seen).
+ *
+ * <p>2026-11-27 A3-3 (spec/15 §9.2): the {@code cred_dots} frames of the model drawn now are kept with it and applied
+ * again when an Activity attaches: they come while the credential window covers the main Activity (which does not draw
+ * then), and the main Activity draws the kept model again when it comes back.
  */
 final class Screen {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -45,6 +49,8 @@ final class Screen {
     private static final Runnable WAKE = () -> send(UiWire.wake());
     private static Context app;
     private static Object model;
+    /** The dot counts of {@link #model}'s credential edits by slot (2026-11-27 A3-3). */
+    private static final Map<Long, Object> DOTS = new HashMap<>();
     private static MainActivity shown;
     /** The started Activity that can start a secret window (main or secret), or null (2026-11-25 A2-7). */
     private static Activity top;
@@ -133,6 +139,9 @@ final class Screen {
         activity.setScreenShown(!GATE.hidden());
         if (model != null) {
             activity.drawModel(model);
+            for (Object dots : DOTS.values()) {
+                activity.applyFrame(dots);
+            }
         }
     }
 
@@ -148,8 +157,17 @@ final class Screen {
         switch (kind) {
             case "model":
                 model = frame;
+                DOTS.clear();
                 if (shown != null) {
                     shown.drawModel(frame);
+                }
+                break;
+            case "cred_dots":
+                if (model != null && Json.number(frame, "rev", -2) == Json.number(model, "rev", -1)) {
+                    DOTS.put(Json.number(frame, "slot", -1), frame);
+                }
+                if (shown != null) {
+                    shown.applyFrame(frame);
                 }
                 break;
             case "field":

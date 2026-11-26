@@ -12,8 +12,10 @@ use yw_core::lang::Lang;
 use yw_engine::badge::{Badge, Mark};
 use yw_engine::cmd::{BookPress, CorePress, EvmPress, Press, SolPress};
 use yw_engine::effect::Effect;
-use yw_engine::form::{CredField, EditField};
-use yw_engine::screen::Tone;
+use yw_engine::form::{CredField, CredSource, EditField};
+use yw_engine::screen::{SettingsSection, Tone};
+use yw_engine::settings::RpcTemplate;
+
 use yw_engine::screen::model::{
     Act, Ctl, CtlKind, Face, GLYPH_CHECK, GLYPH_COPY, GLYPH_DOWN, GLYPH_LINK, GLYPH_OPEN,
     GLYPH_SAVE, GLYPH_UP, Item, Style, T_COPIED, T_COPIED_ADDRESS,
@@ -896,4 +898,118 @@ fn decoded_inputs_resolve_the_same() {
     };
     assert_eq!(wallet.on_input(input, &Facts), InputOutcome::Done);
     assert_eq!(wallet.screen, Screen::CreateIntro);
+}
+
+// --- Credential edits (2026-11-27 A3-3, spec/15 §9.2) -----------------------------------------
+
+/// The fields a press asked the shell's buffers for (and the units it gave each).
+struct Recorder(std::cell::RefCell<Vec<CredField>>);
+
+impl CredSource for Recorder {
+    fn units(&self, field: CredField) -> yw_core::secret::Zeroizing<Vec<u16>> {
+        self.0.borrow_mut().push(field);
+        yw_core::secret::Zeroizing::new("node-1".encode_utf16().collect())
+    }
+}
+
+fn network_wallet() -> Wallet {
+    let mut wallet = first_run_wallet();
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.settings.rpc_template = RpcTemplate::QuickNode;
+    wallet.screen = Screen::Settings(SettingsSection::Network);
+    wallet
+}
+
+/// A tap on a drawn credential edit comes back to the shell with the field and its drawn limit,
+/// only for the model drawn last; a press slot, a plain edit and a past slot are refused; the
+/// decoded bytes resolve the same. Nothing reaches the logic.
+#[test]
+fn a_tapped_credential_edit_opens_its_field() {
+    let mut wallet = network_wallet();
+    let _ = wallet.draw(&Facts);
+    let name = slot_of(&wallet, Act::Cred(CredField::QnName));
+    let cred = |rev, slot| Input::Cred { rev, slot };
+    assert_eq!(wallet.on_input(cred(0, name), &Facts), InputOutcome::Stale);
+    assert_eq!(
+        wallet.on_input(cred(1, name), &Facts),
+        InputOutcome::Cred {
+            field: CredField::QnName,
+            limit: 256
+        }
+    );
+    let save = slot_of(&wallet, Act::Press(Press::Core(CorePress::TemplateSave)));
+    assert_eq!(
+        wallet.on_input(cred(1, save), &Facts),
+        InputOutcome::Refused
+    );
+    assert_eq!(
+        wallet.on_input(cred(1, 9_999), &Facts),
+        InputOutcome::Refused
+    );
+    assert!(take_all(&mut wallet).is_empty(), "a tap changes nothing");
+    let bytes = format!(r#"{{"t":"cred","rev":1,"slot":{name}}}"#);
+    let Ok(input) = decode_input(bytes.as_bytes()) else {
+        panic!("decode");
+    };
+    assert!(matches!(
+        wallet.on_input(input, &Facts),
+        InputOutcome::Cred {
+            field: CredField::QnName,
+            ..
+        }
+    ));
+    assert!(format!("{:?}", cred(1, name)).starts_with("Cred"));
+    for bad in [
+        r#"{"t":"cred","rev":1}"#,
+        r#"{"t":"cred","rev":1,"slot":2,"text":"x"}"#,
+        r#"{"t":"cred","rev":-1,"slot":2}"#,
+        r#"{"t":"cred","rev":1,"slot":65536}"#,
+    ] {
+        assert!(decode_input(bad.as_bytes()).is_err(), "{bad}");
+    }
+    // The pairing link is a plain field drawn like a credential: its tap is refused (spec/15
+    // §12.2 until A7-3), and a plain edit is no credential edit.
+    let mut wallet = book_form_wallet();
+    let _ = wallet.draw(&Facts);
+    let label = slot_of(&wallet, Act::Field(EditField::BookLabel));
+    assert_eq!(
+        wallet.on_input(cred(1, label), &Facts),
+        InputOutcome::Refused
+    );
+}
+
+/// A press asks the shell's buffers for exactly the fields its handler reads, and only for those
+/// drawn (the `QuickNode` screen draws no Alchemy key: `Absent`); a press that reads none asks
+/// nothing; a stale press asks nothing.
+#[test]
+fn a_press_reads_only_its_drawn_credential_fields() {
+    let mut wallet = network_wallet();
+    let _ = wallet.draw(&Facts);
+    let save = slot_of(&wallet, Act::Press(Press::Core(CorePress::TemplateSave)));
+    let recorder = Recorder(std::cell::RefCell::new(Vec::new()));
+    assert_eq!(
+        wallet.on_input_with(press(0, save), &Facts, &recorder),
+        InputOutcome::Stale
+    );
+    assert!(recorder.0.borrow().is_empty());
+    assert_eq!(
+        wallet.on_input_with(press(1, save), &Facts, &recorder),
+        InputOutcome::Done
+    );
+    assert_eq!(
+        *recorder.0.borrow(),
+        [CredField::QnName, CredField::QnToken]
+    );
+    let _ = take_all(&mut wallet);
+    let _ = wallet.draw(&Facts);
+    let rev = wallet.drawn().map_or(0, Drawn::rev);
+    recorder.0.borrow_mut().clear();
+    let section = slot_of(&wallet, Act::Press(Press::Core(CorePress::SectionOther)));
+    assert_eq!(
+        wallet.on_input_with(press(rev, section), &Facts, &recorder),
+        InputOutcome::Done
+    );
+    assert!(recorder.0.borrow().is_empty(), "{:?}", recorder.0.borrow());
 }

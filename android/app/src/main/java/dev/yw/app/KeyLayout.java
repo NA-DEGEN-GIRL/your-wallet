@@ -8,6 +8,10 @@ package dev.yw.app;
  *
  * <p>Modes (the window model's {@code keys}): {@code text} (passwords, passphrases, keys: four layers that together
  * hold every printable ASCII character), {@code words} (W05: a-z and space), {@code letters} (W10: a-z), {@code none}.
+ * 2026-11-27 A3-3 (spec/15 §9.2): and {@code url} (the RPC and API credential windows): the letters with {@code /} and
+ * {@code .} at hand, and a URL layer first behind {@link #URLS} (the digits and every character of a URL besides the
+ * letters: {@code :/.-_~?=&%#@+!$*,;'()[]}), whose shift leads on to the text mode's two symbol layers, so that every
+ * printable ASCII character can be typed there too.
  *
  * <p>Labels are the characters themselves or symbols (no word to translate, spec/15 §3.3). Platform-neutral: the
  * JVM runner checks the layout (JvmTests.keyLayout).
@@ -22,6 +26,9 @@ final class KeyLayout {
     /** Back to the letters. */
     static final int LETTERS = -3;
 
+    /** To the URL layer (the {@code url} mode's letters; 2026-11-27 A3-3). */
+    static final int URLS = -4;
+
     static final int BACKSPACE = 0x08;
     static final int ENTER = 0x0D;
     static final int SPACE = 0x20;
@@ -31,6 +38,8 @@ final class KeyLayout {
     static final int UPPER = 1;
     static final int SYMBOL = 2;
     static final int MORE = 3;
+    /** The URL layer of the {@code url} mode (2026-11-27 A3-3). */
+    static final int URL = 4;
 
     private KeyLayout() {}
 
@@ -61,8 +70,25 @@ final class KeyLayout {
         if ("letters".equals(mode)) {
             return new int[][] {chars("qwertyuiop"), chars("asdfghjkl"), with(BACKSPACE, "zxcvbnm", ENTER)};
         }
-        if (!"text".equals(mode)) {
+        boolean url = "url".equals(mode);
+        if (!"text".equals(mode) && !url) {
             return new int[0][];
+        }
+        if (url && layer == URL) {
+            return new int[][] {
+                chars("1234567890"),
+                chars(":/.-_~?=&%"),
+                with(SHIFT, "@#+!$*,;", BACKSPACE),
+                new int[] {LETTERS, '\'', '(', ')', '[', ']', ENTER}
+            };
+        }
+        if (url && (layer == LOWER || layer == UPPER)) {
+            return new int[][] {
+                chars(layer == UPPER ? "QWERTYUIOP" : "qwertyuiop"),
+                chars(layer == UPPER ? "ASDFGHJKL" : "asdfghjkl"),
+                with(SHIFT, layer == UPPER ? "ZXCVBNM" : "zxcvbnm", BACKSPACE),
+                new int[] {URLS, '/', SPACE, '.', ENTER}
+            };
         }
         switch (layer) {
             case UPPER:
@@ -109,6 +135,8 @@ final class KeyLayout {
                 return layer == SYMBOL ? MORE : SYMBOL;
             case SYMBOLS:
                 return SYMBOL;
+            case URLS:
+                return URL;
             case LETTERS:
                 return LOWER;
             default:
@@ -125,8 +153,9 @@ final class KeyLayout {
     static String label(int code, int layer) {
         switch (code) {
             case SHIFT:
-                return layer == SYMBOL ? "#+=" : layer == MORE ? "123" : "⇧";
+                return layer == SYMBOL || layer == URL ? "#+=" : layer == MORE ? "123" : "⇧";
             case SYMBOLS:
+            case URLS:
                 return "123";
             case LETTERS:
                 return "abc";

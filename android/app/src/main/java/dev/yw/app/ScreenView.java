@@ -37,8 +37,11 @@ import java.util.Map;
  * model, a control knows only its slot, and a press or a typed text goes back as an input naming the model's revision
  * and that slot (UiWire). Item kinds are drawn plainly; the colours follow the item's tone or style.
  *
- * <p>A credential edit ({@code "c":"cred"}) is drawn as an empty box that takes no input: credentials are typed only
- * on the app keyboard of the secret windows (spec/15 §9.2, A3/A7), never through the system keyboard. Plain edits use
+ * <p>A credential edit ({@code "c":"cred"}) is drawn as a box that takes no text: credentials are typed only on the
+ * app keyboard of their secure window (spec/15 §9.2), never through the system keyboard. 2026-11-27 A3-3: a tap on an
+ * enabled one sends {@code {"t":"cred","rev":R,"slot":S}} (Rust opens the window) and the box shows as many dots as
+ * Rust's {@code cred_dots} frame of the drawn model says the field holds ({@link UiWire#dots}); before, the box was
+ * always empty and took no tap. The pairing link (drawn the same way) refuses the tap in Rust. Plain edits use
  * the system keyboard with suggestions, personalised learning and autofill off (2026-11-25 A2-6 review: the learning
  * flag added; it is a request to the keyboard, not a guarantee, spec/15 §9.2).
  *
@@ -58,6 +61,9 @@ final class ScreenView {
 
         /** Sends a typed text; false when it could not be sent (too long for Rust to read). */
         boolean edit(long rev, long slot, String text);
+
+        /** A credential edit was tapped (2026-11-27 A3-3). */
+        void cred(long rev, long slot);
     }
 
     private static final int INK = 0xff1f2328;
@@ -76,6 +82,8 @@ final class ScreenView {
     /** The edits sent per slot since the model was drawn (a field frame's {@code seen} is compared with it). */
     private final Map<Long, Long> sent = new HashMap<>();
     private final Map<Long, View> controls = new HashMap<>();
+    /** Each drawn credential edit by slot (2026-11-27 A3-3: its dots). */
+    private final Map<Long, TextView> creds = new HashMap<>();
     private boolean writing;
 
     ScreenView(Context context, LinearLayout root, Sink sink) {
@@ -106,6 +114,7 @@ final class ScreenView {
         edits.clear();
         sent.clear();
         controls.clear();
+        creds.clear();
         root.removeAllViews();
         Deque<LinearLayout> cards = new ArrayDeque<>();
         cards.push(root);
@@ -150,7 +159,12 @@ final class ScreenView {
             return;
         }
         long slot = Json.number(frame, "slot", -1);
-        if ("field".equals(kind)) {
+        if ("cred_dots".equals(kind)) {
+            TextView box = creds.get(slot);
+            if (box != null) {
+                box.setText(UiWire.dots(Json.number(frame, "n", 0)));
+            }
+        } else if ("field".equals(kind)) {
             EditText edit = edits.get(slot);
             String text = Json.string(frame, "text");
             if (edit != null && text != null && UiWire.fieldApplies(frame, rev, sent.getOrDefault(slot, 0L))) {
@@ -556,17 +570,21 @@ final class ScreenView {
                 break;
             }
             case "cred": {
-                // Never the system keyboard (class doc): an empty box until the app keyboard exists.
+                // Never the system keyboard (class doc): a tap asks Rust for the secure window; the box shows dots only.
                 TextView box = new TextView(context);
                 GradientDrawable shape = new GradientDrawable();
                 shape.setStroke(dp(1), RULE);
                 shape.setCornerRadius(dp(4));
                 box.setBackground(shape);
                 box.setMinHeight(dp(40));
+                box.setPadding(dp(8), dp(8), dp(8), dp(8));
+                box.setTextColor(INK);
+                box.setSingleLine(true);
                 box.setFocusable(false);
                 box.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+                box.setOnClickListener(clicked -> sink.cred(drawnRev, slot));
+                creds.put(slot, box);
                 view = box;
-                on = false;
                 break;
             }
             default:

@@ -257,6 +257,9 @@ pub fn cred_id_of(field: CredField) -> u16 {
 /// The credential edits the handler of press `id` reads (plan §3.4); `on_command` captures each
 /// of them with the press. A network row's `테스트` and the S10 cards' `테스트` read the open
 /// `교체` field only when it is that network's (the units are wiped unread otherwise).
+/// 2026-11-27 (spec/15 §17 A3-3): the rule is the engine's, keyed by the press
+/// (`yw_engine::form::creds_for`, which the Android shell fills its presses by); this table, keyed
+/// by the control id, stays as it was and is pinned to it (`creds_for_is_the_engine_rule`).
 #[must_use]
 pub fn creds_for(id: u16) -> &'static [CredField] {
     use screens::ids;
@@ -1789,6 +1792,21 @@ mod tests {
             assert_eq!(creds_for(ids::ROW_BASE + 3 * row + 2), [] as [CredField; 0]);
         }
         assert!(creds_for(IDOK).is_empty() && creds_for(IDCANCEL).is_empty());
+    }
+
+    /// 2026-11-27 (spec/15 §17 A3-3): this table is the engine's rule (`yw_engine::form::
+    /// creds_for`, keyed by the press) for the press of every id the window can send, so the
+    /// Windows capture and the Android shell's fill read the same fields for the same press.
+    #[test]
+    fn creds_for_is_the_engine_rule() {
+        let controls = ControlSet::default();
+        let mut listed = 0_usize;
+        for id in every_id().into_iter().chain([IDOK, IDCANCEL]) {
+            let engine = press_of(id, &controls).map_or(&[][..], yw_engine::form::creds_for);
+            assert_eq!(creds_for(id), engine, "{id}");
+            listed += usize::from(!engine.is_empty());
+        }
+        assert!(listed > 8, "{listed}");
     }
 
     /// `capture` gives every listed field an entry — its units, or `Absent` when the edit does

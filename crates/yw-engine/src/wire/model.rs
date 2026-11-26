@@ -91,6 +91,22 @@ impl Drawn {
         self.slots.get(usize::try_from(slot).ok()?)
     }
 
+    /// The limit the edit at `slot` was drawn with (`None`: no such control, or none drawn;
+    /// 2026-11-27 A3-3, the Android credential window's limit).
+    #[must_use]
+    pub fn limit(&self, slot: u32) -> Option<u32> {
+        let wanted = usize::try_from(slot).ok()?;
+        let mut at = 0_usize;
+        let mut found = None;
+        for_each_ctl(&self.items, &mut |_, ctl| {
+            if at == wanted {
+                found = ctl.limit;
+            }
+            at = at.saturating_add(1);
+        });
+        found
+    }
+
     /// The slots of the controls that do `act` (a check box's state set aside), in order.
     pub fn slots_of(&self, act: Act) -> impl Iterator<Item = u32> + '_ {
         self.slots.iter().enumerate().filter_map(move |(at, slot)| {

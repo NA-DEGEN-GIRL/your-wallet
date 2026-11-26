@@ -36,6 +36,8 @@ public final class JvmTests {
         run("QR modules are read from their hex", JvmTests::qrModules);
         run("secret window inputs are the bytes Rust decodes", JvmTests::secretInputs);
         run("the app keyboard types every printable ASCII unit", JvmTests::keyLayout);
+        run("the URL keyboard types every printable ASCII unit, a URL's on one layer", JvmTests::urlLayout);
+        run("a credential tap and dots are the bytes Rust decodes and a count", JvmTests::credWire);
         run("secret windows close by session, by window and by resync", JvmTests::secretWindows);
         run("a held button takes its label from the model", JvmTests::heldButtonLabel);
         run("a button a finger is on is not rebuilt", JvmTests::heldButtons);
@@ -454,6 +456,78 @@ public final class JvmTests {
         // Labels are characters or symbols: no Hangul, no letters beyond the keyboard's own glyphs.
         for (int code = 0x20; code <= 0x7e; code++) {
             check(KeyLayout.label(code, 0).length() == 1, "label of " + code);
+        }
+    }
+
+    /**
+     * 2026-11-27 A3-3 (spec/15 §9.2): the {@code url} mode's layers reached from its letters hold every printable ASCII
+     * unit; its URL layer (one key from the letters) holds the digits and every non-letter character of a URL (RFC 3986
+     * unreserved, reserved and {@code %}); the text mode is unchanged.
+     */
+    private static void urlLayout() {
+        java.util.Set<Integer> all = new java.util.TreeSet<>();
+        java.util.Set<Integer> seen = new java.util.TreeSet<>();
+        java.util.ArrayDeque<Integer> todo = new java.util.ArrayDeque<>();
+        todo.add(KeyLayout.LOWER);
+        while (!todo.isEmpty()) {
+            int layer = todo.poll();
+            if (!seen.add(layer)) {
+                continue;
+            }
+            for (int[] row : KeyLayout.rows("url", layer)) {
+                for (int code : row) {
+                    check(!KeyLayout.label(code, layer).isEmpty(), "label");
+                    if (KeyLayout.sends(code)) {
+                        all.add(code);
+                    } else {
+                        todo.add(KeyLayout.next(layer, code));
+                    }
+                }
+            }
+        }
+        java.util.Set<Integer> expected = new java.util.TreeSet<>();
+        for (int unit = 0x20; unit <= 0x7e; unit++) {
+            expected.add(unit);
+        }
+        expected.add(KeyLayout.BACKSPACE);
+        expected.add(KeyLayout.ENTER);
+        check(all.equals(expected), "url layers: " + all);
+        check(KeyLayout.next(KeyLayout.LOWER, KeyLayout.URLS) == KeyLayout.URL, "to the URL layer");
+        check(KeyLayout.next(KeyLayout.URL, KeyLayout.SHIFT) == KeyLayout.SYMBOL, "URL shift");
+        check(KeyLayout.next(KeyLayout.URL, KeyLayout.LETTERS) == KeyLayout.LOWER, "URL letters");
+        java.util.Set<Integer> url = new java.util.TreeSet<>();
+        for (int[] row : KeyLayout.rows("url", KeyLayout.URL)) {
+            for (int code : row) {
+                url.add(code);
+            }
+        }
+        for (char wanted : "0123456789-._~:/?#[]@!$&'()*+,;=%".toCharArray()) {
+            check(url.contains((int) wanted), "URL layer has " + wanted);
+        }
+        boolean hasUrls = false;
+        for (int[] row : KeyLayout.rows("url", KeyLayout.LOWER)) {
+            for (int code : row) {
+                hasUrls |= code == KeyLayout.URLS;
+            }
+        }
+        check(hasUrls, "the letters lead to the URL layer");
+        for (int[] row : KeyLayout.rows("text", KeyLayout.LOWER)) {
+            for (int code : row) {
+                check(code != KeyLayout.URLS, "the text mode has no URL key");
+            }
+        }
+        check(KeyLayout.rows("text", KeyLayout.URL).length == 4, "text mode's default layer for an unknown one");
+    }
+
+    /** 2026-11-27 A3-3 (spec/15 §9.2): the tap's bytes (yw-engine wire tests decode them) and the box's dots. */
+    private static void credWire() {
+        check(Arrays.equals(UiWire.cred(3, 7), utf8("{\"t\":\"cred\",\"rev\":3,\"slot\":7}")), "cred");
+        check(UiWire.dots(0).isEmpty() && UiWire.dots(-1).isEmpty(), "none");
+        check(UiWire.dots(3).equals("●●●"), "three");
+        String many = UiWire.dots(1_000);
+        check(many.length() == UiWire.DOTS_MAX + 1 && many.endsWith("…"), "capped");
+        for (char dot : many.substring(0, UiWire.DOTS_MAX).toCharArray()) {
+            check(dot == '●', "dots only");
         }
     }
 

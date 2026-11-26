@@ -2,14 +2,34 @@
 //! input decoder over xorshift64* mutations of every input kind, and the decoded inputs applied to
 //! a wallet with a drawn model. Invariants: no panic; a press reaches the logic only when it
 //! names the model drawn last and a slot whose control takes a press, and an edit only for a
-//! plain, writable edit; no input of another revision is ever taken.
+//! plain, writable edit; no input of another revision is ever taken. 2026-11-27 (A3-3, spec/15
+//! §9.2): and the credential tap `cred`: it opens a field only for an enabled, writable credential
+//! edit of the model drawn last, and a press (on a wallet showing the network settings, whose
+//! credential edits are drawn) asks the shell's buffers only for fields the engine's rule names for
+//! it and the model drew.
 //! Run with `cargo test --release -p yw-engine --test fuzz_lite_android_input -- --ignored`.
 
 mod wire_support;
 
+use std::cell::RefCell;
+
 use wire_support::{Facts, first_run_wallet, take_all};
+use yw_core::secret::Zeroizing;
+use yw_engine::form::{CredField, CredSource, creds_for};
+use yw_engine::screen::SettingsSection;
 use yw_engine::screen::model::{Act, CtlKind};
+use yw_engine::wallet::{AppMode, Screen};
 use yw_engine::wire::{Input, InputOutcome, decode_input};
+
+/// The fields a press asked for.
+struct Recorder(RefCell<Vec<CredField>>);
+
+impl CredSource for Recorder {
+    fn units(&self, field: CredField) -> Zeroizing<Vec<u16>> {
+        self.0.borrow_mut().push(field);
+        Zeroizing::new(vec![0x61; 3])
+    }
+}
 
 struct Mutator {
     state: u64,
@@ -88,6 +108,8 @@ fn seeds() -> Vec<Vec<u8>> {
         r#"{"t":"tick"}"#,
         r#"{"t":"timer","id":"send_check"}"#,
         r#"{"t":"copied","id":3,"ok":false}"#,
+        r#"{"t":"cred","rev":1,"slot":5}"#,
+        r#"{"t":"cred","rev":2,"slot":0}"#,
     ]
     .into_iter()
     .map(|seed| seed.as_bytes().to_vec())
@@ -168,4 +190,95 @@ fn fuzz_lite_android_input() {
     // The seeds name real slots of the first model: some inputs are taken, so the invariants
     // above were exercised (a run of 20 000 takes many).
     assert!(runs() < 1_000 || taken > 0, "no input was taken");
+}
+
+/// 2026-11-27 (A3-3): taps and presses at random slots of the network settings, whose credential
+/// edits are drawn (module doc).
+#[test]
+#[ignore = "fuzz-lite: run with --ignored (scripts/check.ps1 runs it with YW_FUZZ_RUNS)"]
+fn fuzz_lite_android_cred_input() {
+    let mut mutator = Mutator {
+        state: 0x2545_f491_4f6c_dd1d,
+    };
+    let network = || {
+        let mut wallet = first_run_wallet();
+        wallet.mode = AppMode::Unlocked {
+            alt_passphrase: false,
+        };
+        wallet.screen = Screen::Settings(SettingsSection::Network);
+        wallet
+    };
+    let mut wallet = network();
+    let _ = wallet.draw(&Facts);
+    let (mut opened, mut asked) = (0_u32, 0_u32);
+    for _ in 0..runs() {
+        let rev = wallet
+            .drawn()
+            .map_or(0, yw_engine::wire::Drawn::rev)
+            .saturating_sub(u64::from(mutator.below(5) == 0));
+        let slot = mutator.below(64);
+        let kind = if mutator.below(2) == 0 {
+            "cred"
+        } else {
+            "press"
+        };
+        let bytes = format!(r#"{{"t":"{kind}","rev":{rev},"slot":{slot}}}"#);
+        let Ok(input) = decode_input(bytes.as_bytes()) else {
+            unreachable!("{bytes}");
+        };
+        let drawn = wallet.drawn().cloned();
+        let recorder = Recorder(RefCell::new(Vec::new()));
+        let outcome = wallet.on_input_with(input, &Facts, &recorder);
+        let info = drawn.as_ref().and_then(|drawn| {
+            u32::try_from(slot)
+                .ok()
+                .and_then(|slot| drawn.slot(slot))
+                .cloned()
+        });
+        if let InputOutcome::Cred { field, limit } = outcome {
+            let drawn = drawn
+                .as_ref()
+                .unwrap_or_else(|| unreachable!("opened without a model"));
+            assert_eq!(rev, drawn.rev(), "{bytes}");
+            let info = info
+                .as_ref()
+                .unwrap_or_else(|| unreachable!("opened without a slot"));
+            assert!(info.enabled && info.act == Act::Cred(field), "{bytes}");
+            assert!(limit <= field.cap() && limit > 0, "{bytes}");
+            opened = opened.saturating_add(1);
+        }
+        let fields = recorder.0.into_inner();
+        if !fields.is_empty() {
+            assert_eq!(outcome, InputOutcome::Done, "{bytes}");
+            let drawn = drawn
+                .as_ref()
+                .unwrap_or_else(|| unreachable!("asked without a model"));
+            let Some(Act::Press(press)) = info.as_ref().map(|info| info.act) else {
+                unreachable!("asked by no press: {bytes}");
+            };
+            for field in &fields {
+                assert!(creds_for(press).contains(field), "{bytes} {field:?}");
+                assert!(
+                    drawn.slots_of(Act::Cred(*field)).next().is_some(),
+                    "{bytes}"
+                );
+            }
+            asked = asked.saturating_add(1);
+        }
+        if take_all(&mut wallet)
+            .iter()
+            .any(|effect| matches!(effect, yw_engine::effect::Effect::Render))
+        {
+            let _ = wallet.draw(&Facts);
+        }
+        // A press may leave the settings: back to them now and then.
+        if mutator.below(16) == 0 {
+            wallet = network();
+            let _ = wallet.draw(&Facts);
+        }
+    }
+    assert!(
+        runs() < 1_000 || (opened > 0 && asked > 0),
+        "{opened} {asked}"
+    );
 }

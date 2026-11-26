@@ -659,10 +659,12 @@ impl SecretHost {
     /// (`crate::ui_host::UiHost::resync`): first `s_keep` naming the windows that may exist (the
     /// asked session's, any instance, and the open one; 2026-11-25 A2-7 review: Java closes every
     /// other, so a dropped `s_close` still closes its window), then the asked window's open and
-    /// the open window's model.
+    /// the open window's model. 2026-11-27 (A3-3): `also` names the credential windows
+    /// (`crate::cred`) that may stay too: one `s_keep` for both.
     #[must_use]
-    pub fn resync(&self, now_ms: u64) -> Vec<Vec<u8>> {
-        let mut kept = Vec::new();
+    pub fn resync(&self, now_ms: u64, also: &[(u64, u32)]) -> Vec<Vec<u8>> {
+        let mut kept = also.to_vec();
+
         if let Some(asked) = self.asked {
             kept.push((asked.serial, 0));
         }

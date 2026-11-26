@@ -1,0 +1,610 @@
+//! The Android shell's credential windows (spec/15 §9.2, §3.2; 2026-11-27 A3-3): the seven RPC
+//! and API credential edits of the main screens (`yw_engine::form::CredField`: the `QuickNode`
+//! name and token, the Alchemy key, a network's replacement RPC address, S08's `QuickNode`
+//! address, the custom chain's RPC address, the AI explanation's key) are typed only on the app
+//! keyboard, never through the system keyboard, and their text never leaves Rust but into the
+//! press that reads it.
+//!
+//! - **Buffers.** The text of each field is a wiped buffer here ([`CredHost`]; the engine's
+//!   `secure_field::SecretField`, printable ASCII, fixed storage of the drawn edit's limit). The
+//!   main screen's model has none of it: the shell sends the drawn credential edits only their
+//!   unit counts (`{"t":"cred_dots","rev":R,"slot":S,"n":N}`, a frame of that model), and Java
+//!   draws that many dots. A press takes the text of the fields the engine's rule names for it
+//!   (`yw_engine::form::creds_for`), as a wiped copy, through [`CredSource`] — never another
+//!   field's, never for another press.
+//! - **Window.** A tap on a drawn credential edit (the engine resolves it like a press:
+//!   `wire::Input::Cred`, the model drawn last, an enabled writable credential edit) opens a
+//!   secure window for that field with the secret windows' two-phase open (spec/15 §9.1 N23,
+//!   `crate::secret_host`): `s_open` with a serial of this host's own range ([`SERIAL_BASE`] and
+//!   up, which no secret session of the wallet reaches), Java's `SecretActivity` sets
+//!   `FLAG_SECURE`, reads it back and answers `s_ready`; only a secure ready of the asked serial
+//!   with a new window id opens it, any other ready closes that window, and no ready within
+//!   [`OPEN_WAIT_MS`] closes the ask. The window model is the secret windows' `s_model`: the
+//!   field's name as the title, one masked field drawn only through its `secretFill` handle (dots;
+//!   the plain text only while its `보기` is held and the window has the focus), its `count/limit`,
+//!   `모두 지우기` and `확인`, the secret surface's bands and the keyboard `url` (the text layers
+//!   and a URL/symbol layer: every printable ASCII unit). A key goes into the buffer in place
+//!   (Backspace removes the last unit, Enter or `확인` or Back closes the window); a key that names
+//!   another window or field is dropped. There is no paste (spec/15 §9.2, D10).
+//! - **Clearing.** A buffer is wiped by `Effect::ClearCred` (the handler's own clear, as Windows
+//!   empties the edit), by the lock, by the app going to the background, and by every model that
+//!   no longer draws its field (a screen change: the Windows edit is gone with its screen); its
+//!   window closes with it. A tap of another model's revision opens nothing (the engine's
+//!   `Stale`). While a secret window of the wallet is asked or open no credential window opens,
+//!   and a secret window's open closes the credential window first (spec/15 D27's rule for the
+//!   approval window: nothing opens over a typing finger).
+//!
+//! No frame, log line or `Debug` here carries a field's text (the `Debug` of [`CredHost`] counts
+//! units). Platform-neutral (no `unsafe`): the gate's Windows build tests it.
+#![forbid(unsafe_code)]
+
+use core::fmt;
+
+use yw_core::lang::Lang;
+use yw_core::secret::Zeroizing;
+use yw_engine::form::{CredField, CredSource};
+use yw_engine::logging;
+use yw_engine::protection::{Band, DeviceFacts};
+use yw_engine::screen::model::Act;
+use yw_engine::secret::input::SecretButton;
+use yw_engine::secret::text;
+use yw_engine::secure_field::{Charset, SecretField};
+use yw_engine::wire::Drawn;
+use yw_json::{Number, Object, Value};
+
+use crate::secret_host::{FillItem, handle, parse_handle};
+use crate::secret_keys::{Control, Edge, KeyEvent, KeyTarget};
+use crate::secret_wire::{self, SecretInput};
+
+/// The first serial of a credential window (2026-11-27 A3-3): far above any secret session the
+/// wallet counts (from 1, one per window), so Java's window bookkeeping, which is by serial,
+/// never mixes the two.
+pub const SERIAL_BASE: u64 = 1 << 40;
+
+/// How long an open waits for Java's ready answer (as a secret window's).
+pub const OPEN_WAIT_MS: u64 = crate::secret_host::OPEN_WAIT_MS;
+
+/// The unit a masked field is drawn with (the secret windows' dot, `SecretField::render_utf16`).
+const DOT: u16 = 0x25CF;
+
+/// Backspace, Enter.
+const BACKSPACE: u16 = 0x08;
+const ENTER: u16 = 0x0D;
+
+/// The window asked of Java, waiting for its ready answer.
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    serial: u64,
+    field: CredField,
+    lang: Lang,
+    at_ms: u64,
+}
+
+/// The open window.
+struct OpenWin {
+    serial: u64,
+    field: CredField,
+    win: u32,
+    lang: Lang,
+    bands: Vec<Band>,
+    /// The field's `보기` is held.
+    revealing: bool,
+    /// The window has the focus (a reveal ends when it loses it).
+    focused: bool,
+}
+
+/// One field's text.
+struct Buffer {
+    field: CredField,
+    text: SecretField,
+}
+
+/// The credential windows and buffers (module doc).
+pub struct CredHost {
+    buffers: Vec<Buffer>,
+    asked: Option<Asked>,
+    open: Option<OpenWin>,
+    last_serial: u64,
+    last_win: u32,
+}
+
+/// Fields and unit counts, the windows' serials: never a text.
+impl fmt::Debug for CredHost {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CredHost")
+            .field(
+                "buffers",
+                &self
+                    .buffers
+                    .iter()
+                    .map(|buffer| (buffer.field, buffer.text.len()))
+                    .collect::<Vec<_>>(),
+            )
+            .field("asked", &self.asked.map(|asked| asked.serial))
+            .field(
+                "open",
+                &self.open.as_ref().map(|open| (open.serial, open.win)),
+            )
+            .field("last_serial", &self.last_serial)
+            .field("last_win", &self.last_win)
+            .finish()
+    }
+}
+
+impl Default for CredHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The text of a field for a press: a wiped copy, empty when the field holds nothing.
+impl CredSource for CredHost {
+    fn units(&self, field: CredField) -> Zeroizing<Vec<u16>> {
+        self.buffer(field).map_or_else(
+            || Zeroizing::new(Vec::new()),
+            |text| text.render_utf16(false),
+        )
+    }
+}
+
+impl CredHost {
+    /// No buffer, no window.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            buffers: Vec::new(),
+            asked: None,
+            open: None,
+            last_serial: SERIAL_BASE,
+            last_win: 0,
+        }
+    }
+
+    /// Whether `serial` is a credential window's (module doc).
+    #[must_use]
+    pub const fn owns_serial(serial: u64) -> bool {
+        serial >= SERIAL_BASE
+    }
+
+    /// The open window's id, if one is open.
+    #[must_use]
+    pub fn open_win(&self) -> Option<u32> {
+        self.open.as_ref().map(|open| open.win)
+    }
+
+    /// The field whose window is asked or open (tests).
+    #[must_use]
+    pub fn window_field(&self) -> Option<CredField> {
+        self.open
+            .as_ref()
+            .map(|open| open.field)
+            .or_else(|| self.asked.map(|asked| asked.field))
+    }
+
+    /// How many units `field` holds (0: none).
+    #[must_use]
+    pub fn len(&self, field: CredField) -> usize {
+        self.buffer(field).map_or(0, SecretField::len)
+    }
+
+    fn buffer(&self, field: CredField) -> Option<&SecretField> {
+        self.buffers
+            .iter()
+            .find(|buffer| buffer.field == field)
+            .map(|buffer| &buffer.text)
+    }
+
+    fn buffer_mut(&mut self, field: CredField) -> Option<&mut SecretField> {
+        self.buffers
+            .iter_mut()
+            .find(|buffer| buffer.field == field)
+            .map(|buffer| &mut buffer.text)
+    }
+
+    /// Asks Java for the window of `field` (the first phase): closes any window this host has
+    /// first, makes the field's buffer at `limit` units when it has none, and sends `s_open`.
+    pub fn ask(
+        &mut self,
+        field: CredField,
+        limit: usize,
+        lang: Lang,
+        now_ms: u64,
+        frames: &mut Vec<Vec<u8>>,
+    ) {
+        self.close(frames);
+        if self.buffer(field).is_none() {
+            let Ok(text) = SecretField::new(Charset::Printable, limit.clamp(1, field.cap())) else {
+                return;
+            };
+            self.buffers.push(Buffer { field, text });
+        }
+        self.last_serial = self.last_serial.saturating_add(1);
+        let serial = self.last_serial;
+        self.asked = Some(Asked {
+            serial,
+            field,
+            lang,
+            at_ms: now_ms,
+        });
+        frames.push(secret_wire::open_frame(serial));
+    }
+
+    /// Closes the asked or open window (its text stays in the buffer).
+    pub fn close(&mut self, frames: &mut Vec<Vec<u8>>) {
+        if let Some(asked) = self.asked.take() {
+            frames.push(secret_wire::close_frame(asked.serial));
+        }
+        if let Some(open) = self.open.take() {
+            frames.push(secret_wire::close_frame(open.serial));
+        }
+    }
+
+    /// Wipes every buffer and closes the window (the lock, the background).
+    pub fn clear_all(&mut self, frames: &mut Vec<Vec<u8>>) {
+        self.close(frames);
+        for buffer in &mut self.buffers {
+            buffer.text.clear();
+        }
+        self.buffers.clear();
+    }
+
+    /// `Effect::ClearCred`: wipes `field`'s buffer; its open window shows the empty field, and
+    /// the drawn edits of `drawn` show no dot.
+    pub fn clear(&mut self, field: CredField, drawn: Option<&Drawn>, frames: &mut Vec<Vec<u8>>) {
+        if let Some(text) = self.buffer_mut(field) {
+            text.clear();
+        }
+        if self.open.as_ref().is_some_and(|open| open.field == field) {
+            self.push_model(frames);
+        }
+        if let Some(drawn) = drawn {
+            self.dots(drawn, field, frames, true);
+        }
+    }
+
+    /// After every model the shell sends (module doc): the buffers of fields `drawn` no longer
+    /// draws are wiped (and their window closes), and the drawn edits of a field that holds text
+    /// get their dot count.
+    pub fn after_draw(&mut self, drawn: &Drawn, frames: &mut Vec<Vec<u8>>) {
+        let shown = |field: CredField| drawn.slots_of(Act::Cred(field)).next().is_some();
+        if self.window_field().is_some_and(|field| !shown(field)) {
+            self.close(frames);
+        }
+        self.buffers.retain_mut(|buffer| {
+            let keep = shown(buffer.field);
+            if !keep {
+                buffer.text.clear();
+            }
+            keep
+        });
+        for field in CredField::ALL {
+            self.dots(drawn, field, frames, false);
+        }
+    }
+
+    /// `{"t":"cred_dots",…}` for each drawn edit of `field`: always when `zero` (a clear), else
+    /// only when it holds text (a fresh model draws every credential edit empty).
+    fn dots(&self, drawn: &Drawn, field: CredField, frames: &mut Vec<Vec<u8>>, zero: bool) {
+        let count = self.len(field);
+        if count == 0 && !zero {
+            return;
+        }
+        for slot in drawn.slots_of(Act::Cred(field)) {
+            frames.push(dots_frame(drawn.rev(), slot, count));
+        }
+    }
+
+    /// One input of a credential window (`crate::secret_wire`, routed here by its serial or its
+    /// window): `true` when the field's text changed (the shell then sends the main screen's dot
+    /// count).
+    pub fn take_input(
+        &mut self,
+        input: SecretInput,
+        bands: impl FnOnce(Option<DeviceFacts>) -> Vec<Band>,
+        frames: &mut Vec<Vec<u8>>,
+    ) -> bool {
+        match input {
+            SecretInput::Ready {
+                serial,
+                win,
+                secure,
+                facts,
+            } => {
+                let fresh = win > self.last_win;
+                self.last_win = self.last_win.max(win);
+                let Some(asked) = self
+                    .asked
+                    .filter(|asked| asked.serial == serial)
+                    .filter(|_| fresh)
+                else {
+                    frames.push(secret_wire::close_win_frame(serial, win));
+                    return false;
+                };
+                self.asked = None;
+                if !secure {
+                    logging::warn("secret", "cred.flag_secure=failed", &[]);
+                    frames.push(secret_wire::close_frame(serial));
+                    return false;
+                }
+                self.open = Some(OpenWin {
+                    serial,
+                    field: asked.field,
+                    win,
+                    lang: asked.lang,
+                    bands: bands(facts),
+                    revealing: false,
+                    focused: true,
+                });
+                self.push_model(frames);
+                false
+            }
+            SecretInput::Gone { serial, win } => {
+                if self.asked.is_some_and(|asked| asked.serial == serial) {
+                    self.asked = None;
+                    frames.push(secret_wire::close_frame(serial));
+                }
+                if self
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.serial == serial && open.win == win)
+                {
+                    self.open = None;
+                }
+                false
+            }
+            SecretInput::Button { win, control, edge } => {
+                if self.open_win() != Some(win) {
+                    return false;
+                }
+                self.button(control, edge, frames)
+            }
+            SecretInput::Focus { win, on } => {
+                if let Some(open) = self.open.as_mut().filter(|open| open.win == win) {
+                    open.focused = on;
+                    if !on {
+                        open.revealing = false;
+                    }
+                    self.push_model(frames);
+                }
+                false
+            }
+            SecretInput::Back { win } => {
+                if self.open_win() == Some(win) {
+                    self.close(frames);
+                }
+                false
+            }
+        }
+    }
+
+    fn button(&mut self, control: Control, edge: Edge, frames: &mut Vec<Vec<u8>>) -> bool {
+        let Some(open) = self.open.as_mut() else {
+            return false;
+        };
+        let field = open.field;
+        match (control, edge) {
+            (Control::Button(SecretButton::Reveal(0)), Edge::Down) => {
+                open.revealing = open.focused;
+            }
+            (Control::Button(SecretButton::Reveal(_)), Edge::Up | Edge::Out) => {
+                open.revealing = false;
+            }
+            (Control::Button(SecretButton::Primary | SecretButton::Cancel), Edge::Up) => {
+                self.close(frames);
+                return false;
+            }
+            (Control::Button(SecretButton::ClearAll), Edge::Up) => {
+                let changed = self.len(field) > 0;
+                if let Some(text) = self.buffer_mut(field) {
+                    text.clear();
+                }
+                self.push_model(frames);
+                return changed;
+            }
+            _ => return false,
+        }
+        self.push_model(frames);
+        false
+    }
+
+    /// One `secretKey` of the open window (`crate::secret_keys`, routed here by its window): a
+    /// unit on field 0 goes into the buffer (module doc); `true` when the text changed.
+    pub fn take_key(&mut self, event: KeyEvent, frames: &mut Vec<Vec<u8>>) -> bool {
+        let Some(open) = self.open.as_ref().filter(|open| open.win == event.win) else {
+            return false;
+        };
+        if event.target != KeyTarget::Field(0) {
+            return false;
+        }
+        let field = open.field;
+        let changed = match event.unit {
+            ENTER => {
+                self.close(frames);
+                return false;
+            }
+            BACKSPACE => self.buffer_mut(field).is_some_and(SecretField::backspace),
+            0x20..=0x7E => self.buffer_mut(field).is_some_and(|text| {
+                matches!(
+                    text.push_unit(event.unit),
+                    yw_engine::secure_field::PushResult::Accepted
+                )
+            }),
+            _ => false,
+        };
+        self.push_model(frames);
+        changed
+    }
+
+    /// The main timer's tick: an asked window that never got ready closes.
+    pub fn tick(&mut self, now_ms: u64, frames: &mut Vec<Vec<u8>>) {
+        if let Some(asked) = self
+            .asked
+            .filter(|asked| now_ms.saturating_sub(asked.at_ms) >= OPEN_WAIT_MS)
+        {
+            self.asked = None;
+            logging::warn("secret", "cred.open_timeout", &[]);
+            frames.push(secret_wire::close_frame(asked.serial));
+        }
+    }
+
+    /// The units of `handle` for Java's `secretFill` (the open window's field: dots, or the text
+    /// while its `보기` is held), a copy wiped when dropped; `None` for any other handle.
+    #[must_use]
+    pub fn fill(&self, handle: i64) -> Option<Zeroizing<Vec<u16>>> {
+        let (win, item) = parse_handle(handle)?;
+        let open = self.open.as_ref().filter(|open| open.win == win)?;
+        if item != FillItem::Field(0) {
+            return None;
+        }
+        let text = self.buffer(open.field)?;
+        if open.revealing && open.focused {
+            return Some(text.render_utf16(false));
+        }
+        let mut dots = Zeroizing::new(Vec::with_capacity(text.len()));
+        dots.resize(text.len(), DOT);
+        Some(dots)
+    }
+
+    /// The windows Java may keep after a resync (`s_keep`): the asked one (any instance) and the
+    /// open one.
+    #[must_use]
+    pub fn kept(&self) -> Vec<(u64, u32)> {
+        let mut kept = Vec::new();
+        if let Some(asked) = self.asked {
+            kept.push((asked.serial, 0));
+        }
+        if let Some(open) = self.open.as_ref() {
+            kept.push((open.serial, open.win));
+        }
+        kept
+    }
+
+    /// The asked window's open and the open window's model again (a resync).
+    #[must_use]
+    pub fn resync(&self) -> Vec<Vec<u8>> {
+        let mut frames = Vec::new();
+        if let Some(asked) = self.asked {
+            frames.push(secret_wire::open_frame(asked.serial));
+        }
+        if let Some(open) = self.open.as_ref() {
+            frames.push(self.model(open));
+        }
+        frames
+    }
+
+    fn push_model(&self, frames: &mut Vec<Vec<u8>>) {
+        if let Some(open) = self.open.as_ref() {
+            frames.push(self.model(open));
+        }
+    }
+
+    /// The window model `s_model` (the secret windows' members, `crate::secret_host`): texts,
+    /// the field's handle and capacity, its count, never its text.
+    fn model(&self, open: &OpenWin) -> Vec<u8> {
+        let lang = open.lang;
+        let text_of = |value: &str| Value::String(value.to_owned());
+        let count = |value: usize| {
+            Value::Number(Number::from_u64(u64::try_from(value).unwrap_or(u64::MAX)))
+        };
+        let (len, limit) = self
+            .buffer(open.field)
+            .map_or((0, 0), |text| (text.len(), text.limit()));
+        let field = object(vec![
+            ("label", text_of("")),
+            (
+                "h",
+                Value::Number(Number::from_u64(handle(open.win, FillItem::Field(0)))),
+            ),
+            ("cap", count(limit)),
+            ("right", text_of(&format!("{len}/{limit}"))),
+            ("bad", Value::Bool(false)),
+            ("masked", Value::Bool(true)),
+            ("active", Value::Bool(true)),
+            (
+                "reveal",
+                object(vec![
+                    ("label", text_of(text::REVEAL.get(lang))),
+                    ("on", Value::Bool(len > 0 && open.focused)),
+                ]),
+            ),
+        ]);
+        let button = |word: &str, label: &str, on: bool| {
+            object(vec![
+                ("b", text_of(word)),
+                ("label", text_of(label)),
+                ("on", Value::Bool(on)),
+                ("hold", Value::Bool(false)),
+                ("done", count(0)),
+            ])
+        };
+        let frame = object(vec![
+            ("t", text_of("s_model")),
+            ("serial", Value::Number(Number::from_u64(open.serial))),
+            ("win", Value::Number(Number::from_u64(u64::from(open.win)))),
+            ("kind", text_of("cred")),
+            (
+                "bands",
+                Value::Array(
+                    open.bands
+                        .iter()
+                        .map(|band| text_of(band.text(lang)))
+                        .collect(),
+                ),
+            ),
+            ("step", Value::Null),
+            ("title", text_of(open.field.label(lang))),
+            ("intro", Value::Array(Vec::new())),
+            ("fields", Value::Array(vec![field])),
+            ("words", Value::Null),
+            ("cands", Value::Array(Vec::new())),
+            ("checks", Value::Array(Vec::new())),
+            ("checkbox", Value::Null),
+            ("note", Value::Null),
+            ("status", Value::Array(Vec::new())),
+            ("msgs", Value::Array(Vec::new())),
+            ("masked", Value::Null),
+            ("shown", Value::Null),
+            ("address", Value::Null),
+            ("pp_note", Value::Null),
+            (
+                "buttons",
+                Value::Array(vec![
+                    button("clear", text::CLEAR_ALL.get(lang), len > 0),
+                    button("primary", text::OK.get(lang), true),
+                ]),
+            ),
+            ("keys", text_of("url")),
+            ("input", Value::Bool(true)),
+        ]);
+        yw_json::to_vec(&frame)
+    }
+}
+
+/// `{"t":"cred_dots","rev":R,"slot":S,"n":N}`: the credential edit at `slot` of model `rev` holds
+/// `n` units (module doc).
+#[must_use]
+pub fn dots_frame(rev: u64, slot: u32, count: usize) -> Vec<u8> {
+    yw_json::to_vec(&object(vec![
+        ("t", Value::String("cred_dots".to_owned())),
+        ("rev", Value::Number(Number::from_u64(rev))),
+        ("slot", Value::Number(Number::from_u64(u64::from(slot)))),
+        (
+            "n",
+            Value::Number(Number::from_u64(u64::try_from(count).unwrap_or(u64::MAX))),
+        ),
+    ]))
+}
+
+fn object(members: Vec<(&str, Value)>) -> Value {
+    Object::from_pairs(
+        members
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+    )
+    .map_or(Value::Null, Value::Object)
+}
+
+#[cfg(test)]
+mod tests;

@@ -63,6 +63,17 @@
 //!   `front` events handled). Java keeps the screen hidden from `back` until the `shown` of its own
 //!   `front`, so nothing the app showed before it left is drawn before the check (spec/15 §5.4
 //!   "그리기 전에 먼저 경과를 검사").
+//!
+//! 2026-11-27 A3-3 (spec/15 §9.2): the credential edits (`crate::cred`). A tap on one (the engine
+//! resolves `{"t":"cred",…}` to `InputOutcome::Cred`) opens its secure window with the app
+//! keyboard, unless a secret window of the wallet is asked or open; the window's inputs, keys and
+//! fills are routed to the credential host by their serial (its own range) or window id, and the
+//! rest to the secret host as before. A press hands the wallet the host as its `CredSource`
+//! (`Wallet::on_input_with`). Every model this host sends is followed by the dot counts of the
+//! drawn credential edits (`{"t":"cred_dots",…}`, a frame of that model) and wipes the buffers of
+//! fields it no longer draws; `Effect::ClearCred`, the lock and `life back` wipe them too (before
+//! A3-3 `ClearCred` did nothing here: the boxes held no text). A secret window's open closes the
+//! credential window first. The resync keeps both kinds of window (one `s_keep`).
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -73,6 +84,7 @@ use yw_engine::approval::flow::{ApprovalEffect, OpenOutcome};
 use yw_engine::cmd::{Cmd, CopyMark};
 use yw_engine::effect::{Effect, Folder, RevealTarget, TimerId};
 use yw_engine::errors::ErrorCode;
+use yw_engine::form::CredField;
 use yw_engine::logging;
 use yw_engine::protection::Surface;
 use yw_engine::screen::facts::{PipeStatus, PlatformFlags, ScreenFacts};
@@ -85,8 +97,11 @@ use yw_engine::wire::{self, Input, InputOutcome, Life, WireError};
 use yw_json::{Number, Object, Value};
 
 use crate::away::{Away, BACKGROUND_LOCK_MS};
+use crate::cred::CredHost;
 use crate::io_request::UiKind;
 use crate::secret_host::{Reply, SecretHost, Shape};
+use crate::secret_wire::SecretInput;
+
 use crate::{device, secret_keys, secret_wire};
 
 /// What the Android build offers (spec/15 §11.3, §9.3–§9.4, §8.5): no secret copy, no word paste,
@@ -175,6 +190,8 @@ pub struct UiHost {
     wallet: Wallet,
     /// The secret windows (2026-11-25 A2-7).
     secret: SecretHost,
+    /// The credential windows and buffers (2026-11-27 A3-3).
+    cred: CredHost,
     facts: AndroidFacts,
     /// The marks of the copies Java has not answered yet, by frame id.
     copies: BTreeMap<u64, CopyMark>,
@@ -212,6 +229,7 @@ impl UiHost {
         Self {
             wallet,
             secret: SecretHost::new(),
+            cred: CredHost::new(),
             facts: AndroidFacts,
             copies: BTreeMap::new(),
             last_copy: 0,
@@ -244,10 +262,20 @@ impl UiHost {
 
     /// The first frames: the current screen, then whatever the wallet queued before.
     pub fn start(&mut self) -> Vec<Vec<u8>> {
-        let first = self.wallet.draw(&self.facts);
-        self.frames.push(first);
+        let mut frames = Vec::new();
+        self.draw_into(&mut frames);
+        self.frames.extend(frames);
         self.drain();
         self.take_frames()
+    }
+
+    /// Draws the screen into `frames` (`Wallet::draw`), then the credential edits' dot counts
+    /// and the wipe of the buffers it no longer draws (2026-11-27 A3-3, `crate::cred`).
+    fn draw_into(&mut self, frames: &mut Vec<Vec<u8>>) {
+        frames.push(self.wallet.draw(&self.facts));
+        if let Some(drawn) = self.wallet.drawn() {
+            self.cred.after_draw(drawn, frames);
+        }
     }
 
     /// The frames made since they were last taken, in order.
@@ -289,6 +317,19 @@ impl UiHost {
             let now_ms = self.wallet.clock.now_ms();
             let wall_ms = self.wallet.clock.now_unix_ms();
             let mut frames = Vec::new();
+            // 2026-11-27 A3-3: a credential window's (its serial's range, or its window id).
+            if self.is_cred_input(&input) {
+                let changed = self.cred.take_input(
+                    input,
+                    |facts| device::bands_with(facts, Surface::Secret, wall_ms),
+                    &mut frames,
+                );
+                self.frames.extend(frames);
+                if changed {
+                    self.cred_dots();
+                }
+                return Ok((InputOutcome::Done, self.take_frames()));
+            }
             let mut reply = Reply::default();
             self.secret.take_input(
                 &mut self.wallet,
@@ -328,6 +369,8 @@ impl UiHost {
                 let mut reply = Reply::default();
                 self.secret
                     .tick(&mut self.wallet, now_ms, &mut frames, &mut reply);
+                // 2026-11-27 A3-3: and a credential window's wait.
+                self.cred.tick(now_ms, &mut frames);
                 self.frames.extend(frames);
                 self.answer(reply);
                 if now_ms.saturating_sub(self.last_flush_ms) >= LOG_FLUSH_MS {
@@ -342,11 +385,21 @@ impl UiHost {
                     self.timers.retain(|(timer, _)| timer != fired);
                 }
                 // 2026-11-25 A2-8: a press or a typed text is the user's input (the idle clock).
-                if matches!(other, Input::Press { .. } | Input::Edit { .. }) {
+                // 2026-11-27 A3-3: and a tap on a credential edit.
+                if matches!(
+                    other,
+                    Input::Press { .. } | Input::Edit { .. } | Input::Cred { .. }
+                ) {
                     self.user_input();
                 }
-                let outcome = self.wallet.on_input(other, &self.facts);
+                // 2026-11-27 A3-3: a press reads the credential edits its handler uses from this
+                // host's buffers (`crate::cred`).
+                let outcome = self.wallet.on_input_with(other, &self.facts, &self.cred);
                 self.drain();
+                // A tap queued nothing: its window is asked after the drain.
+                if let InputOutcome::Cred { field, limit } = outcome {
+                    self.open_cred(field, limit);
+                }
                 self.edit_sync();
                 Ok((outcome, self.take_frames()))
             }
@@ -363,6 +416,15 @@ impl UiHost {
         self.user_input();
         let now_ms = self.wallet.clock.now_ms();
         let mut frames = Vec::new();
+        // 2026-11-27 A3-3: a key of the credential window goes into its field's buffer.
+        if self.cred.open_win() == Some(event.win) {
+            let changed = self.cred.take_key(event, &mut frames);
+            self.frames.extend(frames);
+            if changed {
+                self.cred_dots();
+            }
+            return self.take_frames();
+        }
         let mut reply = Reply::default();
         self.secret.take_key(event, now_ms, &mut frames, &mut reply);
         self.frames.extend(frames);
@@ -374,7 +436,60 @@ impl UiHost {
     /// wiped when dropped; `None` fills nothing.
     #[must_use]
     pub fn secret_fill(&self, handle: i64) -> Option<Zeroizing<Vec<u16>>> {
+        // 2026-11-27 A3-3: the credential window's field (its window id), else a secret window's.
+        let win = crate::secret_host::parse_handle(handle).map(|(win, _)| win);
+        if win.is_some() && win == self.cred.open_win() {
+            return self.cred.fill(handle);
+        }
         self.secret.fill(handle)
+    }
+
+    /// The credential host (tests).
+    #[must_use]
+    pub const fn cred(&self) -> &CredHost {
+        &self.cred
+    }
+
+    /// Whether a secret-window input is a credential window's (2026-11-27 A3-3): a ready or an
+    /// end by its serial, the rest by its window.
+    fn is_cred_input(&self, input: &SecretInput) -> bool {
+        match *input {
+            SecretInput::Ready { serial, .. } | SecretInput::Gone { serial, .. } => {
+                CredHost::owns_serial(serial)
+            }
+            SecretInput::Button { win, .. }
+            | SecretInput::Focus { win, .. }
+            | SecretInput::Back { win } => self.cred.open_win() == Some(win),
+        }
+    }
+
+    /// A tapped credential edit (2026-11-27 A3-3): its window opens unless a secret window of the
+    /// wallet is asked or open (nothing opens over a typing finger; the tap does nothing then).
+    fn open_cred(&mut self, field: CredField, limit: usize) {
+        if self.secret.asked_serial().is_some() || self.secret.open_window().is_some() {
+            logging::info("ui", "cred.open_refused", &[]);
+            return;
+        }
+        let now_ms = self.wallet.clock.now_ms();
+        let lang = self.wallet.settings.language;
+        let mut frames = Vec::new();
+        self.cred.ask(field, limit, lang, now_ms, &mut frames);
+        self.frames.extend(frames);
+    }
+
+    /// The dot counts of the drawn credential edits (2026-11-27 A3-3), after a field's text
+    /// changed.
+    fn cred_dots(&mut self) {
+        let Some(drawn) = self.wallet.drawn() else {
+            return;
+        };
+        let rev = drawn.rev();
+        for field in CredField::ALL {
+            for slot in drawn.slots_of(Act::Cred(field)) {
+                self.frames
+                    .push(crate::cred::dots_frame(rev, slot, self.cred.len(field)));
+            }
+        }
     }
 
     /// The secret host (tests).
@@ -421,6 +536,10 @@ impl UiHost {
     /// `App::lock` for every reason but `Suspend` (no wait between them: Android asks for none),
     /// then the drain of what they queued (2026-11-25 A2-8).
     pub fn lock(&mut self, reason: LockReason) {
+        // 2026-11-27 A3-3: the credential buffers and window go first.
+        let mut frames = Vec::new();
+        self.cred.clear_all(&mut frames);
+        self.frames.extend(frames);
         let vault_present = self.wallet.lock_steps(reason);
         self.wallet.lock_after_wait(vault_present);
         self.drain();
@@ -444,14 +563,19 @@ impl UiHost {
                 logging::flush();
             }
             Life::Back => {
+                // 2026-11-27 A3-3: the credential buffers and window are wiped in the background.
+                let mut frames = Vec::new();
+                self.cred.clear_all(&mut frames);
+                self.frames.extend(frames);
                 let wait = self.away.back(now, self.background_ms);
                 self.frames.push(wake_frame(wait));
                 // Android may end a background process without notice: the lines so far.
                 logging::flush();
             }
             Life::Front => {
-                let model = self.wallet.draw(&self.facts);
-                self.frames.push(model);
+                let mut frames = Vec::new();
+                self.draw_into(&mut frames);
+                self.frames.extend(frames);
                 self.drain();
                 self.frames.push(self.shown_frame());
             }
@@ -511,10 +635,14 @@ impl UiHost {
         // one the copies' answers above made and the clear dropped); before, after the timers,
         // and no frame closed a window whose `s_close` was lost.
         let now_ms = self.wallet.clock.now_ms();
-        let secret = self.secret.resync(now_ms);
+        // 2026-11-27 A3-3: the credential window may stay too (one `s_keep`), and is asked or
+        // drawn again after the secret ones.
+        let secret = self.secret.resync(now_ms, &self.cred.kept());
         self.frames.extend(secret);
-        let model = self.wallet.draw(&self.facts);
-        self.frames.push(model);
+        self.frames.extend(self.cred.resync());
+        let mut frames = Vec::new();
+        self.draw_into(&mut frames);
+        self.frames.extend(frames);
         self.drain();
         for (timer, ms) in self.timers.clone() {
             self.frames.push(timer_frame(timer, ms));
@@ -579,14 +707,18 @@ impl UiHost {
             }
         }
         if core::mem::take(&mut self.answered) {
-            frames.push(self.wallet.draw(&self.facts));
+            self.draw_into(&mut frames);
         }
         self.frames = frames;
     }
 
     fn apply(&mut self, effect: Effect, frames: &mut Vec<Vec<u8>>, answers: &mut Vec<Answer>) {
         match effect {
-            Effect::Render => frames.push(self.wallet.draw(&self.facts)),
+            Effect::Render => self.draw_into(frames),
+            // 2026-11-27 A3-3: the handler emptied a credential edit (as Windows clears it).
+            Effect::ClearCred { field } => {
+                self.cred.clear(field, self.wallet.drawn(), frames);
+            }
             Effect::SetField { field, text } => self.field_frames(Act::Field(field), &text, frames),
             Effect::ClearField { field } => self.field_frames(Act::Field(field), "", frames),
             Effect::Reveal(target) => {
@@ -650,12 +782,11 @@ impl UiHost {
             Effect::Secret(effect) => self.apply_secret(effect, frames, answers),
             // Nothing on Android in A2: no folder button is drawn (`open_folders` off), no
             // approval window exists to close or repaint, no secret copy is pending,
-            // no key worker runs yet (A2-8), the main window is the app's task, credential
-            // edits and the scroll memory come later (A3, A7).
+            // no key worker runs yet (A2-8), the main window is the app's task, the scroll
+            // memory comes later (A7). (2026-11-27 A3-3: `ClearCred` is applied above.)
             Effect::OpenFolder(Folder::Data | Folder::Logs)
             | Effect::Approval(_)
             | Effect::AwaitKeyLock { .. }
-            | Effect::ClearCred { .. }
             | Effect::RaiseMain
             | Effect::ScreenLeaving { .. }
             | Effect::OverlayClosedInPlace
@@ -676,6 +807,13 @@ impl UiHost {
     ) {
         let now_ms = self.wallet.clock.now_ms();
         let mut reply = Reply::default();
+        // 2026-11-27 A3-3: a secret window opens over no credential window (its text stays).
+        if matches!(
+            effect,
+            SecretEffect::OpenInput { .. } | SecretEffect::OpenDisplay { .. }
+        ) {
+            self.cred.close(frames);
+        }
         match effect {
             SecretEffect::OpenInput {
                 serial,
@@ -755,7 +893,10 @@ impl UiHost {
 pub fn ui_kind(frame: &[u8]) -> UiKind {
     if frame.starts_with(br#"{"t":"model","#) {
         UiKind::Model
-    } else if frame.starts_with(br#"{"t":"field","#) || frame.starts_with(br#"{"t":"reveal","#) {
+    } else if frame.starts_with(br#"{"t":"field","#)
+        || frame.starts_with(br#"{"t":"reveal","#)
+        || frame.starts_with(br#"{"t":"cred_dots","#)
+    {
         UiKind::OfModel
     } else {
         UiKind::Other

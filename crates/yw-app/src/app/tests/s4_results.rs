@@ -4875,7 +4875,7 @@ fn wallet_chains_on_made_up_code() {
 /// §11.4 S5-10): `timer_tail`, the window timer's tail after its `Tick` (`ApprovalSignal::TimerTail`;
 /// was the shell's `Step::TimerTail` arm); `toggle_ai_panel` and `hold_shown_ai_for_ack` above
 /// are reached through `ApprovalSignal::AiExpand`/`AiPaint` since, no longer from the shell.
-static WALLET_FNS: [(&str, &str); 1006] = [
+static WALLET_FNS: [(&str, &str); 1007] = [
     ("W3", "key"),
     ("W3", "set_mode"),
     ("W3", "passphrase_unverified"),
@@ -5896,6 +5896,9 @@ static WALLET_FNS: [(&str, &str); 1006] = [
     // and the edits it took per slot since (the shell keeps no text of its own).
     ("A2-6", "take_edit_sync"),
     ("A2-6", "edits_seen"),
+    // 2026-11-27 (spec/15 §9.2, §17 A3-3): the inputs of a shell that keeps the credential edits'
+    // text (a press reads them from its `CredSource`, a tap opens the shell's window).
+    ("A3-3", "on_input_with"),
 ];
 
 /// The `self.` field names `body` reads or writes: the first segment of each `self.` chain that

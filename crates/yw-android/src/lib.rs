@@ -50,6 +50,7 @@
 
 pub mod away;
 pub mod clock;
+pub mod cred;
 pub mod device;
 pub mod device_key;
 pub mod http_io;

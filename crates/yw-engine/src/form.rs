@@ -34,6 +34,7 @@
 
 use core::fmt;
 
+use yw_core::lang::Lang;
 use yw_core::secret::Zeroizing;
 
 use crate::cmd::Press;
@@ -346,6 +347,69 @@ impl CredField {
             Self::LlmKey => 1_024,
             Self::RpcReplace | Self::ChainRpc => 2_048,
         }
+    }
+
+    /// The name of the field, as its screen labels it (spec/15 §9.2; 2026-11-27 A3-3): the title
+    /// of the Android credential window that types it. The screens' own catalogue entries (the
+    /// `교체` field has no label of its own on its screen: the RPC address it is).
+    #[must_use]
+    pub fn label(self, lang: Lang) -> &'static str {
+        use crate::screen::build::{core::text as core, evm::text as evm, llm::text as llm};
+        match self {
+            Self::QnName => core::QN_NAME.get(lang),
+            Self::QnToken => core::QN_TOKEN.get(lang),
+            Self::AlchemyKey => core::API_KEY.get(lang),
+            Self::DoneQn => core::QUICKNODE_ADDRESS.get(lang),
+            Self::RpcReplace | Self::ChainRpc => evm::RPC_ADDRESS.get(lang),
+            Self::LlmKey => llm::KEY.get(lang),
+        }
+    }
+}
+
+/// The credential edits the handler of `press` reads (spec/15 §9.2, plan §3.4): a shell hands
+/// their text in with the press (`PressInput`), and no other. 2026-11-27 (spec/15 §17 A3-3): the
+/// rule is the engine's, keyed by the press (the Android shell fills a press's input from its app
+/// keyboard's buffers by it); before, only yw-app `ui::cmd_table::creds_for` had it, keyed by the
+/// Windows control id, which its table test now pins to this one
+/// (`creds_for_is_the_engine_rule`). A network row's `테스트` and the S10 cards' `테스트` read the
+/// open `교체` field only when it is that network's (the units are wiped unread otherwise).
+#[must_use]
+pub const fn creds_for(press: Press) -> &'static [CredField] {
+    use crate::cmd::{CorePress, EvmPress, LlmPress, RpcRowAction};
+    const TEMPLATE: &[CredField] = &[CredField::QnName, CredField::QnToken, CredField::AlchemyKey];
+    const REPLACE: &[CredField] = &[CredField::RpcReplace];
+    match press {
+        Press::Core(CorePress::TemplateSave | CorePress::Generate) => TEMPLATE,
+        Press::Core(
+            CorePress::ReplaceSave
+            | CorePress::EvmRpcTest
+            | CorePress::SolRpcTest
+            | CorePress::RpcRow(_, RpcRowAction::Test),
+        ) => REPLACE,
+        Press::Core(CorePress::DoneConnect) => &[CredField::DoneQn],
+        Press::Evm(EvmPress::ChainSave) => &[CredField::ChainRpc],
+        Press::Llm(LlmPress::KeySave) => &[CredField::LlmKey],
+        _ => &[],
+    }
+}
+
+/// Where a shell that keeps the credential edits' text itself hands it to a press (2026-11-27,
+/// spec/15 §9.2, §17 A3-3: the Android app keyboard's buffers, `crate::wire`): the engine asks
+/// only for the fields [`creds_for`] names for the press, and only for one drawn in the model the
+/// press was made on (one not drawn is `CredUnits::Absent`, as the Windows read of a missing
+/// edit).
+pub trait CredSource {
+    /// A copy of what credential edit `field` holds now, wiped when dropped.
+    fn units(&self, field: CredField) -> Zeroizing<Vec<u16>>;
+}
+
+/// A shell that keeps no credential text (every drawn credential edit reads empty).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoCreds;
+
+impl CredSource for NoCreds {
+    fn units(&self, _field: CredField) -> Zeroizing<Vec<u16>> {
+        Zeroizing::new(Vec::new())
     }
 }
 
@@ -951,6 +1015,55 @@ mod tests {
                 "{field:?} listed twice"
             );
         }
+    }
+
+    /// 2026-11-27 (spec/15 §17 A3-3): the presses that read credential edits, by press (yw-app's
+    /// table test `creds_for_is_the_engine_rule` pins the Windows ids to it); every field is read
+    /// by some press and has a label in both languages.
+    #[test]
+    fn creds_for_names_the_credential_presses() {
+        use crate::cmd::{CorePress, EvmPress, LlmPress, Row, RpcRowAction};
+        let template = [CredField::QnName, CredField::QnToken, CredField::AlchemyKey];
+        let core = |press| creds_for(Press::Core(press));
+        assert_eq!(core(CorePress::TemplateSave), template);
+        assert_eq!(core(CorePress::Generate), template);
+        for press in [
+            CorePress::ReplaceSave,
+            CorePress::EvmRpcTest,
+            CorePress::SolRpcTest,
+            CorePress::RpcRow(Row(0), RpcRowAction::Test),
+            CorePress::RpcRow(Row(52), RpcRowAction::Test),
+        ] {
+            assert_eq!(core(press), [CredField::RpcReplace], "{press:?}");
+        }
+        assert_eq!(core(CorePress::DoneConnect), [CredField::DoneQn]);
+        assert_eq!(
+            creds_for(Press::Evm(EvmPress::ChainSave)),
+            [CredField::ChainRpc]
+        );
+        assert_eq!(
+            creds_for(Press::Llm(LlmPress::KeySave)),
+            [CredField::LlmKey]
+        );
+        for press in [
+            Press::Core(CorePress::RpcRow(Row(0), RpcRowAction::Replace)),
+            Press::Core(CorePress::RpcRow(Row(0), RpcRowAction::Delete)),
+            Press::Core(CorePress::ReplaceCancel),
+            Press::Core(CorePress::TemplateDelete),
+            Press::Evm(EvmPress::ChainCancel),
+            Press::Llm(LlmPress::KeyDelete),
+            Press::Enter,
+            Press::Back,
+        ] {
+            assert!(creds_for(press).is_empty(), "{press:?}");
+        }
+        for field in CredField::ALL {
+            for lang in [Lang::Ko, Lang::En] {
+                assert!(!field.label(lang).is_empty(), "{field:?}");
+            }
+        }
+        // `NoCreds` reads every field empty.
+        assert!(NoCreds.units(CredField::LlmKey).is_empty());
     }
 
     #[test]
