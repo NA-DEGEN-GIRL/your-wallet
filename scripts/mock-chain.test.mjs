@@ -377,13 +377,14 @@ test("HyperCore, the LLM shape and the not yet mocked hosts", async () => {
       assert.deepEqual(JSON.parse((await ask(port, { host, target: "/exchange", body: { action: {}, nonce: 7 } })).text), { status: "ok", response: { type: "default" } });
     }
     assert.deepEqual(state.sends.map(({ kind, network, id: nonce }) => [kind, network, nonce]), [["hc", "api.hyperliquid.xyz", 7], ["hc", "api.hyperliquid-testnet.xyz", 7]]);
-    const answer = await ask(port, { target: "/llm/v1/chat/completions", body: { model: "m", messages: [] }, headers: { authorization: ["Bearer", "x"].join(" ") } });
+    const answer = await ask(port, { target: "/llm/v1/chat/completions", body: { model: "m", messages: [] }, headers: { authorization: ["Bearer", "x"].join(" "), "user-agent": "lab-agent/9" } });
     const choice = JSON.parse(answer.text).choices[0];
     assert.deepEqual([choice.finish_reason, Object.keys(JSON.parse(choice.message.content))], ["stop", ["summary", "actions", "unknowns"]]);
     // The record has header names only.
     const entry = state.requests.at(-1);
     assert.ok(entry.headers.includes("authorization"));
     assert.ok(!JSON.stringify(state.requests).includes("Bearer"));
+    assert.ok(entry.headers.includes("user-agent") && !JSON.stringify(state.requests).includes("lab-agent"));
     for (const host of FIXED_HOSTS.filter((name) => name.includes("walletconnect"))) assert.equal((await ask(port, { host, method: "GET" })).status, 501, host);
   });
 });
@@ -434,4 +435,42 @@ test("the lab script uses the SDK's adb with the one-device server, a private po
   const start = code.indexOf("'am', 'start'");
   assert.ok(start > 0 && code.lastIndexOf("Assert-CutOff", start) > code.lastIndexOf("\nfunction ", start), "am start only after Assert-CutOff in the same function");
   assert.equal(code.match(/'am', 'start/gu).length, 1);
+});
+
+// 2026-11-26 A3-1 review: an adb command could reboot the emulator (rules, hosts and CA gone, the app kept) or start the app in a
+// way the start pattern does not know (input tap, a pushed script, cmd shortcut). Every command is now checked before and after.
+test("the lab's adb action refuses a reboot and checks the cut-off around every command", async () => {
+  const code = (await read("scripts/android-lab.ps1")).split(/\r?\n/u).filter((line) => !/^\s*#/u.test(line)).join("\n");
+  const body = (name) => {
+    const start = code.indexOf(`\nfunction ${name}`);
+    assert.ok(start > 0, name);
+    return code.slice(start, code.indexOf("\n}", start) + 2);
+  };
+  const adb = body("Invoke-LabAdb");
+  const order = ["Test-LabAdbArgs $AdbArgs", 'Test-CutOffState "before"', "Invoke-Adb $AdbArgs", 'Test-CutOffState "after"', "Stop-LabAll"].map((part) => adb.indexOf(part));
+  assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), `order ${order}`);
+  assert.equal((code.match(/Invoke-Adb \$AdbArgs/gu) ?? []).length, 1, "the adb action's command is sent in one place");
+  // The cheap check ties the rules to a full proof of this boot: the stamp is cleared first, written only after a pass, and cleared on stop.
+  const proof = body("Assert-CutOff");
+  assert.ok(proof.indexOf("Remove-Item -LiteralPath $ProofFile") < proof.indexOf("Get-CutOffProblems") && proof.indexOf("Get-CutOffProblems") < proof.indexOf("WriteAllText($ProofFile"));
+  assert.match(body("Test-CutOffState"), /Get-CutOffStateProblems[\s\S]*Get-BootId/u);
+  assert.match(body("Stop-LabAll"), /Remove-Item -LiteralPath \$ProofFile/u);
+  assert.match(body("Get-ExpectedRules"), /getprop sys\.powerctl; getprop sys\.shutdown\.requested" = @\(\)/u);
+  if (process.platform !== "win32") return;
+  const cases = [
+    [true, "shell", "echo hi"], [true, "shell", "input tap 1 2"], [true, "install", "-r", "x.apk"], [true, "uninstall", "dev.yw.app"],
+    [true, "reverse", "tcp:5173", "tcp:5173"], [true, "reverse", "--list"], [true, "reverse", "--remove-all"], [true, "emu", "finger", "touch", "1"],
+    [false], [false, "reboot"], [false, "root"], [false, "shell", "reboot"], [false, "exec-out", "reboot -p"], [false, "shell", "setprop sys.powerctl reboot"],
+    [false, "shell", "svc power reboot"], [false, "reverse", "tcp:5173", "tcp:8080"], [false, "reverse", "tcp:8080", "tcp:8080"],
+    [false, "emu", "avd", "snapshot", "load", "x"], [false, "emu", "kill"], [false, "connect", "127.0.0.1:5555"], [false, "forward", "tcp:1", "tcp:2"],
+  ];
+  const temp = await mkdtemp(path.join(os.tmpdir(), "yw-lab-"));
+  try {
+    const shell = path.join(process.env.SystemRoot ?? "C:\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const script = ". $env:YW_LAB_SCRIPT lib -ToolRoot $env:YW_LAB_TOOLS; foreach ($case in (ConvertFrom-Json $env:YW_LAB_CASES)) { [string](Test-LabAdbArgs @($case | Select-Object -Skip 1)) }";
+    const out = execFileSync(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], {
+      encoding: "utf8", env: { ...process.env, YW_LAB_SCRIPT: path.join(root, "scripts", "android-lab.ps1"), YW_LAB_TOOLS: temp, YW_LAB_CASES: JSON.stringify(cases) },
+    }).split(/\r?\n/u).filter((line) => line !== "");
+    assert.deepEqual(out, cases.map(([expected]) => (expected ? "True" : "False")), JSON.stringify(cases.map((one, i) => [one.slice(1).join(" "), out[i]])));
+  } finally { await rm(temp, { recursive: true, force: true }); }
 });

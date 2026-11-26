@@ -4,7 +4,7 @@
 // - PC의 127.0.0.1에만 열고(주소를 고르는 옵션이 없다) 에뮬레이터는 10.0.2.2로 온다. Node 내장 모듈만 쓴다.
 // - 나가는 연결이 없다: 이 파일은 요청을 만들거나 넘기는 API를 하나도 들여오지 않는다(mock-chain.test.mjs가 소스를 확인).
 //   보내기 끝점은 거래를 기억하고 txid를 답할 뿐이고, 어떤 거래도 어디에도 전달되지 않는다.
-// - 값은 공개 시험 벡터와 가짜 값뿐이다. 인증서·키는 저장소에 두지 않는다(--tls는 저장소 밖만). 기록에는 인증 머리글의 이름만 남는다.
+// - 값은 공개 시험 벡터와 가짜 값뿐이다. 인증서·키는 저장소에 두지 않는다(--tls는 저장소 밖만). 기록에는 머리글의 이름만 남고 값은 하나도 남지 않는다(2026-11-26 A3-1 검토: 전에는 User-Agent의 값도 남았다).
 import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { createServer } from "node:https";
 import path from "node:path";
@@ -666,7 +666,7 @@ export function createMock(options = {}) {
     const entry = {
       n: state.requests.length + 1, host, http: request.method, path: url.pathname, bytes: body.length,
       rpc: typeof json?.method === "string" ? json.method : typeof json?.type === "string" ? json.type : undefined,
-      headers: Object.keys(request.headers).sort(), userAgent: request.headers["user-agent"],
+      headers: Object.keys(request.headers).sort(),
     };
     if (parts[0] !== "control") { state.requests.push(entry); options.record?.(entry); }
     const before = state.sends.length;

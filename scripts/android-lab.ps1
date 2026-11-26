@@ -4,7 +4,8 @@
 #   start      전용 adb 서버, 모의 서버(scripts/mock-chain.mjs), 에뮬레이터를 띄우고, 루팅·차단·hosts·시험 CA를 넣고, 차단을 증명한다.
 #   check      차단 증명만(통과하지 않으면 1로 끝난다).
 #   run        차단 증명 뒤에 바로 앱을 시작한다: -Component dev.yw.app/.MainActivity (앱을 시작하는 길은 이것뿐으로 쓴다).
-#   adb        -Command 로 준 adb 명령 하나(대상은 늘 이 에뮬레이터). 앱을 시작하는 명령이면 먼저 차단을 증명한다.
+#   adb        -Command 로 준 adb 명령 하나(대상은 늘 이 에뮬레이터; reboot·root는 없다). 명령마다 앞뒤로 차단의 싼 증명과 이 부팅의
+#              전체 증명을 본다(뒤에서 실패하면 에뮬레이터를 끝낸다); 아는 앱 시작 꼴이면 앞에서 전체 증명을 다시 돈다.
 #   stop       에뮬레이터·모의 서버·adb 서버를 끝낸다.
 #   selfcheck  -Avds(없으면 전부)를 하나씩 start → 차단을 일부러 풀고 증명이 막는지 → 다시 막아 통과 → stop, 표를 쓴다.
 #   lib        함수만 정의한다(점-소싱: . scripts/android-lab.ps1 lib).
@@ -353,14 +354,18 @@ function Get-ExpectedRules {
         "iptables -w -S FORWARD | sed -n 2p" = @("-A FORWARD -j DROP"); "ip6tables -w -S FORWARD | sed -n 2p" = @("-A FORWARD -j DROP")
         "iptables -w -t nat -S OUTPUT | sed -n 2p" = @("-A OUTPUT -j yw_nat")
         "settings get global private_dns_mode" = @("off"); "settings get global private_dns_specifier" = @("null"); "settings get global http_proxy" = @(":0")
+        # 끄거나 다시 켜는 중이 아님(셸이 부른 reboot는 init이 이 속성을 쓴 뒤에도 규칙이 잠시 남는다; 2026-11-26 A3-1 검토).
+        "getprop sys.powerctl; getprop sys.shutdown.requested" = @()
     }
 }
-# 이유의 목록(비어 있으면 통과). 탐침은 앱과 같은 자리(zygote의 마운트 이름공간, 루트가 아닌 uid)와 루트에서 한 번씩 돈다.
-function Get-CutOffProblems {
+# 증명의 싼 부분(1)–(5): 장치, 모의 서버, 규칙과 설정의 글, hosts, adb reverse. 이유의 목록(비어 있으면 통과).
+$NoMock = "the mock server is not running (the positive control)"
+$NoRoot = "no root shell"
+function Get-CutOffStateProblems {
     $problems = @()
     [void](Assert-Devices)
-    if ($null -eq (Get-Saved "mock")) { return @("the mock server is not running (the positive control)") }
-    if ((Invoke-Guest "id -u") -notcontains "0") { return @("no root shell") }
+    if ($null -eq (Get-Saved "mock")) { return @($NoMock) }
+    if ((Invoke-Guest "id -u") -notcontains "0") { return @($NoRoot) }
     $rules = Get-ExpectedRules
     foreach ($command in $rules.Keys) {
         $seen = @(Invoke-Guest "$command 2>&1" | Where-Object { $_ -ne "" })
@@ -370,6 +375,12 @@ function Get-CutOffProblems {
     if ($hosts.Trim() -ne (Get-MockList "hosts").Trim()) { $problems += "/system/etc/hosts is not the lab's" }
     $reverse = @(Invoke-Adb @("reverse", "--list") | Where-Object { $_.Trim() -ne "" -and $_ -notmatch '\stcp:5173 tcp:5173$' })
     if ($reverse.Count -gt 0) { $problems += "adb reverse entries: $($reverse -join ' | ')" }
+    return $problems
+}
+# 전체 증명(이유의 목록). 탐침은 앱과 같은 자리(zygote의 마운트 이름공간, 루트가 아닌 uid)와 루트에서 한 번씩 돈다.
+function Get-CutOffProblems {
+    $problems = @(Get-CutOffStateProblems)
+    if ($problems -contains $NoMock -or $problems -contains $NoRoot) { return $problems }
     $all = @($ProbeAllowed.Keys) + $ProbeDenied
     $arguments = ($all | ForEach-Object { "'$_'" }) -join " "
     $probe = "CLASSPATH=/data/local/tmp/ywlab-probe.jar exec app_process / LabProbe $arguments"
@@ -414,22 +425,59 @@ function Wait-LabNetwork {
     }
     Write-Lab "network: $last"
 }
+# 전체 증명이 통과하면 그 부팅의 번호(/proc/sys/kernel/random/boot_id)를 lab\proof.txt에 적는다. 실패하면 지운다.
+$ProofFile = Join-Path $LabDir "proof.txt"
+function Get-BootId { return ((Invoke-Guest "cat /proc/sys/kernel/random/boot_id") -join "").Trim() }
 function Assert-CutOff {
+    Remove-Item -LiteralPath $ProofFile -Force -ErrorAction SilentlyContinue
     $problems = @(Get-CutOffProblems)
     if ($problems.Count -gt 0) { foreach ($problem in $problems) { Write-Lab "NOT CUT OFF: $problem" }; Write-Lab "network: $(Get-LabNetwork)"; Stop-Lab "cut-off proof failed ($($problems.Count)); no app was started" }
+    $boot = Get-BootId
+    if ($boot -notmatch '^[0-9a-f-]{36}$') { Stop-Lab "no boot id in $Serial; no app was started" }
+    [IO.File]::WriteAllText($ProofFile, "$Serial $boot")
     Write-Lab "cut-off proof passed on $Serial (API $((Invoke-Guest 'getprop ro.build.version.sdk') -join ''), CheckJNI $((Invoke-Guest 'getprop debug.checkjni') -join ''))"
+}
+# adb 명령마다 앞과 뒤: 증명의 싼 부분(1)–(5)이 통과하고 이 부팅에 전체 증명이 통과한 적이 있는지(부팅 번호가 같음). 다시 켜진
+# 에뮬레이터(규칙·hosts·CA가 사라짐, 깔린 앱은 남음)는 부팅 번호가 달라 여기서 멈춘다. 통과하면 $true, 아니면 이유를 적고 $false.
+function Test-CutOffState([string]$When) {
+    $problems = @(Get-CutOffStateProblems)
+    $proved = if (Test-Path -LiteralPath $ProofFile) { [IO.File]::ReadAllText($ProofFile) } else { "" }
+    if ($problems.Count -eq 0 -and ($proved -eq "" -or $proved -ne "$Serial $(Get-BootId)")) { $problems += "no passed cut-off proof on this boot of $Serial (after a reboot: stop, then start)" }
+    foreach ($problem in $problems) { Write-Lab "NOT CUT OFF ($When): $problem" }
+    return ($problems.Count -eq 0)
 }
 function Start-LabApp([string]$Target) {
     if ($Target -notmatch '^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$') { Stop-Lab "-Component <package>/<activity>" }
     Assert-CutOff
     Invoke-Adb @("shell", 'am', 'start', "-W", "-n", $Target)
 }
+# 받는 adb 명령(2026-11-26 A3-1 검토): reboot·root는 받지 않는다(다시 켜면 차단이 사라진다; 루트는 start가 얻는다). reverse는 test-dapp의
+# tcp:5173만, emu는 지문·회전·접기만(스냅숏을 불러 규칙 없는 상태로 돌아가지 못하게).
+function Test-LabAdbArgs([string[]]$AdbArgs) {
+    if ($AdbArgs.Count -eq 0) { return $false }
+    $rest = @($AdbArgs | Select-Object -Skip 1) -join " "
+    switch ($AdbArgs[0]) {
+        { $_ -in "shell", "exec-out" } { return $rest -notmatch '\b(reboot|shutdown|powerctl)\b|\bsvc\s+power\b' }
+        { $_ -in "install", "uninstall", "push", "pull", "logcat", "wait-for-device", "get-state" } { return $true }
+        "reverse" { return $rest -in "--list", "tcp:5173 tcp:5173", "--remove tcp:5173", "--remove-all" }
+        "emu" { return ($AdbArgs.Count -ge 2 -and $AdbArgs[1] -in "finger", "rotate", "fold", "unfold") }
+    }
+    return $false
+}
+# 셸 명령이 앱을 시작하는지는 글로 다 알 수 없다(input tap, 푸시한 스크립트, cmd shortcut, content call …). 그래서 명령마다 앞에서 싼
+# 증명과 이 부팅의 전체 증명을 요구하고, 아는 시작 꼴이면 전체 증명을 다시 돌리고, 뒤에서 싼 증명을 다시 본다 — 명령이 차단을 풀었거나
+# 에뮬레이터를 다시 켰으면 에뮬레이터를 끝낸다(앱이 규칙 없이 남지 않게).
 function Invoke-LabAdb([string[]]$AdbArgs) {
-    if ($AdbArgs.Count -eq 0 -or $AdbArgs[0] -notin "shell", "install", "uninstall", "push", "pull", "logcat", "exec-out", "reverse", "emu", "wait-for-device", "get-state", "root", "reboot") { Stop-Lab "not an allowed adb command" }
-    [void](Assert-Devices)
-    # 앱을 시작하는 명령은 먼저 증명한다. 다시 켜면 규칙이 사라지므로 reboot 뒤에는 start의 설정을 다시 해야 한다.
+    if (-not (Test-LabAdbArgs $AdbArgs)) { Stop-Lab "not an allowed adb command" }
+    if (-not (Test-CutOffState "before")) { Stop-Lab "the lab is not cut off; nothing was sent (stop, then start)" }
     if (($AdbArgs -join " ") -match '\b(am\s+(start|instrument|broadcast)|startservice|start-|monkey|cmd\s+activity)') { Assert-CutOff }
-    Invoke-Adb $AdbArgs
+    $out = Invoke-Adb $AdbArgs
+    $exit = $script:AdbExit
+    $kept = $false
+    try { $kept = Test-CutOffState "after" } catch { Write-Lab "NOT CUT OFF (after): $($_.Exception.Message)" }
+    if (-not $kept) { Stop-LabAll; Stop-Lab "the command left the emulator without its cut-off; the emulator was stopped" }
+    $script:AdbExit = $exit
+    return $out
 }
 
 # --- start / stop ------------------------------------------------------------------------------------------------
@@ -437,6 +485,7 @@ function Start-Lab([string]$Name) {
     Initialize-Lab
     if (-not $LabAvds.Contains($Name) -or -not (Test-Path -LiteralPath (Join-Path $env:ANDROID_AVD_HOME "$Name.ini"))) { Stop-Lab "no AVD $Name" }
     if ($null -ne (Get-Saved "emulator")) { Stop-Lab "an emulator is already running (stop it first)" }
+    Remove-Item -LiteralPath $ProofFile -Force -ErrorAction SilentlyContinue
     if (@(Get-Tcp $EmulatorPort).Count -gt 0) { Stop-Lab "port $EmulatorPort is in use" }
     # -dns-server 127.0.0.1은 PC에 DNS 서버가 없을 때만 죽은 DNS다(안쪽 규칙도 10.0.2.3을 막지만 부팅 때부터 죽어 있게 한다).
     if (@(Get-NetUDPEndpoint -LocalPort 53 -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -in "0.0.0.0", "::", "127.0.0.1" }).Count -gt 0) { Stop-Lab "this PC serves DNS on loopback: the emulator's DNS would not be dead" }
@@ -481,6 +530,7 @@ function Stop-LabAll {
     if ($null -ne $mock) { Stop-Process -Id $mock.Id -Force }
     if ($null -ne (Get-Saved "adb")) { [void](Invoke-AdbExe @("kill-server")) }
     foreach ($name in "emulator", "mock", "adb") { Remove-Item -LiteralPath (Join-Path $LabDir "$name.pid") -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $ProofFile -Force -ErrorAction SilentlyContinue
     Write-Lab "stopped"
 }
 # 증명이 헛되지 않은지: 규칙 하나씩 풀고 증명이 그것을 잡는지 본다(앱은 하나도 시작하지 않는다). 다시 막고 통과해야 한다.
