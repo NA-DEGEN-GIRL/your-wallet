@@ -399,7 +399,15 @@ test("faults for the transport tests", async () => {
     await assert.rejects(call("short"), /aborted|ECONNRESET/u);
     assert.equal((await call("oversize")).text.length, 20 * 1_048_576);
     assert.equal((await call("nothing")).status, 404);
-    assert.equal(state.requests.length, 6);
+    await assert.rejects(call("drop"), /socket hang up|ECONNRESET/u);
+    const headers = (extra) => ask(port, { target: "/fault/headers", headers: { "user-agent": "YourWallet/3", "accept-encoding": "identity", ...extra } });
+    assert.equal((await headers({})).status, 200);
+    assert.equal((await headers({ "user-agent": "Dalvik/2.1.0" })).status, 418);
+    assert.equal((await headers({ "accept-encoding": "gzip" })).status, 418);
+    assert.equal((await headers({ cookie: "a=b" })).status, 418);
+    assert.equal((await headers({ referer: "https://x.example.com/" })).status, 418);
+    assert.equal((await headers({ origin: "https://x.example.com" })).status, 418);
+    assert.equal(state.requests.length, 13);
     assert.equal((await ask(port, { target: "/evm/1", body: " ".repeat(1_048_577) }).catch(() => ({ status: 413 }))).status, 413);
     assert.equal((await ask(port, { target: "/evm/1", body: "{" })).status, 400);
     assert.equal((await ask(port, { target: "/evm/0", body: {} })).status, 404);

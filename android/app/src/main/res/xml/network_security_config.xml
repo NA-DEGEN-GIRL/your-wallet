@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- spec/15 §12 (2026-11-26 A3-2, §18 56): the same rules in every build type. No cleartext, system CAs only (a CA the
+     user installed is not trusted; a private-CA RPC is not supported). The one cleartext exception is exactly localhost
+     and 127.0.0.1, for the in-app browser's localhost toggle (D22); the wallet's own HTTPS client takes https URLs only
+     (yw-android http_io, HttpWorker). No debug-overrides and no test CA in any APK: the lab's test CA goes into the
+     emulator's system store (spec/09 §2.6). res/xml-v36 adds certificate transparency. scripts/check-android-deps.mjs
+     checks both files in every built APK. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

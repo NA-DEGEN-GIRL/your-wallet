@@ -161,6 +161,9 @@ extern "C" fn call(jni: JniEnv, _class: JObject, input: JObject) -> JObject {
                         // folder (before, only on the status request: unreachable on the device).
                         #[cfg(yw_device_test)]
                         crate::devtest::fault_points();
+                        // 2026-11-26 A3-2: the transport probe (its own thread), spec/09 §2.6.
+                        #[cfg(yw_device_test)]
+                        crate::devtest::http_probe();
                         new_byte_array(jni, interim::STATUS_LINE.as_bytes())
                     } else {
                         core::ptr::null_mut()
@@ -274,15 +277,20 @@ extern "C" fn next(jni: JniEnv, _class: JObject, timeout_ms: i64) -> JObject {
 /// The body (at most [`io_request::ANSWER_MAX`] bytes; a longer one is not read and the request
 /// fails with `BAD_REQUEST`) goes to the waiting request; an id that is not waiting (late, unknown,
 /// negative, answered twice) is dropped with its body wiped (spec/15 §3.2, §18 42 N9).
+/// 2026-11-26 A3-2: the limit is the request's own (`IoBroker::answer_limit`: 256 bytes on the
+/// Keystore lane, the response cap on the HTTP lane, 0 for an id that is not waiting, whose body
+/// is not read at all); the answer still reaches the broker, which gives a late HTTP answer's pool
+/// place back.
 extern "C" fn io_complete(jni: JniEnv, _class: JObject, id: i64, status: i32, body: JObject) {
     when_loaded((), || {
         let Ok(id) = u64::try_from(id) else {
             return;
         };
+        let limit = crate::shell::BROKER.answer_limit(id);
         let (status, body) = if body.is_null() {
             (status, Zeroizing::new(Vec::new()))
         } else {
-            match read_bytes(jni, body, io_request::ANSWER_MAX) {
+            match read_bytes(jni, body, limit) {
                 Some(bytes) => (status, bytes),
                 None => (io_request::status::BAD_REQUEST, Zeroizing::new(Vec::new())),
             }

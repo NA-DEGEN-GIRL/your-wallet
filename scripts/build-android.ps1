@@ -8,7 +8,9 @@
 #      3의 .so 검사가 이를 확인한다: -DeviceTest 없는 .so에 "devtest." 문자열이 있으면, -DeviceTest인데 없으면 멈춘다(2026-11-25 A2-4b 검토).
 # 순서([15] §13): 1 도구 판 확인(android/toolchain.sha256, §4.4) → 2 cargo로 libyw.so(--release, 경로 지우기) → 3 .so 검사
 # (LOAD 정렬 0x4000, 내보낸 기호 다섯, 빌드 PC 경로 문자열 없음) → 4 Gradle(--no-daemon, 검증 메타데이터 강제)이 서명 전 APK →
-# 5 zipalign -P 16 -f, -c -P 16, APK·매니페스트 검사 → 6 -SignKey가 있으면 apksigner(정렬 뒤에만).
+# 5 zipalign -P 16 -f, -c -P 16, APK·매니페스트·network security config 검사(2026-11-26 A3-2) → 6 -SignKey가 있으면 apksigner(정렬 뒤에만).
+# 시험 CA 덮개(-TestCa)는 두지 않았다(2026-11-26 A3-2): 실험실의 여덟 AVD 모두 시스템 저장소에 시험 CA를 넣을 수 있어 대체가 필요 없었고,
+# 시험 신뢰를 APK에 넣는 길이 아예 없는 편이 안전하다([15] §12, §18 56, [09] §2.6). 필요해지면 그 단계가 더한다.
 # -Check: aarch64 clippy(-D warnings)와 check-core-deps.mjs의 두 Android 표는 rustup 타깃과 NDK가 있으면 건너뛰지 않는다. 그 뒤
 # (JDK·SDK·Gradle이 있고, -Offline이면 Gradle 캐시가 있을 때) 위 2–5를 debug와 release APK로 돌고(2026-11-25 A2-3 검토: 전에는
 # debug만이라 R8의 Native 보존과 "release는 debuggable 아님" 검사가 게이트에 없었다), Gradle은 새로 만든 Gradle 홈(검증된 캐시
@@ -323,6 +325,24 @@ foreach ($one in $Variants) {
     if ($LASTEXITCODE -ne 0) { Stop-Build "aapt2 dump xmltree $one (exit $LASTEXITCODE)" }
     [IO.File]::WriteAllLines($tree, [string[]]$dump)
     Invoke-Native "check-android-deps manifest ($one)" "node" @((Join-Path $RepoRoot "scripts\check-android-deps.mjs"), "manifest", $tree, $one)
+    # 2026-11-26 A3-2 (§12, §18 56): 두 network security config — 평문 금지(localhost·127.0.0.1의 WebView 예외 하나), 시스템 CA만,
+    # debug-overrides·시험 CA 없음(debug도), v36은 인증서 투명성. 시험 CA는 에뮬레이터의 시스템 저장소에만 넣는다([09] §2.6).
+    # release는 리소스 경로를 줄이므로(res/8G.xml 꼴) 파일은 리소스 표와 매니페스트의 참조로 찾는다(nscfiles).
+    $resources = Join-Path $AndroidDir "app\build\yw-resources-$one.txt"
+    $resourceDump = @(& (Join-Path $BuildTools "aapt2.exe") dump resources $aligned)
+    if ($LASTEXITCODE -ne 0) { Stop-Build "aapt2 dump resources $one (exit $LASTEXITCODE)" }
+    [IO.File]::WriteAllLines($resources, [string[]]$resourceDump)
+    $configs = @(& node (Join-Path $RepoRoot "scripts\check-android-deps.mjs") "nscfiles" $resources $tree)
+    if ($LASTEXITCODE -ne 0 -or $configs.Count -ne 2) { Stop-Build "check-android-deps nscfiles ($one) (exit $LASTEXITCODE)" }
+    $nscTrees = @()
+    foreach ($at in 0, 1) {
+        $nscTree = Join-Path $AndroidDir "app\build\yw-nsc-tree-$one-$at.txt"
+        $nscDump = @(& (Join-Path $BuildTools "aapt2.exe") dump xmltree --file $configs[$at] $aligned)
+        if ($LASTEXITCODE -ne 0) { Stop-Build "aapt2 dump xmltree $($configs[$at]) $one (exit $LASTEXITCODE)" }
+        [IO.File]::WriteAllLines($nscTree, [string[]]$nscDump)
+        $nscTrees += $nscTree
+    }
+    Invoke-Native "check-android-deps nsc ($one)" "node" @((Join-Path $RepoRoot "scripts\check-android-deps.mjs"), "nsc", $nscTrees[0], $nscTrees[1])
     $alignedOf[$one] = $aligned
 }
 

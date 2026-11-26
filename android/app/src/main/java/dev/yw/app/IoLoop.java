@@ -15,6 +15,10 @@ import java.util.Arrays;
  *
  * <p>2026-11-25 A2-6: {@code next} also hands out the UI frames of the screen (UiWire); this thread passes each to the
  * main thread ({@link Screen#post}). They carry no secret.
+ *
+ * <p>2026-11-26 A3-2: HTTP requests (op 5) are handed to {@link HttpWorker}'s pool and cancels (op 6) to its
+ * disconnect; this thread only serves the Keystore ops and the memory facts. Rust hands out at most four HTTP frames at
+ * a time (yw-android io_request HTTP_POOL), the pool's size.
  */
 final class IoLoop implements Runnable {
     /** How long one next call waits. */
@@ -54,6 +58,18 @@ final class IoLoop implements Runnable {
             return;
         }
         long id = IoFrame.id(frame);
+        // 2026-11-26 A3-2 (spec/15 §12): an HTTP request goes to the HTTP pool, which owns the frame from here (it
+        // answers and zeroes it); a cancel disconnects one and gets no answer. Neither runs on this thread, so a slow
+        // server never delays a Keystore op.
+        if (IoFrame.valid(frame) && IoFrame.op(frame) == IoFrame.OP_HTTP) {
+            HttpWorker.submit(id, frame);
+            return;
+        }
+        if (IoFrame.valid(frame) && IoFrame.op(frame) == IoFrame.OP_CANCEL) {
+            Arrays.fill(frame, (byte) 0);
+            HttpWorker.cancel(id);
+            return;
+        }
         DeviceKeys.Answer answer;
         try {
             if (!IoFrame.valid(frame)) {
@@ -64,8 +80,10 @@ final class IoLoop implements Runnable {
                 answer = DeviceKeys.unwrap(context, frame);
             } else if (IoFrame.makesKey(frame)) {
                 answer = DeviceKeys.make(context, frame);
-            } else {
+            } else if (IoFrame.op(frame) == IoFrame.OP_MEMORY) {
                 answer = DeviceKeys.memory(context);
+            } else {
+                answer = DeviceKeys.Answer.of(IoFrame.BAD_REQUEST);
             }
         } catch (Throwable error) {
             answer = DeviceKeys.Answer.of(IoFrame.OTHER);

@@ -42,11 +42,17 @@
 //! [`ui_host`] drains their events and composes the locks (manual, idle, screen off, background),
 //! [`away`] keeps the time away for the background lock, and on Android the clock is
 //! `CLOCK_BOOTTIME` (`boottime`, the clock of `elapsedRealtime`).
+//!
+//! 2026-11-26 A3-2 (spec/15 §12, §3.2): the network — [`http_io`] (the HTTPS transport over the
+//! broker's HTTP lane, with the deadline and the cancel in Rust) and the HTTP lane of
+//! [`io_request`]; `shell` gives the RPC worker that transport. Java's `HttpWorker` runs the
+//! requests on `HttpsURLConnection`.
 
 pub mod away;
 pub mod clock;
 pub mod device;
 pub mod device_key;
+pub mod http_io;
 pub mod interim;
 pub mod io_request;
 pub mod jni_table;

@@ -8,8 +8,16 @@
 //     lib/<abi>/libyw.so가 정확히 그 ABI들에 하나씩, 압축 없이(stored) 데이터 오프셋이 16 384의 배수(§13 5); 다른 .so 없음;
 //     META-INF/version-control-info.textproto(빌드 PC 저장소의 판, §4.3) 없음; Kotlin 런타임의 흔적(kotlin/, *.kotlin_module) 없음.
 //   node scripts/check-android-deps.mjs manifest <aapt2 dump xmltree 출력> <release|debug>
-//     권한 요청이 하나도 없다(A2에는 INTERNET도 없다, §12, §18 42 N16); 백업·기기 이전 끔(§5.1); 모든 구성 요소는
-//     exported="false"이고 런처 Activity 하나만 true(§13); release는 debuggable이 아니다.
+//     권한 요청이 정확히 PERMISSIONS(2026-11-26 A3-2: INTERNET 하나; 전에는 하나도 없었다, §12, §18 42 N16)이고 각각 한 번;
+//     networkSecurityConfig가 있다; 백업·기기 이전 끔(§5.1); 모든 구성 요소는 exported="false"이고 런처 Activity 하나만
+//     true(§13); release는 debuggable이 아니다.
+//   node scripts/check-android-deps.mjs nscfiles <aapt2 dump resources 출력> <매니페스트 xmltree>  (2026-11-26 A3-2)
+//     매니페스트의 networkSecurityConfig가 가리키는 xml/network_security_config의 파일 둘(기본, v36)을 찍는다 — release는
+//     리소스 경로를 줄이므로(res/8G.xml 꼴) 이름이 아니라 리소스 표로 찾는다. raw 리소스 형식이 있으면 실패.
+//   node scripts/check-android-deps.mjs nsc <기본의 xmltree> <v36의 xmltree>  (2026-11-26 A3-2, §12, §18 56)
+//     평문 금지·시스템 CA만인 base-config와 정확히 localhost·127.0.0.1의 평문 예외 하나; debug-overrides·핀·시스템이 아닌
+//     신뢰 앵커(사용자·시험 CA)는 어느 변형에도 없다; v36은 인증서 투명성을 켠다. apk 검사는 raw 리소스 폴더·인증서·
+//     키 파일이 없음을 본다.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -120,7 +128,11 @@ export function checkApk(bytes, abis) {
   for (const name of expected) {
     if (!libraries.some((entry) => entry.name === name)) problems.push(`missing ${name}`);
   }
+  // 2026-11-26 A3-2 (spec/15 §12, §18 56): no file a test CA could be in (a raw resource directory, a certificate or key
+  // store anywhere; release builds shorten resource paths, so the resource table is checked too: configFiles).
   for (const { name } of entries) {
+    if (/^res\/raw[^/]*\//u.test(name)) problems.push(`raw resource: ${name}`);
+    if (/\.(pem|crt|cer|der|p7b|p12|pfx|bks|jks|keystore)$/iu.test(name)) problems.push(`certificate or key file: ${name}`);
     if (name === "META-INF/version-control-info.textproto") problems.push(`${name} present`);
     if (name.startsWith("kotlin/") || name.endsWith(".kotlin_module") || name.endsWith(".kotlin_builtins")) {
       problems.push(`Kotlin runtime entry: ${name}`);
@@ -134,10 +146,16 @@ export function manifestTree(text) {
   const root = { name: "#root", attributes: new Map(), children: [], indent: -1 };
   const stack = [root];
   for (const raw of text.split(/\r?\n/u)) {
-    const match = /^(\s*)([NEA]): (.*)$/u.exec(raw);
+    const match = /^(\s*)([NEAT]): (.*)$/u.exec(raw);
     if (match === null) continue;
     const indent = match[1].length;
     if (match[2] === "N") continue;
+    if (match[2] === "T") {
+      // 2026-11-26 A3-2: an element's text (a network security config's domain), 'quoted'.
+      while (stack.length > 1 && stack.at(-1).indent >= indent) stack.pop();
+      stack.at(-1).text = match[3].replace(/^'(.*)'$/u, "$1");
+      continue;
+    }
     if (match[2] === "E") {
       const element = { name: match[3].replace(/ \(line=\d+\)$/u, ""), attributes: new Map(), children: [], indent };
       while (stack.length > 1 && stack.at(-1).indent >= indent) stack.pop();
@@ -162,6 +180,12 @@ function walk(element, visit) {
 
 const COMPONENTS = new Set(["activity", "activity-alias", "service", "receiver", "provider"]);
 const PERMISSION_ELEMENTS = new Set(["uses-permission", "uses-permission-sdk-23", "permission", "permission-group", "permission-tree"]);
+/**
+ * The exact permissions the app requests, each once with uses-permission (2026-11-26 A3-2: INTERNET, the first; before,
+ * none). Each later step that needs one adds it here in its own commit (A5-1 HIDE_OVERLAY_WINDOWS, A5-4 USE_BIOMETRIC,
+ * A6-3 NFC, A7-2 FOREGROUND_SERVICE, A7-3 CAMERA; spec/15 §12, §18 56).
+ */
+export const PERMISSIONS = ["android.permission.INTERNET"];
 
 function isLauncher(element) {
   let main = false;
@@ -199,13 +223,17 @@ export function checkManifest(text, variant) {
     if (application.attributes.get(key) !== value) problems.push(`application ${key} is not ${value}`);
   }
   if (!application.attributes.has("dataExtractionRules")) problems.push("application has no dataExtractionRules");
+  if (!application.attributes.has("networkSecurityConfig")) problems.push("application has no networkSecurityConfig");
   if (application.attributes.has("testOnly")) problems.push("application is testOnly");
   const debuggable = application.attributes.get("debuggable");
   if (variant === "release" && debuggable !== undefined && debuggable !== "false") problems.push("release build is debuggable");
   let exported = 0;
+  const requested = [];
   walk(manifest, (element) => {
     if (PERMISSION_ELEMENTS.has(element.name)) {
-      problems.push(`${element.name} ${element.attributes.get("name") ?? ""}`.trim());
+      const name = element.attributes.get("name") ?? "";
+      if (element.name === "uses-permission" && PERMISSIONS.includes(name) && !requested.includes(name)) requested.push(name);
+      else problems.push(`${element.name} ${name}`.trim());
     }
     if (!COMPONENTS.has(element.name)) return;
     const name = element.attributes.get("name") ?? "?";
@@ -220,6 +248,9 @@ export function checkManifest(text, variant) {
     }
   });
   if (exported !== 1) problems.push(`${exported} exported components, expected only the launcher`);
+  for (const name of PERMISSIONS) {
+    if (!requested.includes(name)) problems.push(`permission ${name} is not requested`);
+  }
   const optOut = application.children.find(
     (child) => child.name === "meta-data" && child.attributes.get("name") === "android.webkit.WebView.MetricsOptOut",
   );
@@ -227,17 +258,118 @@ export function checkManifest(text, variant) {
   return problems;
 }
 
+const CLEARTEXT_DOMAINS = ["localhost", "127.0.0.1"];
+
+/**
+ * The files of the app's network security config (2026-11-26 A3-2): from `aapt2 dump resources` (release builds shorten
+ * resource paths, e.g. `res/8G.xml`) and the manifest's `networkSecurityConfig` reference. The resource must be
+ * `xml/network_security_config` with exactly two files, the default one and `(v36)`; the table must hold no `raw`
+ * resource (where a test CA would be). Returns `{ base, v36, problems }`.
+ */
+export function configFiles(resources, manifestText) {
+  const problems = [];
+  const manifest = manifestTree(manifestText).children.find((child) => child.name === "manifest");
+  const application = manifest?.children.find((child) => child.name === "application");
+  const reference = /^@0x([0-9a-f]{8})$/u.exec(application?.attributes.get("networkSecurityConfig") ?? "");
+  if (reference === null) return { base: null, v36: null, problems: ["the manifest names no networkSecurityConfig resource"] };
+  const lines = resources.split(/\r?\n/u);
+  if (lines.some((line) => /^\s+type raw\b/u.test(line))) problems.push("a raw resource type");
+  const start = lines.findIndex((line) => line.trim() === `resource 0x${reference[1]} xml/network_security_config`);
+  if (start === -1) return { base: null, v36: null, problems: [...problems, "networkSecurityConfig is not xml/network_security_config"] };
+  const files = {};
+  for (const line of lines.slice(start + 1)) {
+    const match = /^\s+\(([^)]*)\) \(file\) (\S+) type=XML$/u.exec(line);
+    if (match === null) break;
+    files[match[1]] = match[2];
+  }
+  const configs = Object.keys(files).sort().join(",");
+  if (configs !== ",v36") problems.push(`network security config files for (${configs}), expected the default and v36`);
+  return { base: files[""] ?? null, v36: files.v36 ?? null, problems };
+}
+
+function trustsSystemOnly(element, where, problems) {
+  const anchors = element.children.filter((child) => child.name === "trust-anchors");
+  if (anchors.length !== 1) {
+    problems.push(`${where}: ${anchors.length} trust-anchors, expected one`);
+    return;
+  }
+  const certificates = anchors[0].children;
+  if (certificates.length !== 1 || certificates[0].name !== "certificates" || certificates[0].attributes.get("src") !== "system") {
+    problems.push(`${where}: trust anchors other than exactly the system CAs`);
+  }
+}
+
+/**
+ * One compiled network security config (`aapt2 dump xmltree` text; spec/15 §12, §18 56; 2026-11-26 A3-2): a base-config
+ * without cleartext that trusts the system CAs only, one domain-config with cleartext for exactly localhost and 127.0.0.1
+ * (no subdomains; the WebView's toggle) that trusts the system CAs only, and nothing else: no debug-overrides, no pins, no
+ * other certificate source (a user or test CA), in every variant. The API 36 file (`v36`) also turns certificate
+ * transparency on in the base-config; the other must not name it (older parsers never see it there).
+ */
+export function checkNetworkConfig(text, v36) {
+  const problems = [];
+  const root = manifestTree(text);
+  const config = root.children.find((child) => child.name === "network-security-config");
+  if (root.children.length !== 1 || config === undefined) return ["not one network-security-config element"];
+  walk(config, (element) => {
+    if (["debug-overrides", "pin-set", "pin"].includes(element.name)) problems.push(`${element.name} present`);
+    if (element.name === "certificates" && element.attributes.get("src") !== "system") {
+      problems.push(`certificates src=${element.attributes.get("src") ?? "?"}`);
+    }
+    if (element.attributes.has("overridePins")) problems.push(`${element.name} overridePins`);
+  });
+  const names = config.children.map((child) => child.name).sort().join(",");
+  if (names !== "base-config,domain-config") problems.push(`config children ${names}, expected base-config and domain-config`);
+  const base = config.children.find((child) => child.name === "base-config");
+  if (base !== undefined) {
+    if (base.attributes.get("cleartextTrafficPermitted") !== "false") problems.push("base-config allows cleartext");
+    trustsSystemOnly(base, "base-config", problems);
+    const transparency = base.children.filter((child) => child.name === "certificateTransparency");
+    if (v36 && (transparency.length !== 1 || transparency[0].attributes.get("enabled") !== "true")) {
+      problems.push("base-config does not turn certificate transparency on");
+    }
+    if (!v36 && transparency.length !== 0) problems.push("certificateTransparency outside res/xml-v36");
+    const other = base.children.filter((child) => !["trust-anchors", "certificateTransparency"].includes(child.name));
+    if (other.length > 0) problems.push(`base-config holds ${other.map((child) => child.name).join(", ")}`);
+  }
+  const domain = config.children.find((child) => child.name === "domain-config");
+  if (domain !== undefined) {
+    if (domain.attributes.get("cleartextTrafficPermitted") !== "true") problems.push("domain-config is not the cleartext exception");
+    const domains = domain.children.filter((child) => child.name === "domain");
+    const listed = domains.map((child) => child.text ?? "");
+    if (listed.join(",") !== CLEARTEXT_DOMAINS.join(",")) problems.push(`cleartext domains ${listed.join(",")}, expected exactly localhost and 127.0.0.1`);
+    if (domains.some((child) => child.attributes.get("includeSubdomains") !== "false")) problems.push("a cleartext domain includes subdomains");
+    trustsSystemOnly(domain, "domain-config", problems);
+    const other = domain.children.filter((child) => !["domain", "trust-anchors"].includes(child.name));
+    if (other.length > 0) problems.push(`domain-config holds ${other.map((child) => child.name).join(", ")}`);
+  }
+  return problems;
+}
+
 function main(argv) {
   const [mode, ...rest] = argv;
   let problems;
-  if (mode === "runtime" && rest.length === 2) {
+  if (mode === "nscfiles" && rest.length === 2) {
+    // Prints the two files (default, then v36) for build-android.ps1 to dump.
+    const found = configFiles(readFileSync(rest[0], "utf8"), readFileSync(rest[1], "utf8"));
+    problems = found.problems;
+    if (problems.length === 0) {
+      process.stdout.write(`${found.base}\n${found.v36}\n`);
+      return 0;
+    }
+  } else if (mode === "nsc" && rest.length === 2) {
+    problems = [
+      ...checkNetworkConfig(readFileSync(rest[0], "utf8"), false).map((problem) => `default: ${problem}`),
+      ...checkNetworkConfig(readFileSync(rest[1], "utf8"), true).map((problem) => `v36: ${problem}`),
+    ];
+  } else if (mode === "runtime" && rest.length === 2) {
     problems = checkRuntime(readFileSync(rest[0], "utf8"), readFileSync(rest[1], "utf8"));
   } else if (mode === "apk" && rest.length === 2) {
     problems = checkApk(readFileSync(rest[0]), rest[1].split(",").filter((abi) => abi !== ""));
   } else if (mode === "manifest" && rest.length === 2 && ["release", "debug"].includes(rest[1])) {
     problems = checkManifest(readFileSync(rest[0], "utf8"), rest[1]);
   } else {
-    process.stderr.write("usage: check-android-deps.mjs runtime <report> <list> | apk <apk> <abis> | manifest <tree> <release|debug>\n");
+    process.stderr.write("usage: check-android-deps.mjs runtime <report> <list> | apk <apk> <abis> | manifest <tree> <release|debug> | nscfiles <resources> <manifest tree> | nsc <tree> <tree-v36>\n");
     return 2;
   }
   if (problems.length > 0) {

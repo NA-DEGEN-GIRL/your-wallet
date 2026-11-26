@@ -1,14 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- spec/15 §5.1, §12, §13 (2026-11-24 A2-3). No permission at all: A2 has no network (no INTERNET, §18 42 N16).
+<!-- spec/15 §5.1, §12, §13 (2026-11-24 A2-3). One permission: INTERNET (2026-11-26 A3-2, the first; before, none,
+     §18 42 N16), with the network security config of res/xml (cleartext off but for the WebView's localhost toggle,
+     system CAs only, certificate transparency on API 36+ in res/xml-v36).
      Backups and device transfers are off (§5.1); no other app may capture its audio. Every component is
      exported="false" except the launcher Activity (2026-11-25 A2-7: SecretActivity added, exported="false"). The label is the only text of the Java side (§3.3 N24, spec/14).
-     scripts/check-android-deps.mjs checks the packaged manifest. -->
+     scripts/check-android-deps.mjs checks the packaged manifest and both network security configs. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:name=".App"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:hasFragileUserData="false"
         android:usesCleartextTraffic="false"
         android:allowAudioPlaybackCapture="false"

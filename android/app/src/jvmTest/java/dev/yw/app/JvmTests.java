@@ -21,6 +21,7 @@ public final class JvmTests {
         run("start input is the bytes Rust parses", JvmTests::startInput);
         run("I/O frames are read as Rust writes them", JvmTests::ioFrames);
         run("I/O statuses and kind strings are Rust's", JvmTests::ioConstants);
+        run("HTTP requests and answers are the bytes Rust writes and reads", JvmTests::httpFrames);
         run("memory facts are the bytes Rust parses", JvmTests::memoryFacts);
         run("only the create request may make the device key", JvmTests::createFrame);
         run("device-key aliases are numbered, newest first and never named again", JvmTests::deviceAliases);
@@ -533,6 +534,109 @@ public final class JvmTests {
         byte[] big = {0x01, 0x03, 0, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff,
             (byte) 0xff, 0x7f};
         check(IoFrame.id(big) == Long.MAX_VALUE, "little-endian id");
+    }
+
+    /** The pinned request of yw-android http_io::tests::PINNED_REQUEST (2026-11-26 A3-2). */
+    private static final String PINNED_HTTP = "0102" + "88130000" + "10270000" + "00100000" + "1700"
+            + "68747470733a2f2f6d6f636b2e746573742f65766d2f31" + "01" + "06" + "416363657074" + "1000"
+            + "6170706c69636174696f6e2f6a736f6e" + "02000000" + "7b7d";
+
+    private static byte[] fromHex(String text) {
+        byte[] out = new byte[text.length() / 2];
+        for (int at = 0; at < out.length; at++) {
+            out[at] = (byte) Integer.parseInt(text.substring(2 * at, 2 * at + 2), 16);
+        }
+        return out;
+    }
+
+    private static byte[] httpFrame(byte[] body) {
+        byte[] frame = new byte[IoFrame.HEADER + body.length];
+        frame[0] = 0x01;
+        frame[1] = (byte) IoFrame.OP_HTTP;
+        frame[3] = 0x09;
+        System.arraycopy(body, 0, frame, IoFrame.HEADER, body.length);
+        return frame;
+    }
+
+    /** 2026-11-26 A3-2: the HTTP lane's request and answer layouts, its header rules, the body cap and the statuses. */
+    private static void httpFrames() {
+        byte[] frame = httpFrame(fromHex(PINNED_HTTP));
+        check(IoFrame.valid(frame) && IoFrame.op(frame) == 5 && IoFrame.id(frame) == 9, "an op-5 frame");
+        HttpFrame.Request request = HttpFrame.request(frame);
+        check(request != null && request.post, "a POST");
+        check(request.connectMs == 5000 && request.readMs == 10000 && request.cap == 4096, "timeouts and cap");
+        check("https://mock.test/evm/1".equals(request.url), "URL");
+        check(request.names.length == 1 && "Accept".equals(request.names[0])
+                && "application/json".equals(request.values[0]), "header");
+        check(request.bodyLength == 2 && frame[request.bodyOffset] == '{'
+                && request.bodyOffset + 2 == frame.length, "the body stays in the frame");
+        // Every byte changed or cut breaks the layout or is read the same (never past the frame).
+        for (int cut = IoFrame.HEADER; cut < frame.length; cut++) {
+            check(HttpFrame.request(Arrays.copyOf(frame, cut)) == null, "cut at " + cut);
+        }
+        byte[] longer = Arrays.copyOf(frame, frame.length + 1);
+        check(HttpFrame.request(longer) == null, "a byte after the body");
+        byte[] http = frame.clone();
+        http[IoFrame.HEADER + 16 + 4] = ':';   // "https" -> "http:"
+        check(HttpFrame.request(http) == null, "not https");
+        byte[] version = frame.clone();
+        version[IoFrame.HEADER] = 2;
+        check(HttpFrame.request(version) == null, "another version");
+        byte[] get = frame.clone();
+        get[IoFrame.HEADER + 1] = HttpFrame.GET;
+        check(HttpFrame.request(get) == null, "a GET with a body");
+        byte[] cookie = frame.clone();
+        System.arraycopy(ascii("Cookie"), 0, cookie, IoFrame.HEADER + 16 + 23 + 2, 6);
+        check(HttpFrame.request(cookie) == null, "a reserved header");
+        for (String name : new String[] {"Host", "user-agent", "ORIGIN", "Referer", "Accept-Encoding", "Cookie2",
+            "Proxy-X", "Content-Length", "Transfer-Encoding", "Connection", "TE", "Upgrade"}) {
+            check(HttpFrame.reserved(name), name);
+        }
+        check(!HttpFrame.reserved("Accept") && !HttpFrame.reserved("Authorization")
+                && !HttpFrame.reserved("Content-Type"), "allowed headers");
+        check(HttpFrame.RESERVED.length == 17, "Rust's RESERVED_HEADERS has 17 names");
+        // The answer: status 200, "application/json", "[1]" (yw-android http_io::tests::answer).
+        byte[] answer = HttpFrame.answer(200, "application/json", ascii("[1]xx"), 3);
+        check(Arrays.equals(answer, fromHex("c8001000" + "6170706c69636174696f6e2f6a736f6e" + "5b315d")), "answer");
+        check(Arrays.equals(HttpFrame.answer(307, null, null, 0), fromHex("33010000")), "no type, no body");
+        check(Arrays.equals(HttpFrame.answer(200, "téxt", new byte[0], 0), fromHex("c8000000")),
+                "a type that is not ASCII is left out");
+        StringBuilder longType = new StringBuilder();
+        for (int i = 0; i < 257; i++) {
+            longType.append('a');
+        }
+        check(HttpFrame.answer(200, longType.toString(), new byte[0], 0).length == 4, "a long type is left out");
+        // The body cap.
+        try {
+            HttpFrame.Body body = HttpFrame.readCapped(new java.io.ByteArrayInputStream(new byte[20_000]), 20_000);
+            check(body.length == 20_000, "exactly the cap");
+            check(HttpFrame.readCapped(null, 10).length == 0, "no stream");
+            HttpFrame.readCapped(new java.io.ByteArrayInputStream(new byte[20_001]), 20_000);
+            check(false, "one byte over the cap");
+        } catch (HttpFrame.TooLarge expected) {
+            check(true, "too large");
+        } catch (java.io.IOException other) {
+            check(false, "read");
+        }
+        // Fixed statuses, the same numbers as Rust's io_request::status.
+        check(IoFrame.HTTP_TIMEOUT == 7 && IoFrame.HTTP_TLS == 8 && IoFrame.HTTP_TOO_LARGE == 9
+                && IoFrame.HTTP_DNS == 10 && IoFrame.HTTP_NET == 11 && IoFrame.HTTP_CANCELED == 12
+                && IoFrame.OP_CANCEL == 6, "numbers");
+        check(HttpFrame.statusOf(new java.net.SocketTimeoutException("x"), false) == IoFrame.HTTP_TIMEOUT, "timeout");
+        check(HttpFrame.statusOf(new java.net.UnknownHostException("x"), false) == IoFrame.HTTP_DNS, "dns");
+        check(HttpFrame.statusOf(new javax.net.ssl.SSLPeerUnverifiedException("x"), false) == IoFrame.HTTP_TLS,
+                "host name");
+        check(HttpFrame.statusOf(new java.io.IOException(new java.security.cert.CertificateException("x")), false)
+                == IoFrame.HTTP_TLS, "a certificate deep in the chain");
+        check(HttpFrame.statusOf(new java.net.ConnectException("x"), false) == IoFrame.HTTP_NET, "refused");
+        check(HttpFrame.statusOf(new HttpFrame.TooLarge(), false) == IoFrame.HTTP_TOO_LARGE, "too large");
+        check(HttpFrame.statusOf(new IllegalStateException("x"), false) == IoFrame.OTHER, "other");
+        check(HttpFrame.statusOf(new java.net.SocketTimeoutException("x"), true) == IoFrame.HTTP_CANCELED,
+                "cancelled first");
+        byte[] cancel = {0x01, 0x06, 0x00, 0x09, 0, 0, 0, 0, 0, 0, 0};
+        check(IoFrame.valid(cancel), "a cancel frame");
+        check(!IoFrame.valid(Arrays.copyOf(cancel, IoFrame.HEADER + 1)), "a cancel with a body");
+        check(!IoFrame.valid(Arrays.copyOf(frame, IoFrame.HEADER)), "an HTTP frame without a body");
     }
 
     private static void ioConstants() {

@@ -29,6 +29,13 @@ final class IoFrame {
      * (D22): always a new number, never over an alias; before, "when there is none" under the one alias.
      */
     static final int OP_CREATE = 4;
+    /**
+     * One HTTPS request (kind 0, body: {@link HttpFrame}), run on {@link HttpWorker}'s pool, never on the I/O thread
+     * (spec/15 §12; 2026-11-26 A3-2).
+     */
+    static final int OP_HTTP = 5;
+    /** Disconnect the HTTP request of this id (kind 0, no body, no answer; Rust's deadline passed). */
+    static final int OP_CANCEL = 6;
 
     /** A file key. */
     static final int KEY_LEN = 32;
@@ -47,6 +54,13 @@ final class IoFrame {
     static final int DEVICE_LOCKED = 4;
     static final int BAD_REQUEST = 5;
     static final int OTHER = 6;
+    // 2026-11-26 A3-2: the HTTP statuses (HttpFrame.statusOf), the same numbers as Rust's.
+    static final int HTTP_TIMEOUT = 7;
+    static final int HTTP_TLS = 8;
+    static final int HTTP_TOO_LARGE = 9;
+    static final int HTTP_DNS = 10;
+    static final int HTTP_NET = 11;
+    static final int HTTP_CANCELED = 12;
 
     /**
      * The Keystore aliases of the device keys are this prefix and a number: yw.device.v1, v2, ... (spec/15 §5.2,
@@ -194,6 +208,11 @@ final class IoFrame {
             case OP_MEMORY:
                 return body == 0;
             case OP_CREATE:
+                return body == 0 && kind(frame) == 0;
+            case OP_HTTP:
+                // HttpFrame.request reads the body itself (2026-11-26 A3-2).
+                return body > 0 && kind(frame) == 0;
+            case OP_CANCEL:
                 return body == 0 && kind(frame) == 0;
             default:
                 return false;

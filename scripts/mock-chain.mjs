@@ -607,7 +607,7 @@ function rpcAnswer(call, request) {
 }
 const FAULT_SLOW_MS = 120_000;
 /** Broken answers for the transport tests (A3-2): every body is fixed and nothing is read from the request. */
-function fault(response, kind, argument) {
+function fault(response, kind, argument, headers = {}) {
   const body = Buffer.from('{"jsonrpc":"2.0","id":1,"result":"0x1"}');
   if (kind === "status") { response.writeHead(Math.min(599, Math.max(200, Number(argument) || 500)), { "content-type": "application/json" }); response.end(body); return; }
   if (kind === "redirect") { response.writeHead(307, { location: `https://${MOCK_HOST}/evm/1`, "content-length": 0 }); response.end(); return; }
@@ -631,6 +631,16 @@ function fault(response, kind, argument) {
   if (kind === "stall") { const timer = setTimeout(() => response.destroy(), FAULT_SLOW_MS); timer.unref(); response.on("close", () => clearTimeout(timer)); return; }
   if (kind === "close") { response.writeHead(200, { "content-type": "application/json", "content-length": body.length, connection: "close" }); response.end(body, () => response.socket?.destroy()); return; }
   if (kind === "short") { response.writeHead(200, { "content-type": "application/json", "content-length": body.length * 2 }); response.write(body, () => response.socket?.destroy()); return; }
+  // 2026-11-26 A3-2: the request (and its body) was read; the connection closes with no answer. A client that sends the
+  // request again on a new connection would show a second request in the record.
+  if (kind === "drop") { response.socket?.destroy(); return; }
+  // 2026-11-26 A3-2: the client's headers as spec/15 §12 sets them — 200 when the agent is exactly YourWallet/3, the
+  // encoding identity and no cookie, Origin or Referer came; 418 otherwise. Nothing of the request is echoed or kept.
+  if (kind === "headers") {
+    const ok = headers["user-agent"] === "YourWallet/3" && headers["accept-encoding"] === "identity"
+      && !("cookie" in headers) && !("origin" in headers) && !("referer" in headers);
+    response.writeHead(ok ? 200 : 418, { "content-type": "application/json" }); response.end(body); return;
+  }
   response.writeHead(404); response.end();
 }
 async function readBody(request) {
@@ -681,7 +691,7 @@ export function createMock(options = {}) {
       else send(400, "text/plain", "bad request");
     };
     const route = () => {
-      if (parts[0] === "fault") { fault(response, parts[1], parts[2]); return; }
+      if (parts[0] === "fault") { fault(response, parts[1], parts[2], request.headers); return; }
       if (host.startsWith("api.hyperliquid")) {
         if (request.method !== "POST" || json === undefined) { send(422, "text/plain", "bad request"); return; }
         if (url.pathname === "/info") { const answer = hypercoreInfo(json); if (answer === null) send(422, "text/plain", "unknown type"); else send(200, "application/json", answer); return; }

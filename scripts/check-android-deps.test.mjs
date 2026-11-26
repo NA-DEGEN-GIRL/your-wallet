@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { checkApk, checkManifest, checkRuntime, readExpected, resolvedRuntime, zipEntries } from "./check-android-deps.mjs";
+import {
+  PERMISSIONS, checkApk, checkManifest, checkNetworkConfig, checkRuntime, configFiles, readExpected, resolvedRuntime,
+  zipEntries,
+} from "./check-android-deps.mjs";
 
 const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 
@@ -101,45 +104,139 @@ function zip(entries) {
   return Buffer.concat([...locals, directory, end]);
 }
 
+/** A zip with the two network security config files of a debug APK (2026-11-26 A3-2) and `entries`. */
+function apk(entries) {
+  return zip([...entries, { name: "res/xml/network_security_config.xml" }, { name: "res/xml-v36/network_security_config.xml" }]);
+}
+
 test("the APK holds libyw.so stored and 16 KB aligned for exactly the built ABIs", () => {
-  const good = zip([
+  const entries = [
     { name: "AndroidManifest.xml" },
     { name: "lib/arm64-v8a/libyw.so", align: 16_384 },
     { name: "classes.dex" },
     { name: "lib/x86_64/libyw.so", align: 16_384 },
-  ]);
-  assert.deepEqual(zipEntries(good).map(({ name }) => name), [
+  ];
+  assert.deepEqual(zipEntries(zip(entries)).map(({ name }) => name), [
     "AndroidManifest.xml", "lib/arm64-v8a/libyw.so", "classes.dex", "lib/x86_64/libyw.so",
   ]);
+  const good = apk(entries);
   assert.deepEqual(checkApk(good, ["arm64-v8a", "x86_64"]), []);
   assert.deepEqual(checkApk(good, ["arm64-v8a"]), ["unexpected native library: lib/x86_64/libyw.so"]);
-  const misaligned = zip([{ name: "x" }, { name: "lib/arm64-v8a/libyw.so", align: 4 }]);
+  const misaligned = apk([{ name: "x" }, { name: "lib/arm64-v8a/libyw.so", align: 4 }]);
   assert.match(checkApk(misaligned, ["arm64-v8a"]).join("\n"), /is not 16 KB aligned/u);
-  const compressed = zip([{ name: "lib/arm64-v8a/libyw.so", method: 8, align: 16_384 }]);
+  const compressed = apk([{ name: "lib/arm64-v8a/libyw.so", method: 8, align: 16_384 }]);
   assert.deepEqual(checkApk(compressed, ["arm64-v8a"]), ["lib/arm64-v8a/libyw.so is compressed (method 8)"]);
-  assert.deepEqual(checkApk(zip([{ name: "a" }]), ["arm64-v8a"]), ["missing lib/arm64-v8a/libyw.so"]);
-  const extra = zip([{ name: "lib/arm64-v8a/libyw.so", align: 16_384 }, { name: "lib/arm64-v8a/libother.so", align: 16_384 }]);
+  assert.deepEqual(checkApk(apk([{ name: "a" }]), ["arm64-v8a"]), ["missing lib/arm64-v8a/libyw.so"]);
+  const extra = apk([{ name: "lib/arm64-v8a/libyw.so", align: 16_384 }, { name: "lib/arm64-v8a/libother.so", align: 16_384 }]);
   assert.deepEqual(checkApk(extra, ["arm64-v8a"]), ["unexpected native library: lib/arm64-v8a/libother.so"]);
 });
 
 test("the APK carries no repository revision and no Kotlin runtime (spec/15 §4.2, §4.3)", () => {
   const base = { name: "lib/arm64-v8a/libyw.so", align: 16_384 };
-  assert.deepEqual(checkApk(zip([base, { name: "META-INF/version-control-info.textproto" }]), ["arm64-v8a"]),
+  assert.deepEqual(checkApk(apk([base, { name: "META-INF/version-control-info.textproto" }]), ["arm64-v8a"]),
     ["META-INF/version-control-info.textproto present"]);
-  assert.deepEqual(checkApk(zip([base, { name: "kotlin/kotlin.kotlin_builtins" }]), ["arm64-v8a"]),
+  assert.deepEqual(checkApk(apk([base, { name: "kotlin/kotlin.kotlin_builtins" }]), ["arm64-v8a"]),
     ["Kotlin runtime entry: kotlin/kotlin.kotlin_builtins"]);
-  assert.deepEqual(checkApk(zip([base, { name: "META-INF/x.kotlin_module" }]), ["arm64-v8a"]),
+  assert.deepEqual(checkApk(apk([base, { name: "META-INF/x.kotlin_module" }]), ["arm64-v8a"]),
     ["Kotlin runtime entry: META-INF/x.kotlin_module"]);
   assert.throws(() => zipEntries(Buffer.from("not a zip")), /not a zip file/u);
 });
 
+test("the APK has no place for a test CA (2026-11-26 A3-2, spec/15 §12)", () => {
+  const base = { name: "lib/arm64-v8a/libyw.so", align: 16_384 };
+  for (const name of ["res/raw/yw_test_ca.pem", "res/raw-v24/x", "assets/ca.crt", "res/x.der", "a.cer", "k.p12", "t.bks", "res/Ab.pem"]) {
+    assert.ok(checkApk(apk([base, { name }]), ["arm64-v8a"]).length >= 1, name);
+  }
+});
+
+/** `aapt2 dump resources` of the release APK (2026-11-26 A3-2: release shortens the paths). */
+const RESOURCES = [
+  "Binary APK",
+  "Package name=dev.yw.app id=7f",
+  "  type xml id=05 entryCount=2",
+  "    resource 0x7f050000 xml/data_extraction_rules",
+  "      () (file) res/4j.xml type=XML",
+  "    resource 0x7f050001 xml/network_security_config",
+  "      () (file) res/8G.xml type=XML",
+  "      (v36) (file) res/wP.xml type=XML",
+].join("\n");
+
+test("the network security config files are found by the resource table, not by name (2026-11-26 A3-2)", () => {
+  assert.deepEqual(configFiles(RESOURCES, manifest()), { base: "res/8G.xml", v36: "res/wP.xml", problems: [] });
+  const debugNames = RESOURCES.replace("res/8G.xml", "res/xml/network_security_config.xml").replace("res/wP.xml", "res/xml-v36/network_security_config.xml");
+  assert.deepEqual(configFiles(debugNames, manifest()).problems, []);
+  assert.deepEqual(configFiles(RESOURCES.replace(/.*\(v36\).*\n?/u, ""), manifest()).problems,
+    ["network security config files for (), expected the default and v36"]);
+  const extra = RESOURCES.replace("      (v36)", "      (debug) (file) res/x.xml type=XML\n      (v36)");
+  assert.deepEqual(configFiles(extra, manifest()).problems, ["network security config files for (,debug,v36), expected the default and v36"]);
+  assert.deepEqual(configFiles(`${RESOURCES}\n  type raw id=06 entryCount=1\n    resource 0x7f060000 raw/ca\n      () (file) res/Zz.pem type=XML`, manifest()).problems,
+    ["a raw resource type"]);
+  assert.deepEqual(configFiles(RESOURCES, manifest().replace("=@0x7f050001", "=@0x7f050000")).problems,
+    ["networkSecurityConfig is not xml/network_security_config"]);
+  assert.deepEqual(configFiles(RESOURCES, manifest().replace(/.*networkSecurityConfig.*\n/u, "")).problems,
+    ["the manifest names no networkSecurityConfig resource"]);
+});
+
+/** The compiled config as `aapt2 dump xmltree` prints it (2026-11-26 A3-2: the real dump of the debug APK). */
+function networkConfig({ v36 = false, extraBase = [], extraConfig = [], domains = ["localhost", "127.0.0.1"], anchors = ["system"] } = {}) {
+  const trust = (indent) => [
+    `${indent}E: trust-anchors (line=10)`,
+    ...anchors.map((src) => `${indent}    E: certificates (line=11)\n${indent}      A: src="${src}" (Raw: "${src}")`),
+  ];
+  return [
+    "E: network-security-config (line=8)",
+    "    E: base-config (line=9)",
+    "      A: cleartextTrafficPermitted=false",
+    ...(v36 ? ["        E: certificateTransparency (line=6)", "          A: enabled=true"] : []),
+    ...trust("        "),
+    ...extraBase,
+    "    E: domain-config (line=14)",
+    "      A: cleartextTrafficPermitted=true",
+    ...domains.flatMap((domain) => ["        E: domain (line=15)", "          A: includeSubdomains=false", `            T: '${domain}'`]),
+    ...trust("        "),
+    ...extraConfig,
+  ].join("\n");
+}
+
+test("the network security configs: system CAs only, cleartext only for localhost, CT on API 36 (spec/15 §12, §18 56)", () => {
+  assert.deepEqual(checkNetworkConfig(networkConfig(), false), []);
+  assert.deepEqual(checkNetworkConfig(networkConfig({ v36: true }), true), []);
+  assert.deepEqual(checkNetworkConfig(networkConfig(), true), ["base-config does not turn certificate transparency on"]);
+  assert.deepEqual(checkNetworkConfig(networkConfig({ v36: true }), false), ["certificateTransparency outside res/xml-v36"]);
+  const debug = ["    E: debug-overrides (line=20)", "        E: trust-anchors (line=21)", "            E: certificates (line=22)",
+    "              A: src=@0x7f0e0000"];
+  assert.deepEqual(checkNetworkConfig(networkConfig({ extraConfig: debug }), false), [
+    "debug-overrides present", "certificates src=@0x7f0e0000", "config children base-config,debug-overrides,domain-config, expected base-config and domain-config",
+  ]);
+  assert.deepEqual(checkNetworkConfig(networkConfig({ anchors: ["system", "user"] }), false), [
+    "certificates src=user", "certificates src=user", "base-config: trust anchors other than exactly the system CAs",
+    "domain-config: trust anchors other than exactly the system CAs",
+  ]);
+  assert.deepEqual(checkNetworkConfig(networkConfig({ domains: ["localhost", "127.0.0.1", "10.0.2.2"] }), false),
+    ["cleartext domains localhost,127.0.0.1,10.0.2.2, expected exactly localhost and 127.0.0.1"]);
+  assert.deepEqual(checkNetworkConfig(networkConfig().replace("cleartextTrafficPermitted=false", "cleartextTrafficPermitted=true"), false),
+    ["base-config allows cleartext"]);
+  assert.deepEqual(checkNetworkConfig(networkConfig().replace(/includeSubdomains=false/u, "includeSubdomains=true"), false),
+    ["a cleartext domain includes subdomains"]);
+  const pins = ["        E: pin-set (line=12)", "            E: pin (line=13)"];
+  assert.deepEqual(checkNetworkConfig(networkConfig({ extraBase: pins }), false), [
+    "pin-set present", "pin present", "base-config holds pin-set",
+  ]);
+  assert.deepEqual(checkNetworkConfig("E: other (line=1)", false), ["not one network-security-config element"]);
+});
+
 const NS = "http://schemas.android.com/apk/res/android";
-function manifest({ application = [], components = null, extra = [], debuggable = null } = {}) {
+const usesPermission = (name) => [
+  "      E: uses-permission (line=5)",
+  `        A: ${NS}:name(0x01010003)="${name}" (Raw: "${name}")`,
+];
+function manifest({ application = [], components = null, extra = [], debuggable = null, permissions = ["android.permission.INTERNET"] } = {}) {
   const lines = [
     `N: android=${NS} (line=2)`,
     "  E: manifest (line=2)",
     `    A: ${NS}:versionCode(0x0101021b)=1`,
     "    A: package=\"dev.yw.app\" (Raw: \"dev.yw.app\")",
+    ...permissions.flatMap(usesPermission),
     ...extra,
     "      E: uses-sdk (line=12)",
     `        A: ${NS}:minSdkVersion(0x0101020c)=29`,
@@ -154,6 +251,7 @@ function manifest({ application = [], components = null, extra = [], debuggable 
     `        A: ${NS}:allowAudioPlaybackCapture(0x01010605)=false`,
     `        A: ${NS}:hasFragileUserData(0x0101059a)=false`,
     `        A: ${NS}:dataExtractionRules(0x0101063e)=@0x7f050000`,
+    `        A: ${NS}:networkSecurityConfig(0x01010527)=@0x7f050001`,
     ...application,
     "          E: meta-data (line=30)",
     `            A: ${NS}:name(0x01010003)="android.webkit.WebView.MetricsOptOut" (Raw: "android.webkit.WebView.MetricsOptOut")`,
@@ -172,18 +270,28 @@ function manifest({ application = [], components = null, extra = [], debuggable 
   return lines.join("\n");
 }
 
-test("the A2 manifest passes: no permission, no backup, only the launcher exported", () => {
+test("the manifest passes: INTERNET only, no backup, only the launcher exported", () => {
   assert.deepEqual(checkManifest(manifest(), "release"), []);
   assert.deepEqual(checkManifest(manifest({ debuggable: "true" }), "debug"), []);
   assert.deepEqual(checkManifest(manifest({ debuggable: "true" }), "release"), ["release build is debuggable"]);
 });
 
-test("any permission request fails (no INTERNET in A2, spec/15 §18 42 N16)", () => {
-  const internet = [
-    "      E: uses-permission (line=5)",
-    `        A: ${NS}:name(0x01010003)="android.permission.INTERNET" (Raw: "android.permission.INTERNET")`,
-  ];
-  assert.deepEqual(checkManifest(manifest({ extra: internet }), "release"), ["uses-permission android.permission.INTERNET"]);
+test("the permission list is exact: INTERNET once and nothing else (2026-11-26 A3-2, spec/15 §12)", () => {
+  assert.deepEqual(PERMISSIONS, ["android.permission.INTERNET"]);
+  assert.deepEqual(checkManifest(manifest({ permissions: [] }), "release"), ["permission android.permission.INTERNET is not requested"]);
+  assert.deepEqual(checkManifest(manifest({ permissions: ["android.permission.INTERNET", "android.permission.INTERNET"] }), "release"),
+    ["uses-permission android.permission.INTERNET"]);
+  for (const name of ["android.permission.ACCESS_NETWORK_STATE", "android.permission.POST_NOTIFICATIONS", "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.QUERY_ALL_PACKAGES", "android.permission.WAKE_LOCK", "android.permission.CAMERA"]) {
+    assert.deepEqual(checkManifest(manifest({ extra: usesPermission(name) }), "release"), [`uses-permission ${name}`]);
+  }
+  const sdk23 = ["      E: uses-permission-sdk-23 (line=6)", `        A: ${NS}:name(0x01010003)="android.permission.INTERNET" (Raw: "android.permission.INTERNET")`];
+  assert.deepEqual(checkManifest(manifest({ permissions: [], extra: sdk23 }), "release"),
+    ["uses-permission-sdk-23 android.permission.INTERNET", "permission android.permission.INTERNET is not requested"]);
+  const own = ["      E: permission (line=6)", `        A: ${NS}:name(0x01010003)="dev.yw.app.X" (Raw: "dev.yw.app.X")`];
+  assert.deepEqual(checkManifest(manifest({ extra: own }), "release"), ["permission dev.yw.app.X"]);
+  const noConfig = manifest().replace(/.*networkSecurityConfig.*\n/u, "");
+  assert.deepEqual(checkManifest(noConfig, "release"), ["application has no networkSecurityConfig"]);
 });
 
 test("backups, cleartext and the application class are checked (spec/15 §5.1)", () => {

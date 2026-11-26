@@ -22,7 +22,8 @@
 //!   `settings.json` and `apikeys.ks` read (their findings to the wallet as `Cmd::Platform`), the
 //!   key worker (`yw-key`, on [`platform`], the shared clock, no card readers) and the RPC worker
 //!   (`yw-rpc`, with no transport: A2 has no network permission, so every read fails as on a
-//!   Windows PC whose HTTPS client could not start), the event queue whose doorbell posts the
+//!   Windows PC whose HTTPS client could not start; 2026-11-26 A3-2: with the HTTPS transport
+//!   `crate::http_io::HttpIo` over [`BROKER`]'s HTTP lane), the event queue whose doorbell posts the
 //!   frame `{"t":"events"}`, then the language and the vault's load (`KeyJob::SetLanguage`,
 //!   `KeyJob::Load`); the screen is `Starting` until the key worker answers. There is no browser
 //!   bridge (A4), no `WalletConnect` (A7) and no orderly shutdown: Android ends the process, which
@@ -41,6 +42,7 @@ use yw_engine::errors::ErrorCode;
 use yw_engine::events::{EventQueue, UiEvent};
 use yw_engine::flow::evm::Limits;
 use yw_engine::logging::{self, Field, LogLevel};
+use yw_engine::rpc::RPC_TIMEOUTS;
 use yw_engine::services::Services;
 use yw_engine::settings::{self, Settings, SettingsLoad};
 use yw_engine::wallet::Wallet;
@@ -51,10 +53,12 @@ use yw_engine::workers::rpc::{RpcWorker, run as run_rpc_worker};
 use yw_engine::yubikey::NoReaders;
 use yw_platform::clock::Clock;
 use yw_platform::files::{Files, FsError};
+use yw_platform::http::Transport;
 
 use crate::android_files::AndroidFiles;
 use crate::clock::{AndroidClock, SharedClock};
 use crate::device_key::{BrokerKey, FACTS_TIMEOUT, memory_facts};
+use crate::http_io::HttpIo;
 use crate::io_request::{IoBroker, UiKind};
 use crate::kdf_gate::{self, Gate};
 use crate::log_file::LogFile;
@@ -262,8 +266,16 @@ fn start_screen(folder: &Path) {
     let rpc_thread = std::thread::Builder::new()
         .name("yw-rpc".to_owned())
         .spawn(move || {
-            // No transport: A2 has no network permission (spec/15 §12, §18 42 N16).
-            let worker = RpcWorker::new(None, Box::new(SharedClock(rpc_clock)), Limits::PRODUCTION);
+            // 2026-11-26 A3-2 (spec/15 §12): the HTTPS transport over the broker's HTTP lane, with
+            // Windows' RPC timeouts (the total deadline is Rust's). Before, no transport: A2 had no
+            // network permission (§18 42 N16), so every read failed as on a PC whose HTTPS client
+            // could not start.
+            let transport: Arc<dyn Transport> = Arc::new(HttpIo::new(&BROKER, RPC_TIMEOUTS));
+            let worker = RpcWorker::new(
+                Some(transport),
+                Box::new(SharedClock(rpc_clock)),
+                Limits::PRODUCTION,
+            );
             run_rpc_worker(worker, &rpc_rx, &rpc_events);
         });
     if key_thread.is_err() || rpc_thread.is_err() {
