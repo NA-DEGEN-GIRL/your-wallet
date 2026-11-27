@@ -1611,6 +1611,43 @@ fn open_then_lock_same_entry() -> Vec<String> {
     h.lines
 }
 
+/// 2026-11-28 (A3-6 review; spec/04 §3.5 L-3, spec/15 §18 13): a `거부` press that reaches the
+/// flow at or after a site deadline that came first, before either timer ended the item, takes
+/// `status_action`'s `Expire` and so the queue's classification: -32603 `Request timed out.`,
+/// store `Rejected`, nothing consumed. One millisecond earlier the same press is a plain reject
+/// (4001). Not a golden scenario: the frozen goldens stay as they are (spec/15 §18 40).
+#[test]
+fn a_reject_press_after_the_site_deadline_times_out() {
+    for (offset, answer) in [
+        (1, "dapp 4001 User rejected the request."),
+        (0, "dapp -32603 Request timed out."),
+    ] {
+        let name = "reject_after_site_deadline";
+        let fx = fixture(name);
+        let outlet = dapp(&fx, false, true);
+        let mut h = Run::new(name, &fx, Some(&outlet));
+        personal_sign(&fx, &outlet, 1, 30_000);
+        h.snap("ready");
+        h.ev(InteractionEvent::Tick);
+        let deadline = fx
+            .app
+            .borrow()
+            .evm
+            .approval
+            .as_ref()
+            .map_or(0, |flow| flow.gate().deadline_ms);
+        assert!(deadline > START_MS, "a site deadline");
+        fx.clock.set(deadline - offset);
+        h.mouse_reject();
+        h.snap("press");
+        let line = h.lines.last().cloned().unwrap_or_default();
+        assert!(line.contains(answer), "{line}");
+        assert!(line.contains("store Rejected"), "{line}");
+        assert!(line.contains("win closed"), "{line}");
+        assert!(line.contains("| key - |"), "no signing job: {line}");
+    }
+}
+
 /// `open_then_lock_same_entry` with a step its opener left for the answer to the open
 /// (`AfterOpen::SetScreen`, as a confirmation overlay's next screen; 2026-11-20, S4 P10b review).
 /// The lock in the same entry ends the flow, so the queued open is stale when the entry drains
