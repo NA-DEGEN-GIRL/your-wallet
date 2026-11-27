@@ -269,10 +269,36 @@ pub(crate) mod testing {
     #[derive(Clone, Default)]
     pub(crate) struct MemStore(Arc<Mutex<Files>>);
 
+    /// Every file of a [`MemStore`]: the main files, the `.prev` files and the names set aside.
+    pub(crate) type Snapshot = (
+        BTreeMap<&'static str, Vec<u8>>,
+        BTreeMap<&'static str, Vec<u8>>,
+        Vec<String>,
+    );
+
     impl MemStore {
         fn with<T>(&self, f: impl FnOnce(&mut Files) -> T) -> Result<T, StorageError> {
             let mut files = self.0.lock().map_err(|_| StorageError::Io(0))?;
             Ok(f(&mut files))
+        }
+
+        /// A copy of every file (2026-11-27 A3-4 review: a refused step must change none).
+        pub(crate) fn snapshot(&self) -> Snapshot {
+            self.with(|files| (files.main.clone(), files.prev.clone(), files.aside.clone()))
+                .unwrap()
+        }
+
+        /// A main file's bytes (empty when there is none).
+        pub(crate) fn main_of(&self, kind: FileKind) -> Vec<u8> {
+            self.with(|files| files.main.get(file_name(kind)).cloned())
+                .unwrap()
+                .unwrap_or_default()
+        }
+
+        /// Replaces a main file in place, as a damaged disk would (no commit, `.prev` kept).
+        pub(crate) fn set_main(&self, kind: FileKind, bytes: Vec<u8>) {
+            self.with(|files| files.main.insert(file_name(kind), bytes))
+                .unwrap();
         }
     }
 

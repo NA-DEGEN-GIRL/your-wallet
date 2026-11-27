@@ -4339,11 +4339,63 @@ pub(crate) mod tests {
 
     const fn nothing() {}
 
+    /// The `.prev` part of [`two_runs_take_the_leave_step_between_them`] (2026-11-27 A3-4
+    /// review), on its unlocked worker whose vault opens with `password`, after its step ran twice
+    /// and five leaves were dropped: a `.prev` recovery from `Locked` whose main file does
+    /// not open (a damaged key section) takes the step after the main file's derivation; refused,
+    /// the job ends with E-VLT-007 before `.prev` is derived, the leave is dropped and no file
+    /// changes; granted, `.prev` is restored.
+    fn refused_recovery_changes_no_file(
+        worker: &mut KeyWorker,
+        store: &testing::MemStore,
+        password: &str,
+    ) {
+        use std::sync::atomic::Ordering;
+        use yw_core::error::VaultError;
+        use yw_core::secret::Zeroizing;
+        use yw_core::vault::VaultStatus;
+
+        worker.lock();
+        let mut damaged = store.main_of(yw_core::vault::FileKind::Vault);
+        damaged[100] ^= 1;
+        store.set_main(yw_core::vault::FileKind::Vault, damaged);
+        let before = store.snapshot();
+        STEP_REFUSE.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            worker
+                .handle(KeyJob::RecoverFromPrev {
+                    password: Zeroizing::new(password.as_bytes().to_vec()),
+                })
+                .as_slice(),
+            [KeyOutcome::Status(Err(VaultError::OutOfMemory))]
+        ));
+        assert_eq!(STEP_CALLS.load(Ordering::SeqCst), 3, "the step ran once");
+        assert_eq!(STEP_DONE.load(Ordering::SeqCst), 6, "the leave was dropped");
+        assert_eq!(store.snapshot(), before, "no file changed");
+        STEP_REFUSE.store(false, Ordering::SeqCst);
+        assert!(matches!(
+            worker
+                .handle(KeyJob::RecoverFromPrev {
+                    password: Zeroizing::new(password.as_bytes().to_vec()),
+                })
+                .as_slice(),
+            [
+                KeyOutcome::Quarantined(_),
+                KeyOutcome::Status(Ok(VaultStatus::Unlocked { .. }))
+            ]
+        ));
+        assert_eq!(STEP_CALLS.load(Ordering::SeqCst), 4);
+        assert_eq!(STEP_DONE.load(Ordering::SeqCst), 7);
+        assert_ne!(store.snapshot(), before);
+    }
+
     /// 2026-11-27 A3-4 (D9, spec/15 §5.3 (나)): the password change runs its leave's step once,
     /// between its two derivations. A refused step ends the job with E-VLT-007 (the leave is still
     /// dropped, so the platform purges) and the old password still opens the wallet; granted, the
     /// change completes. A `.prev` recovery from `Locked` whose main file opens derives once and
-    /// runs no step. A leave of one run refuses the step; Windows' default leave allows it.
+    /// runs no step; one whose main file does not open runs it once, and its refusal ends the job
+    /// with E-VLT-007 and every file unchanged (2026-11-27 A3-4 review). A leave of one run
+    /// refuses the step; Windows' default leave allows it.
     #[test]
     fn two_runs_take_the_leave_step_between_them() {
         use std::sync::atomic::Ordering;
@@ -4352,9 +4404,10 @@ pub(crate) mod tests {
         use yw_core::vault::{PasswordChange, VaultStatus};
 
         const NEW: &str = "another synthetic password";
+        let store = testing::MemStore::default();
         let deps = super::platform::KeyDeps {
             platform: Box::new(Gated {
-                inner: testing::MemPlatform::default(),
+                inner: testing::MemPlatform(store.clone()),
                 asked: std::sync::Arc::new(Mutex::new(Vec::new())),
                 refuse: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 done: step_done,
@@ -4430,6 +4483,8 @@ pub(crate) mod tests {
             "the main file opened: one derivation, no step"
         );
         assert_eq!(STEP_DONE.load(Ordering::SeqCst), 5);
+
+        refused_recovery_changes_no_file(&mut worker, &store, NEW);
 
         assert_eq!(
             super::KdfPass::then(nothing).between(),
@@ -4530,6 +4585,27 @@ pub(crate) mod tests {
     /// The argument a [`BETWEEN_CALLS`] call passes.
     const BETWEEN_STEP: &str = "&mut || kdf.between()";
 
+    /// Whether `call` (a [`call_text`], from the method's name to its closing parenthesis)
+    /// passes [`BETWEEN_STEP`] exactly as its last argument: after a `,` at the call's own depth,
+    /// with nothing but whitespace (and rustfmt's trailing `,`) before the closing `)`. A step
+    /// that wraps or adapts the leave's (`kdf.between().or(Ok(()))`, `wrap(&mut || …)`) does not
+    /// count. (2026-11-27 A3-4 review: before, any call text that contained the argument did, so
+    /// a step that swallowed the platform's refusal passed.)
+    fn passes_step_last(call: &str) -> bool {
+        let Some(open) = call.find('(') else {
+            return false;
+        };
+        let Some(inner) = call.get(open + 1..).and_then(|rest| rest.strip_suffix(')')) else {
+            return false;
+        };
+        let inner = inner.trim_end();
+        let inner = inner.strip_suffix(',').unwrap_or(inner).trim_end();
+        let Some(head) = inner.strip_suffix(BETWEEN_STEP) else {
+            return false;
+        };
+        head.trim_end().ends_with(',')
+    }
+
     /// The text of the call that starts at `lines[at][found..]`, up to its closing parenthesis.
     fn call_text(lines: &[&str], at: usize, found: usize) -> String {
         let mut text = String::new();
@@ -4616,7 +4692,7 @@ pub(crate) mod tests {
                                 Err("its leave dropped before it")
                             } else if BETWEEN_CALLS.contains(&function)
                                 && (!text.starts_with("let kdf = ")
-                                    || !call_text(&lines, at, found).contains(BETWEEN_STEP))
+                                    || !passes_step_last(&call_text(&lines, at, found)))
                             {
                                 Err("its leave's step between the runs is not passed")
                             } else {
@@ -4706,21 +4782,31 @@ pub(crate) mod tests {
             "{bad:#?}"
         );
         // (5) 2026-11-27 A3-4: a password change or a `.prev` recovery that hands the vault its
-        // own step between the runs instead of the leave's.
+        // own step between the runs instead of the leave's, or (2026-11-27 A3-4 review) one that
+        // still names the leave's step but swallows its refusal or wraps it.
         assert_eq!(source.matches(BETWEEN_STEP).count(), 2);
-        for (at, function) in [(0, "recover_from_prev"), (1, "change_password")] {
-            let mut pieces: Vec<&str> = source.split(BETWEEN_STEP).collect();
-            let skipped = format!("{}&mut || Ok(()){}", pieces[at], pieces[at + 1]);
-            pieces.splice(at..=at + 1, [skipped.as_str()]);
-            let mutated = pieces.join(BETWEEN_STEP);
-            let (_, bad) = unheld_argon2_calls("key.rs", &mutated);
-            assert_eq!(bad.len(), 1, "{bad:#?}");
-            assert!(
-                bad[0].contains(&format!(
-                    "`{function}`: its leave's step between the runs is not passed"
-                )),
-                "{bad:#?}"
-            );
+        for step in [
+            "&mut || Ok(())",
+            "&mut || kdf.between().or(Ok(()))",
+            "&mut || kdf.between().or_else(|_| Ok(()))",
+            "&mut || { let _ = kdf.between(); Ok(()) }",
+            "wrap(&mut || kdf.between())",
+        ] {
+            for (at, function) in [(0, "recover_from_prev"), (1, "change_password")] {
+                let mut pieces: Vec<&str> = source.split(BETWEEN_STEP).collect();
+                let skipped = format!("{}{step}{}", pieces[at], pieces[at + 1]);
+                pieces.splice(at..=at + 1, [skipped.as_str()]);
+                let mutated = pieces.join(BETWEEN_STEP);
+                assert_ne!(mutated, source);
+                let (_, bad) = unheld_argon2_calls("key.rs", &mutated);
+                assert_eq!(bad.len(), 1, "{step}: {bad:#?}");
+                assert!(
+                    bad[0].contains(&format!(
+                        "`{function}`: its leave's step between the runs is not passed"
+                    )),
+                    "{step}: {bad:#?}"
+                );
+            }
         }
         // (6) … or a leave bound as `_kdf` (no step can be taken from it).
         let unbound = source.replacen(
@@ -4735,5 +4821,25 @@ pub(crate) mod tests {
             bad[0].contains("`change_password`: its leave's step between the runs is not passed"),
             "{bad:#?}"
         );
+    }
+
+    /// 2026-11-27 A3-4 review: [`passes_step_last`] takes the exact argument however rustfmt
+    /// lays the call out, and nothing that wraps, adapts or moves it.
+    #[test]
+    fn the_step_must_be_the_last_argument_as_it_is() {
+        for call in [
+            ".change_password(&old, &new, &sidecar_readable, &mut || kdf.between())",
+            ".recover_from_prev(\n    &password,\n    slot,\n    now,\n    &mut || kdf.between(),\n)",
+        ] {
+            assert!(passes_step_last(call), "{call}");
+        }
+        for call in [
+            ".recover_from_prev(&password, slot, now, &mut || kdf.between().or(Ok(())))",
+            ".recover_from_prev(&mut || kdf.between(), &password, slot, now)",
+            ".recover_from_prev(&password, slot, now, wrap(&mut || kdf.between()))",
+            ".recover_from_prev(&mut || kdf.between())",
+        ] {
+            assert!(!passes_step_last(call), "{call}");
+        }
     }
 }

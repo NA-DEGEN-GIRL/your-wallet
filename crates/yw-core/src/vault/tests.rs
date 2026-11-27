@@ -1424,6 +1424,19 @@ fn change_password_refuses_while_a_sidecar_does_not_open() {
     );
     assert_eq!(storage.commits(), commits);
     assert_eq!(disk_files(&storage), files);
+    // 2026-11-27 A3-4 review (spec/02 §4.4 step 0): the step between the derivations runs before
+    // the sidecar check, so its refusal is the error (not the sidecar's, nor `readable`'s), once.
+    let mut seen = 0;
+    assert_eq!(
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &|_, _| false, &mut || {
+            seen += 1;
+            Err(VaultError::OutOfMemory)
+        }),
+        Err(VaultError::OutOfMemory)
+    );
+    assert_eq!(seen, 1);
+    assert_eq!(storage.commits(), commits);
+    assert_eq!(disk_files(&storage), files);
 
     // A meta file of another vault refuses the same way.
     storage.set_main(FileKind::Journal, Some(journal));
