@@ -37,6 +37,7 @@ public final class JvmTests {
         run("secret window inputs are the bytes Rust decodes", JvmTests::secretInputs);
         run("the app keyboard types every printable ASCII unit", JvmTests::keyLayout);
         run("the URL keyboard types every printable ASCII unit, a URL's on one layer", JvmTests::urlLayout);
+        run("the private-key keyboards type exactly their field's characters", JvmTests::keyModes);
         run("a credential tap and dots are the bytes Rust decodes and a count", JvmTests::credWire);
         run("the offset table is the bytes Rust decodes, capped and in order", JvmTests::timeZoneInput);
         run("secret windows close by session, by window and by resync", JvmTests::secretWindows);
@@ -518,6 +519,68 @@ public final class JvmTests {
             }
         }
         check(KeyLayout.rows("text", KeyLayout.URL).length == 4, "text mode's default layer for an unknown one");
+    }
+
+    /** Every unit sent from the layers of {@code mode} reached from its first layer. */
+    private static java.util.Set<Integer> reachable(String mode) {
+        java.util.Set<Integer> all = new java.util.TreeSet<>();
+        java.util.Set<Integer> seen = new java.util.TreeSet<>();
+        java.util.ArrayDeque<Integer> todo = new java.util.ArrayDeque<>();
+        todo.add(KeyLayout.LOWER);
+        while (!todo.isEmpty()) {
+            int layer = todo.poll();
+            if (!seen.add(layer)) {
+                continue;
+            }
+            for (int[] row : KeyLayout.rows(mode, layer)) {
+                for (int code : row) {
+                    check(!KeyLayout.label(code, layer).isEmpty(), "label");
+                    if (KeyLayout.sends(code)) {
+                        all.add(code);
+                    } else {
+                        check(code == KeyLayout.SHIFT, mode + ": only shift changes the layer");
+                        todo.add(KeyLayout.next(layer, code));
+                    }
+                }
+            }
+        }
+        return all;
+    }
+
+    private static java.util.Set<Integer> units(String chars) {
+        java.util.Set<Integer> set = new java.util.TreeSet<>();
+        for (char unit : chars.toCharArray()) {
+            set.add((int) unit);
+        }
+        set.add(KeyLayout.BACKSPACE);
+        set.add(KeyLayout.ENTER);
+        return set;
+    }
+
+    /**
+     * 2026-11-27 A3-5 (spec/15 §9.2): the private-key keyboards hold exactly the characters of their field (the engine's
+     * charsets {@code PrivateKeyHex}, {@code Base58}, {@code KeyText}) with Backspace and Enter, and nothing else.
+     */
+    private static void keyModes() {
+        check(reachable("hex").equals(units("0123456789abcdefx")), "hex: " + reachable("hex"));
+        check(KeyLayout.rows("hex", KeyLayout.UPPER).length == 3, "hex has one layer");
+        String base58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+        check(reachable("base58").equals(units(base58)), "base58: " + reachable("base58"));
+        StringBuilder key = new StringBuilder(" [],");
+        for (char unit = '0'; unit <= '9'; unit++) {
+            key.append(unit);
+        }
+        for (char unit = 'a'; unit <= 'z'; unit++) {
+            key.append(unit).append(Character.toUpperCase(unit));
+        }
+        check(reachable("key").equals(units(key.toString())), "key: " + reachable("key"));
+        // The digits stay on top in both letter layers.
+        for (String mode : new String[] {"base58", "key"}) {
+            check(Arrays.equals(KeyLayout.rows(mode, KeyLayout.LOWER)[0], KeyLayout.rows(mode, KeyLayout.UPPER)[0]),
+                    mode + " digits on both layers");
+        }
+        // The other modes are unchanged.
+        check(reachable("words").equals(units(" abcdefghijklmnopqrstuvwxyz")), "words");
     }
 
     /** 2026-11-27 A3-3 (spec/15 §9.2): the tap's bytes (yw-engine wire tests decode them) and the box's dots. */

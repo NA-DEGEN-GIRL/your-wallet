@@ -1,5 +1,7 @@
 package dev.yw.app;
 
+import java.util.Arrays;
+
 /**
  * The app keyboard's fixed layout (spec/15 §9.2; 2026-11-25 A2-7): every secret field is typed here, never through
  * the system keyboard. The layout is fixed (not shuffled), and every key sends exactly one UTF-16 unit through
@@ -12,6 +14,13 @@ package dev.yw.app;
  * {@code .} at hand, and a URL layer first behind {@link #URLS} (the digits and every character of a URL besides the
  * letters: {@code :/.-_~?=&%#@+!$*,;'()[]}), whose shift leads on to the text mode's two symbol layers, so that every
  * printable ASCII character can be typed there too.
+ *
+ * <p>2026-11-27 A3-5 (spec/15 §9.2, §9.4): the private-key window W07 takes a keyboard per chain, each holding exactly
+ * the characters its field admits (the engine's charset still decides every unit): {@code hex} (EVM: the digits,
+ * {@code a}-{@code f} and the {@code x} of a {@code 0x} prefix, one layer), {@code base58} (Bitcoin WIF: the Base58
+ * alphabet, no {@code 0 O I l}, digits always on top, the letters in a lower and an upper layer) and {@code key}
+ * (Solana and Zcash, whose field takes Base58, hex, WIF or a JSON byte array: the digits always on top, every letter
+ * in a lower and an upper layer, and {@code [ , ]} with space). No paste key in any of them (§9.4).
  *
  * <p>Labels are the characters themselves or symbols (no word to translate, spec/15 §3.3). Platform-neutral: the
  * JVM runner checks the layout (JvmTests.keyLayout).
@@ -69,6 +78,30 @@ final class KeyLayout {
         }
         if ("letters".equals(mode)) {
             return new int[][] {chars("qwertyuiop"), chars("asdfghjkl"), with(BACKSPACE, "zxcvbnm", ENTER)};
+        }
+        if ("hex".equals(mode)) {
+            int[] letters = Arrays.copyOf(chars("abcdefx"), 8);
+            letters[7] = BACKSPACE;
+            return new int[][] {chars("1234567890"), letters, new int[] {ENTER}};
+        }
+        boolean upper = layer == UPPER;
+        if ("base58".equals(mode)) {
+            return new int[][] {
+                chars("123456789"),
+                chars(upper ? "QWERTYUP" : "qwertyuiop"),
+                chars(upper ? "ASDFGHJKL" : "asdfghjk"),
+                with(SHIFT, upper ? "ZXCVBNM" : "zxcvbnm", BACKSPACE),
+                new int[] {ENTER}
+            };
+        }
+        if ("key".equals(mode)) {
+            return new int[][] {
+                chars("1234567890"),
+                chars(upper ? "QWERTYUIOP" : "qwertyuiop"),
+                chars(upper ? "ASDFGHJKL" : "asdfghjkl"),
+                with(SHIFT, upper ? "ZXCVBNM" : "zxcvbnm", BACKSPACE),
+                new int[] {'[', ',', SPACE, ']', ENTER}
+            };
         }
         boolean url = "url".equals(mode);
         if (!"text".equals(mode) && !url) {

@@ -5,18 +5,20 @@
 
 use std::sync::Arc;
 
+use yw_core::keyimport::{ImportChain, ImportSpec};
 use yw_core::lang::Lang;
 use yw_core::secret::SecretString;
-use yw_core::vault::FileKind;
+use yw_core::vault::{FileKind, PasswordChange, VaultError};
 use yw_engine::apikeys::ApiKeys;
 use yw_engine::app_store::{AppStore, SealedRead};
 use yw_engine::cmd::{CorePress, Press};
+use yw_engine::events::{KeyOutcome, KeyResult, RevealWhat, UiEvent};
 use yw_engine::screen::model::Act;
-use yw_engine::secret::{DisplaySecret, SecretKind};
+use yw_engine::secret::{DisplaySecret, SecretKind, text};
 use yw_engine::services::Services;
 use yw_engine::settings::Settings;
 use yw_engine::testkit::WalletTestExt;
-use yw_engine::wallet::{AppMode, Purpose, Screen, Wallet};
+use yw_engine::wallet::{AppMode, PasswordAction, Purpose, Screen, Wallet};
 use yw_engine::wire::InputOutcome;
 
 use super::{FillItem, handle, parse_handle};
@@ -668,4 +670,423 @@ fn the_handle_table() {
     ] {
         assert_eq!(parse_handle(bad), None, "{bad:#x}");
     }
+}
+
+// ----- 2026-11-27 A3-5 (spec/15 §9.1-§9.4): W03, W04, W07 per chain, W09 ---------------------
+
+/// An unlocked wallet on the main screen, no workers: a submitted key job waits in the queue and
+/// the test answers it with the outcome the key worker's event would carry ([`answer`]).
+fn unlocked() -> UiHost {
+    let clock = Arc::new(crate::clock::AndroidClock::new());
+    let mut wallet = Wallet::new(
+        Box::new(NoFiles),
+        Services {
+            llm: Arc::new(|_endpoint| None),
+            walletconnect: None,
+            ua_platform: "android",
+        },
+        false,
+        Settings::default(),
+        ApiKeys::default(),
+        clock,
+        0,
+    );
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.screen = Screen::Main;
+    let mut host = UiHost::new(wallet);
+    let _ = host.start();
+    host
+}
+
+/// The key worker's answer to the waiting job, as its event reaches the wallet.
+fn answer(host: &mut UiHost, outcome: KeyOutcome) -> Vec<String> {
+    let epoch = host.wallet().lock_epoch();
+    host.wallet_mut()
+        .worker_event(UiEvent::Key(Box::new(KeyResult { epoch, outcome })));
+    host.drain();
+    texts(&host.take_frames())
+}
+
+/// Opens the input window `kind` for `purpose` and answers its ready with window id `win`: the
+/// session and the first model.
+fn input_window(host: &mut UiHost, kind: SecretKind, purpose: Purpose, win: u32) -> (u64, String) {
+    host.wallet_mut().open_input(kind, purpose, false);
+    host.drain();
+    let serial = opened(&texts(&host.take_frames()));
+    let frames = send(host, &ready(serial, win, true));
+    (serial, last_model(&frames).to_owned())
+}
+
+fn submit(host: &mut UiHost, win: u32) -> Vec<String> {
+    let mut frames = button(host, win, "primary", 0, "down");
+    frames.extend(button(host, win, "primary", 0, "up"));
+    frames
+}
+
+fn screen_off(host: &mut UiHost) -> Vec<String> {
+    let (_, frames) = host
+        .on_wire_input(br#"{"t":"life","e":"screen_off"}"#)
+        .unwrap();
+    texts(&frames)
+}
+
+/// `"t":"s_close"` of `serial` is among `frames`.
+fn closes(frames: &[String], serial: u64) -> bool {
+    frames.contains(&format!(r#"{{"t":"s_close","serial":{serial}}}"#))
+}
+
+const PASSWORD: &str = "correct horse 1x";
+
+/// W03 then W08 (spec/04 §2.12 `복구 단어 다시 보기`): one masked field on the text keyboard, no rule
+/// lines; a wrong password empties the field with E-VLT-001 and keeps the window; the right one
+/// closes W03 and opens W08 in two phases, whose words fill only by the handle of the verified
+/// window, are masked while it is not in front, and are gone after the lock.
+#[test]
+fn w03_then_w08_shows_the_words_again() {
+    let mut host = unlocked();
+    let (serial, model) = input_window(
+        &mut host,
+        SecretKind::ConfirmPassword,
+        Purpose::ConfirmPassword(PasswordAction::RevealMnemonic { then_backup: false }),
+        1,
+    );
+    assert!(
+        model.contains(r#""kind":"W03""#) && model.contains(r#""keys":"text""#),
+        "{model}"
+    );
+    assert_eq!(model.matches(r#""masked":true"#).count(), 1, "{model}");
+    assert!(model.contains(r#""checks":[]"#), "{model}");
+    let _ = typed(&mut host, 1, 0, "wrong password 1");
+    let frames = submit(&mut host, 1);
+    assert!(
+        last_model(&frames).contains(text::CHECKING.get(Lang::Ko)),
+        "{frames:?}"
+    );
+    // A wrong password: the field is emptied, the window stays with E-VLT-001.
+    let frames = answer(
+        &mut host,
+        KeyOutcome::Revealed(Err(VaultError::UnlockFailed)),
+    );
+    let model = last_model(&frames);
+    assert!(model.contains(r#""tone":"bad""#), "{model}");
+    assert_eq!(host.secret().open_window(), Some((serial, 1)));
+    assert_eq!(fill(&host, 1, FillItem::Field(0)).as_deref(), Some(""));
+    // The right one, past the wait the failure imposed.
+    host.wallet_mut().clock = Arc::new(Later(60_000));
+    let _ = typed(&mut host, 1, 0, PASSWORD);
+    let _ = submit(&mut host, 1);
+    let frames = answer(
+        &mut host,
+        KeyOutcome::Revealed(Ok((
+            RevealWhat::Mnemonic,
+            SecretString::from_zeroizing(yw_core::secret::Zeroizing::new(phrase())),
+            None,
+        ))),
+    );
+    assert!(closes(&frames, serial), "{frames:?}");
+    assert!(frames.iter().all(|frame| !frame.contains("abandon")));
+    let shown = opened(&frames);
+    assert_ne!(shown, serial);
+    assert_eq!(fill(&host, 2, FillItem::Shown), None, "not ready yet");
+    let frames = send(&mut host, &ready(shown, 2, true));
+    let model = last_model(&frames);
+    assert!(
+        model.contains(r#""kind":"W08""#)
+            && model.contains(r#""keys":"none""#)
+            && model.contains(r#""grid":true"#),
+        "{model}"
+    );
+    assert!(
+        !model.contains("abandon") && !model.contains(r#""b":"copy""#),
+        "{model}"
+    );
+    assert_eq!(fill(&host, 2, FillItem::Shown), Some(phrase()));
+    assert_eq!(
+        fill(&host, 1, FillItem::Shown),
+        None,
+        "the closed window's id"
+    );
+    assert_eq!(fill(&host, 3, FillItem::Shown), None, "another instance");
+    let _ = send(&mut host, r#"{"t":"s_focus","win":2,"on":false}"#);
+    assert_eq!(fill(&host, 2, FillItem::Shown), None, "masked out of front");
+    let _ = send(&mut host, r#"{"t":"s_focus","win":2,"on":true}"#);
+    assert_eq!(fill(&host, 2, FillItem::Shown), Some(phrase()));
+    // The lock closes the window and wipes its form.
+    let frames = screen_off(&mut host);
+    assert!(closes(&frames, shown), "{frames:?}");
+    assert_eq!(host.wallet().mode, AppMode::Locked);
+    assert_eq!(fill(&host, 2, FillItem::Shown), None);
+    assert!(!host.wallet().secret_open());
+}
+
+/// W04: three masked fields and the two rule lines of the new password, which follow what is
+/// typed without showing it; a wrong current password keeps the window (E-VLT-001, the fields
+/// emptied); a landed change closes it; the lock while it is open closes and wipes it.
+#[test]
+fn w04_takes_three_fields_with_their_rule_lines() {
+    let mut host = unlocked();
+    let (serial, model) = input_window(
+        &mut host,
+        SecretKind::ChangePassword,
+        Purpose::ChangePassword,
+        1,
+    );
+    assert!(
+        model.contains(r#""kind":"W04""#) && model.contains(r#""keys":"text""#),
+        "{model}"
+    );
+    assert_eq!(model.matches(r#""masked":true"#).count(), 3, "{model}");
+    assert!(model.contains(text::PW_RULE_EMPTY.get(Lang::Ko)), "{model}");
+    assert!(model.contains(text::PW_AGAIN.get(Lang::Ko)), "{model}");
+    let _ = typed(&mut host, 1, 0, PASSWORD);
+    let _ = host.on_secret_key(field_token(1, 0), 0x0D);
+    let frames = typed(&mut host, 1, 1, "short");
+    assert!(
+        last_model(&frames).contains(text::PW_RULE_SHORT.get(Lang::Ko)),
+        "{frames:?}"
+    );
+    let _ = typed(&mut host, 1, 1, " but now long");
+    let _ = host.on_secret_key(field_token(1, 1), 0x0D);
+    let frames = typed(&mut host, 1, 2, "short but now lonG");
+    assert!(
+        last_model(&frames).contains(text::PW_DIFFERENT.get(Lang::Ko)),
+        "{frames:?}"
+    );
+    let _ = host.on_secret_key(field_token(1, 2), 0x08);
+    let frames = typed(&mut host, 1, 2, "g");
+    let model = last_model(&frames);
+    assert!(
+        model.contains(text::PW_RULE_OK.get(Lang::Ko))
+            && model.contains(text::PW_SAME.get(Lang::Ko)),
+        "{model}"
+    );
+    assert!(model.contains(r#""right":"18/128""#), "{model}");
+    assert!(
+        frames
+            .iter()
+            .all(|frame| !frame.contains("horse") && !frame.contains("long")),
+        "{frames:?}"
+    );
+    let _ = submit(&mut host, 1);
+    let frames = answer(
+        &mut host,
+        KeyOutcome::PasswordChanged(Err(VaultError::UnlockFailed)),
+    );
+    assert!(
+        last_model(&frames).contains(r#""tone":"bad""#),
+        "{frames:?}"
+    );
+    assert_eq!(host.secret().open_window(), Some((serial, 1)));
+    assert_eq!(fill(&host, 1, FillItem::Field(1)).as_deref(), Some(""));
+    let frames = answer(
+        &mut host,
+        KeyOutcome::PasswordChanged(Ok(PasswordChange::Complete)),
+    );
+    assert!(closes(&frames, serial), "{frames:?}");
+    assert!(!host.wallet().secret_open());
+    // Open again and lock: closed, nothing fills.
+    let (serial, _) = input_window(
+        &mut host,
+        SecretKind::ChangePassword,
+        Purpose::ChangePassword,
+        2,
+    );
+    let _ = typed(&mut host, 2, 0, PASSWORD);
+    let frames = screen_off(&mut host);
+    assert!(closes(&frames, serial), "{frames:?}");
+    assert_eq!(fill(&host, 2, FillItem::Field(0)), None);
+}
+
+/// Public test vectors only: the Bitcoin wiki's secret (as an EVM hex and a Zcash WIF), BIP84's
+/// first WIF of the public test phrase, and RFC 8032's first seed as a Solana keypair.
+const WIKI_HEX: &str = "0c28fca386c7a227600b2fe50b7cae11ec86d3bf1fbe471be89827e19d72aa1d";
+const WIKI_WIF: &str = "KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617";
+const BIP84_WIF: &str = "KyZpNDKnfs94vbrwhJneDi77V6jF64PWPF8x5cdJb8ifgg2DUc9d";
+
+fn rfc8032_keypair() -> String {
+    let mut bytes = Vec::with_capacity(64);
+    for text in [
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    ] {
+        for at in (0..64).step_by(2) {
+            bytes.push(u8::from_str_radix(&text[at..at + 2], 16).unwrap());
+        }
+    }
+    yw_core::codec::base58::encode(&bytes)
+}
+
+/// W07's cases: window id, chain, purpose, keyboard, field limit, a public key vector, a unit the
+/// chain's field refuses.
+fn w07_cases() -> [(u32, ImportChain, Purpose, &'static str, usize, String, char); 4] {
+    let btc = yw_core::btc::ScriptType::P2wpkh;
+    let zec = yw_core::zec::ZecNetwork::Mainnet;
+    [
+        (
+            1,
+            ImportChain::Evm,
+            Purpose::ImportKey,
+            "hex",
+            66,
+            WIKI_HEX.to_owned(),
+            'g',
+        ),
+        (
+            2,
+            ImportChain::Sol,
+            Purpose::ImportChainKey(ImportSpec::Sol),
+            "key",
+            yw_core::keyimport::SOL_KEY_TEXT_MAX,
+            rfc8032_keypair(),
+            '!',
+        ),
+        (
+            3,
+            ImportChain::Btc,
+            Purpose::ImportChainKey(ImportSpec::Btc(btc)),
+            "base58",
+            52,
+            BIP84_WIF.to_owned(),
+            '0',
+        ),
+        (
+            4,
+            ImportChain::Zec,
+            Purpose::ImportChainKey(ImportSpec::Zec(zec)),
+            "key",
+            66,
+            WIKI_WIF.to_owned(),
+            '_',
+        ),
+    ]
+}
+/// W07 per chain (spec/15 §9.2, §9.4): the chain's keyboard, the field's capacity as its limit,
+/// a plaintext field masked while the window is not in front, no paste and no copy anywhere in
+/// the model, a unit outside the chain's characters refused; the key typed fills only by the
+/// handle and is never in a frame; submitting waits for the job (`확인 중`), Back does nothing
+/// meanwhile, and the lock closes and wipes the window even then.
+#[test]
+fn w07_takes_each_chains_key_on_its_own_keyboard() {
+    for (win, chain, purpose, keys, limit, key, refused) in w07_cases() {
+        let mut host = unlocked();
+        let kind = SecretKind::PrivateKey {
+            chain,
+            no_words: false,
+        };
+        let (serial, model) = input_window(&mut host, kind, purpose, win);
+        assert!(model.contains(r#""kind":"W07""#), "{model}");
+        assert!(
+            model.contains(&format!(r#""keys":"{keys}""#)),
+            "{chain:?}: {model}"
+        );
+        assert!(
+            model.contains(&format!(r#""cap":{limit}"#)),
+            "{chain:?}: {model}"
+        );
+        assert!(model.contains(r#""masked":false"#), "{model}");
+        for word in ["paste", "copy"] {
+            assert!(!model.contains(word), "{chain:?} {word}: {model}");
+        }
+        // A unit the chain's field does not take: nothing typed.
+        let _ = typed(&mut host, win, 0, &refused.to_string());
+        assert_eq!(
+            fill(&host, win, FillItem::Field(0)).as_deref(),
+            Some(""),
+            "{chain:?}"
+        );
+        let frames = typed(&mut host, win, 0, &key);
+        assert!(
+            frames.iter().all(|frame| !frame.contains(&key[..12])),
+            "{chain:?}"
+        );
+        assert_eq!(
+            fill(&host, win, FillItem::Field(0)).as_deref(),
+            Some(key.as_str()),
+            "{chain:?}"
+        );
+        assert!(
+            last_model(&frames).contains(&format!(r#""right":"{}/{limit}""#, key.len())),
+            "{chain:?}"
+        );
+        // Out of front: masked, nothing fills; back: it fills again.
+        let _ = send(
+            &mut host,
+            &format!(r#"{{"t":"s_focus","win":{win},"on":false}}"#),
+        );
+        assert_eq!(fill(&host, win, FillItem::Field(0)), None, "{chain:?}");
+        let _ = send(
+            &mut host,
+            &format!(r#"{{"t":"s_focus","win":{win},"on":true}}"#),
+        );
+        assert!(fill(&host, win, FillItem::Field(0)).is_some());
+        let frames = submit(&mut host, win);
+        assert!(
+            last_model(&frames).contains(text::CHECKING.get(Lang::Ko)),
+            "{chain:?}: {frames:?}"
+        );
+        assert!(host.wallet().secret_open());
+        // Back does nothing while the job runs; the lock closes and wipes.
+        let frames = send(&mut host, &format!(r#"{{"t":"s_back","win":{win}}}"#));
+        assert!(!closes(&frames, serial), "{chain:?}");
+        let frames = screen_off(&mut host);
+        assert!(closes(&frames, serial), "{chain:?}: {frames:?}");
+        assert_eq!(fill(&host, win, FillItem::Field(0)), None);
+        assert!(!host.wallet().secret_open());
+    }
+}
+
+/// W09 (N23): the key moves only into the window whose ready read `FLAG_SECURE` back, fills only
+/// by its handle (no grid, no hold, no copy), is masked out of front, and the close ends the
+/// session; an unsecure ready refuses the window and wipes the key.
+#[test]
+fn w09_shows_the_key_only_in_its_verified_window() {
+    let key = || DisplaySecret {
+        text: SecretString::from_zeroizing(yw_core::secret::Zeroizing::new(WIKI_HEX.to_owned())),
+        address: None,
+        passphrase_note: false,
+        copy_allowed: true,
+    };
+    let mut host = unlocked();
+    host.wallet_mut()
+        .open_display(SecretKind::ShowKey, Purpose::ShowRevealed, key());
+    host.drain();
+    let serial = opened(&texts(&host.take_frames()));
+    assert_eq!(fill(&host, 1, FillItem::Shown), None);
+    let frames = send(&mut host, &ready(serial, 1, true));
+    let model = last_model(&frames);
+    assert!(
+        model.contains(r#""kind":"W09""#)
+            && model.contains(r#""keys":"none""#)
+            && model.contains(r#""grid":false"#),
+        "{model}"
+    );
+    for absent in [&WIKI_HEX[..12], r#""b":"copy""#, r#""hold":true"#] {
+        assert!(!model.contains(absent), "{absent}: {model}");
+    }
+    assert_eq!(fill(&host, 1, FillItem::Shown).as_deref(), Some(WIKI_HEX));
+    assert_eq!(fill(&host, 1, FillItem::Field(0)), None);
+    assert_eq!(fill(&host, 2, FillItem::Shown), None);
+    let _ = send(&mut host, r#"{"t":"s_focus","win":1,"on":false}"#);
+    assert_eq!(fill(&host, 1, FillItem::Shown), None);
+    let _ = send(&mut host, r#"{"t":"s_focus","win":1,"on":true}"#);
+    // `닫기`: the session ends, the window closes, nothing fills.
+    let frames = submit(&mut host, 1);
+    assert!(closes(&frames, serial), "{frames:?}");
+    assert_eq!(fill(&host, 1, FillItem::Shown), None);
+    assert!(!host.wallet().secret_open());
+    // Not secure: refused, wiped.
+    host.wallet_mut()
+        .open_display(SecretKind::ShowKey, Purpose::ShowRevealed, key());
+    host.drain();
+    let serial = opened(&texts(&host.take_frames()));
+    let frames = send(&mut host, &ready(serial, 2, false));
+    assert!(closes(&frames, serial));
+    assert!(
+        frames.iter().any(|frame| frame.contains("E-SEC-001")),
+        "{frames:?}"
+    );
+    assert_eq!(fill(&host, 2, FillItem::Shown), None);
+    assert!(!host.wallet().secret_open());
 }

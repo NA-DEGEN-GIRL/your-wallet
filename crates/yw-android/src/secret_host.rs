@@ -43,6 +43,7 @@
 
 use core::fmt;
 
+use yw_core::keyimport::ImportChain;
 use yw_core::lang::Lang;
 use yw_core::secret::Zeroizing;
 use yw_engine::approval::flow::OpenOutcome;
@@ -724,12 +725,28 @@ fn count(value: usize) -> Value {
     number(u64::try_from(value).unwrap_or(u64::MAX))
 }
 
-/// The keyboard a window takes (`none` for a display window).
+/// The keyboard a window takes (`none` for a display window). 2026-11-27 A3-5 (spec/15 §9.2): W07
+/// takes its chain's: `hex` (EVM, the engine's `PrivateKeyHex`), `base58` (Bitcoin WIF, `Base58`)
+/// or `key` (Solana and Zcash, `KeyText`: Base58, hex, WIF or a JSON byte array); before, `text`
+/// (every printable ASCII unit, the form refusing the rest). The keyboard only offers keys: the
+/// form's charset still decides every unit.
 const fn keys(kind: SecretKind) -> &'static str {
     match kind {
         SecretKind::ShowMnemonic { .. } | SecretKind::ShowKey => "none",
         SecretKind::Mnemonic => "words",
         SecretKind::Backup { .. } => "letters",
+        SecretKind::PrivateKey {
+            chain: ImportChain::Evm,
+            ..
+        } => "hex",
+        SecretKind::PrivateKey {
+            chain: ImportChain::Btc,
+            ..
+        } => "base58",
+        SecretKind::PrivateKey {
+            chain: ImportChain::Sol | ImportChain::Zec,
+            ..
+        } => "key",
         _ => "text",
     }
 }
