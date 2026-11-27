@@ -2054,7 +2054,19 @@ impl Wallet {
         // `status_action` run in `ApprovalFlow::on_event`, in this order (were inline here).
         match flow.on_event(now, foreground, event) {
             StatusAction::Approve => self.approved(),
-            StatusAction::Expire => self.finish_approval(QueueOutcome::Expired),
+            // 2026-11-28 (A3-6; spec/15 §18 13, 62, spec/04 §3.5 L-3): the queue's classification
+            // of the shown item's deadline, the one the main timer's `tick_approval` uses, so a
+            // site deadline ends with -32603 `Request timed out.` whichever timer sees it first
+            // (before, always `Expired`: 4001 `Request expired.` when this window's timer was
+            // first). `Expired` when nothing is shown (`finish_shown` then ends nothing).
+            StatusAction::Expire => {
+                let outcome = self
+                    .evm
+                    .queue
+                    .shown_expiry()
+                    .unwrap_or(QueueOutcome::Expired);
+                self.finish_approval(outcome);
+            }
             StatusAction::Reject => {
                 logging::info("app", "approval.rejected", &[]);
                 self.finish_approval(QueueOutcome::Rejected);

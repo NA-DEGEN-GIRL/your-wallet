@@ -905,7 +905,15 @@ const ENDED: [&str; 69] = [
 /// `reimported_key_must_conflict_with_its_abandoned_send` failed once the real date passed the
 /// 30-day abandon window (2026-11-26). The commit re-recorded that one `mutable` line and
 /// [`CLOSED_DIGEST`]; no test body, golden or production code changed. No rule names the word.
-const PLANNED: [&str; 1] = ["A3-0c"];
+/// 2026-11-28 (A3-6; spec/15 §18 13, 62, 40 (1), 주인 위임 결정(2026-11-24) and (2026-11-26)):
+/// 1 → 2, `A3-6`, one answer for an expired site deadline (L-3, spec/04 §3.5): the approval
+/// window's timer ends the shown item with the queue's classification (`shown_expiry`), so the
+/// golden line `l3_site_deadline_window_tick window-tick-at-deadline` of `s4_flow/flow.txt` and
+/// of `headless.txt` changed from 4001 `Request expired.` to -32603 `Request timed out.`
+/// (recorded twice with different `TMP`, byte-equal; every other golden line byte-equal). No
+/// frozen test body and no line of `frozen-tests.txt` or `frozen-helpers.txt` changed, so
+/// [`CLOSED_DIGEST`] stays. No rule names the word.
+const PLANNED: [&str; 2] = ["A3-0c", "A3-6"];
 
 /// The commit-list rules of `frozen-helpers.txt` at S5's end (the source checks S1–S3,
 /// [`SOURCE_CHECKS`]): the only rules that may name a word of [`ENDED`] (2026-11-24, S5 final

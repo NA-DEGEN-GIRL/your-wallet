@@ -177,7 +177,7 @@ expiry_main_tick main-tick-120000 | t=+120000 | win closed | store Expired | que
 expiry_main_tick window-tick-after | t=+120000 | win closed | store Expired | queue len=0 shown=- | rpc - | key - | dapp - | banners - | info APPROVAL_EXPIRED | card -
 l3_site_deadline_window_tick ready | t=+0 | win open status=Pending prep=ready risk=std | gate ready=+0 ack=false sel=- submitting=false fg=false deadline=+30000 | focus=Reject | status-text - | store Pending | queue len=1 shown=personal_sign | rpc - | key - | dapp - | banners - | info - | card -
 l3_site_deadline_window_tick deadline | gate deadline=+30000
-l3_site_deadline_window_tick window-tick-at-deadline | t=+30000 | win closed | store Rejected | queue len=0 shown=- | rpc - | key - | dapp 4001 Request expired. | banners - | info - | card -
+l3_site_deadline_window_tick window-tick-at-deadline | t=+30000 | win closed | store Rejected | queue len=0 shown=- | rpc - | key - | dapp -32603 Request timed out. | banners - | info - | card -
 l3_site_deadline_window_tick main-tick-after | t=+30000 | win closed | store Rejected | queue len=0 shown=- | rpc - | key - | dapp - | banners - | info - | card -
 l3_site_deadline_main_tick ready | t=+0 | win open status=Pending prep=ready risk=std | gate ready=+0 ack=false sel=- submitting=false fg=false deadline=+30000 | focus=Reject | status-text - | store Pending | queue len=1 shown=personal_sign | rpc - | key - | dapp - | banners - | info - | card -
 l3_site_deadline_main_tick deadline | gate deadline=+30000

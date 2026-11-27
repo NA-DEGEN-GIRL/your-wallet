@@ -394,34 +394,41 @@ impl<T> ApprovalQueue<T> {
         self.shown.take().map(|shown| (shown.item, outcome))
     }
 
-    /// Deadline checks (on show and every main timer tick).
+    /// What the shown item ends with when its deadline ([`Self::shown_deadline`]) is reached: the
+    /// queue's one classification, used by both timers (2026-11-28, A3-6; spec/15 §18 13, 62,
+    /// spec/04 §3.5 L-3). A site item whose site deadline is not later than its display deadline
+    /// (or that is not Ready yet) is `TimedOut` (-32603 `Request timed out.`); otherwise, and for
+    /// the app's own items, `Expired`. Before A3-6 only [`Self::tick`] (the main timer) used this,
+    /// and the approval window's timer always ended the item `Expired` (4001 `Request expired.`),
+    /// so a site deadline's answer depended on which timer saw it first.
+    #[must_use]
+    pub fn shown_expiry(&self) -> Option<QueueOutcome> {
+        let shown = self.shown.as_ref()?;
+        let display = shown
+            .ready_at_ms
+            .map(|ready| ready.saturating_add(APPROVAL_DISPLAY_MS));
+        Some(match (&shown.item.source, display) {
+            (QueueSource::Site { deadline_ms, .. }, Some(display)) if *deadline_ms <= display => {
+                QueueOutcome::TimedOut
+            }
+            (QueueSource::Site { .. }, None) => QueueOutcome::TimedOut,
+            (QueueSource::Site { .. }, Some(_)) | (QueueSource::App, _) => QueueOutcome::Expired,
+        })
+    }
+
+    /// Deadline checks (on show and every main timer tick). 2026-11-28 (A3-6): the shown item's
+    /// outcome is [`Self::shown_expiry`] at [`Self::shown_deadline`] (the same decisions, which
+    /// were inline here).
     pub fn tick(&mut self, now_ms: u64) -> Vec<(QueueItem<T>, QueueOutcome)> {
         let mut finished = Vec::new();
-        if let Some(shown) = &self.shown {
-            let site_deadline = match shown.item.source {
-                QueueSource::Site { deadline_ms, .. } => Some(deadline_ms),
-                QueueSource::App => None,
-            };
-            let display_deadline = shown
-                .ready_at_ms
-                .map(|ready| ready.saturating_add(APPROVAL_DISPLAY_MS));
-            let outcome = match (site_deadline, display_deadline) {
-                (Some(site), Some(display)) if now_ms >= site.min(display) => {
-                    Some(if site <= display {
-                        QueueOutcome::TimedOut
-                    } else {
-                        QueueOutcome::Expired
-                    })
-                }
-                (Some(site), None) if now_ms >= site => Some(QueueOutcome::TimedOut),
-                (None, Some(display)) if now_ms >= display => Some(QueueOutcome::Expired),
-                _ => None,
-            };
-            if let Some(outcome) = outcome
-                && let Some(done) = self.finish_shown(outcome)
-            {
-                finished.push(done);
-            }
+        let outcome = self
+            .shown_deadline()
+            .filter(|deadline| now_ms >= *deadline)
+            .and(self.shown_expiry());
+        if let Some(outcome) = outcome
+            && let Some(done) = self.finish_shown(outcome)
+        {
+            finished.push(done);
         }
         let mut keep = VecDeque::with_capacity(self.waiting.len());
         while let Some(item) = self.waiting.pop_front() {
@@ -535,5 +542,54 @@ impl<T> ApprovalQueue<T> {
             .collect();
         finished.extend(self.drain_waiting(|_| false, QueueOutcome::Shutdown));
         finished
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ApprovalQueue, QueueOutcome, QueueSource};
+
+    fn shown(source: QueueSource, ready: Option<u64>) -> ApprovalQueue<u32> {
+        let mut queue = ApprovalQueue::default();
+        let _ = queue.enqueue(source, 1);
+        queue.show_next(0, &mut Vec::new());
+        if let Some(ready) = ready {
+            queue.mark_ready(ready);
+        }
+        queue
+    }
+
+    fn site(deadline_ms: u64) -> QueueSource {
+        QueueSource::Site {
+            origin: "https://a.example".to_owned(),
+            deadline_ms,
+        }
+    }
+
+    /// 2026-11-28 (A3-6; spec/15 §18 13, spec/04 §3.5 L-3): the shown item's expiry outcome, the
+    /// one both timers end it with, is the main timer's `tick` outcome at the shown deadline.
+    #[test]
+    fn the_shown_expiry_is_the_tick_outcome_at_the_deadline() {
+        let cases = [
+            (site(30_000), Some(0), QueueOutcome::TimedOut),
+            (site(120_000), Some(0), QueueOutcome::TimedOut),
+            (site(120_001), Some(0), QueueOutcome::Expired),
+            (site(30_000), None, QueueOutcome::TimedOut),
+            (QueueSource::App, Some(0), QueueOutcome::Expired),
+        ];
+        for (source, ready, outcome) in cases {
+            let mut queue = shown(source, ready);
+            assert_eq!(queue.shown_expiry(), Some(outcome));
+            let deadline = queue.shown_deadline().unwrap();
+            assert!(queue.tick(deadline.saturating_sub(1)).is_empty());
+            assert_eq!(queue.shown_expiry(), Some(outcome));
+            let finished = queue.tick(deadline);
+            assert_eq!(finished.len(), 1);
+            assert_eq!(finished[0].1, outcome);
+            assert_eq!(queue.shown_expiry(), None);
+        }
+        let app_preparing = shown(QueueSource::App, None);
+        assert_eq!(app_preparing.shown_deadline(), None);
+        assert_eq!(app_preparing.shown_expiry(), Some(QueueOutcome::Expired));
     }
 }

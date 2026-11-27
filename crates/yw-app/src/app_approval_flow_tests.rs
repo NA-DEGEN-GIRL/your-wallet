@@ -34,7 +34,11 @@
 //! (S4 F2, owner decision O-5): L-2 is fixed; only the `l2_*` lines changed: the two scenarios
 //! of A4 now pin the window `Pending` again after the chain change and a too-soon click that
 //! stores nothing, and five new ones pin `거부` by Enter and by mouse, Escape, the window's own
-//! expiry and a new armed click that stores the redrawn chain. Run
+//! expiry and a new armed click that stores the redrawn chain. 2026-11-28 (A3-6; spec/15 §18 13,
+//! 62, 40 (1), spec/04 §3.5): L-3 is fixed; the window timer ends an item at its site deadline
+//! with the queue's classification too, so both orders answer -32603 `Request timed out.`; only
+//! the line `l3_site_deadline_window_tick window-tick-at-deadline` changed (in `flow.txt` and
+//! `headless.txt`; before, 4001 `Request expired.`). Run
 //! (`#[ignore]`, gate step `winui`):
 //! `cargo test -p yw-app --lib --locked --offline -- --ignored --test-threads=1 app_approval::flow_tests`.
 //! Regenerate for review (PowerShell): `$env:YW_S4_FLOW_OUT='<folder>'; cargo test -p yw-app
