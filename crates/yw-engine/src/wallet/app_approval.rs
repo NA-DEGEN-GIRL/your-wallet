@@ -23,7 +23,7 @@ use yw_core::lang::{Lang, Text};
 use crate::approval::QueueOutcome;
 use crate::approval::interaction::{InteractionEvent, PrepareStage, PrepareState, ReadyContent};
 use crate::approval::text;
-use crate::approval::view::view;
+use crate::approval::view::view_in;
 use crate::badge::Badge;
 use crate::browser::{SiteKind, SiteRequest};
 use crate::errors::ErrorCode;
@@ -2018,6 +2018,33 @@ impl Wallet {
             ApprovalSignal::AiPaint => self.hold_shown_ai_for_ack(),
             // Taken above, before the id check.
             ApprovalSignal::TimerTail => {}
+            // 2026-11-28 (A3-7, spec/15 §8.5): a display change with the window's columns (the
+            // session's hold, checkbox, arm delay and regions seen reset), then a new view for
+            // them; Windows never sends it.
+            ApprovalSignal::Metrics {
+                mono_columns,
+                seen_all,
+            } => {
+                let now = self.clock.now_ms();
+                if let Some(flow) = self.evm.approval.as_mut() {
+                    flow.metrics(mono_columns, seen_all, now);
+                }
+                self.rebuild_view();
+            }
+            // 2026-11-28 (A3-7, spec/15 §8.5): regions of the view at `view_rev` seen; when that
+            // completed the view's regions the arm delay restarted and the bar changes. Windows
+            // never sends it.
+            ApprovalSignal::Seen { view_rev, regions } => {
+                let now = self.clock.now_ms();
+                if self
+                    .evm
+                    .approval
+                    .as_mut()
+                    .is_some_and(|flow| flow.mark_seen(view_rev, regions, now))
+                {
+                    self.emit(Effect::Approval(ApprovalEffect::RepaintBar { shown }));
+                }
+            }
         }
     }
 
@@ -2227,7 +2254,7 @@ impl Wallet {
             return;
         };
         let shown = flow.shown();
-        let wide_layout = flow.wide();
+        let rows = flow.hex_rows();
         if let QueuedItem::Site(site) = flow.item() {
             if crate::walletconnect::is_session_origin(&site.origin) {
                 badges.insert(0, text::BADGE_WALLETCONNECT.get(lang).to_owned());
@@ -2260,7 +2287,7 @@ impl Wallet {
                 order_badges(&mut connect_view.badges);
                 connect_view.testnet = testnet;
                 connect_view.chain = chain_badge;
-                flow.set_view(connect_view);
+                flow.set_view(connect_view, now);
                 // A connect window has no AI body (spec/06 §3.1), so `Rebuilt` invalidates the
                 // window and the panel only, as before.
                 self.emit(Effect::Approval(ApprovalEffect::Rebuilt {
@@ -2292,12 +2319,12 @@ impl Wallet {
             | QueuedItem::Zec(_)
             | QueuedItem::HyperCore(_) => None,
         };
-        match view(
+        match view_in(
             lang,
             &flow.gate().prepare,
             now,
             flow.raw_open(),
-            wide_layout,
+            rows,
             badges,
             testnet,
             flow.failure(),
@@ -2325,7 +2352,7 @@ impl Wallet {
                     }));
                     return;
                 }
-                flow.set_view(view);
+                flow.set_view(view, now);
                 // The risk level or the acknowledgement may have changed (held_for_ack): the AI
                 // body is invalidated too.
                 self.emit(Effect::Approval(ApprovalEffect::Rebuilt {

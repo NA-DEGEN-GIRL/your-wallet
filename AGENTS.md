@@ -363,6 +363,7 @@ If a task seems to require breaking one of these, stop and ask the owner.
 - **Expiry and lock:** the window expires 120 s after it is shown, and locking closes it as Rejected.
 - **Display change:** clears the hold and checkbox and resets `ready_at`.
 - **Queue limits:** 16 per origin, 64 total.
+- **Narrow screens** (Android only; spec/15 §8.5, 2026-11-28 A3-7): `ApprovalSession` holds two private rules beside the gate (never in `ApprovalGate` or `can_approve`): fewer than 28 monospace columns never arms, and with the platform flag `seen_all` every critical region of the view drawn (`approval::view::seen_regions`) must be reported seen for that `view_rev` before the 1 s arm delay starts again. Every session method arms through its one private `armed_now` (`can_approve` and these rules), so the bar and the session agree. They come only from `ApprovalSignal::Metrics`/`Seen`, which Windows never sends; they only narrow (fuzz-lite `approval_seen`, `crates/yw-engine/tests/approval_seen.rs`). Never add a way to turn `seen_all` off for a session.
 - **`can_approve` takes no AI or LLM state.** The LLM explanation never affects risk, digest or approval (D21), and when it is off it makes zero network calls.
 
 **What you see is what you sign**

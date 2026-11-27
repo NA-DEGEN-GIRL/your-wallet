@@ -12,6 +12,16 @@
 //! `ui::approval_input::stray_press`), and every window (re)activation, restarts the 1 s arm
 //! delay ([`ApprovalSession`]), and an approving press must start at least 1 s after the
 //! previous press anywhere in the window ([`InteractionEvent::is_press`]).
+//!
+//! 2026-11-28 (A3-7, spec/15 §8.5, §18 60, 주인 위임 결정(2026-11-26)): the narrow-screen rules
+//! are private conditions of [`ApprovalSession`], beside the gate and never in it (the frozen
+//! tests build [`ApprovalGate`] as a struct literal; [`can_approve`] is unchanged): "모두 본 뒤
+//! arm" (every critical region of the view drawn was on screen once; its completion restarts the
+//! 1 s arm delay) and "fewer than [`MIN_ARM_COLUMNS`] monospace columns never arms". Both only
+//! narrow: the session arms with `can_approve(gate) && narrow rules hold` (`armed_now`, the one
+//! arming predicate of every session method, so the bottom bar and the session agree). They are
+//! off until the shell reports its display facts ([`ApprovalSession::display_changed`]); Windows
+//! reports none, so its approvals are unchanged.
 
 use yw_core::approval::{ApprovalRequest, RiskLevel, SimNoneReason, SimVerdict, SimulationBinding};
 
@@ -31,6 +41,10 @@ pub const MIN_REMAINING_TO_SHOW_MS: u64 = 5_000;
 pub const SIM_WAIT_MAX_MS: u64 = 10_000;
 /// Largest interaction lifetime (the 600 s site deadline, D23).
 pub const MAX_LIFETIME_MS: u64 = 600_000;
+/// With fewer monospace columns than this the approval window never arms (spec/15 §8.5: a font
+/// size, display size or split screen too narrow; the status line asks to widen the window or
+/// use a smaller font). Only a shell that reports its columns (Android) can trip it.
+pub const MIN_ARM_COLUMNS: u16 = 28;
 
 /// The two interaction levels of the ported state machine.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -604,13 +618,103 @@ fn content_ready(gate: &ApprovalGate) -> bool {
     content_ok && (!ack_required || gate.ack_checked)
 }
 
+/// A set of critical regions of the view drawn (spec/15 §8.5), as the shell reports them seen:
+/// region `i` (a position in `approval::view::seen_regions`) is in the set when
+/// `base <= i < base + 64` and bit `i - base` of `bits` is set. A region past the view's own
+/// count is ignored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RegionSet {
+    /// The first region the bits stand for.
+    pub base: u32,
+    /// Bit `k`: region `base + k`.
+    pub bits: u64,
+}
+
+impl RegionSet {
+    /// Whether region `index` is in the set.
+    #[must_use]
+    pub fn contains(self, index: usize) -> bool {
+        usize::try_from(self.base)
+            .ok()
+            .and_then(|base| index.checked_sub(base))
+            .and_then(|bit| u32::try_from(bit).ok())
+            .and_then(|bit| self.bits.checked_shr(bit))
+            .is_some_and(|word| word & 1 == 1)
+    }
+}
+
+/// The "모두 본 뒤 arm" rule of a session (spec/15 §8.5): the critical regions of the view drawn
+/// and the ones seen so far. Satisfied only when a view was reported and every one of its
+/// regions was seen.
+#[derive(Debug, Default)]
+struct SeenRule {
+    /// How many critical regions the view drawn has; `None` until a view is reported (after the
+    /// rule was turned on, a content replacement or a display change).
+    required: Option<usize>,
+    /// One bit per region seen, `required` bits in all.
+    seen: Vec<u64>,
+}
+
+impl SeenRule {
+    /// Forgets the view and every region seen.
+    fn forget(&mut self) {
+        self.required = None;
+        self.seen.clear();
+    }
+
+    /// A new view of `regions` critical regions, none seen yet.
+    fn view(&mut self, regions: usize) {
+        self.required = Some(regions);
+        self.seen = vec![0; regions.div_ceil(64)];
+    }
+
+    /// Marks the regions of `set` that the view has.
+    fn mark(&mut self, set: RegionSet) {
+        let Some(required) = self.required else {
+            return;
+        };
+        let Ok(base) = usize::try_from(set.base) else {
+            return;
+        };
+        for bit in 0..64_usize {
+            let Some(index) = base.checked_add(bit) else {
+                break;
+            };
+            if index >= required || !set.contains(index) {
+                continue;
+            }
+            if let Some(word) = self.seen.get_mut(index / 64) {
+                *word |= 1_u64 << (index % 64);
+            }
+        }
+    }
+
+    /// Every region of the view drawn was seen.
+    fn complete(&self) -> bool {
+        self.required.is_some_and(|required| {
+            self.seen
+                .iter()
+                .map(|word| usize::try_from(word.count_ones()).unwrap_or(0))
+                .sum::<usize>()
+                == required
+        })
+    }
+}
+
 /// A gate plus its interaction: the unit the approval window drives (spec/04 §3.4 "매 이벤트와
-/// 50 ms 타이머마다 `set_armed(now, can_approve(..))`").
+/// 50 ms 타이머마다 `set_armed(now, can_approve(..))`"). 2026-11-28 (A3-7, spec/15 §8.5): every
+/// method arms with `armed_now` — [`can_approve`] and the narrow-screen rules, which are off
+/// unless the shell reported its display facts.
 #[derive(Debug)]
 pub struct ApprovalSession {
     /// Gate.
     pub gate: ApprovalGate,
     interaction: ApprovalInteraction,
+    /// The "모두 본 뒤 arm" rule: `None` (off) unless the shell asked for it
+    /// ([`Self::display_changed`] with `seen_all`); once on, it stays on for the session.
+    seen: Option<SeenRule>,
+    /// The shell reported fewer than [`MIN_ARM_COLUMNS`] monospace columns: never armed.
+    too_narrow: bool,
 }
 
 impl ApprovalSession {
@@ -637,25 +741,115 @@ impl ApprovalSession {
     /// [`InteractionError`] for an invalid deadline.
     pub fn new(gate: ApprovalGate, now_ms: u64) -> Result<Self, InteractionError> {
         let interaction = Self::interaction_for(&gate, now_ms)?;
-        Ok(Self { gate, interaction })
+        Ok(Self {
+            gate,
+            interaction,
+            seen: None,
+            too_narrow: false,
+        })
+    }
+
+    /// Whether the narrow-screen rules (spec/15 §8.5) allow arming: enough columns and, while
+    /// the "모두 본 뒤 arm" rule is on, every critical region of the view drawn seen. Always true
+    /// on a shell that reports no display facts (Windows).
+    fn narrow_ok(&self) -> bool {
+        !self.too_narrow && self.seen.as_ref().is_none_or(SeenRule::complete)
+    }
+
+    /// The one arming predicate of the session (2026-11-28, A3-7: was `can_approve(&self.gate,
+    /// ..)` at every use): the gate and the narrow-screen rules. It only narrows `can_approve`.
+    fn armed_now(&self, now_ms: u64) -> bool {
+        can_approve(&self.gate, now_ms) && self.narrow_ok()
+    }
+
+    /// Sets the interaction's armed flag from [`Self::armed_now`] (disarming clears a hold under
+    /// way and blocks its source until it is released).
+    fn rearm(&mut self, now_ms: u64) {
+        let armed = self.armed_now(now_ms);
+        self.interaction.set_armed(now_ms, armed);
     }
 
     /// Re-arms from the gate, then applies `event`. A press (any pointer or key press, see
     /// [`InteractionEvent::is_press`]) received while not armed first restarts the arm delay.
     pub fn event(&mut self, now_ms: u64, event: InteractionEvent) -> InteractionStatus {
-        if event.is_press() && !can_approve(&self.gate, now_ms) {
+        if event.is_press() && !self.armed_now(now_ms) {
             self.gate.ready_at_ms = self.gate.ready_at_ms.max(now_ms);
         }
-        let armed = can_approve(&self.gate, now_ms);
-        self.interaction.set_armed(now_ms, armed);
+        self.rearm(now_ms);
         self.interaction.apply(now_ms, event)
     }
 
     /// Restarts the 1 s arm delay at `now_ms` (window activation) and disarms at once.
     pub fn restart_arm_delay(&mut self, now_ms: u64) {
         self.gate.ready_at_ms = self.gate.ready_at_ms.max(now_ms);
-        let armed = can_approve(&self.gate, now_ms);
-        self.interaction.set_armed(now_ms, armed);
+        self.rearm(now_ms);
+    }
+
+    /// The shell's display facts changed (spec/15 §8.5, §8.4; 2026-11-28 A3-7): the window's size,
+    /// density, font scale, posture or split changed, and it now has `mono_columns` monospace
+    /// columns. A display change: the hold under way and the acknowledgement checkbox are
+    /// cleared, the 1 s arm delay restarts and the regions seen are forgotten until the next view
+    /// is reported ([`Self::seen_view`]). `seen_all` turns the "모두 본 뒤 arm" rule on (the
+    /// platform flag `PlatformFlags::seen_all`); `false` never turns it off. Fewer than
+    /// [`MIN_ARM_COLUMNS`] columns never arms. Only narrows; Windows never calls it.
+    pub fn display_changed(&mut self, now_ms: u64, mono_columns: u16, seen_all: bool) {
+        if seen_all && self.seen.is_none() {
+            self.seen = Some(SeenRule::default());
+        }
+        if let Some(rule) = self.seen.as_mut() {
+            rule.forget();
+        }
+        self.too_narrow = mono_columns < MIN_ARM_COLUMNS;
+        self.gate.ack_checked = false;
+        self.restart_arm_delay(now_ms);
+    }
+
+    /// The view drawn now has `regions` critical regions (`approval::view::seen_regions`;
+    /// spec/15 §8.5): the regions seen of any earlier view are forgotten. A view with none is
+    /// complete at once (the arm delay restarts). Does nothing while the rule is off.
+    pub fn seen_view(&mut self, now_ms: u64, regions: usize) {
+        let Some(rule) = self.seen.as_mut() else {
+            return;
+        };
+        rule.view(regions);
+        if rule.complete() {
+            self.restart_arm_delay(now_ms);
+        } else {
+            self.rearm(now_ms);
+        }
+    }
+
+    /// Regions of the view drawn now were on screen (spec/15 §8.5; the caller checked that the
+    /// report is of the view drawn now). Returns whether this completed the view's regions: the
+    /// 1 s arm delay then restarts. Does nothing while the rule is off, before a view was
+    /// reported, or once the view's regions are all seen.
+    pub fn mark_seen(&mut self, now_ms: u64, regions: RegionSet) -> bool {
+        let Some(rule) = self.seen.as_mut() else {
+            return false;
+        };
+        if rule.complete() {
+            return false;
+        }
+        rule.mark(regions);
+        if !rule.complete() {
+            return false;
+        }
+        self.restart_arm_delay(now_ms);
+        true
+    }
+
+    /// Whether the "모두 본 뒤 arm" rule is on and a critical region of the view drawn was not
+    /// seen yet (the approve button reads `끝까지 내려 보세요`). Display only.
+    #[must_use]
+    pub fn seen_pending(&self) -> bool {
+        self.seen.as_ref().is_some_and(|rule| !rule.complete())
+    }
+
+    /// Whether the shell reported too few columns to arm (the status line asks to widen the
+    /// window or use a smaller font). Display only.
+    #[must_use]
+    pub const fn too_narrow(&self) -> bool {
+        self.too_narrow
     }
 
     /// Records whether the window is foreground; a (re)activation (`false` → `true`) restarts
@@ -674,19 +868,21 @@ impl ApprovalSession {
     #[must_use]
     pub fn approve_ready(&self, now_ms: u64) -> bool {
         self.interaction.is_armed()
-            && can_approve(&self.gate, now_ms)
+            && self.armed_now(now_ms)
             && (self.interaction.hold_source().is_some() || self.interaction.press_spaced(now_ms))
     }
 
     /// Whether the approve button is grey only because of the window's own timing — the 1 s arm
     /// delay after it came to the front, the window not being in front, or the spacing after the
     /// previous press — while the content and the acknowledgement are ready. Display only (the
-    /// status line says the button will turn on); it changes no gate input.
+    /// status line says the button will turn on); it changes no gate input. 2026-11-28 (A3-7):
+    /// not while a narrow-screen rule holds the button (the bar says that instead).
     #[must_use]
     pub fn arm_waiting(&self, now_ms: u64) -> bool {
         content_ready(&self.gate)
             && now_ms < self.gate.deadline_ms
             && !self.gate.submitting
+            && self.narrow_ok()
             && !self.approve_ready(now_ms)
     }
 
@@ -717,12 +913,12 @@ impl ApprovalSession {
     /// Toggles the acknowledgement checkbox.
     pub fn set_ack(&mut self, now_ms: u64, checked: bool) {
         self.gate.ack_checked = checked;
-        let armed = can_approve(&self.gate, now_ms);
-        self.interaction.set_armed(now_ms, armed);
+        self.rearm(now_ms);
     }
 
     /// Replaces the shown content (ready, re-simulation): clears any hold and the checkbox,
-    /// restarts the arm delay and the interaction (same deadline).
+    /// restarts the arm delay and the interaction (same deadline). 2026-11-28 (A3-7): and, while
+    /// the "모두 본 뒤 arm" rule is on, forgets the regions seen until the new view is reported.
     ///
     /// # Errors
     ///
@@ -736,6 +932,9 @@ impl ApprovalSession {
         self.gate.ack_checked = false;
         self.gate.ready_at_ms = now_ms;
         self.gate.submitting = false;
+        if let Some(rule) = self.seen.as_mut() {
+            rule.forget();
+        }
         self.renew_interaction(now_ms)
     }
 

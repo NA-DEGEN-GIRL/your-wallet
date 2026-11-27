@@ -179,6 +179,42 @@ pub struct ApprovalView {
     pub has_raw: bool,
 }
 
+/// A critical region of the approval window (spec/15 §8.5 "모두 본 뒤 arm"): what must have
+/// been on screen once before a window whose shell asked for the rule arms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeenRegion {
+    /// The header: origin, network and signing account, with the badges and banner.
+    Header,
+    /// The simulation band.
+    Band,
+    /// The block at this index of [`ApprovalView::blocks`].
+    Block(usize),
+}
+
+/// The critical regions of `view`, in drawing order (2026-11-28 A3-7, spec/15 §8.5): the header,
+/// the simulation band when there is one, and every block above `자세히` but the section and
+/// sub-headings (the summary with its address and notes, the asset changes and fee, the
+/// warnings and the acknowledgement checkbox, the key fields and the notes; a connect window's
+/// origin, guidance, accounts and chain). The folded details (non-critical fields and raw data,
+/// spec/04 §3.3) are not critical. A position in this list is a region's index in
+/// `interaction::RegionSet`; the session counts how many there are.
+#[must_use]
+pub fn seen_regions(view: &ApprovalView) -> Vec<SeenRegion> {
+    let mut regions = vec![SeenRegion::Header];
+    if view.band.is_some() {
+        regions.push(SeenRegion::Band);
+    }
+    regions.extend(
+        view.blocks
+            .iter()
+            .enumerate()
+            .take_while(|(_, block)| !matches!(block, Block::RawToggle { .. }))
+            .filter(|(_, block)| !matches!(block, Block::Section(_) | Block::Subheading(_)))
+            .map(|(index, _)| SeenRegion::Block(index)),
+    );
+    regions
+}
+
 /// `[U+XXXX]` escape markers to color with `ESCAPE_TEXT` (byte ranges).
 #[must_use]
 pub fn escape_spans(text: &str) -> Vec<(usize, usize)> {
@@ -287,11 +323,61 @@ fn band_warning(warnings: &[Warning], state: SimState) -> Option<usize> {
     })
 }
 
+/// With fewer monospace columns than this, raw hex rows hold 8 bytes (spec/15 §8.5, spec/04
+/// §3.3). Only a shell that reports its columns (Android) can be below it.
+pub const NARROW_HEX_COLUMNS: u16 = 40;
+
+/// The monospace columns from which raw hex rows hold 32 bytes (spec/04 §3.3).
+pub const WIDE_HEX_COLUMNS: u16 = 80;
+
+/// How many bytes a row of raw hex holds (spec/04 §3.3, spec/15 §8.5). 2026-11-28 (A3-7): the
+/// third, narrow width; before, a `bool` (wide or not).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HexRows {
+    /// 32 bytes a row: at least [`WIDE_HEX_COLUMNS`] columns (Windows: the wide layout).
+    Wide,
+    /// 16 bytes a row.
+    Normal,
+    /// 8 bytes a row: fewer than [`NARROW_HEX_COLUMNS`] columns.
+    Narrow,
+}
+
+impl HexRows {
+    /// The rows for a window: by its monospace columns when the shell reports them (Android),
+    /// else by its width class `wide` (Windows, which reports no columns: unchanged).
+    #[must_use]
+    pub const fn of(wide: bool, mono_columns: Option<u16>) -> Self {
+        match mono_columns {
+            Some(columns) if columns < NARROW_HEX_COLUMNS => Self::Narrow,
+            Some(columns) if columns < WIDE_HEX_COLUMNS => Self::Normal,
+            Some(_) => Self::Wide,
+            None if wide => Self::Wide,
+            None => Self::Normal,
+        }
+    }
+
+    /// Hex digits a row holds.
+    const fn digits(self) -> usize {
+        match self {
+            Self::Wide => 64,
+            Self::Normal => 32,
+            Self::Narrow => 16,
+        }
+    }
+}
+
 /// Reformats the calldata value's hex line into rows with offsets (spec/04 §3.3: 32 bytes per
 /// row at ≥ 80 columns, otherwise 16; the selector alone on the first row). Only presentation:
 /// no characters of the hex are added or removed.
 #[must_use]
 pub fn calldata_rows(value: &str, wide: bool) -> String {
+    calldata_rows_in(value, HexRows::of(wide, None))
+}
+
+/// [`calldata_rows`] with the row width of [`HexRows`] (2026-11-28 A3-7: also 8 bytes a row
+/// below [`NARROW_HEX_COLUMNS`] columns, spec/15 §8.5).
+#[must_use]
+pub fn calldata_rows_in(value: &str, rows: HexRows) -> String {
     let mut lines = value.splitn(2, '\n');
     let head = lines.next().unwrap_or("");
     let Some(hex) = lines.next().and_then(|line| line.strip_prefix("0x")) else {
@@ -300,7 +386,7 @@ pub fn calldata_rows(value: &str, wide: bool) -> String {
     if hex.len() < 8 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return value.to_owned();
     }
-    let per_line = if wide { 64 } else { 32 };
+    let per_line = rows.digits();
     let (selector, rest) = hex.split_at(8);
     let mut out = format!("{head}\n[0x0000] {selector}");
     let mut offset = 4_usize;
@@ -888,11 +974,33 @@ fn push_simulation_section(
 /// # Errors
 ///
 /// [`ErrorCode::Ui001`] when the request must not be displayed (spec/04 §3.3, AP-4).
-#[expect(clippy::too_many_lines, reason = "the A01 areas in order")]
 pub fn signing_view(
     request: &ApprovalRequest,
     details_open: bool,
     wide: bool,
+    badges: Vec<String>,
+    testnet: bool,
+) -> Result<ApprovalView, ErrorCode> {
+    signing_view_in(
+        request,
+        details_open,
+        HexRows::of(wide, None),
+        badges,
+        testnet,
+    )
+}
+
+/// [`signing_view`] with the raw hex rows of [`HexRows`] (2026-11-28 A3-7, spec/15 §8.5: was
+/// the body of `signing_view`, whose `wide` is [`HexRows::of`]`(wide, None)`).
+///
+/// # Errors
+///
+/// [`ErrorCode::Ui001`] when the request must not be displayed (spec/04 §3.3, AP-4).
+#[expect(clippy::too_many_lines, reason = "the A01 areas in order")]
+pub fn signing_view_in(
+    request: &ApprovalRequest,
+    details_open: bool,
+    rows: HexRows,
     badges: Vec<String>,
     testnet: bool,
 ) -> Result<ApprovalView, ErrorCode> {
@@ -1124,7 +1232,7 @@ pub fn signing_view(
             for raw in [false, true] {
                 for field in details.iter().filter(|field| is_raw(field) == raw) {
                     let value = if field.key == FieldKey::CALLDATA {
-                        calldata_rows(&field.value, wide)
+                        calldata_rows_in(&field.value, rows)
                     } else {
                         field.value.clone()
                     };
@@ -1185,9 +1293,40 @@ pub fn view(
     testnet: bool,
     failure: Option<&str>,
 ) -> Result<ApprovalView, ErrorCode> {
+    view_in(
+        lang,
+        state,
+        now_ms,
+        details_open,
+        HexRows::of(wide, None),
+        badges,
+        testnet,
+        failure,
+    )
+}
+
+/// [`view`] with the raw hex rows of [`HexRows`] (2026-11-28 A3-7, spec/15 §8.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Ui001`] for a request that must not be displayed.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the window state and its language, all needed for every preparation state"
+)]
+pub fn view_in(
+    lang: Lang,
+    state: &PrepareState,
+    now_ms: u64,
+    details_open: bool,
+    rows: HexRows,
+    badges: Vec<String>,
+    testnet: bool,
+    failure: Option<&str>,
+) -> Result<ApprovalView, ErrorCode> {
     match state {
         PrepareState::Ready(ReadyContent::Signing(request)) => {
-            signing_view(request, details_open, wide, badges, testnet)
+            signing_view_in(request, details_open, rows, badges, testnet)
         }
         PrepareState::Ready(ReadyContent::Connect(_)) => Ok(ApprovalView {
             lang,
