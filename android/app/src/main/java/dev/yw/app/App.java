@@ -25,6 +25,10 @@ import android.content.IntentFilter;
  * <p>2026-11-25 A2-8 (spec/15 §5.4): the screen-off lock. The main process registers for {@code ACTION_SCREEN_OFF}
  * (a protected system broadcast that only the system sends; it can only be registered at run time, and from API 33
  * the receiver is marked not exported) and sends {@code life screen_off}, on which Rust locks at once.
+ *
+ * <p>2026-11-27 A3-3b (spec/15 §3.2): after the facts, the local time's offset table ({@link TimeZones}); the same
+ * receiver takes {@code ACTION_TIMEZONE_CHANGED} (also a protected system broadcast) and sends the table of the
+ * broadcast's zone, so the screens follow a change of the time zone at once.
  */
 public final class App extends Application {
     private static volatile boolean loaded;
@@ -50,15 +54,21 @@ public final class App extends Application {
                 Native.call(start);
             }
             Native.call(DeviceFacts.input(this));
+            Native.call(TimeZones.input());
             BroadcastReceiver screenOff = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
                     if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
                         Screen.send(UiWire.life("screen_off"));
+                    } else if (Intent.ACTION_TIMEZONE_CHANGED.equals(intent.getAction())) {
+                        // The new zone's id is the extra "time-zone" (Intent.EXTRA_TIMEZONE, public from API 30, sent
+                        // before it too); without one, the default zone.
+                        Screen.send(TimeZones.input(intent.getStringExtra("time-zone")));
                     }
                 }
             };
             IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(screenOff, filter, Context.RECEIVER_NOT_EXPORTED);
             } else {

@@ -47,6 +47,9 @@
 //! broker's HTTP lane, with the deadline and the cancel in Rust) and the HTTP lane of
 //! [`io_request`]; `shell` gives the RPC worker that transport. Java's `HttpWorker` runs the
 //! requests on `HttpsURLConnection`.
+//!
+//! 2026-11-27 A3-3b (spec/15 §3.2): the local time — [`tz`] (the offset table Java pushes, no
+//! text, and the local wall time from it); [`ui_host`] keeps it in its facts.
 
 pub mod away;
 pub mod clock;
@@ -65,6 +68,7 @@ pub mod secret_keys;
 pub mod secret_wire;
 pub mod slot_plan;
 pub mod storage;
+pub mod tz;
 pub mod ui_host;
 
 #[cfg(target_os = "android")]

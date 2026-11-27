@@ -9,6 +9,7 @@ use yw_engine::app_store::{AppStore, SealedRead};
 use yw_engine::cmd::{CorePress, Press};
 use yw_engine::effect::{Effect, TimerId};
 use yw_engine::form::EditField;
+use yw_engine::screen::facts::ScreenFacts;
 use yw_engine::screen::model::Act;
 use yw_engine::secret::{SecretEffect, SecretKind};
 use yw_engine::services::Services;
@@ -586,6 +587,90 @@ fn a_press_restarts_the_idle_clock() {
     let _ = host.on_wire_input(br#"{"t":"tick"}"#).unwrap();
     assert!(matches!(host.wallet().mode, AppMode::Unlocked { .. }));
     at(&clock, 2 * limit);
+    let _ = host.on_wire_input(br#"{"t":"tick"}"#).unwrap();
+    assert_eq!(host.wallet().mode, AppMode::Locked);
+}
+
+/// 2026-11-27 A3-3b (spec/15 §3.2): Central Europe's offsets from 1986 to 2032 with the 2027
+/// summer-time jump at 2027-03-28T01:00:00Z (`crate::tz`).
+fn berlin_input() -> String {
+    r#"{"t":"tz","from":504921600,"until":1956528000,"base":3600,"tr":[[1774746000,7200],[1792890000,3600],[1806195600,7200],[1824944400,3600]]}"#.to_owned()
+}
+
+fn models(frames: &[String]) -> Vec<&String> {
+    frames
+        .iter()
+        .filter(|frame| frame.starts_with(r#"{"t":"model","#))
+        .collect()
+}
+
+/// 2026-11-27 A3-3b: the locked screen's `vault.ywv` line in UTC with its suffix before any table;
+/// a table draws it again in local time, on each side of the summer-time jump; the same table
+/// again draws nothing; `{"t":"tz"}` and a refused table go back to UTC (the old table never
+/// stays).
+#[test]
+fn the_offset_table_sets_the_local_time() {
+    let (mut host, _clock) = unlocked_host();
+    let _ = host
+        .on_wire_input(br#"{"t":"life","e":"screen_off"}"#)
+        .unwrap();
+    assert_eq!(host.wallet().screen, Screen::Locked);
+    // 2027-03-28T00:59:00Z, a minute before the jump.
+    host.wallet_mut().guard.vault_file = Some((3, 1_806_195_540_000));
+    let utc = texts(&host.resync());
+    assert!(
+        models(&utc)
+            .iter()
+            .any(|model| model.contains("2027-03-28 00:59 UTC")),
+        "{utc:?}"
+    );
+    let (outcome, frames) = host.on_wire_input(berlin_input().as_bytes()).unwrap();
+    assert_eq!(outcome, InputOutcome::Done);
+    let frames = texts(&frames);
+    let drawn = models(&frames);
+    assert_eq!(drawn.len(), 1, "{frames:?}");
+    assert!(drawn[0].contains("2027-03-28 01:59"), "{frames:?}");
+    assert!(!drawn[0].contains("UTC"), "{frames:?}");
+    // 2027-03-28T01:00:00Z, the jump itself: 03:00 local.
+    host.wallet_mut().guard.vault_file = Some((3, 1_806_195_600_000));
+    let after = texts(&host.resync());
+    assert!(
+        models(&after)
+            .iter()
+            .any(|model| model.contains("2027-03-28 03:00")),
+        "{after:?}"
+    );
+    // The same table again: nothing drawn.
+    let (_, frames) = host.on_wire_input(berlin_input().as_bytes()).unwrap();
+    assert!(texts(&frames).is_empty(), "{:?}", texts(&frames));
+    // A refused table: UTC again, drawn at once.
+    let broken = berlin_input().replace("[1806195600,7200]", "[1806195600,99999]");
+    let (_, frames) = host.on_wire_input(broken.as_bytes()).unwrap();
+    let frames = texts(&frames);
+    assert!(
+        models(&frames)
+            .iter()
+            .any(|model| model.contains("2027-03-28 01:00 UTC")),
+        "{frames:?}"
+    );
+    assert_eq!(host.facts().local_wall_ms(1_806_195_600_000), None);
+    // A table, then Java's "no zone": UTC again.
+    let _ = host.on_wire_input(berlin_input().as_bytes()).unwrap();
+    assert!(host.facts().local_wall_ms(1_806_195_600_000).is_some());
+    let (_, frames) = host.on_wire_input(br#"{"t":"tz"}"#).unwrap();
+    assert_eq!(models(&texts(&frames)).len(), 1);
+    assert_eq!(host.facts().local_wall_ms(1_806_195_600_000), None);
+}
+
+/// 2026-11-27 A3-3b: a table input is not the user's input (it does not restart the idle clock).
+#[test]
+fn a_table_is_not_the_users_input() {
+    let (mut host, clock) = unlocked_host();
+    let minutes = u64::from(host.wallet().settings.auto_lock_minutes);
+    let limit = minutes * 60_000;
+    at(&clock, limit - 1_000);
+    let _ = host.on_wire_input(berlin_input().as_bytes()).unwrap();
+    at(&clock, limit + 500);
     let _ = host.on_wire_input(br#"{"t":"tick"}"#).unwrap();
     assert_eq!(host.wallet().mode, AppMode::Locked);
 }

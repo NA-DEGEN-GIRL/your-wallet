@@ -28,6 +28,9 @@ import android.widget.TextView;
  * <p>2026-11-25 A2-7 review: the lifetime events front and back are no longer this Activity's: {@link Screen} sends
  * them by the app's started-Activity count (spec/15 §5.4), so a secret window covering this one is not the app going to
  * the background (before, this onStop sent {@code life back} and each onStart {@code life front}).
+ *
+ * <p>2026-11-27 A3-3b (spec/15 §3.2): each onStart sends the local time's offset table again ({@link TimeZones}), so a
+ * zone changed while the app was away, or a new year, reaches the screens; Rust draws again only a changed table.
  */
 public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -91,6 +94,7 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         drawBands(App.loaded() ? Wire.bands(Native.call(DeviceFacts.input(this))) : null);
+        Screen.send(TimeZones.input());
         Screen.started(this);
         Screen.attach(this);
         main.postDelayed(tick, UiWire.TICK_MS);

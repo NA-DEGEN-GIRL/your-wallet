@@ -38,6 +38,7 @@ public final class JvmTests {
         run("the app keyboard types every printable ASCII unit", JvmTests::keyLayout);
         run("the URL keyboard types every printable ASCII unit, a URL's on one layer", JvmTests::urlLayout);
         run("a credential tap and dots are the bytes Rust decodes and a count", JvmTests::credWire);
+        run("the offset table is the bytes Rust decodes, capped and in order", JvmTests::timeZoneInput);
         run("secret windows close by session, by window and by resync", JvmTests::secretWindows);
         run("a held button takes its label from the model", JvmTests::heldButtonLabel);
         run("a button a finger is on is not rebuilt", JvmTests::heldButtons);
@@ -528,6 +529,62 @@ public final class JvmTests {
         check(many.length() == UiWire.DOTS_MAX + 1 && many.endsWith("…"), "capped");
         for (char dot : many.substring(0, UiWire.DOTS_MAX).toCharArray()) {
             check(dot == '●', "dots only");
+        }
+    }
+
+    /**
+     * 2026-11-27 A3-3b (spec/15 §3.2): the offset table (yw-android tz). A fixed zone is the string Rust's
+     * tz::tests pins; Central Europe has the 2027 summer-time jump; a zone with more transitions than Rust takes ends its
+     * coverage at the first one left out.
+     */
+    private static void timeZoneInput() {
+        long now = 1_795_737_600L; // 2026-11-27T00:00:00Z
+        check(Arrays.equals(TimeZones.input(java.time.ZoneOffset.ofHours(9).getRules(), now),
+                utf8("{\"t\":\"tz\",\"from\":504921600,\"until\":1956528000,\"base\":32400,\"tr\":[]}")), "fixed");
+        check(Arrays.equals(TimeZones.none(), utf8("{\"t\":\"tz\"}")), "none");
+        byte[] berlin = TimeZones.input(java.time.ZoneId.of("Europe/Berlin").getRules(), now);
+        String text = new String(berlin, StandardCharsets.UTF_8);
+        check(text.startsWith("{\"t\":\"tz\",\"from\":504921600,\"until\":1956528000,\"base\":3600,\"tr\":["), text);
+        check(text.contains("[1806195600,7200],[1824944400,3600]"), "the 2027 jump");
+        checkTable(Json.parse(berlin), 2);
+        // A year later the window moves by a year.
+        check(new String(TimeZones.input(java.time.ZoneOffset.UTC.getRules(), now + 366L * 86_400), StandardCharsets.UTF_8)
+                .startsWith("{\"t\":\"tz\",\"from\":536457600,\"until\":1988150400,"), "next year");
+        // 300 transitions, one a week from 2000: 256 taken, the coverage ends at the 257th.
+        java.util.List<java.time.zone.ZoneOffsetTransition> list = new java.util.ArrayList<>();
+        java.time.ZoneOffset one = java.time.ZoneOffset.ofHours(1);
+        java.time.ZoneOffset two = java.time.ZoneOffset.ofHours(2);
+        java.time.LocalDateTime at = java.time.LocalDateTime.of(2000, 1, 3, 1, 0);
+        for (int index = 0; index < 300; index++) {
+            boolean up = index % 2 == 0;
+            list.add(java.time.zone.ZoneOffsetTransition.of(at, up ? one : two, up ? two : one));
+            at = at.plusWeeks(1);
+        }
+        java.time.zone.ZoneRules many = java.time.zone.ZoneRules.of(one, one, java.util.Collections.emptyList(), list,
+                java.util.Collections.emptyList());
+        Object capped = Json.parse(TimeZones.input(many, now));
+        checkTable(capped, TimeZones.ENTRIES_MAX);
+        check(Json.list(capped, "tr").size() == TimeZones.ENTRIES_MAX, "256 taken");
+        check(Json.number(capped, "until", -1) == list.get(TimeZones.ENTRIES_MAX).getInstant().getEpochSecond(), "ends");
+    }
+
+    /** The table rules Rust checks (yw-android tz::decode): members, ranges and strictly increasing transitions. */
+    private static void checkTable(Object table, int atLeast) {
+        check(table instanceof java.util.Map && ((java.util.Map<?, ?>) table).size() == 5, "five members");
+        long from = Json.number(table, "from", -1);
+        long until = Json.number(table, "until", -1);
+        check(from >= 0 && from < until && until <= 32_503_680_000L, "coverage");
+        check(Math.abs(Json.number(table, "base", Long.MAX_VALUE)) <= 64_800, "base");
+        java.util.List<?> transitions = Json.list(table, "tr");
+        check(transitions.size() >= atLeast && transitions.size() <= TimeZones.ENTRIES_MAX, "count");
+        long last = from;
+        for (Object entry : transitions) {
+            java.util.List<?> pair = (java.util.List<?>) entry;
+            check(pair.size() == 2, "pair");
+            long start = (Long) pair.get(0);
+            check(start > last && start < until, "order");
+            check(Math.abs((Long) pair.get(1)) <= 64_800, "offset");
+            last = start;
         }
     }
 

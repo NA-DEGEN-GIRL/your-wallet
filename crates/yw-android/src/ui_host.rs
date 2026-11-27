@@ -77,6 +77,13 @@
 //! lock and `life back` wipe them too (before
 //! A3-3 `ClearCred` did nothing here: the boxes held no text). A secret window's open closes the
 //! credential window first. The resync keeps both kinds of window (one `s_keep`).
+//!
+//! 2026-11-27 A3-3b (spec/15 §3.2): the local time. Java's offset table (`crate::tz`, the shell
+//! input `{"t":"tz",…}` at the start, on every `onStart` of the main Activity and on a change of
+//! the time zone) is kept in [`AndroidFacts`], which answers `local_wall_ms` from it (UTC with its
+//! suffix when there is none, the input was refused, or the instant is outside it). A table that
+//! differs from the one held draws the screen again; the same table draws nothing (no stale press).
+//! Before A3-3b every screen showed UTC.
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -88,7 +95,7 @@ use yw_engine::cmd::{Cmd, CopyMark};
 use yw_engine::effect::{Effect, Folder, RevealTarget, TimerId};
 use yw_engine::errors::ErrorCode;
 use yw_engine::form::CredField;
-use yw_engine::logging;
+use yw_engine::logging::{self, Field};
 use yw_engine::protection::Surface;
 use yw_engine::screen::facts::{PipeStatus, PlatformFlags, ScreenFacts};
 use yw_engine::screen::model::Act;
@@ -104,8 +111,9 @@ use crate::cred::CredHost;
 use crate::io_request::UiKind;
 use crate::secret_host::{Reply, SecretHost, Shape};
 use crate::secret_wire::SecretInput;
+use crate::tz::TzTable;
 
-use crate::{device, secret_keys, secret_wire};
+use crate::{device, secret_keys, secret_wire, tz};
 
 /// What the Android build offers (spec/15 §11.3, §9.3–§9.4, §8.5): no secret copy, no word paste,
 /// no `rpc.json`, no Chrome extension, no folders; the narrow-screen `seen_all` rule on.
@@ -138,12 +146,21 @@ pub const LOG_FLUSH_MS: u64 = 2_000;
 /// The shell facts the screens ask while they are built: answered from values held here, never
 /// by calling Java (spec/15 §3.2, §11.3).
 #[derive(Clone, Debug, Default)]
-pub struct AndroidFacts;
+pub struct AndroidFacts {
+    /// Java's offset table (2026-11-27 A3-3b, `crate::tz`), `None` until one was taken.
+    tz: Option<TzTable>,
+}
+
+impl AndroidFacts {
+    /// No facts yet: UTC.
+    pub const NEW: Self = Self { tz: None };
+}
 
 impl ScreenFacts for AndroidFacts {
-    /// A2 has no time-zone fact yet: the screens show UTC with its suffix.
-    fn local_wall_ms(&self, _unix_ms: u64) -> Option<u64> {
-        None
+    /// From Java's offset table (2026-11-27 A3-3b, `crate::tz`); `None` (UTC with its suffix) with
+    /// no table or outside it. Before A3-3b always `None`.
+    fn local_wall_ms(&self, unix_ms: u64) -> Option<u64> {
+        self.tz.as_ref()?.local_wall_ms(unix_ms)
     }
 
     /// The data folder is the app's own (`no_backup/v3`); no screen of A2 shows it.
@@ -233,7 +250,7 @@ impl UiHost {
             wallet,
             secret: SecretHost::new(),
             cred: CredHost::new(),
-            facts: AndroidFacts,
+            facts: AndroidFacts::NEW,
             copies: BTreeMap::new(),
             last_copy: 0,
             frames: Vec::new(),
@@ -307,6 +324,11 @@ impl UiHost {
         }
         if bytes == WAKE_INPUT {
             self.wake();
+            return Ok((InputOutcome::Done, self.take_frames()));
+        }
+        // 2026-11-27 A3-3b: Java's offset table (`crate::tz`); not the user's input.
+        if tz::is_tz_input(bytes) {
+            self.time_zone(bytes);
             return Ok((InputOutcome::Done, self.take_frames()));
         }
         // 2026-11-25 A2-7: a secret window's input (`s_…`, which no engine input begins with).
@@ -585,6 +607,33 @@ impl UiHost {
             }
         }
         outcome
+    }
+
+    /// Java's offset table (2026-11-27 A3-3b, module doc): kept when it follows every rule of
+    /// `crate::tz`, else no table (one `tz.refused` line with the rule's word; the old table never
+    /// stays). A change draws the screen again.
+    fn time_zone(&mut self, bytes: &[u8]) {
+        let table = match tz::decode(bytes) {
+            Ok(table) => table,
+            Err(refusal) => {
+                logging::warn("ui", "tz.refused", &[("why", Field::Word(refusal.word()))]);
+                None
+            }
+        };
+        if table == self.facts.tz {
+            return;
+        }
+        self.facts.tz = table;
+        let mut frames = Vec::new();
+        self.draw_into(&mut frames);
+        self.frames.extend(frames);
+        self.drain();
+    }
+
+    /// The shell facts (tests).
+    #[must_use]
+    pub const fn facts(&self) -> &AndroidFacts {
+        &self.facts
     }
 
     /// Java's wake timer fired (2026-11-25 A2-8): the background lock when due, another wake when
