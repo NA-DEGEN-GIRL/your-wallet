@@ -92,6 +92,7 @@ fn wallet_with(lang: Lang, apikeys: ApiKeys) -> Wallet {
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
             ua_platform: "test",
+            seen_all: false,
         },
         true,
         settings,

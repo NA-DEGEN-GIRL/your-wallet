@@ -763,11 +763,18 @@ impl Wallet {
         // (was inline here: the site deadline, else `now + MAX_LIFETIME_MS`, at least `now + 1`).
         // 2026-11-19 (S4 B4a): `ApprovalFlow::open` builds the gate and its session (was inline
         // here: the same gate, the same `now`).
-        let Ok(flow) = ApprovalFlow::open(shown, lang, item, connect, ai_reserved, now) else {
+        let Ok(mut flow) = ApprovalFlow::open(shown, lang, item, connect, ai_reserved, now) else {
             self.approval_open_failed();
             self.run_after_open(after);
             return;
         };
+        // 2026-11-28 (A3-7 review, spec/15 §8.5): a shell with the platform flag `seen_all`
+        // (Android) has the "모두 본 뒤 arm" rule on from the open, and nothing arms before its
+        // first `ApprovalSignal::Metrics` (before, both narrow-screen rules came on only with that
+        // signal, so a window ready before it was approvable without them). Windows: off.
+        if self.services.seen_all {
+            flow.await_display_facts(now);
+        }
         self.evm.approval = Some(flow);
         if let Some(after) = after {
             self.evm.after_open.push((shown, after));
@@ -2020,14 +2027,12 @@ impl Wallet {
             ApprovalSignal::TimerTail => {}
             // 2026-11-28 (A3-7, spec/15 §8.5): a display change with the window's columns (the
             // session's hold, checkbox, arm delay and regions seen reset), then a new view for
-            // them; Windows never sends it.
-            ApprovalSignal::Metrics {
-                mono_columns,
-                seen_all,
-            } => {
+            // them; Windows never sends it. 2026-11-28 (A3-7 review): no platform flag here (the
+            // rule is on from the open, `Services::seen_all`).
+            ApprovalSignal::Metrics { mono_columns } => {
                 let now = self.clock.now_ms();
                 if let Some(flow) = self.evm.approval.as_mut() {
-                    flow.metrics(mono_columns, seen_all, now);
+                    flow.metrics(mono_columns, now);
                 }
                 self.rebuild_view();
             }

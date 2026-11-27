@@ -2,7 +2,9 @@
 //! "모두 본 뒤 arm" (every critical region of the view drawn on screen once, then the 1 s arm
 //! delay again), 8-byte raw hex rows below 40 monospace columns, and never armed below 28.
 //! They are private conditions of `ApprovalSession`, off unless the shell reports its display
-//! facts (Android; Windows never does), and they only narrow `can_approve`.
+//! facts (Android; Windows never does), and they only narrow `can_approve`. 2026-11-28 (A3-7
+//! review): a shell with the platform flag opens every session with `await_display_facts` (the
+//! rule on, nothing armed before the first display facts).
 //!
 //! A new file, not `approval_interaction.rs`: that file and its fuzz-lite target are frozen
 //! (spec/15 §18 40, `frozen-tests.txt`). `fuzz_lite_approval_seen_only_narrows` (spec/09 §2.4,
@@ -32,6 +34,7 @@ use yw_engine::approval::view::{
     ApprovalView, Band, Block, HexRows, NARROW_HEX_COLUMNS, SeenRegion, Tone, WIDE_HEX_COLUMNS,
     calldata_rows, calldata_rows_in, seen_regions, signing_view, signing_view_in, view, view_in,
 };
+use yw_engine::errors::ErrorCode;
 
 const PRESS: InteractionEvent = InteractionEvent::PointerPressed {
     inside: true,
@@ -483,6 +486,42 @@ fn too_few_columns_never_arm() {
     assert_eq!(s.event(62_000, ENTER), InteractionStatus::Approved);
 }
 
+/// 2026-11-28 (A3-7 review): a session opened by a shell that owes its display facts has the
+/// rule on at once and never arms before the first report, whatever views and regions were
+/// reported seen; the bar holds the button too. After the report the rules apply as usual.
+#[test]
+fn nothing_arms_before_the_first_display_facts() {
+    let mut s = session(signing(RiskLevel::Info), 0);
+    s.await_display_facts(0);
+    assert!(s.display_facts_pending() && s.seen_pending() && !s.too_narrow());
+    s.seen_view(0, 1);
+    assert!(s.mark_seen(0, ALL));
+    assert!(!s.seen_pending());
+    let plain = ApprovalView::default();
+    for at in [1_000, 10_000, 100_000] {
+        assert_eq!(
+            s.event(at, InteractionEvent::Tick),
+            InteractionStatus::Pending
+        );
+        assert!(!s.approve_ready(at) && !s.arm_waiting(at));
+        assert_eq!(s.event(at, ENTER), InteractionStatus::Pending);
+        assert!(!bar(&s, &plain, false, at).2);
+    }
+    s.display_changed(101_000, 60, false);
+    assert!(!s.display_facts_pending());
+    assert!(
+        s.seen_pending(),
+        "the report forgot the regions; the rule stays on"
+    );
+    s.seen_view(101_000, 1);
+    assert!(s.mark_seen(101_000, ALL));
+    assert_eq!(
+        s.event(101_999, InteractionEvent::Tick),
+        InteractionStatus::Pending
+    );
+    assert_eq!(s.event(102_000, ENTER), InteractionStatus::Approved);
+}
+
 /// The bottom bar agrees with the session: the button reads `끝까지 내려 보세요` and is not
 /// armed while a region is unseen (no arm-delay line then), a too-narrow window asks to be
 /// widened, and a blocked view keeps `승인할 수 없음`.
@@ -528,6 +567,31 @@ fn the_bar_says_what_holds_the_button() {
         bar(&narrow, &plain, false, 5_000),
         (text::APPROVE, Some(text::WIDEN), false)
     );
+
+    // 2026-11-28 (A3-7 review): content that cannot be approved (still building, failed) keeps
+    // its own label and lines with both rules holding: no `끝까지 내려 보세요`, no widen line.
+    for content in [
+        PrepareState::Preparing(PrepareStage::Building),
+        PrepareState::Failed {
+            code: ErrorCode::App009,
+            retryable: true,
+        },
+    ] {
+        let mut s = seen_session(content.clone(), 1, 0);
+        assert!(s.seen_pending());
+        assert_eq!(
+            bar(&s, &plain, false, 5_000),
+            (text::APPROVE, None, false),
+            "{content:?}"
+        );
+        s.display_changed(5_000, 20, true);
+        assert!(s.too_narrow());
+        assert_eq!(
+            bar(&s, &plain, false, 6_000),
+            (text::APPROVE, None, false),
+            "{content:?}"
+        );
+    }
 }
 
 // ----- fuzz-lite (spec/09 §2.4, target `approval_seen`) -------------------------------------
@@ -639,6 +703,8 @@ fn fuzz_risk(gate: &ApprovalGate) -> Option<InteractionRisk> {
 struct Model {
     rule_on: bool,
     narrow: bool,
+    /// The session waits for its first display facts (`await_display_facts`).
+    facts_pending: bool,
     /// The regions of the view reported, each seen or not.
     view: Option<Vec<bool>>,
     /// When the view's regions were all seen.
@@ -657,6 +723,7 @@ impl Model {
     /// rule on, a completed view at least 1 s before.
     fn allows(&self, now: u64) -> bool {
         !self.narrow
+            && !self.facts_pending
             && (!self.rule_on
                 || self
                     .completed
@@ -723,6 +790,7 @@ impl Trio {
             self.model.rule_on && self.model.completed.is_none()
         );
         assert_eq!(self.on.too_narrow(), self.model.narrow);
+        assert_eq!(self.on.display_facts_pending(), self.model.facts_pending);
     }
 }
 
@@ -770,6 +838,7 @@ fn fuzz_other_step(trio: &mut Trio, rng: &mut Rng, now: u64) {
             trio.on.display_changed(now, columns, seen_all);
             trio.model.rule_on |= seen_all;
             trio.model.narrow = columns < MIN_ARM_COLUMNS;
+            trio.model.facts_pending = false;
             trio.model.forget();
             assert!(
                 trio.on.interaction().hold_source().is_none(),
@@ -919,13 +988,14 @@ fn fuzz_check_event(trio: &mut Trio, now: u64, event: InteractionEvent) -> Optio
 /// connect, preparing) driven by random events, foreground flips, checkbox toggles, arm-delay
 /// restarts, content replacements and interaction restarts, given to a session with the
 /// narrow-screen rules (which also gets random display changes with 20–99 columns and the
-/// platform flag, views of 0–129 regions and seen reports) and two without them (one of which
-/// gets the same views and reports). The sessions without the rules stay identical (Windows is
-/// unchanged); the one with them starts its arm delay no earlier, is ready only when they are,
-/// and every approval it makes is one they allow at that moment (gate open, armed by that event)
-/// and one the rules allow: never below 28 columns, and with the rule on only after every region
-/// of the view drawn was reported, from a press (or a hold that started) at least 1 s after that
-/// report, with no view change since.
+/// platform flag, views of 0–129 regions and seen reports, and most of which open owing their
+/// display facts, 2026-11-28 A3-7 review) and two without them (one of which gets the same views
+/// and reports). The sessions without the rules stay identical (Windows is unchanged); the one
+/// with them starts its arm delay no earlier, is ready only when they are, and every approval it
+/// makes is one they allow at that moment (gate open, armed by that event) and one the rules
+/// allow: never before the display facts it owes, never below 28 columns, and with the rule on
+/// only after every region of the view drawn was reported, from a press (or a hold that started)
+/// at least 1 s after that report, with no view change since.
 #[test]
 #[ignore = "fuzz-lite (spec/09 §2.4 fallback)"]
 fn fuzz_lite_approval_seen_only_narrows() {
@@ -935,15 +1005,22 @@ fn fuzz_lite_approval_seen_only_narrows() {
         let mut now = rng.below(5_000);
         let content = fuzz_content(&mut rng);
         let mut trio = Trio::new(&content, now, rng.below(4) != 0, rng.flag());
-        // Most runs turn the rule on at once and draw a view, as the Android host does.
+        // Most runs open as the Android host does (2026-11-28 A3-7 review): the rule on and the
+        // display facts owed from the open, then mostly the first facts and a view at once.
+        // Before the review the rule came on only with the first facts.
         if rng.below(4) != 0 {
-            let regions = usize::try_from(rng.below(6)).unwrap_or(0);
-            trio.on.display_changed(now, 60, true);
-            trio.on.seen_view(now, regions);
-            trio.off.seen_view(now, regions);
+            trio.on.await_display_facts(now);
             trio.model.rule_on = true;
-            trio.model.view = Some(vec![false; regions]);
-            trio.model.completed = (regions == 0).then_some(now);
+            trio.model.facts_pending = true;
+            if rng.below(4) != 0 {
+                let regions = usize::try_from(rng.below(6)).unwrap_or(0);
+                trio.on.display_changed(now, 60, rng.flag());
+                trio.model.facts_pending = false;
+                trio.on.seen_view(now, regions);
+                trio.off.seen_view(now, regions);
+                trio.model.view = Some(vec![false; regions]);
+                trio.model.completed = (regions == 0).then_some(now);
+            }
         }
         let calm = rng.flag();
         for _ in 0..64 {

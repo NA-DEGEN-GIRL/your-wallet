@@ -20,18 +20,24 @@ use yw_core::vault::{EvmKeySource, FileKind};
 use yw_engine::apikeys::ApiKeys;
 use yw_engine::app_store::{AppStore, SealedRead};
 use yw_engine::approval::QueueSource;
-use yw_engine::approval::flow::{ApprovalEffect, OpenOutcome, ShownId};
+use yw_engine::approval::flow::{
+    ApprovalEffect, ApprovalInput, ApprovalSignal, OpenOutcome, ShownId,
+};
+use yw_engine::approval::interaction::{
+    APPROVE_ARM_DELAY_MS, ApprovalSession, InteractionEvent, PrepareState, RegionSet,
+};
 use yw_engine::cmd::{Cmd, CopyMark, Press};
 use yw_engine::effect::{Effect, Folder};
 use yw_engine::errors::ErrorCode;
 use yw_engine::form::EditField;
 use yw_engine::services::Services;
 use yw_engine::settings::Settings;
-use yw_engine::testkit::{RecordingShell, Schedule, WalletTestExt};
+use yw_engine::testkit::{FlowTestExt, RecordingShell, Schedule, WalletTestExt};
 use yw_engine::wallet::app_evm::QueuedItem;
 use yw_engine::wallet::app_hypercore::HcApprovalItem;
 use yw_engine::wallet::lock::LockReason;
 use yw_engine::wallet::{AppMode, Screen, Wallet};
+use yw_platform::clock::Clock as _;
 
 /// The public test vector's account 0 (EIP-55) and a second public test-vector account.
 const ACCOUNT_A: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
@@ -83,19 +89,27 @@ impl AppStore for NoFiles {
 
 /// An unlocked wallet with no workers, on a manual clock at 1 000 000 ms.
 fn wallet() -> Wallet {
-    let clock = Arc::new(TestClock(AtomicU64::new(1_000_000)));
+    wallet_on(&Arc::new(TestClock(AtomicU64::new(1_000_000))), false)
+}
+
+/// An unlocked wallet with no workers on `clock`; `seen_all` is the shell's platform flag
+/// (`Services::seen_all`: Android `true`, Windows `false`; 2026-11-28 A3-7 review).
+fn wallet_on(clock: &Arc<TestClock>, seen_all: bool) -> Wallet {
+    let now = clock.now_ms();
+    let shared: Arc<dyn yw_platform::clock::Clock> = Arc::clone(clock) as _;
     let mut wallet = Wallet::new(
         Box::new(NoFiles),
         Services {
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
             ua_platform: "test",
+            seen_all,
         },
         true,
         Settings::default(),
         ApiKeys::default(),
-        clock,
-        1_000_000,
+        shared,
+        now,
     );
     wallet.mode = AppMode::Unlocked {
         alt_passphrase: false,
@@ -449,6 +463,264 @@ fn a_lock_closes_the_shown_window_under_both_schedules() {
         );
         assert!(wallet.evm.approval.is_none(), "{schedule:?}");
         assert_eq!(wallet.evm.queue.len(), 0, "{schedule:?}");
+        finals.push(state(&wallet));
+    }
+    assert_eq!(finals[0], finals[1], "the same final state");
+}
+
+// ----- the narrow-screen rules (spec/15 §8.5; 2026-11-28 A3-7 review) ----------------------
+
+/// Every region of a view with at most 64.
+const ALL_REGIONS: RegionSet = RegionSet {
+    base: 0,
+    bits: u64::MAX,
+};
+
+/// The shown flow's window, its view revision and its session.
+#[expect(clippy::unwrap_used, reason = "test helper: a flow is shown")]
+fn shown(wallet: &Wallet) -> (ShownId, u64, &ApprovalSession) {
+    let flow = wallet.evm.approval.as_ref().unwrap();
+    (flow.shown(), flow.view_rev(), flow.session())
+}
+
+/// One input of window `shown` at `at`, as its own shell entry; the effects it led to.
+fn send(
+    wallet: &mut Wallet,
+    shell: &mut RecordingShell,
+    clock: &TestClock,
+    at: u64,
+    shown: ShownId,
+    signal: ApprovalSignal,
+) -> Vec<String> {
+    clock.0.store(at, Ordering::SeqCst);
+    shell.entry(wallet, |wallet| {
+        wallet.on_cmd(Cmd::Approval(ApprovalInput {
+            shown,
+            foreground: true,
+            signal,
+        }));
+    });
+    shell.take_log()
+}
+
+/// A tick of window `shown` at `at` (the window in front).
+fn tick(
+    wallet: &mut Wallet,
+    shell: &mut RecordingShell,
+    clock: &TestClock,
+    at: u64,
+    shown: ShownId,
+) {
+    let _ = send(
+        wallet,
+        shell,
+        clock,
+        at,
+        shown,
+        ApprovalSignal::Event(InteractionEvent::Tick),
+    );
+}
+
+/// Ticks the acknowledgement box of window `shown` at `at` when the content asks for it.
+fn ack_if_asked(
+    wallet: &mut Wallet,
+    shell: &mut RecordingShell,
+    clock: &TestClock,
+    at: u64,
+    shown: ShownId,
+) {
+    if self::shown(wallet).2.ack_missing() {
+        let _ = send(wallet, shell, clock, at, shown, ApprovalSignal::ToggleAck);
+    }
+}
+
+/// A shown request whose window was answered `Shown` and whose content is ready (an app
+/// `HyperCore` transfer: ready without a worker), with a first tick in front at `at`.
+fn shown_ready(
+    seen_all: bool,
+    schedule: Schedule,
+    at: u64,
+) -> (Wallet, RecordingShell, Arc<TestClock>) {
+    let clock = Arc::new(TestClock(AtomicU64::new(at)));
+    let mut wallet = wallet_on(&clock, seen_all);
+    let mut shell = RecordingShell::new(schedule);
+    shell.entry(&mut wallet, ask);
+    let _ = shell.take_log();
+    let (id, _, session) = shown(&wallet);
+    assert!(
+        matches!(session.gate.prepare, PrepareState::Ready(_)),
+        "{schedule:?}: ready"
+    );
+    tick(&mut wallet, &mut shell, &clock, at, id);
+    (wallet, shell, clock)
+}
+
+/// A `seen_all` shell (Android) under both schedules: the flow opens with the rule on and is
+/// never ready to approve before its first `Metrics`, even when every region was reported seen
+/// and the arm delay is long over; `Metrics` rebuilds the view (a new revision), forgets the
+/// regions and restarts the delay; a `Seen` of the old revision or of another window changes
+/// nothing; the `Seen` of the view drawn now completes the regions, repaints the bar and arms
+/// the button only 1 s later. Same final state under both schedules.
+#[test]
+fn a_seen_all_shell_never_approves_before_its_first_metrics_and_seen() {
+    const T0: u64 = 1_000_000;
+    let mut finals = Vec::new();
+    for schedule in [Schedule::Immediate, Schedule::Deferred] {
+        let (mut wallet, mut shell, clock) = shown_ready(true, schedule, T0);
+        let (id, rev, session) = shown(&wallet);
+        assert!(session.display_facts_pending(), "{schedule:?}");
+        assert!(
+            session.seen_pending(),
+            "{schedule:?}: the rule is on from the open"
+        );
+        // Every region seen and the delay long over, but no display facts yet.
+        let seen = ApprovalSignal::Seen {
+            view_rev: rev,
+            regions: ALL_REGIONS,
+        };
+        let log = send(&mut wallet, &mut shell, &clock, T0 + 10, id, seen);
+        assert!(
+            log.iter().any(|name| name == "bar#1"),
+            "{schedule:?}: {log:?}"
+        );
+        ack_if_asked(&mut wallet, &mut shell, &clock, T0 + 20, id);
+        let late = T0 + 30 * APPROVE_ARM_DELAY_MS;
+        tick(&mut wallet, &mut shell, &clock, late, id);
+        let (_, _, session) = shown(&wallet);
+        assert!(!session.seen_pending(), "{schedule:?}");
+        assert!(
+            !session.approve_ready(late),
+            "{schedule:?}: no display facts yet"
+        );
+        assert!(!session.interaction().is_armed(), "{schedule:?}");
+
+        // The first display facts: a new view for the columns, the regions forgotten.
+        let facts_at = late + 100;
+        let metrics = ApprovalSignal::Metrics { mono_columns: 60 };
+        let log = send(&mut wallet, &mut shell, &clock, facts_at, id, metrics);
+        assert!(
+            log.iter().any(|name| name == "rebuilt#1"),
+            "{schedule:?}: {log:?}"
+        );
+        let (_, new_rev, session) = shown(&wallet);
+        assert_ne!(new_rev, rev, "{schedule:?}: a new revision");
+        assert!(
+            !session.display_facts_pending() && session.seen_pending(),
+            "{schedule:?}"
+        );
+        assert_eq!(
+            session.gate.ready_at_ms, facts_at,
+            "{schedule:?}: the delay restarted"
+        );
+
+        // A report of the old revision, then one of another window, change nothing.
+        for (window, view_rev) in [(id, rev), (ShownId(id.0 + 1), new_rev)] {
+            let stale = ApprovalSignal::Seen {
+                view_rev,
+                regions: ALL_REGIONS,
+            };
+            let log = send(
+                &mut wallet,
+                &mut shell,
+                &clock,
+                facts_at + 200,
+                window,
+                stale,
+            );
+            assert!(log.is_empty(), "{schedule:?}: {log:?}");
+            assert!(shown(&wallet).2.seen_pending(), "{schedule:?}");
+            assert_eq!(shown(&wallet).1, new_rev, "{schedule:?}");
+        }
+
+        // The report of the view drawn now: the bar changes, the button arms 1 s later.
+        ack_if_asked(&mut wallet, &mut shell, &clock, facts_at + 300, id);
+        let seen_at = facts_at + 400;
+        let seen = ApprovalSignal::Seen {
+            view_rev: new_rev,
+            regions: ALL_REGIONS,
+        };
+        let log = send(&mut wallet, &mut shell, &clock, seen_at, id, seen);
+        assert!(
+            log.iter().any(|name| name == "bar#1"),
+            "{schedule:?}: {log:?}"
+        );
+        assert_eq!(shown(&wallet).2.gate.ready_at_ms, seen_at, "{schedule:?}");
+        let before = seen_at + APPROVE_ARM_DELAY_MS - 1;
+        tick(&mut wallet, &mut shell, &clock, before, id);
+        assert!(
+            !shown(&wallet).2.approve_ready(before),
+            "{schedule:?}: within the second"
+        );
+        let armed = seen_at + APPROVE_ARM_DELAY_MS;
+        tick(&mut wallet, &mut shell, &clock, armed, id);
+        assert!(shown(&wallet).2.approve_ready(armed), "{schedule:?}: armed");
+        finals.push(state(&wallet));
+    }
+    assert_eq!(finals[0], finals[1], "the same final state");
+}
+
+/// A shell without the platform flag (Windows) under both schedules: the flow is ready to
+/// approve after the delay as before, a `Metrics` or `Seen` of another window changes nothing
+/// (same revision, no narrow rule, same arm delay), and a `Metrics` of the shown window below
+/// 28 columns is a display change that never arms (no seen rule: it is not turned on).
+#[test]
+fn without_the_flag_only_the_shown_windows_metrics_narrow() {
+    const T0: u64 = 1_000_000;
+    let mut finals = Vec::new();
+    for schedule in [Schedule::Immediate, Schedule::Deferred] {
+        let (mut wallet, mut shell, clock) = shown_ready(false, schedule, T0);
+        let (id, rev, session) = shown(&wallet);
+        assert!(
+            !session.display_facts_pending() && !session.seen_pending(),
+            "{schedule:?}"
+        );
+        ack_if_asked(&mut wallet, &mut shell, &clock, T0 + 10, id);
+        let ready_at = shown(&wallet).2.gate.ready_at_ms;
+        let other = ShownId(id.0 + 1);
+        for signal in [
+            ApprovalSignal::Metrics { mono_columns: 20 },
+            ApprovalSignal::Seen {
+                view_rev: rev,
+                regions: ALL_REGIONS,
+            },
+        ] {
+            let log = send(&mut wallet, &mut shell, &clock, T0 + 20, other, signal);
+            assert!(log.is_empty(), "{schedule:?}: {log:?}");
+            let (_, same_rev, session) = shown(&wallet);
+            assert_eq!(same_rev, rev, "{schedule:?}");
+            assert!(
+                !session.too_narrow() && !session.seen_pending(),
+                "{schedule:?}"
+            );
+            assert_eq!(session.gate.ready_at_ms, ready_at, "{schedule:?}");
+        }
+        let armed = T0 + 2 * APPROVE_ARM_DELAY_MS;
+        tick(&mut wallet, &mut shell, &clock, armed, id);
+        assert!(
+            shown(&wallet).2.approve_ready(armed),
+            "{schedule:?}: as before"
+        );
+
+        let narrow_at = armed + 100;
+        let metrics = ApprovalSignal::Metrics { mono_columns: 20 };
+        let log = send(&mut wallet, &mut shell, &clock, narrow_at, id, metrics);
+        assert!(
+            log.iter().any(|name| name == "rebuilt#1"),
+            "{schedule:?}: {log:?}"
+        );
+        let (_, narrow_rev, session) = shown(&wallet);
+        assert_ne!(narrow_rev, rev, "{schedule:?}");
+        assert!(
+            session.too_narrow() && !session.seen_pending(),
+            "{schedule:?}"
+        );
+        ack_if_asked(&mut wallet, &mut shell, &clock, narrow_at + 10, id);
+        let late = narrow_at + 30 * APPROVE_ARM_DELAY_MS;
+        tick(&mut wallet, &mut shell, &clock, late, id);
+        assert!(
+            !shown(&wallet).2.approve_ready(late),
+            "{schedule:?}: below 28 columns"
+        );
         finals.push(state(&wallet));
     }
     assert_eq!(finals[0], finals[1], "the same final state");

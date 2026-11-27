@@ -75,6 +75,7 @@ fn wallet(mode: AppMode) -> Wallet {
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
             ua_platform: "test",
+            seen_all: false,
         },
         true,
         Settings::default(),

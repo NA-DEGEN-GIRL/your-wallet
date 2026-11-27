@@ -73,11 +73,15 @@ pub struct PlatformFlags {
     /// (2026-11-24 S5-2 review: plan O-9's recommended scope; the S5-2 commit left it out):
     /// nothing reads it, the approval gate included, and Windows leaves it off — whether Windows
     /// applies it is spec/15 §18 4, open, and turning it on there changes spec/04 §3.4. When it is
-    /// wired it can only add a condition to approving, never remove one. 2026-11-28 (A3-7): the
-    /// approval flow takes it as `ApprovalSignal::Metrics { seen_all, .. }`, which turns the
-    /// rule on in the shown window's session (`ApprovalSession::display_changed`; never off) and
-    /// only narrows `can_approve`; the shell that sends it is the Android approval host (A3-8).
-    /// Windows sends no `Metrics`, so this flag still changes nothing there.
+    /// wired it can only add a condition to approving, never remove one. 2026-11-28 (A3-7
+    /// review): the screens still do not read it; the Android shell hands the same value to the
+    /// wallet as `Services::seen_all` (`ANDROID_FLAGS.seen_all`), with which every approval flow
+    /// opens with the rule on and unarmed until the window's first `ApprovalSignal::Metrics`
+    /// (`ApprovalSession::await_display_facts`; it only narrows `can_approve`). The Android
+    /// approval window that sends `Metrics` and `Seen` comes with A3-8; until then Android's
+    /// approval opens fail (E-APP-009). Windows passes `false`, so this flag changes nothing
+    /// there. (Before the review this said the flow took it inside `Metrics`, which no shell
+    /// sent.)
     pub seen_all: bool,
     /// The platform connects the AI explanation to a local model on a loopback `http://` endpoint
     /// (D21): the `빠른 입력` buttons of Ollama and LM Studio (2026-11-28 A3-5b review, spec/15

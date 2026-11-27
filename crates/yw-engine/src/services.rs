@@ -18,6 +18,9 @@
 //! inline in `app_llm.rs` (`explain_transport::factory()`, `WinHttpTransport::new`) and
 //! `app_walletconnect.rs` (`WsConnector`, `yw_win::http::Client::new`, `yw_win::cng::p256_verify`,
 //! `"windows"`).
+//!
+//! 2026-11-28 (A3-7 review, spec/15 §8.5): also the one platform fact the approval flow needs
+//! before the window exists, [`Services::seen_all`].
 
 use core::fmt;
 use std::sync::Arc;
@@ -55,6 +58,13 @@ pub struct Services {
     /// The last word of the relay user agent (`wc-2/rust-yourwallet-{version}/{word}`,
     /// spec/13 §4; Windows `"windows"`).
     pub ua_platform: &'static str,
+    /// The platform flag `PlatformFlags::seen_all` of this shell (2026-11-28 A3-7 review,
+    /// spec/15 §8.5; Android `true`, Windows `false`): its approval window is laid out from its
+    /// monospace columns and reports them with `ApprovalSignal::Metrics` and the regions seen
+    /// with `ApprovalSignal::Seen`. Every approval flow is then opened with the "모두 본 뒤 arm"
+    /// rule on and never arms before the window's first `Metrics`
+    /// (`ApprovalSession::await_display_facts`). Only narrows; not in `Debug`.
+    pub seen_all: bool,
 }
 
 impl Services {

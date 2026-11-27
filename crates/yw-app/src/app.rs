@@ -624,6 +624,8 @@ pub fn windows_services() -> Services {
         llm: crate::explain_transport::llm_factory(),
         walletconnect: Some(Box::new(crate::wc_platform::WinWcPlatform)),
         ua_platform: "windows",
+        // 2026-11-28 (A3-7 review, spec/15 §8.5, §18 4): off, so the approval flows are as before.
+        seen_all: PlatformFlags::WINDOWS.seen_all,
     }
 }
 

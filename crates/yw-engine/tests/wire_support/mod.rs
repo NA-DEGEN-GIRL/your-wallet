@@ -121,6 +121,7 @@ pub fn first_run_wallet() -> Wallet {
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
             ua_platform: "test",
+            seen_all: false,
         },
         false,
         Settings::default(),

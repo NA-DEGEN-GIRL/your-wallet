@@ -101,18 +101,19 @@ pub enum ApprovalSignal {
     /// `Step::TimerTail` called the wallet's `ai_tick` and `rebuild_view_with` on the shown flow,
     /// with no id check (spec/15 §11.4 S4 B6 review).
     TimerTail,
-    /// The window's display facts changed (spec/15 §8.5, §8.4; 2026-11-28 A3-7): its size,
-    /// density, font scale, posture or split, after which it has `mono_columns` monospace
-    /// columns. A display change: the hold and the checkbox are cleared, the arm delay restarts
-    /// and the view is rebuilt for the columns (8-byte hex rows below 40, never armed below 28).
-    /// `seen_all` is the platform flag `PlatformFlags::seen_all`: it turns the "모두 본 뒤 arm"
-    /// rule on, never off. Sent by a shell that lays the window out from its columns (Android,
-    /// A3-8); Windows never sends it.
+    /// The window's display facts (spec/15 §8.5, §8.4; 2026-11-28 A3-7): sent right after the
+    /// window is made, before any other input of it, and again whenever its size, density, font
+    /// scale, posture or split changed; it has `mono_columns` monospace columns. A display
+    /// change: the hold and the checkbox are cleared, the arm delay restarts and the view is
+    /// rebuilt for the columns (8-byte hex rows below 40, never armed below 28). Sent by a shell
+    /// that lays the window out from its columns (Android, A3-8), whose flows never arm before
+    /// the first one (`Services::seen_all`); Windows never sends it. 2026-11-28 (A3-7 review):
+    /// the platform flag no longer rides here (it was `seen_all: bool`, which turned the "모두 본
+    /// 뒤 arm" rule on only with this signal): the wallet opens every flow of such a shell with
+    /// the rule on.
     Metrics {
         /// Monospace columns of the window's content.
         mono_columns: u16,
-        /// Turn the "모두 본 뒤 arm" rule on.
-        seen_all: bool,
     },
     /// Critical regions of the view drawn at `view_rev` were on screen (spec/15 §8.5;
     /// 2026-11-28 A3-7): positions in `approval::view::seen_regions` of that view. A report of an
@@ -354,15 +355,18 @@ pub fn bar_facts(source: &BarSource<'_>, now: u64) -> BarFacts {
         text::APPROVE
     };
     // 2026-11-28 (A3-7, spec/15 §8.5): while a critical region of the view drawn was not seen,
-    // the button says so (never on Windows, whose sessions have the rule off).
-    let label = if source.session.seen_pending() && !source.view.blocked && !simulating {
+    // the button says so (never on Windows, whose sessions have the rule off). 2026-11-28 (A3-7
+    // review): only for content that can be approved (`Ready`); before, a `Building` or `Failed`
+    // window asked to be scrolled to its end too.
+    let ready = matches!(gate.prepare, PrepareState::Ready(_));
+    let label = if ready && source.session.seen_pending() && !source.view.blocked && !simulating {
         text::SEEN_ALL
     } else {
         label
     };
     BarFacts {
         remaining_ms,
-        countdown: matches!(gate.prepare, PrepareState::Ready(_)),
+        countdown: ready,
         urgent: remaining_ms <= URGENT_REMAINING_MS,
         held_ms,
         step,
@@ -375,14 +379,15 @@ pub fn bar_facts(source: &BarSource<'_>, now: u64) -> BarFacts {
 /// to do, then why the button waits (the 1 s arm delay, spec/04 §3.4-2), then how to approve a
 /// high-risk request. 2026-11-28 (A3-7, spec/15 §8.5): first, a window too narrow to arm asks to
 /// be widened; a region not seen yet is the button's label, and the arm-delay line is not shown
-/// while it holds the button (`arm_waiting`). Neither happens on Windows.
+/// while it holds the button (`arm_waiting`). Neither happens on Windows. 2026-11-28 (A3-7
+/// review): the widen line only for `Ready` content (before, also ahead of a failure's lines).
 fn next_step(source: &BarSource<'_>, held: bool, now: u64) -> Option<Text> {
     let session = source.session;
     let gate = &session.gate;
     if source.view.blocked || held || gate.submitting || now >= gate.deadline_ms {
         return None;
     }
-    let step = if session.too_narrow() {
+    let step = if session.too_narrow() && matches!(gate.prepare, PrepareState::Ready(_)) {
         text::WIDEN
     } else if session.connect_empty() {
         text::CONNECT_PICK

@@ -21,7 +21,11 @@
 //! narrow: the session arms with `can_approve(gate) && narrow rules hold` (`armed_now`, the one
 //! arming predicate of every session method, so the bottom bar and the session agree). They are
 //! off until the shell reports its display facts ([`ApprovalSession::display_changed`]); Windows
-//! reports none, so its approvals are unchanged.
+//! reports none, so its approvals are unchanged. 2026-11-28 (A3-7 review): a shell whose platform
+//! flag `seen_all` is set (Android) has every session opened with
+//! [`ApprovalSession::await_display_facts`]: the "모두 본 뒤 arm" rule is on from the start and
+//! nothing arms before the shell's first display facts (before, both rules came on only with the
+//! first report, so a window that armed before it had neither).
 
 use yw_core::approval::{ApprovalRequest, RiskLevel, SimNoneReason, SimVerdict, SimulationBinding};
 
@@ -711,10 +715,14 @@ pub struct ApprovalSession {
     pub gate: ApprovalGate,
     interaction: ApprovalInteraction,
     /// The "모두 본 뒤 arm" rule: `None` (off) unless the shell asked for it
-    /// ([`Self::display_changed`] with `seen_all`); once on, it stays on for the session.
+    /// ([`Self::await_display_facts`], or [`Self::display_changed`] with `seen_all`); once on, it
+    /// stays on for the session.
     seen: Option<SeenRule>,
     /// The shell reported fewer than [`MIN_ARM_COLUMNS`] monospace columns: never armed.
     too_narrow: bool,
+    /// The shell will report its display facts and has not yet (2026-11-28 A3-7 review,
+    /// [`Self::await_display_facts`]): never armed until [`Self::display_changed`].
+    facts_pending: bool,
 }
 
 impl ApprovalSession {
@@ -746,14 +754,16 @@ impl ApprovalSession {
             interaction,
             seen: None,
             too_narrow: false,
+            facts_pending: false,
         })
     }
 
-    /// Whether the narrow-screen rules (spec/15 §8.5) allow arming: enough columns and, while
-    /// the "모두 본 뒤 arm" rule is on, every critical region of the view drawn seen. Always true
-    /// on a shell that reports no display facts (Windows).
+    /// Whether the narrow-screen rules (spec/15 §8.5) allow arming: the display facts the shell
+    /// owes reported, enough columns and, while the "모두 본 뒤 arm" rule is on, every critical
+    /// region of the view drawn seen. Always true on a shell that reports no display facts
+    /// (Windows).
     fn narrow_ok(&self) -> bool {
-        !self.too_narrow && self.seen.as_ref().is_none_or(SeenRule::complete)
+        !self.facts_pending && !self.too_narrow && self.seen.as_ref().is_none_or(SeenRule::complete)
     }
 
     /// The one arming predicate of the session (2026-11-28, A3-7: was `can_approve(&self.gate,
@@ -799,9 +809,29 @@ impl ApprovalSession {
         if let Some(rule) = self.seen.as_mut() {
             rule.forget();
         }
+        self.facts_pending = false;
         self.too_narrow = mono_columns < MIN_ARM_COLUMNS;
         self.gate.ack_checked = false;
         self.restart_arm_delay(now_ms);
+    }
+
+    /// The shell will report its display facts (2026-11-28 A3-7 review, spec/15 §8.5): called
+    /// when the session is opened by a shell whose platform flag `seen_all` is set (Android,
+    /// `Services::seen_all`). The "모두 본 뒤 arm" rule is on from now (any regions seen are
+    /// forgotten), and the session never arms until the shell's first [`Self::display_changed`],
+    /// so a window that is ready before its first report is not approvable with the 16-byte hex
+    /// rows of the width class and no seen rule. Only narrows; Windows never calls it.
+    pub fn await_display_facts(&mut self, now_ms: u64) {
+        self.seen.get_or_insert_with(SeenRule::default).forget();
+        self.facts_pending = true;
+        self.rearm(now_ms);
+    }
+
+    /// Whether the session waits for the shell's first display facts
+    /// ([`Self::await_display_facts`]). Display only.
+    #[must_use]
+    pub const fn display_facts_pending(&self) -> bool {
+        self.facts_pending
     }
 
     /// The view drawn now has `regions` critical regions (`approval::view::seen_regions`;
