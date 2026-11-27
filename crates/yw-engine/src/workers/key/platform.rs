@@ -78,22 +78,71 @@ pub enum KdfRuns {
 /// it lives the call runs; when it is dropped — right after the call, whatever its result — the
 /// platform releases the working memory (Android: `mallopt(M_PURGE)`). Windows gives one that
 /// does nothing.
+///
+/// 2026-11-27 A3-4 (D9, spec/15 §5.3 (나)): a leave for [`KdfRuns::Two`] also carries the step
+/// the vault runs between its two derivations ([`KdfPass::between`], yw-core
+/// `vault::BetweenRuns`): Android purges and checks the memory again, and a refusal ends the call
+/// before any write. A leave for one run refuses that step (the vault never asks it there; if it
+/// did, the call would end rather than run a second derivation nobody checked).
 #[derive(Debug)]
 pub struct KdfPass {
     done: Option<fn()>,
+    between: Between,
+}
+
+/// What [`KdfPass::between`] does.
+#[derive(Clone, Copy, Debug)]
+enum Between {
+    /// Nothing (Windows' default leave): the call goes on.
+    Free,
+    /// The leave was for one run: the call ends with `OutOfMemory`.
+    Refuse,
+    /// The platform's step.
+    Check(fn() -> Result<(), VaultError>),
 }
 
 impl KdfPass {
-    /// A leave with nothing to do afterwards (Windows, tests).
+    /// A leave with nothing to do afterwards or between the runs (Windows, tests).
     #[must_use]
     pub const fn none() -> Self {
-        Self { done: None }
+        Self {
+            done: None,
+            between: Between::Free,
+        }
     }
 
-    /// A leave that runs `done` when it is dropped.
+    /// A leave for one run that runs `done` when it is dropped.
     #[must_use]
     pub const fn then(done: fn()) -> Self {
-        Self { done: Some(done) }
+        Self {
+            done: Some(done),
+            between: Between::Refuse,
+        }
+    }
+
+    /// A leave for two runs (2026-11-27 A3-4): `between` runs between them, `done` when it is
+    /// dropped.
+    #[must_use]
+    pub const fn two(done: fn(), between: fn() -> Result<(), VaultError>) -> Self {
+        Self {
+            done: Some(done),
+            between: Between::Check(between),
+        }
+    }
+
+    /// The step between the two derivations of the call this leave is for (2026-11-27 A3-4); the
+    /// key worker hands it to the vault as its `BetweenRuns`.
+    ///
+    /// # Errors
+    ///
+    /// The platform's refusal (`VaultError::OutOfMemory`), or `OutOfMemory` for a leave of one
+    /// run.
+    pub fn between(&self) -> Result<(), VaultError> {
+        match self.between {
+            Between::Free => Ok(()),
+            Between::Refuse => Err(VaultError::OutOfMemory),
+            Between::Check(step) => step(),
+        }
     }
 }
 
@@ -111,8 +160,9 @@ pub trait KeyPlatform: Send {
     /// A2-8, spec/15 §5.3). Android checks the device's memory first and refuses with
     /// [`VaultError::OutOfMemory`] (E-VLT-007) when the run could get the app killed, so the call
     /// is not made and the job ends with that error; the leave it gives purges the allocator's
-    /// free memory when dropped. The default (Windows) lets every call run and does nothing
-    /// after: Windows behaviour is unchanged.
+    /// free memory when dropped, and for [`KdfRuns::Two`] purges and checks again between the two
+    /// runs ([`KdfPass::between`], 2026-11-27 A3-4). The default (Windows) lets every call run and
+    /// does nothing between or after: Windows behaviour is unchanged.
     ///
     /// # Errors
     ///

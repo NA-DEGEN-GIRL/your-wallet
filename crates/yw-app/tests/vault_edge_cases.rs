@@ -256,7 +256,7 @@ fn password_change_after_landed_rewrap_reports_success() -> TestResult {
     vault.import_mnemonic(&old, ABANDON, None, slot()?, 1_793_000_000)?;
 
     assert_eq!(
-        vault.change_password(&old, &new, &sidecar_readable),
+        vault.change_password(&old, &new, &sidecar_readable, &mut || Ok(())),
         Ok(PasswordChange::PrevNotRefreshed)
     );
     assert!(
@@ -268,7 +268,7 @@ fn password_change_after_landed_rewrap_reports_success() -> TestResult {
     );
     // The new password is the one in effect, in this session and after a restart.
     assert_eq!(
-        vault.change_password(&old, &new, &sidecar_readable),
+        vault.change_password(&old, &new, &sidecar_readable, &mut || Ok(())),
         Err(VaultError::UnlockFailed)
     );
     vault.lock();
@@ -312,7 +312,7 @@ fn password_change_refuses_a_newer_format_sidecar() -> TestResult {
     let before = folder(&dir)?;
 
     assert_eq!(
-        vault.change_password(&old, &new, &sidecar_readable),
+        vault.change_password(&old, &new, &sidecar_readable, &mut || Ok(())),
         Err(VaultError::SidecarUnsupported(FileKind::Meta))
     );
     assert_eq!(folder(&dir)?, before);
@@ -326,7 +326,7 @@ fn password_change_refuses_a_newer_format_sidecar() -> TestResult {
     vault.save_sidecar(FileKind::Journal, b"\x00a newer journal format")?;
     let before = folder(&dir)?;
     assert_eq!(
-        vault.change_password(&old, &new, &sidecar_readable),
+        vault.change_password(&old, &new, &sidecar_readable, &mut || Ok(())),
         Err(VaultError::SidecarUnsupported(FileKind::Journal))
     );
     assert_eq!(folder(&dir)?, before);
@@ -367,7 +367,7 @@ fn set_aside_meta_still_restores_after_a_password_change() -> TestResult {
     vault.save_sidecar(FileKind::Meta, &meta::Meta::default().to_json())?;
 
     assert_eq!(
-        vault.change_password(&old, &new, &sidecar_readable),
+        vault.change_password(&old, &new, &sidecar_readable, &mut || Ok(())),
         Ok(PasswordChange::Complete)
     );
     vault.lock();

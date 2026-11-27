@@ -9,7 +9,8 @@
 //!   screen: it refuses and moves nothing. 2026-11-25 A2-8 (spec/15 §5.3): its
 //!   [`KeyPlatform::kdf_begin`] asks [`KdfHooks::gate`] before every Argon2-bound vault call and
 //!   the leave it gives runs [`KdfHooks::done`] right after it (Android: the memory check and
-//!   `mallopt(M_PURGE)`, `crate::shell`).
+//!   `mallopt(M_PURGE)`, `crate::shell`); 2026-11-27 A3-4: a two-run leave also runs
+//!   [`KdfHooks::between`] between the two derivations (the purge and the check again).
 //! - [`DataStore`] is the engine's [`AppStore`]: `settings.json` plain and atomic (temp → sync →
 //!   rename → folder sync), `apikeys.ks` sealed ([`SealKind::ApiKeys`]; a damaged file is
 //!   "unreadable", never its raw bytes), the `vault.ywv` facts (the generation needs the device key:
@@ -71,19 +72,31 @@ pub struct KdfHooks {
     pub gate: fn(KdfRuns) -> Result<(), VaultError>,
     /// Right after the call, whatever its result.
     pub done: fn(),
+    /// Between the two derivations of a [`KdfRuns::Two`] call (2026-11-27 A3-4, spec/15 §5.3
+    /// (나)): `Err` ends the call there, before the vault writes anything.
+    pub between: fn() -> Result<(), VaultError>,
 }
 
 impl KdfHooks {
-    /// No check and nothing after (the gate's in-memory tests; never the Android build, whose
-    /// platform is `crate::shell::platform`).
+    /// No check and nothing after or between (the gate's in-memory tests; never the Android
+    /// build, whose platform is `crate::shell::platform`).
     pub const UNCHECKED: Self = Self {
         gate: unchecked_gate,
         done: nothing,
+        between: unchecked_between,
     };
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "the `KdfHooks::gate` signature")]
 const fn unchecked_gate(_runs: KdfRuns) -> Result<(), VaultError> {
+    Ok(())
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the `KdfHooks::between` signature"
+)]
+const fn unchecked_between() -> Result<(), VaultError> {
     Ok(())
 }
 
@@ -132,7 +145,12 @@ where
 
     fn kdf_begin(&self, runs: KdfRuns) -> Result<KdfPass, VaultError> {
         (self.kdf.gate)(runs)?;
-        Ok(KdfPass::then(self.kdf.done))
+        // 2026-11-27 A3-4: a two-run leave carries the step between the runs (before, the gate
+        // refused every two-run call).
+        Ok(match runs {
+            KdfRuns::One => KdfPass::then(self.kdf.done),
+            KdfRuns::Two => KdfPass::two(self.kdf.done, self.kdf.between),
+        })
     }
 
     fn move_wallet_files(
@@ -804,33 +822,52 @@ mod tests {
 
     /// 2026-11-25 A2-8 (spec/15 §5.3): the platform asks its gate before every Argon2-bound call
     /// (a refusal is the call's error) and its leave runs the purge hook once, when dropped.
+    /// 2026-11-27 A3-4: a two-run leave runs the between hook only when the vault asks for it
+    /// (its refusal is the call's error); a one-run leave never runs it and refuses the step.
     #[test]
     fn the_platform_asks_its_kdf_hooks() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use yw_engine::workers::key::platform::KdfRuns;
 
         static DONE: AtomicUsize = AtomicUsize::new(0);
-        fn one_only(runs: KdfRuns) -> Result<(), VaultError> {
-            if runs == KdfRuns::One {
-                Ok(())
-            } else {
+        static BETWEEN: AtomicUsize = AtomicUsize::new(0);
+        static REFUSE: AtomicBool = AtomicBool::new(true);
+        fn refusable(runs: KdfRuns) -> Result<(), VaultError> {
+            if runs == KdfRuns::Two && REFUSE.load(Ordering::SeqCst) {
                 Err(VaultError::OutOfMemory)
+            } else {
+                Ok(())
             }
         }
         fn done() {
             DONE.fetch_add(1, Ordering::SeqCst);
+        }
+        fn between() -> Result<(), VaultError> {
+            BETWEEN.fetch_add(1, Ordering::SeqCst);
+            if REFUSE.load(Ordering::SeqCst) {
+                Err(VaultError::OutOfMemory)
+            } else {
+                Ok(())
+            }
         }
         let platform = DataPlatform::new(
             MemFiles::default(),
             SharedKey::default(),
             heap_slot,
             super::KdfHooks {
-                gate: one_only,
+                gate: refusable,
                 done,
+                between,
             },
         );
         let pass = platform.kdf_begin(KdfRuns::One).unwrap();
         assert_eq!(DONE.load(Ordering::SeqCst), 0, "not before the call ended");
+        assert_eq!(pass.between(), Err(VaultError::OutOfMemory));
+        assert_eq!(
+            BETWEEN.load(Ordering::SeqCst),
+            0,
+            "a one-run leave has no step"
+        );
         drop(pass);
         assert_eq!(DONE.load(Ordering::SeqCst), 1);
         assert!(matches!(
@@ -842,6 +879,19 @@ mod tests {
             1,
             "a refusal has nothing to purge"
         );
+        REFUSE.store(false, Ordering::SeqCst);
+        let pass = platform.kdf_begin(KdfRuns::Two).unwrap();
+        assert_eq!(
+            BETWEEN.load(Ordering::SeqCst),
+            0,
+            "only when the vault asks"
+        );
+        assert_eq!(pass.between(), Ok(()));
+        REFUSE.store(true, Ordering::SeqCst);
+        assert_eq!(pass.between(), Err(VaultError::OutOfMemory));
+        assert_eq!(BETWEEN.load(Ordering::SeqCst), 2);
+        drop(pass);
+        assert_eq!(DONE.load(Ordering::SeqCst), 2);
     }
 
     #[test]

@@ -9,7 +9,9 @@
 //! - [`platform`] / [`app_store`]: the key worker's platform and the app store over the sealed
 //!   files, with the device key served through [`BROKER`] (Rust never calls Java, §3.2).
 //! - The Argon2 hooks [`argon2_gate`] and [`argon2_done`] (spec/15 §5.3, §18 45): the memory facts (an
-//!   I/O request), `kdf_gate::gate`, and after the run `mallopt(M_PURGE)` whatever the result.
+//!   I/O request), `kdf_gate::gate`, and after the run `mallopt(M_PURGE)` whatever the result;
+//!   2026-11-27 A3-4 (D9): [`argon2_between`], the purge and the check again between the two runs
+//!   of a password change or a `.prev` recovery from `Locked` (before, A2 refused those calls).
 //!   (2026-11-25 A2-8: the key worker's every Argon2-bound vault call goes through them, through
 //!   the platform's `KeyPlatform::kdf_begin`; before, the A2-4b wrapper `run_argon2` served only
 //!   the device round trip of `devtest`, which is gone.)
@@ -60,7 +62,7 @@ use crate::clock::{AndroidClock, SharedClock};
 use crate::device_key::{BrokerKey, FACTS_TIMEOUT, memory_facts};
 use crate::http_io::HttpIo;
 use crate::io_request::{IoBroker, UiKind};
-use crate::kdf_gate::{self, Gate};
+use crate::kdf_gate;
 use crate::log_file::LogFile;
 use crate::slot::AndroidSlot;
 use crate::storage::{DATA_FOLDER, DataPlatform, DataStore, KdfHooks, SETTINGS_NAME};
@@ -106,6 +108,7 @@ pub(crate) const fn platform() -> AndroidPlatform {
         KdfHooks {
             gate: argon2_gate,
             done: argon2_done,
+            between: argon2_between,
         },
     )
 }
@@ -382,29 +385,48 @@ const fn wire_word(error: WireError) -> &'static str {
 
 /// Before an Argon2-bound vault call (module doc; spec/15 §5.3): the memory facts and the gate. A
 /// refusal is `VaultError::OutOfMemory` (spec/04 E-VLT-007) with one `kdf.refused` line. A call
-/// that runs Argon2 twice (the password change, a `.prev` recovery from `Locked`) is refused in A2
-/// (`why=two_runs`): the margin and the purge were measured for one run only (spec/15 §5.3 "한
-/// 호출 안의 Argon2 둘").
+/// that runs Argon2 twice (the password change, a `.prev` recovery from `Locked`) takes the same
+/// check here and the purge and the check again between its runs ([`argon2_between`]; 2026-11-27
+/// A3-4, D9, spec/15 §5.3 (나): before, A2 refused it with `why=two_runs`, the margin having been
+/// measured for one run only).
 fn argon2_gate(runs: KdfRuns) -> Result<(), VaultError> {
-    if runs == KdfRuns::Two {
-        logging::warn("kdf", "kdf.refused", &[("why", Field::Word("two_runs"))]);
-        return Err(VaultError::OutOfMemory);
-    }
-    let Some(facts) = memory_facts(&BROKER, FACTS_TIMEOUT) else {
-        logging::warn("kdf", "kdf.refused", &[("why", Field::Word("no_facts"))]);
-        return Err(VaultError::OutOfMemory);
+    let _ = runs;
+    kdf_gate::before(memory_facts(&BROKER, FACTS_TIMEOUT)).map_err(|why| {
+        logging::warn("kdf", "kdf.refused", &[("why", Field::Word(why.word()))]);
+        VaultError::OutOfMemory
+    })
+}
+
+/// Between the two Argon2 runs of one vault call (2026-11-27 A3-4, D9, spec/15 §5.3 (나); yw-core
+/// `vault::BetweenRuns`, called after the first run's memory was zeroed and freed and before the
+/// vault writes anything): `mallopt(M_PURGE)`, then the memory facts and the gate again. A failed
+/// purge (`purge.failed`, no facts asked) or a refusal ends the call with
+/// `VaultError::OutOfMemory` (E-VLT-007) and one `kdf.refused … step=between` line; the vault has
+/// written nothing and the old password still works. A `-DeviceTest` build can force the refusal
+/// (`crate::devtest::refuse_between`, spec/09 §2.6).
+fn argon2_between() -> Result<(), VaultError> {
+    let refused = |why: &'static str| {
+        logging::warn(
+            "kdf",
+            "kdf.refused",
+            &[("why", Field::Word(why)), ("step", Field::Word("between"))],
+        );
+        VaultError::OutOfMemory
     };
-    match kdf_gate::gate(facts) {
-        Gate::Go => Ok(()),
-        Gate::LowNow => {
-            logging::warn("kdf", "kdf.refused", &[("why", Field::Word("low_now"))]);
-            Err(VaultError::OutOfMemory)
-        }
-        Gate::Unsupported => {
-            logging::warn("kdf", "kdf.refused", &[("why", Field::Word("unsupported"))]);
-            Err(VaultError::OutOfMemory)
-        }
+    #[cfg(yw_device_test)]
+    if crate::devtest::refuse_between() {
+        return Err(refused("devtest"));
     }
+    let purged = crate::purge::purge();
+    if !purged {
+        logging::warn("kdf", "purge.failed", &[]);
+    }
+    let facts = if purged {
+        memory_facts(&BROKER, FACTS_TIMEOUT)
+    } else {
+        None
+    };
+    kdf_gate::between(purged, facts).map_err(|why| refused(why.word()))
 }
 
 /// Right after an Argon2-bound vault call, whatever its result: `mallopt(M_PURGE)`, one

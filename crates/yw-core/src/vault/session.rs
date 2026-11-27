@@ -104,6 +104,18 @@ pub enum PasswordChange {
 /// `false` for a file this build cannot read (yw-app: `SidecarUnsupported`, E-VLT-006).
 pub type SidecarCheck<'a> = &'a dyn Fn(FileKind, &[u8]) -> bool;
 
+/// What runs between the two Argon2id derivations of one vault call (2026-11-27 A3-4, D9;
+/// spec/02 §4.4, §6.3; spec/15 §5.3 (나)): [`Vault::change_password`] calls it once, right after
+/// the old password's check and before anything else (the unfinished rotation's resume, the
+/// sidecar check, the new KEK, any write); [`Vault::recover_from_prev`] from `Locked` calls it
+/// once, after the main file did not open and before `.prev` is read and derived. The first
+/// derivation's Argon2 memory is already zeroed and freed then. It is given nothing (no password,
+/// key or file) and can only let the call go on (`Ok`) or end it with its error before any
+/// write, the old password still valid; it cannot skip, repeat or reorder a derivation. Windows
+/// passes one that returns `Ok` (bytes, parameters and order unchanged); Android gives the
+/// allocator its free memory back and checks the device's memory again.
+pub type BetweenRuns<'a> = &'a mut dyn FnMut() -> Result<(), VaultError>;
+
 /// One recovery phrase of the vault (`Bip39` record, spec/02 §4.6): public facts only. The label
 /// is meta's (yw-app); the record id is the stable mnemonic id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1476,15 +1488,21 @@ impl Vault {
     /// `PayloadCorrupt`, structure, or missing) is `.prev` unlocked with the same password and
     /// restored. A wrong password fails both and leaves every file untouched.
     ///
+    /// From `Locked` this can derive twice in one call: `between` ([`BetweenRuns`]) runs once
+    /// after the main file did not open and before `.prev` is read (2026-11-27 A3-4, spec/15
+    /// §5.3); its error ends the call there with every file untouched. From `Corrupt` and
+    /// `MainMissing` (one derivation) it is not called.
+    ///
     /// # Errors
     ///
     /// `InvalidState` outside `Locked`/`Corrupt`/`MainMissing`, `Storage(NotFound)` without
-    /// `.prev`, and the unlock errors of the `.prev` file.
+    /// `.prev`, `between`'s error, and the unlock errors of the `.prev` file.
     pub fn recover_from_prev(
         &mut self,
         password: &VaultPassword,
         slot: Slot,
         now_unix: u64,
+        between: BetweenRuns<'_>,
     ) -> Result<VaultStatus, VaultError> {
         let from_locked = match self.status {
             VaultStatus::Corrupt { .. } | VaultStatus::MainMissing => false,
@@ -1512,6 +1530,13 @@ impl Vault {
                     wipe_and_drop(slot);
                     return Err(error);
                 }
+            }
+            // Between the main file's derivation and `.prev`'s, before anything is read or
+            // written for the restore (2026-11-27 A3-4). A main file that failed before its
+            // derivation (missing, structure) passes here too: one check more, never one less.
+            if let Err(error) = between() {
+                wipe_and_drop(slot);
+                return Err(error);
             }
         }
         let recovered = (|| -> Result<_, VaultError> {
@@ -1840,20 +1865,27 @@ impl Vault {
     /// When the step 1 write fails and `vault.ywv` cannot be read back, nobody knows which file is
     /// on disk: the session locks and this returns [`PasswordChange::Unconfirmed`].
     ///
+    /// The call derives twice (the old password's check, the new KEK): `between`
+    /// ([`BetweenRuns`]) runs once right after the check, before step 0's rotation resume and
+    /// every write (2026-11-27 A3-4, spec/15 §5.3); its error ends the call there.
+    ///
     /// # Errors
     ///
-    /// `InvalidState`, `UnlockFailed` for a wrong old password, `SidecarCorrupt` /
-    /// `SidecarVaultMismatch` for a sidecar that does not open, `SidecarUnsupported` for one that
-    /// `readable` rejects, `RandomnessUnavailable`, `OutOfMemory` or `Storage` — all with the old
-    /// password still in effect.
+    /// `InvalidState`, `UnlockFailed` for a wrong old password, `between`'s error,
+    /// `SidecarCorrupt` / `SidecarVaultMismatch` for a sidecar that does not open,
+    /// `SidecarUnsupported` for one that `readable` rejects, `RandomnessUnavailable`,
+    /// `OutOfMemory` or `Storage` — all with the old password still in effect.
     pub fn change_password(
         &mut self,
         old: &VaultPassword,
         new: &VaultPassword,
         readable: SidecarCheck<'_>,
+        between: BetweenRuns<'_>,
     ) -> Result<PasswordChange, VaultError> {
         self.require_public()?;
         self.verify_password(old)?;
+        // Between the two derivations, before anything is written (2026-11-27 A3-4).
+        between()?;
         // One previous DEK at a time.
         self.resume_rotation()?;
         self.check_sidecars(readable)?;

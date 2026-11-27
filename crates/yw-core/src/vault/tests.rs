@@ -1131,14 +1131,21 @@ fn change_password_rotates_dek() {
     let generation = peek_generation_with(FileKind::Vault, &old_copy, &KDF_TEST).unwrap();
     let commits = storage.commits();
     assert_eq!(
-        vault.change_password(&pw(OTHER_PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+        vault.change_password(
+            &pw(OTHER_PASSWORD),
+            &pw(NEW_PASSWORD),
+            &any_sidecar,
+            &mut || Ok(())
+        ),
         Err(VaultError::UnlockFailed)
     );
     assert_eq!(storage.commits(), commits);
 
     let calls = kdf_calls();
     assert_eq!(
-        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+            ()
+        )),
         Ok(PasswordChange::Complete)
     );
     // Verify the old password + derive the new KEK: the rotation itself needs no Argon2.
@@ -1244,7 +1251,9 @@ fn crash_case(
         Ok(PasswordChange::PrevNotRefreshed)
     };
     assert_eq!(
-        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+            ()
+        )),
         expected,
         "{label}"
     );
@@ -1318,7 +1327,9 @@ fn sidecar_save_finishes_the_rotation_and_never_runs_ahead_of_vault_prev() {
     let vault_id = vault.vault_id().unwrap();
     storage.set_fail_from(Some(storage.commits() + 1), false);
     assert_eq!(
-        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+            ()
+        )),
         Ok(PasswordChange::PrevNotRefreshed)
     );
     let meta = storage.main(FileKind::Meta);
@@ -1353,7 +1364,9 @@ fn prev_recovery_inside_the_rotation_window() {
         let vault_id = vault.vault_id().unwrap();
         storage.set_fail_from(Some(storage.commits() + landed), false);
         assert_eq!(
-            vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+            vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+                ()
+            )),
             Ok(PasswordChange::PrevNotRefreshed),
             "{label}"
         );
@@ -1370,12 +1383,12 @@ fn prev_recovery_inside_the_rotation_window() {
         );
         if landed == 1 {
             assert_eq!(
-                vault.recover_from_prev(&pw(NEW_PASSWORD), new_slot(), 9),
+                vault.recover_from_prev(&pw(NEW_PASSWORD), new_slot(), 9, &mut || Ok(())),
                 Err(VaultError::UnlockFailed),
                 "{label}"
             );
             vault
-                .recover_from_prev(&pw(PASSWORD), new_slot(), 9)
+                .recover_from_prev(&pw(PASSWORD), new_slot(), 9, &mut || Ok(()))
                 .unwrap();
             assert_eq!(held_dek(&vault), old_dek, "{label}");
             assert_eq!(sidecar_text(&vault, FileKind::Meta, false), META_2);
@@ -1383,7 +1396,7 @@ fn prev_recovery_inside_the_rotation_window() {
             continue;
         }
         vault
-            .recover_from_prev(&pw(NEW_PASSWORD), new_slot(), 9)
+            .recover_from_prev(&pw(NEW_PASSWORD), new_slot(), 9, &mut || Ok(()))
             .unwrap();
         assert_eq!(vault.quarantined_at(), Some(9), "{label}");
         assert_rotated(&storage, &vault, NEW_PASSWORD, &label);
@@ -1404,7 +1417,9 @@ fn change_password_refuses_while_a_sidecar_does_not_open() {
     let files = disk_files(&storage);
     let commits = storage.commits();
     assert_eq!(
-        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+            ()
+        )),
         Err(VaultError::SidecarCorrupt(FileKind::Journal))
     );
     assert_eq!(storage.commits(), commits);
@@ -1424,7 +1439,9 @@ fn change_password_refuses_while_a_sidecar_does_not_open() {
     let meta = storage.main(FileKind::Meta);
     storage.set_main(FileKind::Meta, Some(foreign));
     assert_eq!(
-        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+            ()
+        )),
         Err(VaultError::SidecarVaultMismatch(FileKind::Meta))
     );
     assert_eq!(storage.commits(), commits);
@@ -1433,7 +1450,9 @@ fn change_password_refuses_while_a_sidecar_does_not_open() {
 
     storage.set_main(FileKind::Meta, meta);
     assert_eq!(
-        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+            ()
+        )),
         Ok(PasswordChange::Complete)
     );
     assert_wallet_contents(&vault, "restored");
@@ -1448,13 +1467,20 @@ fn second_change_finishes_the_unfinished_rotation_first() {
     let vault_id = vault.vault_id().unwrap();
     storage.set_fail_from(Some(storage.commits() + 3), false);
     assert_eq!(
-        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+            ()
+        )),
         Ok(PasswordChange::PrevNotRefreshed)
     );
     storage.set_fail_from(None, false);
     let second = held_dek(&vault);
     assert_eq!(
-        vault.change_password(&pw(NEW_PASSWORD), &pw(b"third password 3"), &any_sidecar),
+        vault.change_password(
+            &pw(NEW_PASSWORD),
+            &pw(b"third password 3"),
+            &any_sidecar,
+            &mut || Ok(())
+        ),
         Ok(PasswordChange::Complete)
     );
     let third = held_dek(&vault);
@@ -1476,18 +1502,25 @@ fn change_password_refuses_a_sidecar_the_caller_cannot_read() {
     let json_meta =
         |kind: FileKind, plain: &[u8]| kind != FileKind::Meta || plain.starts_with(b"{");
     assert_eq!(
-        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &json_meta),
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &json_meta, &mut || Ok(())),
         Err(VaultError::SidecarUnsupported(FileKind::Meta))
     );
     let journal_one =
         |kind: FileKind, plain: &[u8]| kind != FileKind::Journal || plain == JOURNAL_1;
     assert_eq!(
-        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &journal_one),
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &journal_one, &mut || Ok(
+            ()
+        )),
         Err(VaultError::SidecarUnsupported(FileKind::Journal))
     );
     // A wrong old password is still reported first.
     assert_eq!(
-        vault.change_password(&pw(OTHER_PASSWORD), &pw(NEW_PASSWORD), &json_meta),
+        vault.change_password(
+            &pw(OTHER_PASSWORD),
+            &pw(NEW_PASSWORD),
+            &json_meta,
+            &mut || Ok(())
+        ),
         Err(VaultError::UnlockFailed)
     );
     assert_eq!(storage.commits(), commits);
@@ -1495,7 +1528,9 @@ fn change_password_refuses_a_sidecar_the_caller_cannot_read() {
     // The readable older copy is still there for the `.prev` choice.
     assert_eq!(sidecar_text(&vault, FileKind::Meta, true), META_1);
     assert_eq!(
-        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+            ()
+        )),
         Ok(PasswordChange::Complete)
     );
 }
@@ -1519,7 +1554,9 @@ fn rewrap_with_an_unknown_outcome_locks_the_session() {
             storage.set_fail_commits(true);
         }
         assert_eq!(
-            vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+            vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+                ()
+            )),
             Ok(PasswordChange::Unconfirmed),
             "{label}"
         );
@@ -1591,7 +1628,9 @@ fn set_aside_sidecar_copies_follow_the_rotation() {
         let base = storage.commits();
         storage.set_fail_copies(fail_copies);
         assert_eq!(
-            vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+            vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+                ()
+            )),
             Ok(if fail_copies {
                 PasswordChange::PrevNotRefreshed
             } else {
@@ -1670,7 +1709,9 @@ fn a_sidecar_damaged_inside_the_rotation_window() {
     let vault_id = vault.vault_id().unwrap();
     storage.set_fail_from(Some(storage.commits() + 2), false);
     assert_eq!(
-        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar),
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+            ()
+        )),
         Ok(PasswordChange::PrevNotRefreshed)
     );
     drop(vault);
@@ -1830,7 +1871,12 @@ fn storage_failure_keeps_state() {
     let (storage, mut vault) = imported(None);
     storage.set_fail_commits(true);
     assert_eq!(
-        vault.change_password(&pw(PASSWORD), &pw(b"new password 33"), &any_sidecar),
+        vault.change_password(
+            &pw(PASSWORD),
+            &pw(b"new password 33"),
+            &any_sidecar,
+            &mut || Ok(())
+        ),
         Err(VaultError::Storage(StorageError::Io(5)))
     );
     storage.set_fail_commits(false);
@@ -1976,12 +2022,12 @@ fn load_classification_and_recovery_from_prev() {
         Err(VaultError::InvalidState)
     );
     assert_eq!(
-        vault.recover_from_prev(&pw(OTHER_PASSWORD), new_slot(), 99),
+        vault.recover_from_prev(&pw(OTHER_PASSWORD), new_slot(), 99, &mut || Ok(())),
         Err(VaultError::UnlockFailed)
     );
     assert_eq!(storage.main(FileKind::Vault), Some(damaged.clone()));
     assert_eq!(
-        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 99),
+        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 99, &mut || Ok(())),
         Ok(VaultStatus::Unlocked {
             alt_passphrase: false
         })
@@ -2003,7 +2049,7 @@ fn load_classification_and_recovery_from_prev() {
     let mut vault = reload(&storage);
     assert_eq!(vault.status(), VaultStatus::MainMissing);
     assert_eq!(
-        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 100),
+        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 100, &mut || Ok(())),
         Ok(VaultStatus::Unlocked {
             alt_passphrase: false
         })
@@ -2015,7 +2061,7 @@ fn load_classification_and_recovery_from_prev() {
     let mut vault = reload(&storage);
     assert_eq!(vault.status(), VaultStatus::NoVault);
     assert_eq!(
-        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 1),
+        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 1, &mut || Ok(())),
         Err(VaultError::InvalidState)
     );
 }
@@ -2042,7 +2088,7 @@ fn payload_corrupt_at_unlock_offers_prev_recovery() {
     );
     assert_eq!(storage.main(FileKind::Vault), Some(main));
     assert_eq!(
-        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 5),
+        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 5, &mut || Ok(())),
         Ok(VaultStatus::Unlocked {
             alt_passphrase: false
         })
@@ -2877,7 +2923,7 @@ fn recover_from_locked_restores_only_an_unopenable_main_file() {
     let mut vault = reload(&storage);
     assert_eq!(vault.status(), VaultStatus::Locked);
     assert_eq!(
-        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 7),
+        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 7, &mut || Ok(())),
         Ok(VaultStatus::Unlocked {
             alt_passphrase: false
         })
@@ -2889,7 +2935,7 @@ fn recover_from_locked_restores_only_an_unopenable_main_file() {
     // Not from a session state.
     let (busy, wiped) = slot();
     assert_eq!(
-        vault.recover_from_prev(&pw(PASSWORD), busy, 7),
+        vault.recover_from_prev(&pw(PASSWORD), busy, 7, &mut || Ok(())),
         Err(VaultError::InvalidState)
     );
     assert!(wiped.load(Ordering::SeqCst));
@@ -2898,7 +2944,7 @@ fn recover_from_locked_restores_only_an_unopenable_main_file() {
     // A wrong password opens neither file and changes nothing.
     let (wrong, wiped) = slot();
     assert_eq!(
-        vault.recover_from_prev(&pw(OTHER_PASSWORD), wrong, 8),
+        vault.recover_from_prev(&pw(OTHER_PASSWORD), wrong, 8, &mut || Ok(())),
         Err(VaultError::UnlockFailed)
     );
     assert!(wiped.load(Ordering::SeqCst));
@@ -2919,7 +2965,7 @@ fn recover_from_locked_restores_only_an_unopenable_main_file() {
     assert_eq!(vault.status(), VaultStatus::Locked);
     // … and the explicit recovery restores `.prev` and keeps the damaged file aside.
     assert_eq!(
-        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 9),
+        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 9, &mut || Ok(())),
         Ok(VaultStatus::Unlocked {
             alt_passphrase: false
         })
@@ -2949,7 +2995,7 @@ fn recover_from_locked_restores_only_an_unopenable_main_file() {
     let mut vault = reload(&storage);
     assert_eq!(vault.status(), VaultStatus::Locked);
     assert_eq!(
-        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 10),
+        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 10, &mut || Ok(())),
         Ok(VaultStatus::Unlocked {
             alt_passphrase: false
         })
@@ -2974,7 +3020,12 @@ fn commit_that_lands_but_reports_failure_is_success() {
     assert_eq!(vault.raw_keys().unwrap().len(), 1);
     // The in-memory bytes followed the disk, so the next generation CAS still matches.
     vault
-        .change_password(&pw(PASSWORD), &pw(b"new password 33"), &any_sidecar)
+        .change_password(
+            &pw(PASSWORD),
+            &pw(b"new password 33"),
+            &any_sidecar,
+            &mut || Ok(()),
+        )
         .unwrap();
     assert_eq!(vault.save_sidecar(FileKind::Meta, b"meta-1"), Ok(1));
     assert_eq!(vault.save_sidecar(FileKind::Meta, b"meta-2"), Ok(2));
@@ -3726,7 +3777,7 @@ fn newer_payload_tag_is_unsupported_not_corrupt_and_never_restored_from_prev() {
     );
     // A `.prev` recovery attempt from Locked refuses too and leaves the newer file in place.
     assert_eq!(
-        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 9),
+        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 9, &mut || Ok(())),
         Err(VaultError::UnsupportedPayload)
     );
     assert!(storage.quarantined(FileKind::Vault).is_empty());
@@ -3748,7 +3799,7 @@ fn newer_payload_tag_is_unsupported_not_corrupt_and_never_restored_from_prev() {
         }
     );
     vault
-        .recover_from_prev(&pw(PASSWORD), new_slot(), 9)
+        .recover_from_prev(&pw(PASSWORD), new_slot(), 9, &mut || Ok(()))
         .unwrap();
     assert_eq!(vault.quarantined_at(), Some(9));
 }
@@ -4607,4 +4658,217 @@ fn key_only_vault_first_phrase_gates_only_its_own_keys() {
         )
         .unwrap();
     assert!(vault.with_secp_key(derived, |_, _| Ok(())).is_ok());
+}
+
+// ---------------------------------------------------------------- two derivations in one call (A3-4)
+
+/// 2026-11-27 A3-4 (D9; spec/02 §4.4, spec/15 §5.3 (나)): the password change calls its hook
+/// once, after the old password's derivation and before the new KEK's and any write. A wrong old
+/// password ends the call before the hook. A refusal ends it there: one derivation, nothing
+/// written, the old DEK held and the old password still opening the wallet; granted, the change
+/// runs as before (two derivations, the same commits).
+#[test]
+fn change_password_calls_its_hook_once_between_the_derivations() {
+    let (storage, mut vault) = rotation_wallet();
+    let old_dek = held_dek(&vault);
+    let status = vault.status();
+    let before = disk_files(&storage);
+    let commits = storage.commits();
+
+    let mut seen = 0;
+    assert_eq!(
+        vault.change_password(
+            &pw(OTHER_PASSWORD),
+            &pw(NEW_PASSWORD),
+            &any_sidecar,
+            &mut || {
+                seen += 1;
+                Ok(())
+            }
+        ),
+        Err(VaultError::UnlockFailed)
+    );
+    assert_eq!(seen, 0, "no hook after a failed check");
+
+    let calls = kdf_calls();
+    let mut at = Vec::new();
+    assert_eq!(
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || {
+            at.push((
+                kdf_calls() - calls,
+                storage.commits(),
+                storage.copy_writes(),
+            ));
+            Err(VaultError::OutOfMemory)
+        }),
+        Err(VaultError::OutOfMemory)
+    );
+    assert_eq!(at, [(1, commits, 0)], "after the check, before any write");
+    assert_eq!(kdf_calls() - calls, 1, "the new KEK was not derived");
+    assert_eq!(storage.commits(), commits);
+    assert_eq!(storage.copy_writes(), 0);
+    assert_eq!(disk_files(&storage), before);
+    assert_eq!(held_dek(&vault), old_dek);
+    assert_eq!(vault.status(), status);
+    vault.lock();
+    let mut vault = reload(&storage);
+    assert!(vault.unlock(&pw(PASSWORD), new_slot()).is_ok());
+    assert_eq!(held_dek(&vault), old_dek);
+
+    let calls = kdf_calls();
+    let mut at = Vec::new();
+    assert_eq!(
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || {
+            at.push((kdf_calls() - calls, storage.commits()));
+            Ok(())
+        }),
+        Ok(PasswordChange::Complete)
+    );
+    assert_eq!(at, [(1, commits)]);
+    assert_eq!(kdf_calls() - calls, 2);
+    assert_eq!(storage.commits(), commits + ROTATION_COMMITS);
+    assert_rotated(&storage, &vault, NEW_PASSWORD, "granted");
+}
+
+/// 2026-11-27 A3-4: the hook runs before step 0's resume of an unfinished rotation (which
+/// writes), so a refusal leaves that rotation unwritten too; the next unlock still finishes it.
+#[test]
+fn a_refused_change_does_not_resume_an_unfinished_rotation() {
+    let (storage, mut vault) = rotation_wallet();
+    storage.set_fail_from(Some(storage.commits() + 1), false);
+    assert_eq!(
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+            ()
+        )),
+        Ok(PasswordChange::PrevNotRefreshed)
+    );
+    storage.set_fail_from(None, false);
+    let before = disk_files(&storage);
+    let commits = storage.commits();
+    assert_eq!(
+        vault.change_password(
+            &pw(NEW_PASSWORD),
+            &pw(b"third password 3"),
+            &any_sidecar,
+            &mut || Err(VaultError::OutOfMemory)
+        ),
+        Err(VaultError::OutOfMemory)
+    );
+    assert_eq!(storage.commits(), commits);
+    assert_eq!(disk_files(&storage), before);
+    drop(vault);
+    let mut vault = reload(&storage);
+    assert!(vault.unlock(&pw(NEW_PASSWORD), new_slot()).is_ok());
+    assert_rotated(&storage, &vault, NEW_PASSWORD, "resumed by the unlock");
+}
+
+/// 2026-11-27 A3-4 (spec/02 §6.3, spec/15 §5.3): a `.prev` recovery from `Locked` calls its hook
+/// once, after the main file did not open and before `.prev`'s derivation, the quarantine and the
+/// restore; a refusal leaves every file and the `Locked` state as they were and wipes the slot.
+/// No hook when the main file opens (one derivation) or from `Corrupt`/`MainMissing`.
+#[test]
+fn prev_recovery_calls_its_hook_only_between_two_derivations() {
+    let (storage, mut vault) = imported(None);
+    vault.import_evm_private_key(&"07".repeat(32), 2).unwrap();
+    drop(vault);
+    let healthy = storage.main(FileKind::Vault).unwrap();
+
+    // The main file opens: one derivation, no hook.
+    let mut vault = reload(&storage);
+    let calls = kdf_calls();
+    let mut seen = 0;
+    assert!(
+        vault
+            .recover_from_prev(&pw(PASSWORD), new_slot(), 7, &mut || {
+                seen += 1;
+                Ok(())
+            })
+            .is_ok()
+    );
+    assert_eq!((seen, kdf_calls() - calls), (0, 1));
+
+    // A damaged key section: the hook runs after the main file's derivation.
+    let mut damaged = healthy;
+    flip(&mut damaged, 100);
+    storage.set_main(FileKind::Vault, Some(damaged.clone()));
+    let before = disk_files(&storage);
+    let commits = storage.commits();
+    let mut vault = reload(&storage);
+    let calls = kdf_calls();
+    let mut at = Vec::new();
+    let (refused, wiped) = slot();
+    assert_eq!(
+        vault.recover_from_prev(&pw(PASSWORD), refused, 9, &mut || {
+            at.push((
+                kdf_calls() - calls,
+                storage.commits(),
+                storage.quarantined(FileKind::Vault).len(),
+            ));
+            Err(VaultError::OutOfMemory)
+        }),
+        Err(VaultError::OutOfMemory)
+    );
+    assert_eq!(at, [(1, commits, 0)]);
+    assert_eq!(kdf_calls() - calls, 1, "`.prev` was not derived");
+    assert!(wiped.load(Ordering::SeqCst));
+    assert_eq!(vault.status(), VaultStatus::Locked);
+    assert_eq!(vault.quarantined_at(), None);
+    assert_eq!(disk_files(&storage), before);
+
+    // A wrong password: the hook, then `.prev` fails too and nothing changes.
+    let calls = kdf_calls();
+    let mut seen = 0;
+    assert_eq!(
+        vault.recover_from_prev(&pw(OTHER_PASSWORD), new_slot(), 9, &mut || {
+            seen += 1;
+            Ok(())
+        }),
+        Err(VaultError::UnlockFailed)
+    );
+    assert_eq!((seen, kdf_calls() - calls), (1, 2));
+    assert_eq!(disk_files(&storage), before);
+
+    // Granted: two derivations and the restore, as before the hook existed.
+    let calls = kdf_calls();
+    let mut at = Vec::new();
+    assert_eq!(
+        vault.recover_from_prev(&pw(PASSWORD), new_slot(), 9, &mut || {
+            at.push((kdf_calls() - calls, storage.commits()));
+            Ok(())
+        }),
+        Ok(VaultStatus::Unlocked {
+            alt_passphrase: false
+        })
+    );
+    assert_eq!(at, [(1, commits)]);
+    assert_eq!(kdf_calls() - calls, 2);
+    assert_eq!(storage.quarantined(FileKind::Vault), vec![(9, damaged)]);
+
+    // `Corrupt` and `MainMissing` derive once (`.prev` only): no hook.
+    for missing in [false, true] {
+        let (storage, mut vault) = imported(None);
+        vault.import_evm_private_key(&"07".repeat(32), 2).unwrap();
+        drop(vault);
+        if missing {
+            storage.set_main(FileKind::Vault, None);
+        } else {
+            let mut cut = storage.main(FileKind::Vault).unwrap();
+            cut.truncate(150);
+            storage.set_main(FileKind::Vault, Some(cut));
+        }
+        let mut vault = reload(&storage);
+        assert_ne!(vault.status(), VaultStatus::Locked, "{missing}");
+        let calls = kdf_calls();
+        let mut seen = 0;
+        assert!(
+            vault
+                .recover_from_prev(&pw(PASSWORD), new_slot(), 11, &mut || {
+                    seen += 1;
+                    Ok(())
+                })
+                .is_ok(),
+            "{missing}"
+        );
+        assert_eq!((seen, kdf_calls() - calls), (0, 1), "{missing}");
+    }
 }

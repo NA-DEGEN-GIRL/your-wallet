@@ -15,6 +15,11 @@
 //! (`crate::purge`, Android only): without it the second Argon2 of a process held about 586 MB
 //! and the third unlock was refused falsely (P0-3 F3-1). There is no bypass for tests.
 //!
+//! 2026-11-27 A3-4 (D9, spec/15 §5.3 (나)): a call that derives twice (the password change, a
+//! `.prev` recovery from `Locked`) gets the same check before it ([`before`]) and, between its two
+//! derivations, the purge and the check again ([`between`]): a failed purge or any refusal ends
+//! the call there, before the vault writes anything. Before, such a call was refused outright.
+//!
 //! The answer body (little-endian, 25 bytes): `totalMem` u64 ‖ `availMem` u64 ‖ `threshold` u64 ‖
 //! flags u8 (bit 0 `lowMemory`, bit 1 `isLowRamDevice()`, the other bits 0). Java's `IoFrame`
 //! builds the same bytes (`JvmTests`). Platform-neutral: tested on the Windows gate.
@@ -68,6 +73,64 @@ pub const fn gate(facts: MemoryFacts) -> Gate {
     }
 }
 
+/// Why an Argon2 run was refused (the `why` word of the shell's one `kdf.refused` line).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// No (well-formed) memory facts arrived in time.
+    NoFacts,
+    /// [`Gate::LowNow`].
+    LowNow,
+    /// [`Gate::Unsupported`].
+    Unsupported,
+    /// Between two runs: `mallopt(M_PURGE)` failed, so the first run's memory may still be held
+    /// (2026-11-27 A3-4).
+    NotPurged,
+}
+
+impl Refusal {
+    /// The log word.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::NoFacts => "no_facts",
+            Self::LowNow => "low_now",
+            Self::Unsupported => "unsupported",
+            Self::NotPurged => "not_purged",
+        }
+    }
+}
+
+/// Before an Argon2-bound vault call, one run or two: `facts` (`None`: no answer) must give
+/// [`Gate::Go`].
+///
+/// # Errors
+///
+/// The [`Refusal`].
+pub const fn before(facts: Option<MemoryFacts>) -> Result<(), Refusal> {
+    let Some(facts) = facts else {
+        return Err(Refusal::NoFacts);
+    };
+    match gate(facts) {
+        Gate::Go => Ok(()),
+        Gate::LowNow => Err(Refusal::LowNow),
+        Gate::Unsupported => Err(Refusal::Unsupported),
+    }
+}
+
+/// Between the two runs of one call (2026-11-27 A3-4): the purge must have succeeded (`purged`)
+/// and the facts asked after it must pass [`before`] again. The shell asks no facts when the
+/// purge failed.
+///
+/// # Errors
+///
+/// [`Refusal::NotPurged`], or [`before`]'s refusal.
+pub const fn between(purged: bool, facts: Option<MemoryFacts>) -> Result<(), Refusal> {
+    if !purged {
+        return Err(Refusal::NotPurged);
+    }
+    before(facts)
+}
+
 /// Reads Java's answer body; `None` unless it is exactly [`FACTS_LEN`] bytes with no unknown
 /// flag bit (a malformed answer is no answer: the caller does not run Argon2).
 #[must_use]
@@ -93,7 +156,10 @@ pub fn parse(body: &[u8]) -> Option<MemoryFacts> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FACTS_LEN, Gate, MIN_HEADROOM, MIN_TOTAL, MemoryFacts, gate, parse};
+    use super::{
+        FACTS_LEN, Gate, MIN_HEADROOM, MIN_TOTAL, MemoryFacts, Refusal, before, between, gate,
+        parse,
+    };
 
     const GIB: u64 = 1024 * 1024 * 1024;
     const MIB: u64 = 1024 * 1024;
@@ -163,6 +229,32 @@ mod tests {
         }
         assert_eq!(MIN_TOTAL, 3 * GIB);
         assert_eq!(MIN_HEADROOM, 512 * MIB);
+    }
+
+    /// 2026-11-27 A3-4: the check before a call and between the two runs of one.
+    #[test]
+    fn before_and_between_the_runs() {
+        let go = facts(8 * GIB, 2 * GIB, 300 * MIB, false, false);
+        let low = facts(8 * GIB, 700 * MIB, 300 * MIB, false, false);
+        let small = facts(2 * GIB, 2 * GIB, 0, false, false);
+        assert_eq!(before(Some(go)), Ok(()));
+        assert_eq!(before(Some(low)), Err(Refusal::LowNow));
+        assert_eq!(before(Some(small)), Err(Refusal::Unsupported));
+        assert_eq!(before(None), Err(Refusal::NoFacts));
+        assert_eq!(between(true, Some(go)), Ok(()));
+        assert_eq!(between(false, Some(go)), Err(Refusal::NotPurged));
+        assert_eq!(between(false, None), Err(Refusal::NotPurged));
+        assert_eq!(between(true, Some(low)), Err(Refusal::LowNow));
+        assert_eq!(between(true, Some(small)), Err(Refusal::Unsupported));
+        assert_eq!(between(true, None), Err(Refusal::NoFacts));
+        let words = [
+            Refusal::NoFacts,
+            Refusal::LowNow,
+            Refusal::Unsupported,
+            Refusal::NotPurged,
+        ]
+        .map(Refusal::word);
+        assert_eq!(words, ["no_facts", "low_now", "unsupported", "not_purged"]);
     }
 
     #[test]

@@ -6,6 +6,9 @@
 //! 2026-11-25 A2 device run: also read by the start input once it started the shell (Java has not
 //! sent the status request since A2-6, so the test could not run on the device).
 //!
+//! 2026-11-27 A3-4: the Argon2 memory probe ([`kdf_probe`], read by the start input) and the forced
+//! refusal between two runs ([`refuse_between`], read by the shell's step between them).
+//!
 //! 2026-11-25 A2-8: the A2-4b device round trip is gone. It made (or unlocked) a vault from the
 //! public test vector under a fixed synthetic password on its own thread at every start, on the
 //! same data folder the key worker now opens; the real flows (W01 → W08 → W10, W05, W02) and a
@@ -289,4 +292,221 @@ fn log_line(number: u64, word: &'static str, status: Option<u16>, bytes: u64, ms
             ("ms", Field::Num(ms)),
         ],
     );
+}
+
+/// The forced refusal between two Argon2 runs (2026-11-27 A3-4; spec/15 §5.3 (나), spec/09 §2.6):
+/// `true` when the fault file of [`fault_points`] holds exactly `between` (optionally with one line
+/// end). Then the shell's step between the runs (`crate::shell::argon2_between`) refuses as on a
+/// low-memory device, so the refusal's path (the call ends before any write, the old password
+/// still valid) can be run on an emulator. It only refuses: nothing here lets a run through.
+/// Compiled only with `--cfg yw_device_test`; that step is its only caller.
+pub(crate) fn refuse_between() -> bool {
+    let Some(data) = crate::shell::data() else {
+        return false;
+    };
+    let Ok(file) = std::fs::File::open(data.join(FAULT_FILE)) else {
+        return false;
+    };
+    let mut named = Vec::new();
+    if std::io::Read::read_to_end(&mut std::io::Read::take(file, FAULT_MAX), &mut named).is_err() {
+        return false;
+    }
+    named.strip_suffix(b"\n").unwrap_or(&named) == b"between"
+}
+
+/// The memory probe file of [`kdf_probe`] (2026-11-27 A3-4): `<data folder>/devtest.kdf`, written
+/// with `run-as` on the debuggable `-DeviceTest` APK.
+const KDF_FILE: &str = "devtest.kdf";
+/// The probe's own folders under the data folder (never the wallet's files).
+const KDF_DIR: &str = "devtest-kdf";
+const KDF_OTHER_DIR: &str = "devtest-kdf-other";
+/// Synthetic throwaway passwords of the probe's vaults (public test vector, no funds).
+const KDF_PASSWORDS: [&[u8]; 3] = [
+    b"devtest kdf password one",
+    b"devtest kdf password two",
+    b"devtest kdf password three",
+];
+
+/// The peak memory probe of A3-4 (2026-11-27; spec/15 §5.3 (나), spec/09 §2.6): when the probe
+/// file exists, one thread makes a vault from the public test vector under synthetic passwords in
+/// its own folder [`KDF_DIR`] (removed first; never the wallet's folder) on the shell's real key
+/// platform (`crate::shell::platform`: the memory check, `M_PURGE` after, and between two runs
+/// the purge and the check again), and logs one `devtest.kdf` line per vault call: the call, its
+/// outcome word, the derivations it asks for, the peak `VmRSS` sampled every 2 ms during it, the
+/// `VmRSS` before it (both KiB) and its time. The calls: an import (one run), an unlock (one), a
+/// password change (two, with the platform's step between), when the file starts with `nopurge`
+/// also a second change whose step is a no-op (the control: the memory a change holds without the
+/// purge between; the memory check before it still runs), and a `.prev` recovery from `Locked`
+/// (two: the main file is a second vault's, made in [`KDF_OTHER_DIR`] under another password, so
+/// it does not open and `.prev` is restored). [`KDF_OTHER_DIR`] stays for the S07 recovery run,
+/// whose script copies its `vault.ywv` over the wallet's (spec/09 §2.6). Compiled only with
+/// `--cfg yw_device_test`; the start input is its only caller.
+pub(crate) fn kdf_probe() {
+    let Some(data) = crate::shell::data() else {
+        return;
+    };
+    let Ok(text) = std::fs::read(data.join(KDF_FILE)) else {
+        return;
+    };
+    let control = text.starts_with(b"nopurge");
+    let data = data.to_path_buf();
+    let _ = std::thread::Builder::new()
+        .name("devtest-kdf".into())
+        .spawn(move || {
+            run_kdf_probe(&data, control);
+            logging::info("devtest", "devtest.kdf_done", &[]);
+            logging::flush();
+        });
+}
+
+fn run_kdf_probe(data: &std::path::Path, control: bool) {
+    use yw_core::password::VaultPassword;
+    use yw_core::vault::{FileKind, Vault};
+    use yw_engine::workers::key::platform::{KdfRuns, KeyPlatform};
+
+    let platform = crate::shell::platform();
+    let now = crate::shell::now_unix_ms() / 1000;
+    let [Ok(first), Ok(second), Ok(third)] = KDF_PASSWORDS.map(VaultPassword::new) else {
+        return;
+    };
+    // The public test vector (spec/02 §11.4), built so that no phrase is written out.
+    let about = format!("{} about", ["abandon"; 11].join(" "));
+    let dir = data.join(KDF_DIR);
+    let other = data.join(KDF_OTHER_DIR);
+    for folder in [&dir, &other] {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    let open = |folder: &std::path::Path| {
+        platform
+            .open_storage(folder)
+            .ok()
+            .and_then(|storage| Vault::load(storage).ok())
+    };
+    let Some(mut vault) = open(&dir) else {
+        kdf_line("open", "failed", 0, (0, 0), 0);
+        return;
+    };
+    measure("import", 1, || {
+        let slot = platform.new_slot()?;
+        let _kdf = platform.kdf_begin(KdfRuns::One)?;
+        vault.import_mnemonic(&first, &about, None, slot, now)
+    });
+    vault.lock();
+    measure("unlock", 1, || {
+        let slot = platform.new_slot()?;
+        let _kdf = platform.kdf_begin(KdfRuns::One)?;
+        vault.unlock(&first, slot).map(|_| ())
+    });
+    let readable = |_: FileKind, _: &[u8]| true;
+    measure("change", 2, || {
+        let kdf = platform.kdf_begin(KdfRuns::Two)?;
+        vault
+            .change_password(&first, &second, &readable, &mut || kdf.between())
+            .map(|_| ())
+    });
+    let mut current = &second;
+    if control {
+        measure("change_nopurge", 2, || {
+            let _kdf = platform.kdf_begin(KdfRuns::Two)?;
+            vault
+                .change_password(&second, &first, &readable, &mut || Ok(()))
+                .map(|_| ())
+        });
+        current = &first;
+    }
+    vault.lock();
+    drop(vault);
+    // A second vault under another password; its `vault.ywv` replaces the probe vault's main file.
+    let Some(mut made) = open(&other) else {
+        kdf_line("other", "failed", 0, (0, 0), 0);
+        return;
+    };
+    measure("other", 1, || {
+        let slot = platform.new_slot()?;
+        let _kdf = platform.kdf_begin(KdfRuns::One)?;
+        made.import_mnemonic(&third, &about, None, slot, now)
+    });
+    made.lock();
+    drop(made);
+    let name = "vault.ywv";
+    if std::fs::copy(other.join(name), dir.join(name)).is_err() {
+        kdf_line("copy", "failed", 0, (0, 0), 0);
+        return;
+    }
+    let Some(mut vault) = open(&dir) else {
+        kdf_line("reopen", "failed", 0, (0, 0), 0);
+        return;
+    };
+    measure("recover", 2, || {
+        let slot = platform.new_slot()?;
+        let kdf = platform.kdf_begin(KdfRuns::Two)?;
+        vault
+            .recover_from_prev(current, slot, now, &mut || kdf.between())
+            .map(|_| ())
+    });
+    vault.lock();
+}
+
+/// Runs `call` while a thread samples `VmRSS` every 2 ms, and logs its line.
+fn measure(
+    op: &'static str,
+    runs: u64,
+    call: impl FnOnce() -> Result<(), yw_core::error::VaultError>,
+) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    let before = vm_rss_kib().unwrap_or(0);
+    let stop = Arc::new(AtomicBool::new(false));
+    let peak = Arc::new(AtomicU64::new(before));
+    let sampler = {
+        let stop = Arc::clone(&stop);
+        let peak = Arc::clone(&peak);
+        std::thread::Builder::new()
+            .name("devtest-rss".into())
+            .spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    if let Some(now) = vm_rss_kib() {
+                        peak.fetch_max(now, Ordering::SeqCst);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            })
+            .ok()
+    };
+    let started = std::time::Instant::now();
+    let result = call();
+    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    stop.store(true, Ordering::SeqCst);
+    if let Some(sampler) = sampler {
+        let _ = sampler.join();
+    }
+    let word = match result {
+        Ok(()) => "ok",
+        Err(yw_core::error::VaultError::OutOfMemory) => "refused",
+        Err(_) => "failed",
+    };
+    kdf_line(op, word, runs, (peak.load(Ordering::SeqCst), before), ms);
+}
+
+fn kdf_line(op: &'static str, word: &'static str, runs: u64, kib: (u64, u64), ms: u64) {
+    logging::info(
+        "devtest",
+        "devtest.kdf",
+        &[
+            ("op", Field::Word(op)),
+            ("result", Field::Word(word)),
+            ("runs", Field::Num(runs)),
+            ("peak_kib", Field::Num(kib.0)),
+            ("before_kib", Field::Num(kib.1)),
+            ("ms", Field::Num(ms)),
+        ],
+    );
+}
+
+/// `VmRSS` of `/proc/self/status`, in KiB.
+fn vm_rss_kib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
 }

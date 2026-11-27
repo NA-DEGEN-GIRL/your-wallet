@@ -164,6 +164,9 @@ extern "C" fn call(jni: JniEnv, _class: JObject, input: JObject) -> JObject {
                         // 2026-11-26 A3-2: the transport probe (its own thread), spec/09 §2.6.
                         #[cfg(yw_device_test)]
                         crate::devtest::http_probe();
+                        // 2026-11-27 A3-4: the Argon2 memory probe (its own thread), spec/09 §2.6.
+                        #[cfg(yw_device_test)]
+                        crate::devtest::kdf_probe();
                         new_byte_array(jni, interim::STATUS_LINE.as_bytes())
                     } else {
                         core::ptr::null_mut()

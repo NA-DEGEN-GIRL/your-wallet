@@ -1521,8 +1521,11 @@ impl KeyWorker {
         let result = (|| {
             let password = password(bytes).map_err(|_| VaultError::UnlockFailed)?;
             let slot = self.platform.new_slot()?;
-            let _kdf = self.kdf(self.recover_runs())?;
-            self.vault()?.recover_from_prev(&password, slot, now)
+            // From `Locked` two derivations: the leave's step runs between them (2026-11-27
+            // A3-4, spec/15 §5.3).
+            let kdf = self.kdf(self.recover_runs())?;
+            self.vault()?
+                .recover_from_prev(&password, slot, now, &mut || kdf.between())
         })();
         let mut out = Vec::with_capacity(2);
         if result.is_ok()
@@ -2064,9 +2067,11 @@ impl KeyWorker {
                 let new = password(&new)?;
                 // A meta or journal this build cannot read refuses the change (E-VLT-006):
                 // the rotation would push out its readable older `.prev` (spec/02 §4.4 step 0).
-                // Two derivations in one call (spec/15 §5.3: Android refuses it in A2).
-                let _kdf = self.kdf(KdfRuns::Two)?;
-                self.vault()?.change_password(&old, &new, &sidecar_readable)
+                // Two derivations in one call; the leave's step runs between them (2026-11-27
+                // A3-4, spec/15 §5.3; before, Android refused the call in A2).
+                let kdf = self.kdf(KdfRuns::Two)?;
+                self.vault()?
+                    .change_password(&old, &new, &sidecar_readable, &mut || kdf.between())
             })()),
             KeyJob::ImportPrivateKey { hex } => KeyOutcome::RawKeyImported((|| {
                 let text = core::str::from_utf8(&hex)
@@ -4141,6 +4146,10 @@ pub(crate) mod tests {
         inner: testing::MemPlatform,
         asked: std::sync::Arc<Mutex<Vec<super::KdfRuns>>>,
         refuse: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Run when a granted leave is dropped.
+        done: fn(),
+        /// The step of a granted two-run leave (2026-11-27 A3-4).
+        between: fn() -> Result<(), yw_core::error::VaultError>,
     }
 
     /// Leaves dropped (only [`argon2_calls_take_the_platform_leave`] counts them).
@@ -4148,6 +4157,14 @@ pub(crate) mod tests {
 
     fn leave_done() {
         LEAVES_DONE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the `KdfPass::two` step signature"
+    )]
+    const fn no_step() -> Result<(), yw_core::error::VaultError> {
+        Ok(())
     }
 
     impl super::KeyPlatform for Gated {
@@ -4183,7 +4200,10 @@ pub(crate) mod tests {
             if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
                 Err(yw_core::error::VaultError::OutOfMemory)
             } else {
-                Ok(super::KdfPass::then(leave_done))
+                Ok(match runs {
+                    super::KdfRuns::One => super::KdfPass::then(self.done),
+                    super::KdfRuns::Two => super::KdfPass::two(self.done, self.between),
+                })
             }
         }
     }
@@ -4209,6 +4229,8 @@ pub(crate) mod tests {
                 inner: testing::MemPlatform::default(),
                 asked: std::sync::Arc::clone(&asked),
                 refuse: std::sync::Arc::clone(&refuse),
+                done: leave_done,
+                between: no_step,
             }),
             clock: Box::new(testing::FixedClock),
             cards: Box::new(crate::yubikey::NoReaders),
@@ -4287,11 +4309,133 @@ pub(crate) mod tests {
             Some(KeyOutcome::Status(Ok(VaultStatus::Unlocked { .. })))
         ));
         assert_eq!(LEAVES_DONE.load(Ordering::SeqCst), done_before + 2);
-        // The default platform grants every leave and drops nothing.
+        // The default platform grants every leave and drops nothing; its step between two runs
+        // does nothing either (2026-11-27 A3-4).
         let pass = super::KeyPlatform::kdf_begin(&testing::MemPlatform::default(), KdfRuns::Two);
-        assert!(pass.is_ok());
+        assert!(pass.as_ref().is_ok_and(|pass| pass.between().is_ok()));
         drop(pass);
         assert_eq!(LEAVES_DONE.load(Ordering::SeqCst), done_before + 2);
+    }
+
+    /// The step of [`two_runs_take_the_leave_step_between_them`]: calls, refusal switch, leaves
+    /// dropped (only that test uses them).
+    static STEP_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static STEP_REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static STEP_DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn counted_step() -> Result<(), yw_core::error::VaultError> {
+        use std::sync::atomic::Ordering;
+        STEP_CALLS.fetch_add(1, Ordering::SeqCst);
+        if STEP_REFUSE.load(Ordering::SeqCst) {
+            Err(yw_core::error::VaultError::OutOfMemory)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn step_done() {
+        STEP_DONE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    const fn nothing() {}
+
+    /// 2026-11-27 A3-4 (D9, spec/15 §5.3 (나)): the password change runs its leave's step once,
+    /// between its two derivations. A refused step ends the job with E-VLT-007 (the leave is still
+    /// dropped, so the platform purges) and the old password still opens the wallet; granted, the
+    /// change completes. A `.prev` recovery from `Locked` whose main file opens derives once and
+    /// runs no step. A leave of one run refuses the step; Windows' default leave allows it.
+    #[test]
+    fn two_runs_take_the_leave_step_between_them() {
+        use std::sync::atomic::Ordering;
+        use yw_core::error::VaultError;
+        use yw_core::secret::Zeroizing;
+        use yw_core::vault::{PasswordChange, VaultStatus};
+
+        const NEW: &str = "another synthetic password";
+        let deps = super::platform::KeyDeps {
+            platform: Box::new(Gated {
+                inner: testing::MemPlatform::default(),
+                asked: std::sync::Arc::new(Mutex::new(Vec::new())),
+                refuse: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                done: step_done,
+                between: counted_step,
+            }),
+            clock: Box::new(testing::FixedClock),
+            cards: Box::new(crate::yubikey::NoReaders),
+        };
+        let mut worker = KeyWorker::new(&testing::temp_name("kdf-step"), deps);
+        let about = format!("{} about", ["abandon"; 11].join(" "));
+        let bytes = |text: &str| Zeroizing::new(text.as_bytes().to_vec());
+        let unlocked = |outcome: Option<&KeyOutcome>| {
+            matches!(
+                outcome,
+                Some(KeyOutcome::Status(Ok(VaultStatus::Unlocked { .. })))
+            )
+        };
+        worker.handle(KeyJob::Load);
+        worker.handle(KeyJob::PreviewImport {
+            password: Some(bytes(LOCK_SAVE_PASSWORD)),
+            phrase: bytes(&about),
+            passphrase: None,
+        });
+        assert!(matches!(
+            worker.handle(KeyJob::CommitImport).first(),
+            Some(KeyOutcome::Imported(Ok(())))
+        ));
+        assert_eq!(STEP_DONE.load(Ordering::SeqCst), 1);
+
+        STEP_REFUSE.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            worker
+                .handle(KeyJob::ChangePassword {
+                    old: bytes(LOCK_SAVE_PASSWORD),
+                    new: bytes(NEW),
+                })
+                .first(),
+            Some(KeyOutcome::PasswordChanged(Err(VaultError::OutOfMemory)))
+        ));
+        assert_eq!(STEP_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(STEP_DONE.load(Ordering::SeqCst), 2, "the leave was dropped");
+        worker.lock();
+        assert!(unlocked(
+            worker
+                .handle(KeyJob::Unlock {
+                    password: bytes(LOCK_SAVE_PASSWORD),
+                })
+                .first()
+        ));
+
+        STEP_REFUSE.store(false, Ordering::SeqCst);
+        assert!(matches!(
+            worker
+                .handle(KeyJob::ChangePassword {
+                    old: bytes(LOCK_SAVE_PASSWORD),
+                    new: bytes(NEW),
+                })
+                .first(),
+            Some(KeyOutcome::PasswordChanged(Ok(PasswordChange::Complete)))
+        ));
+        assert_eq!(STEP_CALLS.load(Ordering::SeqCst), 2);
+        worker.lock();
+        assert!(unlocked(
+            worker
+                .handle(KeyJob::RecoverFromPrev {
+                    password: bytes(NEW),
+                })
+                .first()
+        ));
+        assert_eq!(
+            STEP_CALLS.load(Ordering::SeqCst),
+            2,
+            "the main file opened: one derivation, no step"
+        );
+        assert_eq!(STEP_DONE.load(Ordering::SeqCst), 5);
+
+        assert_eq!(
+            super::KdfPass::then(nothing).between(),
+            Err(VaultError::OutOfMemory)
+        );
+        assert_eq!(super::KdfPass::none().between(), Ok(()));
     }
 
     /// 2026-11-25 A2-8 review (spec/15 §5.3): a `.prev` recovery asks for two derivations from
@@ -4378,6 +4522,38 @@ pub(crate) mod tests {
         }
     }
 
+    /// The vault calls that can derive twice and so take the leave's step between the runs
+    /// (yw-core `vault::BetweenRuns`, 2026-11-27 A3-4): their call must pass [`BETWEEN_STEP`] of
+    /// the leave they hold (`let kdf`).
+    const BETWEEN_CALLS: [&str; 2] = ["change_password", "recover_from_prev"];
+
+    /// The argument a [`BETWEEN_CALLS`] call passes.
+    const BETWEEN_STEP: &str = "&mut || kdf.between()";
+
+    /// The text of the call that starts at `lines[at][found..]`, up to its closing parenthesis.
+    fn call_text(lines: &[&str], at: usize, found: usize) -> String {
+        let mut text = String::new();
+        let mut depth = 0_usize;
+        for (index, line) in lines.iter().enumerate().skip(at) {
+            let part = if index == at { &line[found..] } else { line };
+            for unit in part.chars() {
+                text.push(unit);
+                match unit {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            return text;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            text.push('\n');
+        }
+        text
+    }
+
     /// The scan of [`every_argon2_call_holds_the_platform_leave`] over one source (up to its
     /// `#[cfg(test)] mod tests`): the number of vault Argon2 calls and a line for each that holds
     /// no leave of its row's runs. From the call back to the start of its fn it tracks the braces,
@@ -4386,7 +4562,9 @@ pub(crate) mod tests {
     /// enclosing block must be a binding (`let kdf`/`let _kdf`) with the row's argument, and a
     /// `drop(kdf)` between it and the call ends it (2026-11-25 A2-8 review: before, any
     /// `self.kdf(KdfRuns::` up to 25 lines back counted, across match arms, and the runs were not
-    /// checked).
+    /// checked). A [`BETWEEN_CALLS`] call binds `let kdf` and passes that leave's step
+    /// ([`BETWEEN_STEP`], 2026-11-27 A3-4), so the vault's step between its two derivations is the
+    /// platform's, never a no-op of the worker's.
     fn unheld_argon2_calls(name: &str, source: &str) -> (usize, Vec<String>) {
         let lines: Vec<&str> = source.lines().collect();
         let end = lines
@@ -4436,6 +4614,11 @@ pub(crate) mod tests {
                                 Err("a leave of other runs")
                             } else if dropped {
                                 Err("its leave dropped before it")
+                            } else if BETWEEN_CALLS.contains(&function)
+                                && (!text.starts_with("let kdf = ")
+                                    || !call_text(&lines, at, found).contains(BETWEEN_STEP))
+                            {
+                                Err("its leave's step between the runs is not passed")
                             } else {
                                 Ok(())
                             };
@@ -4520,6 +4703,36 @@ pub(crate) mod tests {
         assert!(
             bad.iter()
                 .any(|line| line.contains("`create_wallet`: its leave dropped before it")),
+            "{bad:#?}"
+        );
+        // (5) 2026-11-27 A3-4: a password change or a `.prev` recovery that hands the vault its
+        // own step between the runs instead of the leave's.
+        assert_eq!(source.matches(BETWEEN_STEP).count(), 2);
+        for (at, function) in [(0, "recover_from_prev"), (1, "change_password")] {
+            let mut pieces: Vec<&str> = source.split(BETWEEN_STEP).collect();
+            let skipped = format!("{}&mut || Ok(()){}", pieces[at], pieces[at + 1]);
+            pieces.splice(at..=at + 1, [skipped.as_str()]);
+            let mutated = pieces.join(BETWEEN_STEP);
+            let (_, bad) = unheld_argon2_calls("key.rs", &mutated);
+            assert_eq!(bad.len(), 1, "{bad:#?}");
+            assert!(
+                bad[0].contains(&format!(
+                    "`{function}`: its leave's step between the runs is not passed"
+                )),
+                "{bad:#?}"
+            );
+        }
+        // (6) … or a leave bound as `_kdf` (no step can be taken from it).
+        let unbound = source.replacen(
+            "let kdf = self.kdf(KdfRuns::Two)?;",
+            "let _kdf = self.kdf(KdfRuns::Two)?;",
+            1,
+        );
+        assert_ne!(unbound, source);
+        let (_, bad) = unheld_argon2_calls("key.rs", &unbound);
+        assert_eq!(bad.len(), 1, "{bad:#?}");
+        assert!(
+            bad[0].contains("`change_password`: its leave's step between the runs is not passed"),
             "{bad:#?}"
         );
     }
