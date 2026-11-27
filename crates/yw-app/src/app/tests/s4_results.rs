@@ -10434,3 +10434,172 @@ fn wording_only_picks_words() {
     // `worded`'s two arms and `items`' test.
     assert_eq!(in_module, 3, "`Wording::` in wording.rs");
 }
+
+/// The Android approval window's input map (2026-11-28, spec/15 §8.6 A3-9).
+const ANDROID_APPROVAL_MAP_FILE: &str = "yw-android/src/approval_input.rs";
+
+/// What only the Android map may name in yw-android: the pointer events it builds, any
+/// interaction event or approval signal path, and the approval input literal.
+const ANDROID_MAPPED: [&str; 6] = [
+    "PointerPressed",
+    "PointerReleased",
+    "PointerMoved",
+    "InteractionEvent::",
+    "ApprovalSignal::",
+    "ApprovalInput {",
+];
+
+/// What no code of yw-android names, the map included (spec/15 §8.1: no key approves, so neither
+/// the activation nor Space is ever built on Android).
+const ANDROID_NEVER: [&str; 3] = ["ApproveActivated", "SpacePressed", "SpaceReleased"];
+
+/// Whether `word` occurs in `code` with no identifier character right before it.
+fn names_from(code: &str, word: &str) -> bool {
+    code.match_indices(word)
+        .any(|(at, _)| at == 0 || !is_ident(code.as_bytes()[at - 1]))
+}
+
+/// What [`android_approval_input_is_built_only_by_the_mapper`] finds in `files` (production code
+/// as [`production_code`] reads it), and how many yw-android files it read.
+fn android_approval_findings(files: &[Src]) -> (Vec<String>, usize) {
+    let mut findings = Vec::new();
+    let mut read = 0_usize;
+    for src in files {
+        let name = src.file.as_str();
+        if !name.starts_with("yw-android/src/") {
+            continue;
+        }
+        read += 1;
+        let code = src.code.as_str();
+        for word in ANDROID_NEVER {
+            if has_word(code, word) {
+                findings.push(format!("{name}: names `{word}`"));
+            }
+        }
+        // Until the approval host (A3-8) sends what the map built, nothing sends an approval
+        // input (`Cmd::Approval(`); the map itself never does.
+        if code.contains("Cmd::Approval(") {
+            findings.push(format!("{name}: sends `Cmd::Approval(`"));
+        }
+        if name != ANDROID_APPROVAL_MAP_FILE {
+            for word in ANDROID_MAPPED {
+                if names_from(code, word) {
+                    findings.push(format!("{name}: names `{word}`"));
+                }
+            }
+            continue;
+        }
+        // The map: one `ApprovalInput {` literal, in its fn `input`; the approving press built
+        // once, in its fn `down`; it names no wallet, command or effect (it builds, never sends).
+        for (word, func) in [("ApprovalInput {", "input"), ("PointerPressed", "down")] {
+            let at: Vec<String> = code
+                .match_indices(word)
+                .filter(|&(at, _)| at == 0 || !is_ident(code.as_bytes()[at - 1]))
+                // A return type (`-> ApprovalInput {`) is no literal.
+                .filter(|&(at, _)| !code[..at].trim_end().ends_with("->"))
+                .map(|(at, _)| fn_at(code, &src.blocks, at).unwrap_or_default())
+                .collect();
+            if at != [func] {
+                findings.push(format!("{name}: `{word}` in {at:?}, not once in fn {func}"));
+            }
+        }
+        for word in ["Wallet", "Cmd", "Effect", "on_cmd", "on_approval_input"] {
+            if has_word(code, word) {
+                findings.push(format!("{name}: the map names `{word}`"));
+            }
+        }
+    }
+    (findings, read)
+}
+
+/// spec/15 §8.6 (2026-11-28 A3-9, the Android twin of S8 in `app_approval_input_tests.rs`, which
+/// reads yw-app and yw-engine only and is a frozen file): in yw-android's production code only the
+/// approval input map `approval_input.rs` names a pointer event, an `InteractionEvent::` or
+/// `ApprovalSignal::` path or an `ApprovalInput {` literal; it has one such literal (fn `input`)
+/// and builds `PointerPressed` once (fn `down`, after its press checks); no file of the crate,
+/// the map included, names `ApproveActivated`, `SpacePressed` or `SpaceReleased`; none sends
+/// `Cmd::Approval(` yet (the approval host comes in A3-8 and changes this line), and the map names
+/// no wallet, `Cmd` or `Effect`. yw-android's own source check `no_approval_input_is_decoded` keeps
+/// the wire free of an approval decoder.
+#[test]
+fn android_approval_input_is_built_only_by_the_mapper() {
+    let files = production_code();
+    let _ = src_of(&files, ANDROID_APPROVAL_MAP_FILE);
+    let (findings, read) = android_approval_findings(&files);
+    assert!(findings.is_empty(), "{findings:#?}");
+    assert!(read >= 20, "yw-android was read: {read}");
+}
+
+/// [`android_approval_findings`] on made-up code: it can fail.
+#[test]
+fn android_approval_findings_on_made_up_code() {
+    let src = |file: &str, text: &str| Src::new(file.to_owned(), code_only(text));
+    let map = src(
+        ANDROID_APPROVAL_MAP_FILE,
+        "impl ApprovalTouch { const fn input(&self, foreground: bool, signal: ApprovalSignal) -> \
+         ApprovalInput { ApprovalInput { shown: self.shown, foreground, signal } } fn down(&mut \
+         self) { self.event(out, InteractionEvent::PointerPressed { inside: true }); } fn up(&mut \
+         self) { self.event(out, InteractionEvent::PointerReleased { physical_down: false }); } }",
+    );
+    let other = |text: &str| src("yw-android/src/ui_host.rs", text);
+    let (findings, read) = android_approval_findings(&[map, other("fn f() {}")]);
+    assert!(findings.is_empty(), "{findings:#?}");
+    assert_eq!(read, 2);
+    let bad = [
+        (
+            other("fn f() { let e = InteractionEvent::OtherPress; }"),
+            "names `InteractionEvent::`",
+        ),
+        (
+            other("fn f() { let s = ApprovalSignal::Close; }"),
+            "names `ApprovalSignal::`",
+        ),
+        (
+            other("fn f() { ApprovalInput { shown, foreground, signal } }"),
+            "names `ApprovalInput {`",
+        ),
+        (
+            other("fn f() { wallet.on_cmd(Cmd::Approval(input)); }"),
+            "sends `Cmd::Approval(`",
+        ),
+        (
+            src(
+                ANDROID_APPROVAL_MAP_FILE,
+                "fn key(&self) { self.event(out, InteractionEvent::ApproveActivated { physical: \
+                 true }); }",
+            ),
+            "names `ApproveActivated`",
+        ),
+        (
+            src(
+                ANDROID_APPROVAL_MAP_FILE,
+                "const fn input(&self) -> ApprovalInput { ApprovalInput { shown } } fn tick(&self) \
+                 { ApprovalInput { shown } } fn down(&self) { PointerPressed }",
+            ),
+            "not once in fn input",
+        ),
+        (
+            src(
+                ANDROID_APPROVAL_MAP_FILE,
+                "const fn input(&self) -> ApprovalInput { ApprovalInput { shown } } fn key(&self) \
+                 { PointerPressed }",
+            ),
+            "not once in fn down",
+        ),
+        (
+            src(
+                ANDROID_APPROVAL_MAP_FILE,
+                "const fn input(&self) -> ApprovalInput { ApprovalInput { shown } } fn down(&self) \
+                 { PointerPressed; wallet.on_cmd(x); }",
+            ),
+            "the map names `on_cmd`",
+        ),
+    ];
+    for (file, expected) in bad {
+        let (findings, _) = android_approval_findings(&[file]);
+        assert!(
+            findings.iter().any(|finding| finding.contains(expected)),
+            "{expected}: {findings:#?}"
+        );
+    }
+}

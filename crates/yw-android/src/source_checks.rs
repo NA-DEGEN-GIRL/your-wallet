@@ -264,16 +264,27 @@ fn rust_never_calls_java() {
 /// The shell answers an approval window's open (`ApprovalEffect`, `Cmd::ApprovalOpened`) but no
 /// code of this crate names `ApprovalInput`, `ApprovalSignal` or `Cmd::Approval(`: an approval
 /// input is made only by the Android mapper of touch facts (A3), never decoded from `call`.
+/// 2026-11-28 A3-9 (spec/15 §8.6): that mapper is `approval_input.rs`, the one file that names
+/// `ApprovalInput` or `ApprovalSignal`; `Cmd::Approval(` stays in no file until the approval host
+/// (A3-8) sends what the mapper built. The yw-app source check
+/// `android_approval_input_is_built_only_by_the_mapper` pins the events it builds.
 #[test]
 fn no_approval_input_is_decoded() {
+    let mut mapper = false;
     for (name, text) in sources() {
         if name == "source_checks.rs" {
             continue;
         }
         for line in code_lines(&text) {
-            for token in ["ApprovalInput", "ApprovalSignal", "Cmd::Approval("] {
+            assert!(!line.contains("Cmd::Approval("), "{name}: {line}");
+            if name == "approval_input.rs" {
+                mapper |= line.contains("ApprovalInput {");
+                continue;
+            }
+            for token in ["ApprovalInput", "ApprovalSignal"] {
                 assert!(!line.contains(token), "{name}: {line}");
             }
         }
     }
+    assert!(mapper, "the mapper was read");
 }

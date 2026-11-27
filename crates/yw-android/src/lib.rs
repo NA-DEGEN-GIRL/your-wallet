@@ -50,7 +50,12 @@
 //!
 //! 2026-11-27 A3-3b (spec/15 §3.2): the local time — [`tz`] (the offset table Java pushes, no
 //! text, and the local wall time from it); [`ui_host`] keeps it in its facts.
+//!
+//! 2026-11-28 A3-9 (spec/15 §8.1, §8.2, §8.4, §8.6): [`approval_input`], the one builder of the
+//! approval window's inputs (touch, key, focus, lifecycle, tick, scroll, AI and close facts
+//! against Rust's own hit map; the approval host that feeds it comes in A3-8).
 
+pub mod approval_input;
 pub mod away;
 pub mod clock;
 pub mod cred;
