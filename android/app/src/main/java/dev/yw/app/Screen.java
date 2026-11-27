@@ -121,9 +121,13 @@ final class Screen {
         WINDOWS.destroyed(activity);
     }
 
-    /** Whether Rust closed the session {@code serial} already (a window starting for it closes itself). */
-    static boolean wasClosed(long serial) {
-        return WINDOWS.wasClosed(serial);
+    /**
+     * Whether a secret window being made for {@code serial} may live ({@link SecretWindows#admits}): not one the system
+     * restored, and not one of a session Rust closed already (a window starting for it closes itself). 2026-11-27 A3-5
+     * review: was {@code wasClosed}, which a restored window passed.
+     */
+    static boolean admits(long serial, boolean restored) {
+        return WINDOWS.admits(serial, restored);
     }
 
     /** Starts the secret window of {@code serial}, unless one of it exists or is starting (2026-11-25 A2-7 review). */

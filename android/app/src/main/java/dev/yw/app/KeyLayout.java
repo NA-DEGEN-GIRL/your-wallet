@@ -16,7 +16,10 @@ import java.util.Arrays;
  * printable ASCII character can be typed there too.
  *
  * <p>2026-11-27 A3-5 (spec/15 §9.2, §9.4): the private-key window W07 takes a keyboard per chain, each holding exactly
- * the characters its field admits (the engine's charset still decides every unit): {@code hex} (EVM: the digits,
+ * the characters its field keeps, after the charset's lowercasing (2026-11-27 A3-5 review: the engine's
+ * {@code PrivateKeyHex} also takes {@code A}-{@code F} and keeps them lowercase, so the hex keyboard has only
+ * {@code a}-{@code f}; before, this said "admits"), and the engine's charset still decides every unit:
+ * {@code hex} (EVM: the digits,
  * {@code a}-{@code f} and the {@code x} of a {@code 0x} prefix, one layer), {@code base58} (Bitcoin WIF: the Base58
  * alphabet, no {@code 0 O I l}, digits always on top, the letters in a lower and an upper layer) and {@code key}
  * (Solana and Zcash, whose field takes Base58, hex, WIF or a JSON byte array: the digits always on top, every letter

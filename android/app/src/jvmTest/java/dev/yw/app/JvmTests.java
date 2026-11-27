@@ -374,6 +374,15 @@ public final class JvmTests {
         check(kept.size() == 2 && kept.get(0)[0] == 8 && kept.get(0)[1] == 5 && kept.get(1)[1] == 0, "kept");
         check(SecretWire.kept(Json.parse(utf8("{\"t\":\"s_keep\",\"wins\":[{\"serial\":-1,\"win\":0}]}"))).isEmpty(),
                 "an unreadable entry keeps nothing");
+        // 2026-11-27 A3-5 review (spec/15 §9.1): a window made for an asked session lives; one the system restored after
+        // a process kill does not, even when its old serial is the one the new process asks for (both count from 1).
+        SecretWindows<FakeWin> fresh = new SecretWindows<>();
+        check(fresh.launch(1, true) && fresh.admits(1, false), "an asked window lives");
+        check(!fresh.admits(1, true), "a restored window with the asked serial does not");
+        check(!fresh.admits(2, true), "nor one with a serial nobody asked for");
+        check(!fresh.admits(-1, false), "nor one without a serial");
+        fresh.close(1);
+        check(!fresh.admits(1, false), "nor one of a closed session");
     }
 
     /** 2026-11-25 A2-7 review (spec/15 §5.4): front on the first started Activity, back when none is started. */
@@ -558,8 +567,9 @@ public final class JvmTests {
     }
 
     /**
-     * 2026-11-27 A3-5 (spec/15 §9.2): the private-key keyboards hold exactly the characters of their field (the engine's
-     * charsets {@code PrivateKeyHex}, {@code Base58}, {@code KeyText}) with Backspace and Enter, and nothing else.
+     * 2026-11-27 A3-5 (spec/15 §9.2): the private-key keyboards hold exactly the characters their field keeps (the
+     * engine's charsets {@code PrivateKeyHex}, {@code Base58}, {@code KeyText}; after the lowercasing of
+     * {@code PrivateKeyHex}, which also takes {@code A}-{@code F}) with Backspace and Enter, and nothing else.
      */
     private static void keyModes() {
         check(reachable("hex").equals(units("0123456789abcdefx")), "hex: " + reachable("hex"));

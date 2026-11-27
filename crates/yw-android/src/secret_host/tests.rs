@@ -770,7 +770,10 @@ fn w03_then_w08_shows_the_words_again() {
         KeyOutcome::Revealed(Err(VaultError::UnlockFailed)),
     );
     let model = last_model(&frames);
-    assert!(model.contains(r#""tone":"bad""#), "{model}");
+    assert!(
+        model.contains(r#""tone":"bad""#) && model.contains("E-VLT-001"),
+        "{model}"
+    );
     assert_eq!(host.secret().open_window(), Some((serial, 1)));
     assert_eq!(fill(&host, 1, FillItem::Field(0)).as_deref(), Some(""));
     // The right one, past the wait the failure imposed.
@@ -874,12 +877,20 @@ fn w04_takes_three_fields_with_their_rule_lines() {
         &mut host,
         KeyOutcome::PasswordChanged(Err(VaultError::UnlockFailed)),
     );
+    let model = last_model(&frames);
     assert!(
-        last_model(&frames).contains(r#""tone":"bad""#),
-        "{frames:?}"
+        model.contains(r#""tone":"bad""#) && model.contains("E-VLT-001"),
+        "{model}"
     );
     assert_eq!(host.secret().open_window(), Some((serial, 1)));
-    assert_eq!(fill(&host, 1, FillItem::Field(1)).as_deref(), Some(""));
+    // 2026-11-27 A3-5 review: all three fields are emptied, not only the new password.
+    for field in 0..3 {
+        assert_eq!(
+            fill(&host, 1, FillItem::Field(field)).as_deref(),
+            Some(""),
+            "field {field}"
+        );
+    }
     let frames = answer(
         &mut host,
         KeyOutcome::PasswordChanged(Ok(PasswordChange::Complete)),
@@ -1089,4 +1100,81 @@ fn w09_shows_the_key_only_in_its_verified_window() {
     );
     assert_eq!(fill(&host, 2, FillItem::Shown), None);
     assert!(!host.wallet().secret_open());
+}
+
+/// Every keyboard mode a window model names (`keys`: [`super::keys`] of each kind, and the RPC and
+/// API credential windows' `url` of `cred`).
+const KEY_MODES: [&str; 8] = [
+    "none", "words", "letters", "hex", "base58", "key", "text", "url",
+];
+
+/// 2026-11-27 A3-5 review (spec/15 §9.2): the mode words Rust sends and Java's `KeyLayout` reads
+/// are one list. `KeyLayout.rows` gives no rows for a word it does not know, and the keyboard then
+/// goes away: a word renamed on one side would leave a window untypable while both sides' own
+/// tests pass. So every kind's mode and `cred`'s are listed, and each listed mode but `none` is a
+/// branch of `KeyLayout.rows`.
+#[test]
+fn every_keyboard_mode_is_a_java_layout() {
+    use yw_engine::secret::CardSecretKind;
+    let mut kinds = vec![
+        SecretKind::SetPassword,
+        SecretKind::Unlock,
+        SecretKind::ConfirmPassword,
+        SecretKind::ChangePassword,
+        SecretKind::Mnemonic,
+        SecretKind::Passphrase { confirm: false },
+        SecretKind::Passphrase { confirm: true },
+        SecretKind::ShowMnemonic { create: false },
+        SecretKind::ShowMnemonic { create: true },
+        SecretKind::ShowKey,
+        SecretKind::Backup {
+            positions: [1, 2, 3, 4],
+        },
+        SecretKind::CardPin {
+            min: 6,
+            max: 127,
+            touches: 1,
+            per_tx: false,
+            serial: 0,
+        },
+        SecretKind::CardSecret(CardSecretKind::AdminPin),
+        SecretKind::CardSecret(CardSecretKind::ManagementKey),
+        SecretKind::CardSecret(CardSecretKind::PivPin),
+        SecretKind::CardSecret(CardSecretKind::SetPins),
+    ];
+    for chain in [
+        ImportChain::Evm,
+        ImportChain::Sol,
+        ImportChain::Btc,
+        ImportChain::Zec,
+    ] {
+        for no_words in [false, true] {
+            kinds.push(SecretKind::PrivateKey { chain, no_words });
+        }
+    }
+    for kind in kinds {
+        assert!(KEY_MODES.contains(&super::keys(kind)), "{kind:?}");
+    }
+    let src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let cred = std::fs::read_to_string(src.join("cred.rs")).unwrap();
+    let marker = r#"("keys", text_of(""#;
+    let mut cred_modes = 0;
+    for (at, _) in cred.match_indices(marker) {
+        let rest = &cred[at + marker.len()..];
+        let mode = &rest[..rest.find('"').unwrap()];
+        assert!(KEY_MODES.contains(&mode), "cred.rs: {mode}");
+        cred_modes += 1;
+    }
+    assert_eq!(cred_modes, 1, "cred.rs names its keyboard once");
+    let layout = std::fs::read_to_string(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../android/app/src/main/java/dev/yw/app/KeyLayout.java"),
+    )
+    .unwrap();
+    for mode in KEY_MODES.iter().filter(|mode| **mode != "none") {
+        assert!(
+            layout.contains(&format!(r#""{mode}".equals(mode)"#)),
+            "KeyLayout.rows has no {mode}"
+        );
+    }
 }

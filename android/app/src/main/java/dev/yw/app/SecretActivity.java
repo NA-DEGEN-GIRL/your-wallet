@@ -108,6 +108,16 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         // Before any content (spec/15 §9.1); read back once attached and before every fill.
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
         super.onCreate(null);
+        serial = getIntent().getLongExtra(EXTRA_SERIAL, -1);
+        // 2026-11-27 A3-5 review (spec/15 §9.1): a window the system restored ({@code state} non-null: after a process
+        // kill Android recreates the top one with its old intent; an s_open never does), one of a closed session and one
+        // with no serial finish here, before they are registered or send anything. Before, a closed session's window
+        // finished only after its views were made, and a restored one sent its ready like an asked one.
+        if (!Screen.admits(serial, state != null)) {
+            closedByRust = true;
+            finish();
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             setRecentsScreenshotEnabled(false);
             // From API 33 (and always for target 36 on API 36) Back comes through the dispatcher, not onBackPressed.
@@ -121,7 +131,6 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
             getActionBar().hide();
         }
         density = getResources().getDisplayMetrics().density;
-        serial = getIntent().getLongExtra(EXTRA_SERIAL, -1);
         win = ++lastWin;
         Screen.secretCreated(this);
         Root root = new Root(this);
@@ -161,10 +170,6 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         keypad.set("none", false);
         root.addView(keypad);
         setContentView(root);
-        if (serial < 0 || Screen.wasClosed(serial)) {
-            closedByRust = true;
-            finish();
-        }
     }
 
     /**
@@ -234,7 +239,10 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
     @Override
     public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
-        density = getResources().getDisplayMetrics().density;
+        if (keypad == null) {
+            return; // finished in onCreate (not admitted), no views
+        }
+        density =getResources().getDisplayMetrics().density;
         keypad.density(density);
         sizes();
         // The bands too: drawn again although their texts are the same (a new font scale).

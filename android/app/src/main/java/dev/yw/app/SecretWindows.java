@@ -88,6 +88,18 @@ final class SecretWindows<W extends SecretWindows.Win> {
         return closed.contains(serial);
     }
 
+    /**
+     * Whether a secret window being made for {@code serial} may live: not when the system made it again from saved
+     * state ({@code restored}: after a process kill or a destroyed Activity, Android recreates the top one with its old
+     * intent; an {@code s_open} never does), not for a negative serial and not for a session Rust closed already. Such
+     * a window finishes before it is registered or sends anything. 2026-11-27 A3-5 review (spec/15 §9.1): before, a
+     * restored window sent its ready like an asked one; a new process whose first asked serial was the old one's (the
+     * serials and instance ids both count from 1 again) could take it for the asked window.
+     */
+    boolean admits(long serial, boolean restored) {
+        return !restored && serial >= 0 && !closed.contains(serial);
+    }
+
     /** {@code s_close}: every window of the session closes, and one still starting for it closes itself. */
     void close(long serial) {
         if (serial < 0) {
