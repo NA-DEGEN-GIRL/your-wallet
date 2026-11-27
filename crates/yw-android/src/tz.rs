@@ -185,8 +185,11 @@ fn offset(value: Option<&yw_json::Value>) -> Result<i32, TzRefusal> {
     if !number.is_integer() {
         return Err(TzRefusal::Shape);
     }
+    // 2026-11-27 (A3-3b review): a range test, never `abs()`: `i64::MIN.abs()` overflows, and
+    // with `overflow-checks` and `panic = "abort"` a table offset of -9223372036854775808 ended
+    // the process inside `call` instead of being refused.
     match number.as_i64() {
-        Some(seconds) if seconds.abs() <= OFFSET_MAX => {
+        Some(seconds) if (-OFFSET_MAX..=OFFSET_MAX).contains(&seconds) => {
             i32::try_from(seconds).map_err(|_| TzRefusal::Range)
         }
         _ => Err(TzRefusal::Range),

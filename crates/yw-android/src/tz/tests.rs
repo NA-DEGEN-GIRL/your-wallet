@@ -192,6 +192,53 @@ fn every_rule_refuses() {
     assert_eq!(table_of(1, 10_000, 0, &all).len(), ENTRIES_MAX);
 }
 
+/// The integer bounds of every number member are refused, never a panic (2026-11-27 A3-3b
+/// review: an offset of `i64::MIN` once overflowed `abs()`, and the release build aborted).
+#[test]
+fn integer_bounds_refuse() {
+    use TzRefusal::Range;
+    for bound in [i64::MIN, i64::MAX] {
+        assert_eq!(refused(&input_of(1, 2, bound, &[])), Range);
+        assert_eq!(refused(&input_of(1, 9, 0, &[(2, bound)])), Range);
+    }
+    for bound in [
+        "-9223372036854775809",
+        "18446744073709551615",
+        "18446744073709551616",
+    ] {
+        assert_eq!(
+            refused(&format!(
+                r#"{{"t":"tz","from":1,"until":2,"base":{bound},"tr":[]}}"#
+            )),
+            Range
+        );
+        assert_eq!(
+            refused(&format!(
+                r#"{{"t":"tz","from":1,"until":9,"base":0,"tr":[[2,{bound}]]}}"#
+            )),
+            Range
+        );
+    }
+    for bound in [
+        "-9223372036854775808",
+        "9223372036854775807",
+        "18446744073709551615",
+    ] {
+        assert_eq!(
+            refused(&format!(
+                r#"{{"t":"tz","from":{bound},"until":2,"base":0,"tr":[]}}"#
+            )),
+            Range
+        );
+        assert_eq!(
+            refused(&format!(
+                r#"{{"t":"tz","from":1,"until":9,"base":0,"tr":[[{bound},0]]}}"#
+            )),
+            Range
+        );
+    }
+}
+
 /// A table's `Debug` shows a count, never an offset.
 #[test]
 fn debug_shows_no_offset() {

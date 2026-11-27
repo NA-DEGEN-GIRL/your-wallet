@@ -9,6 +9,23 @@ use std::fmt::Write as _;
 
 use yw::tz::{NONE, OFFSET_MAX, decode, is_tz_input};
 
+/// Integer bounds a number token may be replaced with: `i64`, `u64` and one past each, the
+/// offset and time limits and one past them.
+const BOUNDS: [&str; 12] = [
+    "-9223372036854775808",
+    "-9223372036854775809",
+    "9223372036854775807",
+    "9223372036854775808",
+    "18446744073709551615",
+    "18446744073709551616",
+    "64800",
+    "-64800",
+    "64801",
+    "-64801",
+    "32503680000",
+    "32503680001",
+];
+
 struct Mutator {
     state: u64,
 }
@@ -32,7 +49,7 @@ impl Mutator {
             .cloned()
             .unwrap_or_default();
         for _ in 0..=self.below(4) {
-            match self.below(6) {
+            match self.below(7) {
                 0 if !input.is_empty() => {
                     let at = self.below(input.len());
                     let bit = self.below(8);
@@ -62,6 +79,25 @@ impl Mutator {
                         && byte.is_ascii_digit()
                     {
                         *byte = b'0' + u8::try_from(self.below(10)).unwrap_or(0);
+                    }
+                }
+                5 if !input.is_empty() => {
+                    // 2026-11-27 (A3-3b review): a whole number token replaced by an integer
+                    // bound, which single-character edits never reach (`i64::MIN` once overflowed
+                    // the offset check).
+                    let at = self.below(input.len());
+                    let in_number = |byte: &u8| byte.is_ascii_digit() || *byte == b'-';
+                    if input.get(at).is_some_and(in_number) {
+                        let start = input
+                            .get(..at)
+                            .and_then(|head| head.iter().rposition(|byte| !in_number(byte)))
+                            .map_or(0, |index| index + 1);
+                        let end = input
+                            .get(at..)
+                            .and_then(|tail| tail.iter().position(|byte| !in_number(byte)))
+                            .map_or(input.len(), |index| at + index);
+                        let bound = BOUNDS.get(self.below(BOUNDS.len())).copied().unwrap_or("0");
+                        input.splice(start..end, bound.bytes());
                     }
                 }
                 _ => {}
