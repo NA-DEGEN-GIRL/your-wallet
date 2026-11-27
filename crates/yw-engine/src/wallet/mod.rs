@@ -5055,12 +5055,18 @@ impl Wallet {
     /// controls, and each plain edit's limit and model text; `form::FormPlan`) in the one cell
     /// `form_sync.built`, which the shell's `Cmd::Rendered` takes when it drew that model (source
     /// check `the_executor_writes_no_wallet_state`, `EXECUTOR_CELL_WRITES`).
+    ///
+    /// 2026-11-28 (spec/15 §18 49, A3-5b): the model is in the shell's words
+    /// (`PlatformFlags::wording`, `crate::wording::items`): for Android every Windows text of
+    /// `crate::wording::VARIANTS` in it — the builders' and those the wallet made before (bands,
+    /// notices, error messages) — is swapped for its Android words; for Windows nothing changes.
     #[must_use]
     pub fn screen(
         &self,
         facts: &dyn crate::screen::facts::ScreenFacts,
     ) -> Vec<crate::screen::model::Item> {
-        let items = crate::screen::build::Screen::new(self, facts).screen_model();
+        let mut items = crate::screen::build::Screen::new(self, facts).screen_model();
+        crate::wording::items(facts.flags().wording, &mut items);
         *self.form_sync.built.borrow_mut() = Some(crate::form::FormPlan::of(&items));
         items
     }

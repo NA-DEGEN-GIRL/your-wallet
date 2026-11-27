@@ -10383,3 +10383,53 @@ fn clip_clear_notices_reach_the_wallet() {
         ]
     );
 }
+
+/// 2026-11-28 (A3-5b, spec/15 §18 49): the platform's `Wording` only picks words. Outside its two
+/// files (`screen/facts.rs`, which declares it, and `wording.rs`, which swaps the texts), the
+/// production code names the type only in a platform's flags constant (`wording: Wording::…`)
+/// and its `use`, and reads the field only as the argument of a `wording::` call — so no screen,
+/// form, gate or handler decides what it draws, offers or approves by the platform's words. In
+/// `wording.rs` the type is matched only in `worded` and `items`.
+#[test]
+fn wording_only_picks_words() {
+    let files = production_code();
+    let mut bad = Vec::new();
+    let mut reads = 0;
+    let mut in_module = 0;
+    for file in &files {
+        let own = matches!(
+            file.file.as_str(),
+            "yw-engine/src/screen/facts.rs" | "yw-engine/src/wording.rs"
+        );
+        for (number, line) in file.code.lines().enumerate() {
+            let at = format!("{}:{}", file.file, number + 1);
+            let trimmed = line.trim_start();
+            if file.file == "yw-engine/src/wording.rs" {
+                in_module += line.matches("Wording::").count();
+                continue;
+            }
+            if own {
+                continue;
+            }
+            if has_word(line, "Wording")
+                && !trimmed.starts_with("wording: Wording::")
+                && !trimmed.starts_with("use ")
+            {
+                bad.push(format!("{at}: names Wording: {trimmed}"));
+            }
+            if line.contains(".wording") {
+                reads += 1;
+                if !line.contains("wording::") {
+                    bad.push(format!(
+                        "{at}: reads the words outside a wording:: call: {trimmed}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+    // `Wallet::screen`, the secret form's error, info, backup reset and intro.
+    assert_eq!(reads, 5, "the field's reads");
+    // `worded`'s two arms and `items`' test.
+    assert_eq!(in_module, 3, "`Wording::` in wording.rs");
+}

@@ -20,6 +20,7 @@ use crate::cmd::{Row, SitesPress};
 use crate::meta::BookChain;
 use crate::screen::Tone;
 use crate::screen::build::book::shown_address;
+use crate::screen::facts::ScreenFacts;
 use crate::screen::model::{Ctl, Item};
 use crate::wallet::app_browser::SITES_PAGE_ROWS;
 
@@ -192,11 +193,15 @@ impl Screen<'_> {
             items.push(Item::CardStart(None));
             items.push(Item::Subtitle(text::NONE.get(lang).to_owned()));
             items.push(Item::Text(text::NONE_HELP.get(lang).to_owned()));
-            items.push(Item::Help(
-                crate::screen::build::reset::T_EXT_COMPAT_SHORT
-                    .get(self.settings.language)
-                    .to_owned(),
-            ));
+            // 2026-11-28 (A3-5b, spec/15 §18 49): the extension's help only where it exists, as
+            // the link after it (before, unguarded).
+            if self.facts().flags().browser_extension {
+                items.push(Item::Help(
+                    crate::screen::build::reset::T_EXT_COMPAT_SHORT
+                        .get(self.settings.language)
+                        .to_owned(),
+                ));
+            }
             self.extension_link(items);
             items.push(Item::CardEnd);
             return;

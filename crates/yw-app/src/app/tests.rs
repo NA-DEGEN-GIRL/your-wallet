@@ -5220,6 +5220,9 @@ mod accounts;
 /// shell-call goldens every S3 commit must reproduce.
 pub(crate) mod s3_census;
 
+/// A3-5b (spec/15 §18 49, 2026-11-28): every census state drawn for Android uses no Windows word.
+mod android_words;
+
 /// S4 F-A freeze (spec/15 §11.4 S4, 2026-11-19): the frozen approval and secret tests keep their
 /// names and normalized bodies (`s4_flow/frozen-tests.txt`).
 mod s4_frozen;
@@ -7572,7 +7575,7 @@ fn the_status_line_reads_the_pipe_host_through_the_facts() {
     assert!(
         app.screen_view(&app.facts())
             .evm_status_line()
-            .contains("E-PIPE-001")
+            .is_some_and(|line| line.contains("E-PIPE-001"))
     );
     for (error, code) in [
         (Some(ErrorCode::Pipe002), "E-PIPE-002"),
@@ -7598,7 +7601,10 @@ fn the_status_line_reads_the_pipe_host_through_the_facts() {
             "{error:?}"
         );
         let status = app.screen_view(&app.facts()).evm_status_line();
-        assert!(status.contains(code), "{status}");
+        assert!(
+            status.as_deref().is_some_and(|line| line.contains(code)),
+            "{status:?}"
+        );
     }
     app.pipe = None;
     let _ = std::fs::remove_dir_all(dir);

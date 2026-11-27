@@ -29,6 +29,8 @@ yw_core::texts! {
     RPC_NO_ADDRESS = "RPC 주소 없음 (E-KEY-005)" / "No RPC address (E-KEY-005)";
     /// `{0}` code, `{1}` the browser status.
     RPC_BLOCKED(2) = "RPC: 차단 {0}   ·   {1}" / "RPC: blocked {0}   ·   {1}";
+    /// The S10 status line of a platform with no browser half (2026-11-28 A3-5b, spec/15 §18 49).
+    RPC_BLOCKED_ALONE(1) = "RPC: 차단 {0}" / "RPC: blocked {0}";
     CONNECTED = "연결됨" / "Connected";
     UNCHECKED = "확인 전" / "Not checked";
     BLOCKED_CODE(1) = "차단 {0}" / "Blocked {0}";

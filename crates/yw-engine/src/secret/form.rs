@@ -733,9 +733,10 @@ impl SecretForm {
         self.hold.cancel();
     }
 
-    /// Shows an error line (fixed text).
+    /// Shows an error line (fixed text), in the platform's words (2026-11-28 A3-5b, spec/15
+    /// §18 49: `crate::wording::worded`; Windows unchanged).
     pub fn set_error(&mut self, message: Option<String>) {
-        self.error = message;
+        self.error = message.map(|message| crate::wording::worded(self.flags.wording, message));
     }
 
     /// Extra non-secret lines under the intro (W11 card serials and PIN tries).
@@ -748,9 +749,10 @@ impl SecretForm {
         self.card = card;
     }
 
-    /// Shows an information line (T-PASTE-CLEARED, T-COPIED…).
+    /// Shows an information line (T-PASTE-CLEARED, T-COPIED…), in the platform's words
+    /// (2026-11-28 A3-5b).
     pub fn set_info(&mut self, message: Option<String>) {
-        self.info = message;
+        self.info = message.map(|message| crate::wording::worded(self.flags.wording, message));
     }
 
     /// Worker in progress: input and buttons disabled, status `확인 중…`.
@@ -782,7 +784,7 @@ impl SecretForm {
         self.active = 0;
         self.busy = false;
         self.backup_left = false;
-        self.error = message;
+        self.error = message.map(|message| crate::wording::worded(self.flags.wording, message));
     }
 
     fn input_enabled(&self, now_ms: u64) -> bool {
@@ -1679,7 +1681,8 @@ impl<'a> SecretView<'a> {
         self.form.step
     }
 
-    /// The paragraphs under the title (the window's intro in its language).
+    /// The paragraphs under the title (the window's intro in its language and, 2026-11-28 A3-5b,
+    /// in the platform's words: `crate::wording::worded`; Windows unchanged).
     #[must_use]
     pub fn intro(&self) -> Vec<String> {
         let form = self.form;
@@ -1692,6 +1695,9 @@ impl<'a> SecretView<'a> {
             .as_ref()
             .is_some_and(|display| display.address.is_some());
         intro(form.kind, form.lang, (words, address), form.card.as_deref())
+            .into_iter()
+            .map(|paragraph| crate::wording::worded(form.flags.wording, paragraph))
+            .collect()
     }
 
     /// The non-secret lines after the intro (W11/W12: the card, its PIN tries).

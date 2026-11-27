@@ -23,12 +23,28 @@ pub struct PipeStatus {
     pub error: Option<ErrorCode>,
 }
 
+/// Which platform's words a screen or secret window uses (2026-11-28 A3-5b, spec/15 §18 49 (나),
+/// 주인 위임 결정(2026-11-26)). It picks **words only**: the texts that speak of the PC, Windows,
+/// Chrome, a folder or the pipe (and the paste of a field that takes none on Android) are swapped
+/// for their Android words by `crate::wording` where the text leaves the engine (`Wallet::screen`,
+/// the secret form). Nothing reads it to decide what is drawn, offered or approved (source check
+/// `wording_only_picks_words`); Windows answers [`Wording::Windows`] and its texts, pixels and
+/// census are unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wording {
+    /// Today's texts (Windows).
+    Windows,
+    /// The Android words of `crate::wording::text`.
+    Android,
+}
+
 /// Platform flags (spec/15 §11.3 last item, §9.3–§9.4). A flag only **narrows** what a screen or
 /// window offers: an item it guards is drawn only when the flag is set **and** every condition
 /// that guards it today holds (the user's settings, the secret window's kind, its input state).
 /// No flag turns anything on that Windows does not offer today, and none is read by the approval
 /// gate (critic C10 of the S5 plan). [`PlatformFlags::WINDOWS`] sets every flag but
-/// [`PlatformFlags::seen_all`], so Windows draws what it draws today.
+/// [`PlatformFlags::seen_all`], so Windows draws what it draws today. 2026-11-28 (A3-5b): also the
+/// platform's [`Wording`], which is no flag: it picks words, never what is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -43,12 +59,15 @@ pub struct PlatformFlags {
     pub secret_word_paste: bool,
     /// The `rpc.json` import card exists (a Windows developer file, spec/04 §2.10).
     pub rpc_json_import: bool,
-    /// The Chrome extension parts exist: S23 and its links and cards (settings, S08). The S10
-    /// status line's browser half is not guarded yet: it is decided when Android draws S10 (spec/15
-    /// §11.4 S5-3); until then a platform with no pipe reads E-PIPE-001 (the default
-    /// [`PipeStatus`]). 2026-11-24 (S5-3 review): before, this doc named that line too.
+    /// The Chrome extension parts exist: S23 and its links and cards (settings, S08, S13), and the
+    /// S10 status line's browser half (2026-11-28 A3-5b, spec/15 §18 49: off, the line is the RPC
+    /// half only, with no E-PIPE-001; before, it was not guarded and a platform with no pipe read
+    /// E-PIPE-001, the default [`PipeStatus`]; Android's browser line comes with its in-app browser,
+    /// A4). 2026-11-24 (S5-3 review): before, this doc named that line too.
     pub browser_extension: bool,
-    /// The platform opens folders: the data, log and extension folder buttons.
+    /// The platform opens folders: the data, log and extension folder buttons, and (2026-11-28
+    /// A3-5b) the data folder's path line (S09, `정보`) — a platform that opens no folder shows no
+    /// folder path; before, the log buttons of T-META-FAILED and T-WAIT-STALLED were not guarded.
     pub open_folders: bool,
     /// The narrow-screen "모두 본 뒤 arm" rule (spec/15 §8.5, `seen_all`). Declared, not wired
     /// (2026-11-24 S5-2 review: plan O-9's recommended scope; the S5-2 commit left it out):
@@ -56,6 +75,9 @@ pub struct PlatformFlags {
     /// applies it is spec/15 §18 4, open, and turning it on there changes spec/04 §3.4. When it is
     /// wired it can only add a condition to approving, never remove one.
     pub seen_all: bool,
+    /// The platform's words (2026-11-28 A3-5b): no flag, it narrows and widens nothing
+    /// ([`Wording`]).
+    pub wording: Wording,
 }
 
 impl PlatformFlags {
@@ -67,6 +89,7 @@ impl PlatformFlags {
         browser_extension: true,
         open_folders: true,
         seen_all: false,
+        wording: Wording::Windows,
     };
 }
 
@@ -96,7 +119,7 @@ pub trait ScreenFacts {
 
 #[cfg(test)]
 mod tests {
-    use super::{PipeStatus, PlatformFlags};
+    use super::{PipeStatus, PlatformFlags, Wording};
 
     #[test]
     fn windows_sets_every_flag_but_seen_all() {
@@ -107,6 +130,7 @@ mod tests {
             browser_extension,
             open_folders,
             seen_all,
+            wording,
         } = PlatformFlags::WINDOWS;
         assert!(
             secret_copy
@@ -119,6 +143,7 @@ mod tests {
             !seen_all,
             "spec/15 §18 4 is open: Windows does not apply it"
         );
+        assert_eq!(wording, Wording::Windows, "Windows keeps its words");
         assert_eq!(
             PipeStatus::default(),
             PipeStatus {

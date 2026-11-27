@@ -90,6 +90,8 @@ pub mod wallet;
 // 2026-11-25 (spec/15 §3.2, §18 8, A2-6): the Android wire format of inputs and the screen model.
 pub mod walletconnect;
 pub mod wire;
+// 2026-11-28 (spec/15 §18 49, A3-5b): the Android words of the texts that speak of Windows.
+pub mod wording;
 pub mod workers;
 pub mod yubikey;
 pub mod zec;

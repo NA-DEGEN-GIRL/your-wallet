@@ -120,17 +120,27 @@ pub fn browser_status_text(
 }
 
 impl Screen<'_> {
-    /// The S10 status line (spec/04 §2.6).
+    /// The S10 status line (spec/04 §2.6). 2026-11-28 (A3-5b, spec/15 §18 49): its browser half
+    /// only with the `browser_extension` flag (Windows: always, the line as before); without it
+    /// the line is the RPC half (`RPC: …`, `RPC: 차단 …`) and nothing when that half is the band
+    /// above (`None`), so Android shows no E-PIPE-001 (its browser line comes with A4).
     #[must_use]
-    pub fn evm_status_line(&self) -> String {
+    pub fn evm_status_line(&self) -> Option<String> {
         let chain_id = self.settings.evm_chain_id;
         let network = NetworkId::Eip155(chain_id);
         let lang = self.settings.language;
-        let browser = browser_status_text(lang, self.browser.as_ref(), self.facts().pipe());
+        let browser = self
+            .facts()
+            .flags()
+            .browser_extension
+            .then(|| browser_status_text(lang, self.browser.as_ref(), self.facts().pipe()));
         let rpc = if !self.apikeys.has(crate::apikeys::KeyName::Rpc(network)) {
             text::RPC_NO_ADDRESS.get(lang)
         } else if let Some(kind) = self.evm.blocked(chain_id) {
-            return text::RPC_BLOCKED.fill(lang, [kind.code().code(), &browser]);
+            return Some(match browser {
+                Some(browser) => text::RPC_BLOCKED.fill(lang, [kind.code().code(), &browser]),
+                None => text::RPC_BLOCKED_ALONE.fill(lang, [kind.code().code()]),
+            });
         } else if self
             .evm
             .balances
@@ -145,7 +155,10 @@ impl Screen<'_> {
         } else {
             text::UNCHECKED.get(lang)
         };
-        format!("RPC: {rpc}   ·   {browser}")
+        Some(match browser {
+            Some(browser) => format!("RPC: {rpc}   ·   {browser}"),
+            None => format!("RPC: {rpc}"),
+        })
     }
 }
 

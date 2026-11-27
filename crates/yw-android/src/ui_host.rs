@@ -97,7 +97,7 @@ use yw_engine::errors::ErrorCode;
 use yw_engine::form::CredField;
 use yw_engine::logging::{self, Field};
 use yw_engine::protection::Surface;
-use yw_engine::screen::facts::{PipeStatus, PlatformFlags, ScreenFacts};
+use yw_engine::screen::facts::{PipeStatus, PlatformFlags, ScreenFacts, Wording};
 use yw_engine::screen::model::Act;
 use yw_engine::secret::SecretEffect;
 use yw_engine::wallet::Wallet;
@@ -116,7 +116,8 @@ use crate::tz::TzTable;
 use crate::{device, secret_keys, secret_wire, tz};
 
 /// What the Android build offers (spec/15 §11.3, §9.3–§9.4, §8.5): no secret copy, no word paste,
-/// no `rpc.json`, no Chrome extension, no folders; the narrow-screen `seen_all` rule on.
+/// no `rpc.json`, no Chrome extension, no folders; the narrow-screen `seen_all` rule on; and
+/// (2026-11-28 A3-5b, spec/15 §18 49) the Android words (`yw_engine::wording`).
 pub const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     secret_copy: false,
     secret_word_paste: false,
@@ -124,6 +125,7 @@ pub const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     browser_extension: false,
     open_folders: false,
     seen_all: true,
+    wording: Wording::Android,
 };
 
 /// The most copies waiting for their answer (older ones are forgotten: their answer is dropped).

@@ -1146,10 +1146,14 @@ impl super::Screen<'_> {
         if prev {
             items.push(Item::Help(text::RECOVERY_PREV_HELP.get(lang).to_owned()));
         }
-        items.push(Item::Field(
-            text::DATA_FOLDER.get(lang).to_owned(),
-            self.facts().data_dir(),
-        ));
+        // 2026-11-28 (A3-5b, spec/15 §18 49): the folder's path only where folders open (Android
+        // has none to show: the app's private data).
+        if self.facts().flags().open_folders {
+            items.push(Item::Field(
+                text::DATA_FOLDER.get(lang).to_owned(),
+                self.facts().data_dir(),
+            ));
+        }
         let mut row = Vec::new();
         if prev {
             row.push(Ctl::primary(
@@ -1371,7 +1375,9 @@ impl super::Screen<'_> {
         }
         self.evm_banners(items);
         self.evm_balance_failure(items);
-        items.push(Item::Help(self.evm_status_line()));
+        if let Some(line) = self.evm_status_line() {
+            items.push(Item::Help(line));
+        }
         items.push(Item::CardEnd);
         if self.account_rows().is_empty() && self.meta.is_some() {
             self.no_accounts_card(yw_core::keyimport::ImportChain::Evm, items);
@@ -2179,11 +2185,12 @@ impl super::Screen<'_> {
             text::VERSION.get(lang).to_owned(),
             self.facts().version_text(lang),
         ));
-        items.push(Item::Field(
-            text::DATA_FOLDER.get(lang).to_owned(),
-            self.facts().data_dir(),
-        ));
+        // 2026-11-28 (A3-5b): the folder's path only where folders open, as S09.
         if flags.open_folders {
+            items.push(Item::Field(
+                text::DATA_FOLDER.get(lang).to_owned(),
+                self.facts().data_dir(),
+            ));
             items.push(Item::Row(vec![Ctl::button(
                 CorePress::OpenDataFolder,
                 text::OPEN_FOLDER.get(lang),

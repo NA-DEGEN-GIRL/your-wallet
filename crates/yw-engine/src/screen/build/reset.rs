@@ -209,10 +209,14 @@ impl Screen<'_> {
         if self.screen != crate::wallet::Screen::Main {
             row.push(Ctl::button(CorePress::Lock, text::LOCK.get(lang)));
         }
-        row.push(Ctl::button(
-            CorePress::OpenLogFolder,
-            text::OPEN_LOG_FOLDER.get(lang),
-        ));
+        // 2026-11-28 (A3-5b, spec/15 §18 49): only where folders open (before, unguarded: Android
+        // drew a button that did nothing).
+        if self.facts().flags().open_folders {
+            row.push(Ctl::button(
+                CorePress::OpenLogFolder,
+                text::OPEN_LOG_FOLDER.get(lang),
+            ));
+        }
         items.push(Item::Row(row));
     }
 
@@ -228,10 +232,13 @@ impl Screen<'_> {
             row.push(Ctl::primary(ResetPress::WaitRetry, text::RELOAD.get(lang)));
         }
         row.push(Ctl::button(CorePress::Lock, text::LOCK.get(lang)));
-        row.push(Ctl::button(
-            CorePress::OpenLogFolder,
-            text::OPEN_LOG_FOLDER.get(lang),
-        ));
+        // 2026-11-28 (A3-5b): only where folders open, as above.
+        if self.facts().flags().open_folders {
+            row.push(Ctl::button(
+                CorePress::OpenLogFolder,
+                text::OPEN_LOG_FOLDER.get(lang),
+            ));
+        }
         row.push(Ctl::link(ResetPress::Open, text::RESET_LINK.get(lang)));
         items.push(Item::Row(row));
     }

@@ -16,7 +16,8 @@
 //! `yw_app::app_rpc_import::text`), S23's `screen::extension::text` (before
 //! `yw_app::app_extension::text`) and the receive note's `screen::qr::text` (before
 //! `yw_app::ui::qr::text`), moved with the builders. 2026-11-25, spec/15 §17 A2-5: the Android
-//! protection tier names and warning bands `protection::text`, new.)
+//! protection tier names and warning bands `protection::text`, new. 2026-11-28, spec/15 §18 49
+//! A3-5b: the Android words of the texts that speak of Windows `wording::text`, new.)
 
 use yw_core::lang::Entry;
 
@@ -259,6 +260,7 @@ const CATALOGUES: &[(&str, &[Entry])] = &[
         "yw_engine::walletconnect::worker::text",
         crate::walletconnect::worker::text::ALL,
     ),
+    ("yw_engine::wording::text", crate::wording::text::ALL),
     (
         "yw_engine::workers::journal::btc::text",
         crate::workers::journal::btc::text::ALL,

@@ -9,7 +9,7 @@ use yw_core::lang::Lang;
 use yw_core::vault::FileKind;
 use yw_engine::apikeys::ApiKeys;
 use yw_engine::app_store::{AppStore, SealedRead};
-use yw_engine::screen::facts::{PipeStatus, PlatformFlags, ScreenFacts};
+use yw_engine::screen::facts::{PipeStatus, PlatformFlags, ScreenFacts, Wording};
 use yw_engine::services::Services;
 use yw_engine::settings::Settings;
 use yw_engine::wallet::{AppMode, Screen, Wallet};
@@ -70,6 +70,7 @@ pub const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     browser_extension: false,
     open_folders: false,
     seen_all: true,
+    wording: Wording::Android,
 };
 
 impl ScreenFacts for Facts {

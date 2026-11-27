@@ -1292,6 +1292,8 @@ BTC 계정 선택은 `prefs`에 두지 않는다(알려진 객체에 키를 더�
 - 로그: 코드는 `warn` 이상으로 항상 남긴다. 원격 메시지 문자열은 `debug`에서만, 0x20–0x7E 밖을 `?`로 바꾸고 256바이트로 잘라 남긴다.
 - 배너는 사용자가 닫을 때까지 남고 같은 코드는 한 번만 보인다(`알림 닫기`가 모두 닫는다). 오류·경고는 빨강(오류) 띠이고, 코드 없는 알림은 뜻에 맞는 색을 쓴다(`Wallet::notice`, 2026-11-07): T-GENESIS-PINNED는 정보, "HyperEVM이 등록되어 있지 않습니다… 설정 → EVM 체인에서 추가하세요"는 주의. 설정 파일 변조·되돌림 경고(LLM 강제 끔, genesis 고정값 복원, vault 세대 역행)는 빨강 그대로다.
 
+- (2026-11-28, [15] §18 49 A3-5b) 아래 표는 Windows 문구다. Android 앱에서는 E-APP-009, E-VLT-005, E-VLT-007, E-VLT-013, E-KEY-001, E-RPC-008, E-TX-003의 문구가 PC·Windows·폴더를 말하지 않는 Android 문구([14] §5 `yw_engine::wording::text`의 `ERR_*`)로 바뀌고 코드는 같다. E-APP-004·E-PIPE-002는 Android에서 나지 않는다.
+
 | 코드 | 상황(원인 enum) | 문구 | English |
 |---|---|---|---|
 | E-APP-001 | `settings.json` 읽기 실패·무효 키, 더 새로운 `version`(§6.2·§6.6: {키} 자리에 읽기 전용 안내) | 설정 파일을 읽지 못해 기본값을 사용합니다. ({키}) | The settings file could not be read, so defaults are used. ({key}) |
