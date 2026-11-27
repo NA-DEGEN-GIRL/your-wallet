@@ -10,7 +10,7 @@ mod wire_support;
 use wire_support::{Facts, first_run_wallet, take_all};
 use yw_core::lang::Lang;
 use yw_engine::badge::{Badge, Mark};
-use yw_engine::cmd::{BookPress, CorePress, EvmPress, Press, SolPress};
+use yw_engine::cmd::{BookPress, CorePress, EvmPress, MnPress, Press, ResetPress, SolPress};
 use yw_engine::effect::Effect;
 use yw_engine::form::{CredField, CredSource, EditField};
 use yw_engine::screen::{SettingsSection, Tone};
@@ -641,6 +641,91 @@ fn a_disabled_control_is_refused() {
         InputOutcome::Refused
     );
     assert_eq!(wallet.screen, Screen::FirstRun);
+}
+
+/// A control whose item Android draws in its own words is pressed like any other (2026-11-28
+/// A3-5b review, spec/15 §18 49: the press check built the model without the Android words, so
+/// such an item never matched what was drawn and answered `Changed` for good). S01's leftover
+/// link is the only way on from S01 with leftover files (every start button is off).
+#[test]
+fn a_control_in_android_words_is_pressed() {
+    let mut wallet = first_run_wallet();
+    wallet.leftover = true;
+    let _ = wallet.draw(&Facts);
+    let link = slot_of(&wallet, Act::Press(Press::Reset(ResetPress::Open)));
+    assert_eq!(wallet.on_input(press(1, link), &Facts), InputOutcome::Done);
+    assert_ne!(wallet.screen, Screen::FirstRun, "the leftover link went on");
+}
+
+/// The T-YK-SAME acknowledgement (Android words `MN_YK_SAME_ACK`) is ticked over the wire.
+#[test]
+fn the_yubikey_phrase_acknowledgement_is_ticked_in_android_words() {
+    let mut wallet = first_run_wallet();
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.screen = Screen::Settings(SettingsSection::Mnemonics);
+    wallet.mn.preview = Some("0x9858EfFD232B4033E47d90003D41EC34EcaEda94".to_owned());
+    wallet.mn.preview_cards = vec![1];
+    let _ = wallet.draw(&Facts);
+    let ack = Act::Press(Press::Mn(MnPress::PreviewSameAck));
+    let slot = slot_of(&wallet, ack);
+    assert_eq!(wallet.on_input(press(1, slot), &Facts), InputOutcome::Done);
+    assert!(wallet.mn.same_ack);
+}
+
+/// Every control of a model drawn in Android words is taken by the press check: the drawn
+/// model and the one the check builds are the same model, words and all (2026-11-28 A3-5b
+/// review). Pressed on a fresh wallet each, on screens with swapped texts in their items.
+#[test]
+fn every_android_worded_control_passes_the_press_check() {
+    let states: [fn(&mut Wallet); 3] = [
+        |wallet| wallet.leftover = true,
+        |wallet| {
+            wallet.mode = AppMode::Unlocked {
+                alt_passphrase: false,
+            };
+            wallet.screen = Screen::Settings(SettingsSection::Mnemonics);
+            wallet.mn.preview = Some("0x9858EfFD232B4033E47d90003D41EC34EcaEda94".to_owned());
+            wallet.mn.preview_cards = vec![1];
+        },
+        |wallet| {
+            wallet.mode = AppMode::Unlocked {
+                alt_passphrase: false,
+            };
+            wallet.screen = Screen::Settings(SettingsSection::Other);
+        },
+    ];
+    let mut pressed = 0;
+    for (state, set) in states.iter().enumerate() {
+        for lang in [Lang::Ko, Lang::En] {
+            let fresh = || {
+                let mut wallet = first_run_wallet();
+                wallet.settings.language = lang;
+                set(&mut wallet);
+                let _ = wallet.draw(&Facts);
+                wallet
+            };
+            for slot in 0..1_000 {
+                let mut wallet = fresh();
+                let Some(info) = wallet.drawn().and_then(|drawn| drawn.slot(slot)).cloned() else {
+                    break;
+                };
+                if !matches!(info.act, Act::Press(_)) || !info.enabled {
+                    continue;
+                }
+                let outcome = wallet.on_input(press(1, slot), &Facts);
+                assert_eq!(
+                    outcome,
+                    InputOutcome::Done,
+                    "state {state} {lang:?} slot {slot} {:?}",
+                    info.act
+                );
+                pressed += 1;
+            }
+        }
+    }
+    assert!(pressed > 10, "{pressed} presses");
 }
 
 /// An edit reaches its field; a press slot, a read-only edit and a stale model take no text;

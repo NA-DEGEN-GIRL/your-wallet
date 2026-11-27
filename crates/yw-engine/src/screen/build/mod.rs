@@ -71,6 +71,21 @@ impl<'a> Screen<'a> {
     pub const fn facts(&self) -> Facts<'a> {
         self.facts
     }
+
+    /// The current screen in the shell's words: [`Screen::screen_model`] with every Windows text
+    /// swapped for its Android words when the shell answers `Wording::Android`
+    /// (`crate::wording::items`, spec/15 §18 49). The one builder of a model that leaves the
+    /// engine or is compared with one that did: [`Wallet::screen`] draws it and the wire's press
+    /// check (`Wallet::on_input`) builds it again to compare the drawn item with. 2026-11-28 (A3-5b
+    /// review): before, the press check built the model without the swap, so on Android an item
+    /// whose text was swapped never matched what was drawn and its controls answered `Changed`
+    /// for good (S01's leftover link, the `YubiKey` phrase acknowledgement).
+    #[must_use]
+    pub(crate) fn worded_model(&self) -> Vec<crate::screen::model::Item> {
+        let mut items = self.screen_model();
+        crate::wording::items(self.facts.flags().wording, &mut items);
+        items
+    }
 }
 
 impl ::core::ops::Deref for Screen<'_> {

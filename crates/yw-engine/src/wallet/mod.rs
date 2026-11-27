@@ -5060,13 +5060,14 @@ impl Wallet {
     /// (`PlatformFlags::wording`, `crate::wording::items`): for Android every Windows text of
     /// `crate::wording::VARIANTS` in it — the builders' and those the wallet made before (bands,
     /// notices, error messages) — is swapped for its Android words; for Windows nothing changes.
+    /// (2026-11-28 A3-5b review: built by `Screen::worded_model`, which the wire's press check
+    /// builds too, so what it compares is what was drawn.)
     #[must_use]
     pub fn screen(
         &self,
         facts: &dyn crate::screen::facts::ScreenFacts,
     ) -> Vec<crate::screen::model::Item> {
-        let mut items = crate::screen::build::Screen::new(self, facts).screen_model();
-        crate::wording::items(facts.flags().wording, &mut items);
+        let items = crate::screen::build::Screen::new(self, facts).worded_model();
         *self.form_sync.built.borrow_mut() = Some(crate::form::FormPlan::of(&items));
         items
     }

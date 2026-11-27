@@ -24,6 +24,8 @@ const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     browser_extension: false,
     open_folders: false,
     seen_all: true,
+    loopback_ai: false,
+    key_shortcuts: false,
     wording: Wording::Android,
 };
 

@@ -75,6 +75,15 @@ pub struct PlatformFlags {
     /// applies it is spec/15 §18 4, open, and turning it on there changes spec/04 §3.4. When it is
     /// wired it can only add a condition to approving, never remove one.
     pub seen_all: bool,
+    /// The platform connects the AI explanation to a local model on a loopback `http://` endpoint
+    /// (D21): the `빠른 입력` buttons of Ollama and LM Studio (2026-11-28 A3-5b review, spec/15
+    /// §18 49, D8 of the A3 plan: Android connects only to `https://`, since any app on a phone can
+    /// listen on its loopback port; the endpoint parser's refusal there is A7-5's, spec/06 §2.1).
+    pub loopback_ai: bool,
+    /// The main window's keyboard shortcuts exist (Ctrl+L, Ctrl+1–4, F5, Ctrl+, …): the `정보`
+    /// card's shortcut list (2026-11-28 A3-5b review, spec/15 §18 49: Android has none; the
+    /// tooltips that name a key are swapped for key-free words, `crate::wording`).
+    pub key_shortcuts: bool,
     /// The platform's words (2026-11-28 A3-5b): no flag, it narrows and widens nothing
     /// ([`Wording`]).
     pub wording: Wording,
@@ -89,6 +98,8 @@ impl PlatformFlags {
         browser_extension: true,
         open_folders: true,
         seen_all: false,
+        loopback_ai: true,
+        key_shortcuts: true,
         wording: Wording::Windows,
     };
 }
@@ -130,6 +141,8 @@ mod tests {
             browser_extension,
             open_folders,
             seen_all,
+            loopback_ai,
+            key_shortcuts,
             wording,
         } = PlatformFlags::WINDOWS;
         assert!(
@@ -138,6 +151,8 @@ mod tests {
                 && rpc_json_import
                 && browser_extension
                 && open_folders
+                && loopback_ai
+                && key_shortcuts
         );
         assert!(
             !seen_all,

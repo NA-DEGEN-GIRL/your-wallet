@@ -15,6 +15,7 @@ use crate::explain::config::{effectively_enabled, host_phrase, parse_endpoint, p
 use crate::explain::{ReasoningEffort, ResponseFormatMode};
 use crate::form::{CredField, EditField};
 use crate::screen::Tone;
+use crate::screen::facts::ScreenFacts as _;
 use crate::screen::model::{Ctl, Item};
 
 /// The `빠른 입력` presets (spec/06 §2.1, 2026-11-11): press and button label; the endpoint
@@ -29,6 +30,10 @@ pub const PRESETS: &[(LlmPress, yw_core::lang::Text)] = &[
     (LlmPress::PresetOllama, text::PRESET_OLLAMA),
     (LlmPress::PresetLmStudio, text::PRESET_LM_STUDIO),
 ];
+
+/// The presets of a local model on a loopback `http://` endpoint, drawn only with the
+/// `loopback_ai` flag (2026-11-28 A3-5b review, spec/15 §18 49, D8).
+const LOCAL_PRESETS: [LlmPress; 2] = [LlmPress::PresetOllama, LlmPress::PresetLmStudio];
 
 /// The S15 `AI 설명` section texts (spec/04 §2.11, spec/06 §2; English spec/14).
 pub mod text {
@@ -134,10 +139,14 @@ impl Screen<'_> {
 
         items.push(Item::CardStart(Some(t(text::PROVIDER_CARD))));
         items.push(Item::Help(t(text::PROVIDER_HELP)));
+        // 2026-11-28 (A3-5b review, spec/15 §18 49, D8): the local-model presets only where a
+        // loopback endpoint connects (`loopback_ai`; Android connects only to `https://`).
+        let loopback = self.facts().flags().loopback_ai;
         items.push(Item::LabeledRow(
             t(text::QUICK_FILL),
             PRESETS
                 .iter()
+                .filter(|(press, _)| loopback || !LOCAL_PRESETS.contains(press))
                 .map(|(press, label)| Ctl::button(*press, label.get(lang)))
                 .collect(),
         ));

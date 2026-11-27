@@ -234,8 +234,9 @@ impl Wallet {
             return InputOutcome::Refused;
         };
         // Built from the state now, never recorded (`Wallet::screen` would replace the plan the
-        // shell's next `Rendered` answers).
-        let mut now = crate::screen::build::Screen::new(self, facts).screen_model();
+        // shell's next `Rendered` answers), in the shell's words as it was drawn (2026-11-28 A3-5b
+        // review: before, without the Android words, so a swapped item never matched).
+        let mut now = crate::screen::build::Screen::new(self, facts).worded_model();
         if !wire::item_unchanged(drawn, &info, &mut now) {
             self.refresh();
             return InputOutcome::Changed;

@@ -22,7 +22,7 @@ D21의 세부 명세다. 이 기능은 승인 창에 참고용 문장을 덧붙�
 | 키 | 타입 | 기본값 | 규칙 |
 |---|---|---|---|
 | `enabled` | bool | `false` | §2.2 절차로만 `true`가 된다. |
-| `endpoint` | string | `""` | ASCII 1–2048바이트 전체 URL. `https://<host>[:port]<path>` 또는 로컬 모델용 `http://(127.0.0.1\|localhost\|[::1])[:port]<path>`(D21). `<path>`는 `/chat/completions`로 끝난다. userinfo(`@`)·query(`?`)·fragment(`#`)·그 밖의 scheme 거부. 바꾸면 `enabled=false`로 되돌린다. |
+| `endpoint` | string | `""` | ASCII 1–2048바이트 전체 URL. `https://<host>[:port]<path>` 또는 로컬 모델용 `http://(127.0.0.1\|localhost\|[::1])[:port]<path>`(D21). `<path>`는 `/chat/completions`로 끝난다. userinfo(`@`)·query(`?`)·fragment(`#`)·그 밖의 scheme 거부. 바꾸면 `enabled=false`로 되돌린다. (2026-11-28 A3-5b 검토, [15] §18 49: Android는 loopback `http://`에 연결하지 않는다(A3 계획 D8). 그 화면은 Ollama·LM Studio `빠른 입력` 단추를 그리지 않고(깃발 `loopback_ai`), 해석기가 Android에서 loopback을 거절하는 것은 A7-5다 — 그때까지 Android에는 AI 전송이 없다.) |
 | `model` | string | `""` | `^[A-Za-z0-9._:/@+-]{1,128}$` |
 | `response_format` | string | `"json_schema"` | `"json_schema"` 또는 `"json_object"`(§4.5) |
 | `max_tokens` | integer | `0` | 0이면 필드를 보내지 않는다. 1–4096이면 `max_tokens`로 보낸다. 엔드포인트 호스트 이름이 `api.openai.com`(포트 무관)이면 값과 상관없이 보내지 않는다(§4.1). |

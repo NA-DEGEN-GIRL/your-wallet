@@ -10428,7 +10428,8 @@ fn wording_only_picks_words() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
-    // `Wallet::screen`, the secret form's error, info, backup reset and intro.
+    // `Screen::worded_model` (2026-11-28 A3-5b review; before, `Wallet::screen`, which calls it),
+    // the secret form's error, info, backup reset and intro.
     assert_eq!(reads, 5, "the field's reads");
     // `worded`'s two arms and `items`' test.
     assert_eq!(in_module, 3, "`Wording::` in wording.rs");

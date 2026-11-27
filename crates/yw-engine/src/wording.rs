@@ -18,6 +18,11 @@
 //! "paste" where the field takes no paste on Android (spec/15 §2.4 14, §9.4), and say no less
 //! about safety than the Windows text. Nothing here decides what is drawn: a text is swapped,
 //! never added or dropped (the parts Android does not draw are guarded by the narrowing flags).
+//!
+//! 2026-11-28 (A3-5b review): the words also include the Windows keys (`Ctrl`, `F5`, `PgUp`,
+//! `PgDn`, `Esc`, `Win`): the tooltips that name one have key-free Android words, the `정보`
+//! card's shortcut list is drawn only with `key_shortcuts`, and the `WalletConnect` steps that say
+//! Win+Shift+S have Android words. Before, a text that named only a key was not found.
 
 use yw_core::lang::{Lang, Tpl};
 
@@ -30,8 +35,9 @@ pub mod text {
         /// The words an Android text must not use (matching rules, not display text: both
         /// columns always apply; an ASCII word matches whole, as written or, when written in
         /// lowercase, capitalized, with an optional plural `s`; a Korean word matches anywhere).
-        /// Read by [`super::windows_word`].
-        WINDOWS_WORDS = "폴더|파이프" / "PC|Windows|Chrome|chrome|folder|pipe";
+        /// Read by [`super::windows_word`]. 2026-11-28 (A3-5b review): also the Windows keys
+        /// (`Ctrl`, `F5`, `PgUp`, `PgDn`, `Esc`, `Win`): Android has no keyboard shortcuts.
+        WINDOWS_WORDS = "폴더|파이프" / "PC|Windows|Chrome|chrome|folder|pipe|Ctrl|F5|PgUp|PgDn|Esc|Win";
 
         ERR_APP009 = "내부 오류가 발생했습니다. 앱을 다시 시작해 보고, 반복되면 이 오류 코드를 적어 두세요."
             / "An internal error occurred. Restart the app; if it happens again, note this error code.";
@@ -53,7 +59,11 @@ pub mod text {
         BTC_ESPLORA_NOTE = "인덱서(Esplora 서버)는 조회하는 주소와 이 기기의 IP를 봅니다. 기본값은 mempool.space이며 자체 Esplora 서버로 바꿀 수 있습니다. mempool.space에 연결되지 않으면 아래 Esplora URL을 https://blockstream.info/api (testnet4는 https://blockstream.info/testnet4/api)로 바꾸고 테스트하세요. Esplora URL은 평문으로 저장되므로 토큰·API 키가 들어 있는 URL은 넣지 마세요."
             / "The indexer (Esplora server) sees the addresses you look up and this device's IP. The default is mempool.space; you can switch to your own Esplora server. If mempool.space does not connect, change the Esplora URL below to https://blockstream.info/api (testnet4: https://blockstream.info/testnet4/api) and test it. The Esplora URL is stored in plain text, so do not enter a URL that contains a token or API key.";
 
-        CORE_DONE_QUICKNODE = "QuickNode 대시보드의 엔드포인트 주소(https://….quiknode.pro/…/)를 앱 키보드로 통째로 입력하세요. 쓸 체인(Ethereum·Arbitrum·Base·Solana·Bitcoin 등)은 대시보드에서 그 엔드포인트에 켜 두어야 합니다. 입력은 가려지고, 이 기기의 Keystore 키로 암호화해 저장합니다."
+        CORE_BACK_MAIN_TIP = "메인으로" / "Back to main";
+        CORE_REFRESH_TIP = "새로고침" / "Refresh";
+        CORE_SETTINGS_TIP = "설정" / "Settings";
+        CORE_LOCK_TIP = "잠금" / "Lock";
+        CORE_DONE_QUICKNODE ="QuickNode 대시보드의 엔드포인트 주소(https://….quiknode.pro/…/)를 앱 키보드로 통째로 입력하세요. 쓸 체인(Ethereum·Arbitrum·Base·Solana·Bitcoin 등)은 대시보드에서 그 엔드포인트에 켜 두어야 합니다. 입력은 가려지고, 이 기기의 Keystore 키로 암호화해 저장합니다."
             / "Enter the whole endpoint address from the QuickNode dashboard (https://….quiknode.pro/…/) with the app keyboard. The chains you use (Ethereum, Arbitrum, Base, Solana, Bitcoin …) must be enabled for that endpoint in the dashboard. The input is hidden and stored encrypted with this device's Keystore key.";
         CORE_FIRST_1 = "Your Wallet은 이 기기에서만 쓰는 개인용 암호화폐 지갑입니다."
             / "Your Wallet is a personal crypto wallet used only on this device.";
@@ -94,10 +104,10 @@ pub mod text {
         KEYS_START_BACKUP = "복구 단어 없이 개인키로 지갑을 만듭니다. 이 지갑의 백업은 지금 입력할 원래 개인키뿐입니다. 이 기기나 지갑 파일을 잃으면 원래 개인키로만 되살릴 수 있으니, 원래 개인키를 종이 등 안전한 곳에 따로 보관하세요."
             / "This makes a wallet from a private key, without recovery words. Its only backup is the original private key you are about to enter. If you lose this device or the wallet file, only the original private key can restore it, so keep the original private key separately in a safe place, such as on paper.";
 
-        LLM_PROVIDER_HELP = "OpenAI 호환 채팅 API의 전체 주소입니다(…/chat/completions). https:// 주소만 허용합니다. 주소를 바꾸면 AI 설명이 꺼지고 다시 동의해야 합니다."
-            / "The full address of an OpenAI-compatible chat API (…/chat/completions). Only https:// addresses are allowed. Changing the address turns AI explanations off and needs your consent again.";
-        LLM_QUICK_HELP = "버튼은 엔드포인트 칸만 채웁니다. '저장'해야 바뀝니다. 모델 이름은 공급자 문서에서 확인하세요(OpenRouter는 openai/gpt-… · anthropic/claude-… 형식). Android에서는 https:// 주소만 쓰므로 로컬 모델(Ollama·LM Studio)은 쓸 수 없습니다."
-            / "The buttons only fill the endpoint field; 'Save' applies it. Look up the model name in the provider's documentation (OpenRouter uses openai/gpt-… · anthropic/claude-…). Android takes https:// addresses only, so local models (Ollama, LM Studio) cannot be used.";
+        LLM_PROVIDER_HELP = "OpenAI 호환 채팅 API의 전체 주소입니다(…/chat/completions). Android는 https:// 주소에만 연결하고, 이 기기의 로컬 주소(http://127.0.0.1 · localhost · [::1])에는 연결하지 않습니다. 주소를 바꾸면 AI 설명이 꺼지고 다시 동의해야 합니다."
+            / "The full address of an OpenAI-compatible chat API (…/chat/completions). Android connects only to https:// addresses, never to a local address on this device (http://127.0.0.1 · localhost · [::1]). Changing the address turns AI explanations off and needs your consent again.";
+        LLM_QUICK_HELP = "버튼은 엔드포인트 칸만 채웁니다. '저장'해야 바뀝니다. 모델 이름은 공급자 문서에서 확인하세요(OpenRouter는 openai/gpt-… · anthropic/claude-… 형식). Android는 이 기기의 로컬 모델(Ollama·LM Studio)에 연결하지 않으므로 그 버튼이 없습니다."
+            / "The buttons only fill the endpoint field; 'Save' applies it. Look up the model name in the provider's documentation (OpenRouter uses openai/gpt-… · anthropic/claude-…). Android does not connect to local models on this device (Ollama, LM Studio), so their buttons are not here.";
         LLM_KEY_HELP = "키가 필요 없는 공급자면 비워 두세요. 키는 이 기기의 Keystore 키로 암호화해 저장하고, 로그에 남기지 않습니다."
             / "Leave it empty when the provider needs no key. The key is stored encrypted with this device's Keystore key, and it is never logged.";
 
@@ -147,7 +157,12 @@ pub mod text {
         SECRET_ZEC_KEY_INPUT = "Zcash 개인키를 앱 키보드로 입력하세요: 압축 WIF(K·L로 시작하면 mainnet, c로 시작하면 testnet — Zcash 탭의 네트워크와 같아야 함) 또는 16진수 64자리(지금 Zcash 탭의 네트워크로 씀). 일반(transparent) 주소 하나로 씁니다."
             / "Enter a Zcash private key with the app keyboard: compressed WIF (starting with K or L is mainnet, with c is testnet — it must match the network of the Zcash tab) or 64 hex digits (used on the current network of the Zcash tab). It is used as one transparent address.";
 
-        WALLET_CONFIRM_ESPLORA_TEXT = "Bitcoin 노드(RPC)로 보낸 결과를 확인하지 못했습니다. 같은 서명 거래를 설정한 Esplora 서버로 보냅니다. 거래 내용은 어차피 네트워크에 공개되지만, 그 서버는 이 기기의 IP가 이 거래를 보냈다는 것을 알 수 있습니다. 보낼까요?"
+        WC_STEP_1 = "1. dApp의 WalletConnect 창에서 '링크 복사'를 누릅니다."
+            / "1. Press 'Copy link' in the dApp's WalletConnect window.";
+        WC_CLIPBOARD_NO_IMAGE = "클립보드에 QR 이미지가 없습니다. dApp의 WalletConnect 창에서 '링크 복사'를 누른 뒤 다시 누르세요."
+            / "There is no QR image on the clipboard. Press 'Copy link' in the dApp's WalletConnect window, then press again.";
+
+        WALLET_CONFIRM_ESPLORA_TEXT ="Bitcoin 노드(RPC)로 보낸 결과를 확인하지 못했습니다. 같은 서명 거래를 설정한 Esplora 서버로 보냅니다. 거래 내용은 어차피 네트워크에 공개되지만, 그 서버는 이 기기의 IP가 이 거래를 보냈다는 것을 알 수 있습니다. 보낼까요?"
             / "The result of sending through the Bitcoin node (RPC) could not be confirmed. The same signed transaction is sent to the configured Esplora server. The transaction becomes public on the network anyway, but that server can learn that this device's IP sent it. Send?";
         WALLET_REMOVE_UNCONFIRMED = "백업하지 않은 복구 단어입니다. 지우면 이 기기 어디에도 단어가 남지 않아, 이 단어의 계정으로 받은 자산은 단어를 적어 두지 않았다면 영구히 잃습니다. 먼저 '단어 보기'로 단어를 끝까지 보고 적어 둔 뒤, 아래에 확인 문구를 입력해야 지울 수 있습니다."
             / "This recovery phrase has not been backed up. Once deleted, the words are nowhere on this device, so assets received by its accounts are lost forever unless you wrote the words down. First use 'Show words' to see the words to the end and write them down, then type the confirmation phrase below to delete it.";
@@ -239,6 +254,26 @@ pub const VARIANTS: &[Variant] = &[
         "yw_engine::screen::build::btc::text::T_BTC_ESPLORA_NOTE",
         crate::screen::build::btc::text::T_BTC_ESPLORA_NOTE,
         text::BTC_ESPLORA_NOTE,
+    ),
+    variant(
+        "yw_engine::screen::build::core::text::BACK_MAIN_TIP",
+        crate::screen::build::core::text::BACK_MAIN_TIP,
+        text::CORE_BACK_MAIN_TIP,
+    ),
+    variant(
+        "yw_engine::screen::build::core::text::T_REFRESH_TIP",
+        crate::screen::build::core::text::T_REFRESH_TIP,
+        text::CORE_REFRESH_TIP,
+    ),
+    variant(
+        "yw_engine::screen::build::core::text::SETTINGS_TIP",
+        crate::screen::build::core::text::SETTINGS_TIP,
+        text::CORE_SETTINGS_TIP,
+    ),
+    variant(
+        "yw_engine::screen::build::core::text::LOCK_TIP",
+        crate::screen::build::core::text::LOCK_TIP,
+        text::CORE_LOCK_TIP,
     ),
     variant(
         "yw_engine::screen::build::core::text::T_DONE_QUICKNODE",
@@ -436,6 +471,11 @@ pub const VARIANTS: &[Variant] = &[
         text::YK_RESLOT_CONFIRM_TEXT,
     ),
     variant(
+        "yw_engine::screen::build::walletconnect::text::WC_STEP_1",
+        crate::screen::build::walletconnect::text::WC_STEP_1,
+        text::WC_STEP_1,
+    ),
+    variant(
         "yw_engine::secret::text::IMPORTED_KEY_BACKUP",
         crate::secret::text::IMPORTED_KEY_BACKUP,
         text::SECRET_IMPORTED_KEY_BACKUP,
@@ -489,6 +529,11 @@ pub const VARIANTS: &[Variant] = &[
         "yw_engine::wallet::app_sidecar::text::REFUSAL_FAILED",
         crate::wallet::app_sidecar::text::REFUSAL_FAILED,
         text::WALLET_REFUSAL_FAILED,
+    ),
+    variant(
+        "yw_engine::wallet::app_walletconnect::text::CLIPBOARD_NO_IMAGE",
+        crate::wallet::app_walletconnect::text::CLIPBOARD_NO_IMAGE,
+        text::WC_CLIPBOARD_NO_IMAGE,
     ),
     variant(
         "yw_engine::wallet::app_yubikey::text::YK_SAME",
@@ -556,6 +601,10 @@ pub const WINDOWS_ONLY: &[(&str, &str)] = &[
     (
         "yw_engine::screen::build::core::text::OPEN_LOG_FOLDER",
         "drawn only with the open_folders flag",
+    ),
+    (
+        "yw_engine::screen::build::core::text::SHORTCUTS_TEXT",
+        "drawn only with the key_shortcuts flag",
     ),
     (
         "yw_engine::screen::build::reset::text::OPEN_LOG_FOLDER",
@@ -926,6 +975,8 @@ mod tests {
         browser_extension: false,
         open_folders: false,
         seen_all: true,
+        loopback_ai: false,
+        key_shortcuts: false,
         wording: Wording::Android,
     };
 
@@ -1197,6 +1248,15 @@ mod tests {
             ("a pipeline", None),
             ("the pipe", Some("pipe")),
             ("이 기기에서만", None),
+            // 2026-11-28 (A3-5b review): the Windows keys.
+            ("잠금 (Ctrl+L)", Some("Ctrl")),
+            ("Refresh (F5)", Some("F5")),
+            ("PgUp / PgDn", Some("PgUp")),
+            ("메인으로 (Esc)", Some("Esc")),
+            ("Win+Shift+S로 캡처", Some("Win")),
+            ("F50", None),
+            ("Escrow", None),
+            ("a winning wallet", None),
         ] {
             assert_eq!(windows_word(text), word, "{text}");
         }

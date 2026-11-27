@@ -2196,10 +2196,13 @@ impl super::Screen<'_> {
                 text::OPEN_FOLDER.get(lang),
             )]));
         }
-        items.push(Item::Field(
-            text::SHORTCUTS.get(lang).to_owned(),
-            text::SHORTCUTS_TEXT.get(lang).to_owned(),
-        ));
+        // 2026-11-28 (A3-5b review, spec/15 §18 49): only where the main window has the shortcuts.
+        if flags.key_shortcuts {
+            items.push(Item::Field(
+                text::SHORTCUTS.get(lang).to_owned(),
+                text::SHORTCUTS_TEXT.get(lang).to_owned(),
+            ));
+        }
         items.push(Item::CardEnd);
     }
 
