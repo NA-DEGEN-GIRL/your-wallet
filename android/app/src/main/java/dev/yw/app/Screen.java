@@ -37,12 +37,20 @@ import java.util.Map;
  * <p>2026-11-27 A3-3 (spec/15 §9.2): the {@code cred_dots} frames of the model drawn now are kept with it and applied
  * again when an Activity attaches: they come while the credential window covers the main Activity (which does not draw
  * then), and the main Activity draws the kept model again when it comes back.
+ *
+ * <p>2026-11-28 A3-10 (spec/15 §8.4): the approval windows ({@link ApprovalActivity}), kept by the same rules as the
+ * secret windows in a second {@link SecretWindows}: {@code a_open} starts one from the Activity in front (or as soon as
+ * one starts), {@code a_close} closes every window of its approval window, {@code a_close_win} one instance,
+ * {@code a_keep} every window not named, and {@code a_chars}, {@code a_model}, {@code a_bar} go to the instance they
+ * name.
  */
 final class Screen {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Map<String, Runnable> TIMERS = new HashMap<>();
     /** The secret windows and the started count (2026-11-25 A2-7 review). */
     private static final SecretWindows<SecretActivity> WINDOWS = new SecretWindows<>();
+    /** The approval windows, by the same rules (2026-11-28 A3-10; their started count is unused). */
+    private static final SecretWindows<ApprovalActivity> APPROVALS = new SecretWindows<>();
     /** The main screen's background gate (2026-11-25 A2-8). */
     private static final FrontGate GATE = new FrontGate();
     /** The background wake (2026-11-25 A2-8). */
@@ -91,6 +99,10 @@ final class Screen {
         if (serial >= 0) {
             launch(serial);
         }
+        long approval = APPROVALS.takePending();
+        if (approval >= 0) {
+            launchApproval(approval);
+        }
     }
 
     /**
@@ -128,6 +140,36 @@ final class Screen {
      */
     static boolean admits(long serial, boolean restored) {
         return WINDOWS.admits(serial, restored);
+    }
+
+    /** An approval window was made (2026-11-28 A3-10). */
+    static void approvalCreated(ApprovalActivity activity) {
+        APPROVALS.created(activity);
+    }
+
+    /** An approval window is destroyed (2026-11-28 A3-10). */
+    static void approvalDestroyed(ApprovalActivity activity) {
+        APPROVALS.destroyed(activity);
+    }
+
+    /**
+     * Whether an approval window being made for {@code shown} may live (2026-11-28 A3-10, as {@link #admits}): not one
+     * the system restored, not one of an approval window Rust closed already, not one with no approval window.
+     */
+    static boolean approvalAdmits(long shown, boolean restored) {
+        return APPROVALS.admits(shown, restored);
+    }
+
+    /**
+     * Starts the approval window of {@code shown} (2026-11-28 A3-10, spec/15 §8.4) from the app's Activity in front,
+     * unless one of it exists or is starting; with none in front, as soon as one starts (Rust asks only while one is,
+     * spec/15 §5.4). Without FLAG_ACTIVITY_NEW_TASK it opens in the task of the Activity that started it (its own
+     * taskAffinity applies only to a new task), so finishing it returns to the screen that asked.
+     */
+    private static void launchApproval(long shown) {
+        if (APPROVALS.launch(shown, top != null)) {
+            top.startActivity(new Intent(top, ApprovalActivity.class).putExtra(ApprovalActivity.EXTRA_SHOWN, shown));
+        }
     }
 
     /** Starts the secret window of {@code serial}, unless one of it exists or is starting (2026-11-25 A2-7 review). */
@@ -218,6 +260,38 @@ final class Screen {
             case "s_keep":
                 WINDOWS.keep(SecretWire.kept(frame));
                 break;
+            // 2026-11-28 A3-10 (spec/15 §8.4): the approval windows' frames (yw-android approval_wire).
+            case "a_open":
+                launchApproval(Json.number(frame, "shown", -1));
+                break;
+            case "a_close":
+                APPROVALS.close(Json.number(frame, "shown", -1));
+                break;
+            case "a_close_win": {
+                ApprovalActivity window = APPROVALS.findWin(Json.number(frame, "win", -1));
+                if (window != null) {
+                    window.closeFromRust();
+                }
+                break;
+            }
+            case "a_keep":
+                APPROVALS.keep(ApprovalWire.kept(frame));
+                break;
+            case "a_chars":
+            case "a_model":
+            case "a_bar": {
+                ApprovalActivity window = APPROVALS.findWin(Json.number(frame, "win", -1));
+                if (window != null) {
+                    if ("a_chars".equals(kind)) {
+                        window.measure(frame);
+                    } else if ("a_model".equals(kind)) {
+                        window.applyModel(frame);
+                    } else {
+                        window.applyBar(frame);
+                    }
+                }
+                break;
+            }
             case "s_model": {
                 SecretActivity window =
                         WINDOWS.find(Json.number(frame, "serial", -1), Json.number(frame, "win", -1));

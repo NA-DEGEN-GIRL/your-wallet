@@ -227,6 +227,10 @@ test("EVM: identity, fees, simulation, send, receipt and replacement", async () 
     assert.equal(await result(port, "/evm/1", "eth_call", [{ to, input: `0x70a08231${"0".repeat(64)}` }, "latest"]), `0x${5_000_000_000n.toString(16).padStart(64, "0")}`);
     assert.equal(await result(port, "/evm/1", "eth_getCode", [to, "latest"]), "0x6080");
     assert.equal((await rpc(port, "/evm/1", "debug_traceCall")).error.code, -32601);
+    // 2026-11-28 A3-10: the same chain without simulation; any other path below a chain is not served.
+    assert.equal((await rpc(port, "/evm/1/nosim", "eth_simulateV1", [{ blockStateCalls: [{ calls: [{ from: me, to, value: "0x5", input: "0x" }] }] }, "latest"])).error.code, -32601);
+    assert.equal(await result(port, "/evm/1/nosim", "eth_chainId"), "0x1");
+    assert.equal((await ask(port, { target: "/evm/1/other", body: {} })).status, 404);
     // Besu's published type 2 vector (chain 4, nonce 819): recorded, answered with its hash and never sent anywhere.
     assert.equal((await rpc(port, "/evm/1", "eth_sendRawTransaction", [`0x${BESU}`])).error.code, -32000);
     const hash = await result(port, "/evm/4", "eth_sendRawTransaction", [`0x${BESU}`]);

@@ -62,7 +62,7 @@ dependencies {
 // dev.yw.app.JvmTests exits non-zero on the first failure.
 def jvmPureSources = ['ProcessRule.java', 'Wire.java', 'IoFrame.java', 'Json.java', 'UiWire.java', 'SecretWire.java',
         'KeyLayout.java', 'KeyTracker.java', 'HeldButtons.java', 'BandFit.java', 'SecretWindows.java', 'FrontGate.java',
-        'HttpFrame.java', 'TimeZones.java']
+        'HttpFrame.java', 'TimeZones.java', 'ApprovalWire.java', 'ApprovalModel.java']
 def jvmTestClasses = layout.buildDirectory.dir('jvmTest/classes')
 def jvmTestCompile = tasks.register('jvmTestCompile', JavaCompile) {
     source = files(jvmPureSources.collect { "src/main/java/dev/yw/app/$it" }) + fileTree('src/jvmTest/java')

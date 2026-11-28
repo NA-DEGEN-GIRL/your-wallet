@@ -716,7 +716,14 @@ export function createMock(options = {}) {
       }
       if (FIXED_HOSTS.includes(host)) { send(501, "text/plain", "not implemented in the mock"); return; }
       const [root, network, ...rest] = parts;
-      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "")) rpc((method, params) => evm(state, Number(network), method, params));
+      // 2026-11-28 A3-10: `/evm/<chain>/nosim` is the same chain without `eth_simulateV1` (-32601), so the app shows a High
+      // request (E01, spec/03 §10.2) — the approval window's checkbox and 2 s hold on the emulator.
+      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && (rest.length === 0 || (rest.length === 1 && rest[0] === "nosim"))) {
+        rpc((method, params) => {
+          if (rest[0] === "nosim" && method === "eth_simulateV1") throw unknownMethod();
+          return evm(state, Number(network), method, params);
+        });
+      }
       else if (root === "sol" && Object.hasOwn(SOL_GENESIS, network ?? "")) rpc((method, params) => solana(state, network, method, params));
       else if (root === "btc" && Object.hasOwn(BTC, network ?? "")) {
         if (rest[0] === "api" && rest[1] === "v2") btc(network, "blockbook", rest.slice(2));

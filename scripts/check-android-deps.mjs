@@ -10,7 +10,8 @@
 //   node scripts/check-android-deps.mjs manifest <aapt2 dump xmltree 출력> <release|debug>
 //     권한 요청이 정확히 PERMISSIONS(2026-11-26 A3-2: INTERNET 하나; 전에는 하나도 없었다, §12, §18 42 N16)이고 각각 한 번;
 //     networkSecurityConfig가 있다; 백업·기기 이전 끔(§5.1); 모든 구성 요소는 exported="false"이고 런처 Activity 하나만
-//     true(§13); release는 debuggable이 아니다.
+//     true(§13); release는 debuggable이 아니다. 창 Activity(비밀·승인, 2026-11-28 A3-10, §8.4·§9.1)는 하나씩 있고
+//     최근 앱에서 빠지며 앱과 다른 작업 친화성을 가진다.
 //   node scripts/check-android-deps.mjs nscfiles <aapt2 dump resources 출력> <매니페스트 xmltree>  (2026-11-26 A3-2)
 //     매니페스트의 networkSecurityConfig가 가리키는 xml/network_security_config의 파일 둘(기본, v36)을 찍는다 — release는
 //     리소스 경로를 줄이므로(res/8G.xml 꼴) 이름이 아니라 리소스 표로 찾는다. raw 리소스 형식이 있으면 실패.
@@ -186,6 +187,12 @@ const PERMISSION_ELEMENTS = new Set(["uses-permission", "uses-permission-sdk-23"
  * A6-3 NFC, A7-2 FOREGROUND_SERVICE, A7-3 CAMERA; spec/15 §12, §18 56).
  */
 export const PERMISSIONS = ["android.permission.INTERNET"];
+/**
+ * The window Activities (2026-11-28 A3-10, spec/15 §8.4, §9.1): each is in the manifest once, not exported (above),
+ * excluded from the recent apps and with a task affinity of its own (never the app's), so no other app's task can take
+ * it in and it leaves no task of its own in the recent apps.
+ */
+export const WINDOW_ACTIVITIES = ["dev.yw.app.SecretActivity", "dev.yw.app.ApprovalActivity"];
 
 function isLauncher(element) {
   let main = false;
@@ -229,6 +236,7 @@ export function checkManifest(text, variant) {
   if (variant === "release" && debuggable !== undefined && debuggable !== "false") problems.push("release build is debuggable");
   let exported = 0;
   const requested = [];
+  const windows = [];
   walk(manifest, (element) => {
     if (PERMISSION_ELEMENTS.has(element.name)) {
       const name = element.attributes.get("name") ?? "";
@@ -237,6 +245,12 @@ export function checkManifest(text, variant) {
     }
     if (!COMPONENTS.has(element.name)) return;
     const name = element.attributes.get("name") ?? "?";
+    if (element.name === "activity" && WINDOW_ACTIVITIES.includes(name)) {
+      windows.push(name);
+      if (element.attributes.get("excludeFromRecents") !== "true") problems.push(`${name} is not excluded from the recent apps`);
+      const affinity = element.attributes.get("taskAffinity") ?? "";
+      if (affinity === "" || affinity === "dev.yw.app") problems.push(`${name} has no task affinity of its own`);
+    }
     const value = element.attributes.get("exported");
     if (value === "true") {
       exported += 1;
@@ -248,6 +262,10 @@ export function checkManifest(text, variant) {
     }
   });
   if (exported !== 1) problems.push(`${exported} exported components, expected only the launcher`);
+  for (const name of WINDOW_ACTIVITIES) {
+    const count = windows.filter((seen) => seen === name).length;
+    if (count !== 1) problems.push(`${name} is in the manifest ${count} times, expected once`);
+  }
   for (const name of PERMISSIONS) {
     if (!requested.includes(name)) problems.push(`permission ${name} is not requested`);
   }

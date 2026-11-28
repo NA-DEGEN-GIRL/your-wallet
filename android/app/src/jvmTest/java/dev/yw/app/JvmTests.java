@@ -49,6 +49,13 @@ public final class JvmTests {
         run("the bands get smaller only in a window lower than they are", JvmTests::bandFit);
         run("the app is in the background only with no Activity started", JvmTests::startedCount);
         run("the main screen shows only after the check of its own front", JvmTests::frontGate);
+        run("approval window facts are the bytes Rust decodes", JvmTests::approvalFacts);
+        run("a long batch of samples is split in order, none lost", JvmTests::approvalTouchSplit);
+        run("the pinned approval model is read and positioned as Rust lays it out", JvmTests::approvalModel);
+        run("an approval model Java cannot draw as laid out is not read", JvmTests::approvalModelRefused);
+        run("an approval bar replaces only the bar of its own revision", JvmTests::approvalBar);
+        run("every approval ink Rust writes has a colour", JvmTests::approvalInks);
+        run("approval windows close by approval window, by instance and by resync", JvmTests::approvalWindows);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);
@@ -1131,6 +1138,185 @@ public final class JvmTests {
         check(UiWire.qrModules(3, "aa8") == null, "short");
         check(UiWire.qrModules(3, "aa8z") == null, "not hex");
         check(UiWire.qrModules(0, "") == null, "empty");
+    }
+
+    /** 2026-11-28 A3-10: the facts of yw-android approval_wire::tests::the_java_facts, byte for byte. */
+    private static void approvalFacts() {
+        check(text(ApprovalWire.ready(3, 2, 1080, 2200, 2625, 1000, 26, Wire.factsMembers(35, "2026-10-01", false, false)))
+                .equals("{\"t\":\"a_ready\",\"shown\":3,\"win\":2,\"w\":1080,\"h\":2200,\"dens\":2625,\"font\":1000,\"mono\":26,"
+                        + "\"sdk\":35,\"patch\":\"2026-10-01\",\"adb\":false,\"adbw\":false}"), "ready");
+        check(text(ApprovalWire.metrics(2, 1080, 2200, 2625, 1000, 26))
+                .equals("{\"t\":\"a_metrics\",\"win\":2,\"w\":1080,\"h\":2200,\"dens\":2625,\"font\":1000,\"mono\":26}"), "metrics");
+        check(text(ApprovalWire.widths(2, 1, 40, new int[] {10, 0, 22}))
+                .equals("{\"t\":\"a_widths\",\"win\":2,\"req\":1,\"h\":40,\"w\":[10,0,22]}"), "widths");
+        check(text(ApprovalWire.widths(2, 3, 40, new int[0])).equals("{\"t\":\"a_widths\",\"win\":2,\"req\":3,\"h\":40,\"w\":[]}"),
+                "a height-only answer");
+        check(text(ApprovalWire.touch(2, 4, 0, 1, new long[][] {{10, -3, 1000}, {12, 20, 1004}}, 1000, 1005, 30, 2, 4098, 1, true))
+                .equals("{\"t\":\"a_touch\",\"win\":2,\"rev\":4,\"a\":0,\"p\":1,\"s\":[[10,-3,1000],[12,20,1004]],\"down\":1000,"
+                        + "\"sent\":1005,\"scroll\":30,\"flags\":2,\"src\":4098,\"tool\":1,\"focus\":true}"), "touch");
+        // Flags and sources are unsigned on the wire (a high bit set in Java's int is not a negative number).
+        check(text(ApprovalWire.touch(2, 4, 2, 1, new long[][] {{0, 0, 1}}, 1, 1, 0, 0x80000000, 0x1002, 1, false))
+                .contains("\"flags\":2147483648,\"src\":4098"), "unsigned flags");
+        check(text(ApprovalWire.key(2, 4, true, 0, 900, 905))
+                .equals("{\"t\":\"a_key\",\"win\":2,\"code\":4,\"down\":true,\"rep\":0,\"at\":900,\"sent\":905}"), "key");
+        for (String event : new String[] {"resume", "pause", "focus", "blur"}) {
+            check(text(ApprovalWire.life(2, event)).equals("{\"t\":\"a_life\",\"win\":2,\"e\":\"" + event + "\"}"), "life " + event);
+        }
+        check(text(ApprovalWire.tick(2, 1000, 1001)).equals("{\"t\":\"a_tick\",\"win\":2,\"at\":1000,\"sent\":1001}"), "tick");
+        check(text(ApprovalWire.scroll(2, 4, 120)).equals("{\"t\":\"a_scroll\",\"win\":2,\"rev\":4,\"y\":120}"), "scroll");
+        check(text(ApprovalWire.back(2)).equals("{\"t\":\"a_back\",\"win\":2}"), "back");
+        check(text(ApprovalWire.gone(3, 2)).equals("{\"t\":\"a_gone\",\"shown\":3,\"win\":2}"), "gone");
+        // Display facts as Rust takes them.
+        check(ApprovalWire.scale(2.625f) == 2625 && ApprovalWire.scale(0.01f) == 100 && ApprovalWire.scale(40f) == 10_000,
+                "scale");
+        check(ApprovalWire.width(10.2, 0) == 11 && ApprovalWire.width(-3, 0) == 0 && ApprovalWire.width(9e9, 1) == 4096
+                && ApprovalWire.width(Double.NaN, 1) == 1, "widths are rounded up and bounded");
+        check(ApprovalWire.side(0) == 1 && ApprovalWire.side(200_000) == 100_000, "sides are bounded");
+        // The frames' members: a_chars code points (one per Unicode scalar, as Rust's chars) and a_keep.
+        int[] asked = ApprovalWire.asked(Json.parse(utf8("{\"t\":\"a_chars\",\"win\":2,\"req\":5,\"role\":\"mono_small\","
+                + "\"chars\":\"0\uAC00\\\"\uD83D\uDE00\"}")));
+        check(asked != null && asked.length == 4 && asked[1] == 0xAC00 && asked[3] == 0x1F600, "asked code points");
+        StringBuilder many = new StringBuilder();
+        for (int at = 0; at <= ApprovalWire.ASK_MAX; at++) {
+            many.append('a');
+        }
+        check(ApprovalWire.asked(Json.parse(utf8("{\"chars\":\"" + many + "\"}"))) == null, "past the ask bound");
+        java.util.List<long[]> kept = ApprovalWire.kept(
+                Json.parse(utf8("{\"t\":\"a_keep\",\"wins\":[{\"shown\":7,\"win\":2},{\"shown\":8,\"win\":0}]}")));
+        check(kept.size() == 2 && kept.get(0)[0] == 7 && kept.get(0)[1] == 2 && kept.get(1)[0] == 8 && kept.get(1)[1] == 0,
+                "kept");
+        check(ApprovalWire.kept(Json.parse(utf8("{\"t\":\"a_keep\",\"wins\":[{\"shown\":7,\"win\":-1}]}"))).isEmpty(),
+                "an unreadable entry keeps nothing");
+    }
+
+    /** 2026-11-28 A3-10 (spec/15 §8.6 (f)): Rust refuses a fact past 64 samples, so a long batch goes as several. */
+    private static void approvalTouchSplit() {
+        long[][] samples = new long[150][];
+        for (int at = 0; at < samples.length; at++) {
+            samples[at] = new long[] {at, at, 1000 + at};
+        }
+        java.util.List<byte[]> facts = ApprovalWire.touches(2, 4, 1, 1, samples, 900, 1200, 0, 0, 4098, 1, true);
+        check(facts.size() == 3, "three facts");
+        Object first = Json.parse(facts.get(0));
+        Object last = Json.parse(facts.get(2));
+        check(Json.number(first, "a", -1) == 2 && Json.list(first, "s").size() == 64, "the oldest 64 as a move");
+        check(Json.number(Json.parse(facts.get(1)), "a", -1) == 2 && Json.list(Json.parse(facts.get(1)), "s").size() == 64,
+                "the next 64 as a move");
+        check(Json.number(last, "a", -1) == 1 && Json.list(last, "s").size() == 22, "the event's own action with the rest");
+        long expected = 1000;
+        for (byte[] fact : facts) {
+            for (Object sample : Json.list(Json.parse(fact), "s")) {
+                check(((Long) ((java.util.List<?>) sample).get(2)) == expected, "in order, none lost");
+                expected++;
+            }
+        }
+        check(expected == 1150, "every sample sent");
+        check(ApprovalWire.touches(2, 4, 0, 1, new long[][] {{1, 2, 3}}, 3, 3, 0, 0, 4098, 1, true).size() == 1, "one fact");
+    }
+
+    /** The model of yw-android approval_wire::tests::the_frames. */
+    private static final String APPROVAL_MODEL = "{\"t\":\"a_model\",\"win\":2,\"rev\":3,\"fonts\":[{\"r\":\"body\",\"h\":40,"
+            + "\"cp\":[97,98],\"w\":[10,11]}],\"top\":[],\"view\":[0,10,1080,900],\"content\":1500,\"items\":[{\"k\":\"text\",\"x\":4,"
+            + "\"y\":-2,\"r\":\"body\",\"c\":\"text\",\"s\":\"ab\",\"m\":[[0,1,\"escape\"]]},{\"k\":\"box\",\"b\":[0,1,2,3],\"f\":\"card\","
+            + "\"l\":\"card_border\",\"rad\":5}],\"bar\":[],\"focus\":\"reject\"}";
+
+    private static void approvalModel() {
+        ApprovalModel model = ApprovalModel.parse(Json.parse(utf8(APPROVAL_MODEL)));
+        check(model != null && model.win == 2 && model.rev == 3 && model.content == 1500, "read");
+        check(java.util.Arrays.equals(model.view, new int[] {0, 10, 1080, 900}) && model.maxScroll() == 610, "viewport");
+        check(model.height("body") == 40 && model.height("mono") == 0, "line heights");
+        ApprovalModel.Item text = model.items.get(0);
+        check(text.text && "body".equals(text.role) && text.y == -2, "a text item");
+        check(java.util.Arrays.equals(text.xs, new int[] {4, 14}), "code point i at x plus the advances before it");
+        check(text.colors[0] == ApprovalModel.color("escape") && text.colors[1] == ApprovalModel.color("text"), "marks");
+        ApprovalModel.Item box = model.items.get(1);
+        check(!box.text && java.util.Arrays.equals(box.box, new int[] {0, 1, 2, 3}) && box.radius == 5
+                && box.fill == ApprovalModel.color("card") && box.line == ApprovalModel.color("card_border"), "a box");
+        check(!model.blank(), "not blank");
+        ApprovalModel blank = ApprovalModel.parse(Json.parse(utf8("{\"t\":\"a_model\",\"win\":2,\"rev\":4,\"fonts\":[],\"top\":[],"
+                + "\"view\":[0,0,1080,0],\"content\":0,\"items\":[],\"bar\":[],\"focus\":\"reject\"}")));
+        check(blank != null && blank.blank() && blank.maxScroll() == 0, "the empty model of a window waiting for widths");
+    }
+
+    private static void approvalModelRefused() {
+        String[][] edits = {
+            {"\"focus\":\"reject\"", "\"focus\":\"approve\""},
+            {"\"r\":\"body\",\"c\"", "\"r\":\"huge\",\"c\""},
+            {"\"c\":\"text\"", "\"c\":\"pink\""},
+            {"\"s\":\"ab\"", "\"s\":\"abc\""},
+            {"[[0,1,\"escape\"]]", "[[0,3,\"escape\"]]"},
+            {"[[0,1,\"escape\"]]", "[[1,0,\"escape\"]]"},
+            {"\"rev\":3", "\"rev\":0"},
+            {"\"win\":2", "\"win\":0"},
+            {"[0,10,1080,900]", "[0,900,1080,10]"},
+            {"\"content\":1500", "\"content\":-1"},
+            {"\"w\":[10,11]", "\"w\":[10]"},
+            {"\"w\":[10,11]", "\"w\":[10,4097]"},
+            {"\"h\":40", "\"h\":0"},
+            {"\"rad\":5", "\"rad\":5,\"x\":1"},
+            {"\"k\":\"box\"", "\"k\":\"image\""},
+            {",\"focus\":\"reject\"", ""},
+        };
+        for (String[] edit : edits) {
+            String frame = APPROVAL_MODEL.replace(edit[0], edit[1]);
+            check(!frame.equals(APPROVAL_MODEL), "the edit applies: " + edit[1]);
+            check(ApprovalModel.parse(Json.parse(utf8(frame))) == null, "refused: " + edit[1]);
+        }
+        String twice = APPROVAL_MODEL.replace("\"fonts\":[{\"r\":\"body\",\"h\":40,\"cp\":[97,98],\"w\":[10,11]}]",
+                "\"fonts\":[{\"r\":\"body\",\"h\":40,\"cp\":[97,98],\"w\":[10,11]},{\"r\":\"body\",\"h\":40,\"cp\":[],\"w\":[]}]");
+        check(ApprovalModel.parse(Json.parse(utf8(twice))) == null, "a role's table twice");
+        check(ApprovalModel.parse(Json.parse(utf8("{\"t\":\"a_bar\",\"win\":2,\"rev\":3,\"bar\":[]}"))) == null, "not a model");
+    }
+
+    private static void approvalBar() {
+        ApprovalModel model = ApprovalModel.parse(Json.parse(utf8(APPROVAL_MODEL)));
+        ApprovalModel next = model.withBar(Json.parse(utf8("{\"t\":\"a_bar\",\"win\":2,\"rev\":3,\"bar\":[{\"k\":\"text\",\"x\":0,"
+                + "\"y\":0,\"r\":\"body\",\"c\":\"muted\",\"s\":\"ba\",\"m\":[]}]}")));
+        check(next != null && next.bar.size() == 1 && next.items == model.items && next.rev == 3, "same revision: the bar");
+        check(java.util.Arrays.equals(next.bar.get(0).xs, new int[] {0, 11}), "positioned from the model's tables");
+        check(model.withBar(Json.parse(utf8("{\"t\":\"a_bar\",\"win\":2,\"rev\":4,\"bar\":[]}"))) == null, "another revision");
+        check(model.withBar(Json.parse(utf8("{\"t\":\"a_bar\",\"win\":3,\"rev\":3,\"bar\":[]}"))) == null, "another window");
+        check(model.withBar(Json.parse(utf8("{\"t\":\"a_bar\",\"win\":2,\"rev\":3,\"bar\":[{\"k\":\"text\",\"x\":0,\"y\":0,"
+                + "\"r\":\"body\",\"c\":\"muted\",\"s\":\"z\",\"m\":[]}]}"))) == null, "a code point with no width");
+    }
+
+    /** The words of yw-android approval_wire::ink_words and approval_host::layout::Role::ALL. */
+    private static void approvalInks() {
+        String[] rust = {"text", "muted", "info_text", "info_bg", "info_accent", "card", "card_border", "danger_bg",
+            "danger_text", "danger_accent", "warn_bg", "warn_text", "warn_accent", "blocked_bg", "blocked_text", "focus",
+            "primary_text", "escape", "ai_bg", "primary", "disabled", "bg"};
+        for (String word : rust) {
+            check(ApprovalModel.color(word) != null, "ink " + word);
+        }
+        check(ApprovalModel.inkWords().size() == rust.length, "no other ink");
+        check(ApprovalModel.color("pink") == null && ApprovalModel.color(null) == null, "unknown inks");
+        check(ApprovalModel.ROLES.equals(java.util.Arrays.asList("title", "subtitle", "body", "bold", "caption", "mono",
+                "mono_small")), "roles");
+    }
+
+    /** 2026-11-28 A3-10 (spec/15 §8.4): the approval windows in a SecretWindows, a_close_win by instance alone. */
+    private static void approvalWindows() {
+        SecretWindows<FakeWin> windows = new SecretWindows<>();
+        check(windows.launch(7, true) && windows.admits(7, false), "an asked approval window lives");
+        check(!windows.admits(7, true), "a restored one does not");
+        FakeWin first = new FakeWin(7, 1);
+        windows.created(first);
+        check(!windows.launch(7, true), "not started twice");
+        check(windows.findWin(1) == first && windows.findWin(2) == null, "found by instance alone");
+        FakeWin late = new FakeWin(7, 2);
+        windows.created(late);
+        FakeWin found = windows.findWin(2);
+        if (found != null) {
+            found.closeFromRust();
+        }
+        check(late.closed && !first.closed, "a_close_win closes that instance only");
+        windows.destroyed(late);
+        windows.close(7);
+        check(first.closed && !windows.admits(7, false), "a_close closes the approval window's every instance");
+    }
+
+    private static String text(byte[] bytes) {
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     private static byte[] utf8(String text) {

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
-  PERMISSIONS, checkApk, checkManifest, checkNetworkConfig, checkRuntime, configFiles, readExpected, resolvedRuntime,
+  PERMISSIONS, WINDOW_ACTIVITIES, checkApk, checkManifest, checkNetworkConfig, checkRuntime, configFiles, readExpected, resolvedRuntime,
   zipEntries,
 } from "./check-android-deps.mjs";
 
@@ -230,7 +230,15 @@ const usesPermission = (name) => [
   "      E: uses-permission (line=5)",
   `        A: ${NS}:name(0x01010003)="${name}" (Raw: "${name}")`,
 ];
-function manifest({ application = [], components = null, extra = [], debuggable = null, permissions = ["android.permission.INTERNET"] } = {}) {
+const windowActivity = (name, { recents = "true", affinity = `${name.toLowerCase()}.task` } = {}) => [
+  "          E: activity (line=44)",
+  `            A: ${NS}:name(0x01010003)="${name}" (Raw: "${name}")`,
+  `            A: ${NS}:exported(0x01010010)=false`,
+  ...(recents === null ? [] : [`            A: ${NS}:excludeFromRecents(0x01010017)=${recents}`]),
+  ...(affinity === null ? [] : [`            A: ${NS}:taskAffinity(0x01010012)="${affinity}" (Raw: "${affinity}")`]),
+];
+const WINDOWS = [...windowActivity("dev.yw.app.SecretActivity"), ...windowActivity("dev.yw.app.ApprovalActivity")];
+function manifest({ application = [], components = null, extra = [], debuggable = null, permissions = ["android.permission.INTERNET"], windows = WINDOWS } = {}) {
   const lines = [
     `N: android=${NS} (line=2)`,
     "  E: manifest (line=2)",
@@ -256,6 +264,7 @@ function manifest({ application = [], components = null, extra = [], debuggable 
     "          E: meta-data (line=30)",
     `            A: ${NS}:name(0x01010003)="android.webkit.WebView.MetricsOptOut" (Raw: "android.webkit.WebView.MetricsOptOut")`,
     `            A: ${NS}:value(0x01010024)=true`,
+    ...windows,
     ...(components ?? [
       "          E: activity (line=34)",
       `            A: ${NS}:name(0x01010003)="dev.yw.app.MainActivity" (Raw: "dev.yw.app.MainActivity")`,
@@ -316,6 +325,25 @@ test("a second exported component, or one without exported=\"false\", fails", ()
   ]);
   assert.deepEqual(checkManifest(build(service(null)), "release"), ["service dev.yw.app.Relay does not set exported=\"false\""]);
   assert.deepEqual(checkManifest(manifest({ components: [] }), "release"), ["0 exported components, expected only the launcher"]);
+});
+
+test("the window Activities are there once, out of the recent apps, with an affinity of their own (2026-11-28 A3-10, spec/15 §8.4)", () => {
+  const secret = windowActivity("dev.yw.app.SecretActivity");
+  const approval = (options) => windowActivity("dev.yw.app.ApprovalActivity", options);
+  assert.deepEqual(checkManifest(manifest({ windows: [...secret, ...approval()] }), "release"), []);
+  assert.deepEqual(checkManifest(manifest({ windows: secret }), "release"),
+    ["dev.yw.app.ApprovalActivity is in the manifest 0 times, expected once"]);
+  assert.deepEqual(checkManifest(manifest({ windows: [...secret, ...approval(), ...approval()] }), "release"),
+    ["dev.yw.app.ApprovalActivity is in the manifest 2 times, expected once"]);
+  assert.deepEqual(checkManifest(manifest({ windows: [...secret, ...approval({ recents: "false" })] }), "release"),
+    ["dev.yw.app.ApprovalActivity is not excluded from the recent apps"]);
+  assert.deepEqual(checkManifest(manifest({ windows: [...secret, ...approval({ recents: null })] }), "release"),
+    ["dev.yw.app.ApprovalActivity is not excluded from the recent apps"]);
+  assert.deepEqual(checkManifest(manifest({ windows: [...secret, ...approval({ affinity: null })] }), "release"),
+    ["dev.yw.app.ApprovalActivity has no task affinity of its own"]);
+  assert.deepEqual(checkManifest(manifest({ windows: [...secret, ...approval({ affinity: "dev.yw.app" })] }), "release"),
+    ["dev.yw.app.ApprovalActivity has no task affinity of its own"]);
+  assert.deepEqual(WINDOW_ACTIVITIES, ["dev.yw.app.SecretActivity", "dev.yw.app.ApprovalActivity"]);
 });
 
 test("extractNativeLibs, the WebView metrics opt-out and testOnly are checked (D28, spec/15 §13 5)", () => {

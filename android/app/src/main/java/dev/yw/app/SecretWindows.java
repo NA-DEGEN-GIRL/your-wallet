@@ -23,6 +23,11 @@ import java.util.Set;
  *
  * <p>Before this review, Screen kept one secret window, the last one made, and set it to null when that one was
  * destroyed; MainActivity sent {@code life back} on its own onStop.
+ *
+ * <p>2026-11-28 A3-10 (spec/15 §8.4): a second instance keeps the approval windows ({@link ApprovalActivity}) by the
+ * same rules, the session being the approval window's {@code ShownId} ({@code a_open}, {@code a_close}, {@code a_keep}
+ * with win 0 for an asked one; {@code a_close_win} by instance alone, {@link #findWin}). Its started count is unused:
+ * the app's count stays the secret instance's ({@link Screen#started}).
  */
 final class SecretWindows<W extends SecretWindows.Win> {
     /** A secret window as the registry sees it. */
@@ -150,6 +155,19 @@ final class SecretWindows<W extends SecretWindows.Win> {
     W find(long serial, long win) {
         for (W window : live) {
             if (window.serial() == serial && window.win() == win) {
+                return window;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The live window whose instance id is {@code win}, of any session, or null (2026-11-28 A3-10: the approval windows'
+     * {@code a_close_win}, {@code a_chars}, {@code a_model} and {@code a_bar} name the instance only).
+     */
+    W findWin(long win) {
+        for (W window : live) {
+            if (window.win() == win) {
                 return window;
             }
         }
