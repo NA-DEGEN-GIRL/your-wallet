@@ -7,9 +7,13 @@
 //! lifecycle facts, display facts, new layouts and stalls, with an independent oracle: the
 //! session never approves without one clean `ACTION_DOWN` on `승인` (a finger or stylus on a
 //! touchscreen, unobscured, one pointer, focused, fresh, at or after the host saw the gate armed)
-//! followed by only clean facts of the same gesture with no gap over 250 ms, and for a High
-//! request a press of 2 s (by the release's event time, or by the time the tick that completed it
-//! was handled); a Standard request only at a clean release. No `ApproveActivated`,
+//! followed by only clean facts of the same gesture with no gap over 250 ms, and only at a clean
+//! release — for a High request one 2 s after the press by the release's own event time, from a
+//! finger not lifted before then. 2026-11-28 (A3-9 review): the sessions are opened as the
+//! wallet opens the Android shell's flows (`complete_holds_at_release`), the generator also makes
+//! holds whose finger is lifted early while the release is still on its way (ticks in time
+//! meanwhile), and a tick approval is a failure (before, the oracle let a tick handled 2 s after
+//! the press approve, which a delayed release of a short tap could reach). No `ApproveActivated`,
 //! `SpacePressed` or `SpaceReleased` is ever built.
 //! Run with `cargo test --release -p yw-android --test fuzz_lite_approval_touch -- --ignored`.
 
@@ -74,14 +78,16 @@ fn request(risk: RiskLevel) -> ApprovalRequest {
 }
 
 /// A session shown at `START`, not yet in the foreground: High (its checkbox already ticked) or
-/// a Standard connect window with one account.
+/// a Standard connect window with one account. 2026-11-28 (A3-9 review): opened as the wallet
+/// opens every flow of the Android shell, so a High hold completes only at its release
+/// (`complete_holds_at_release`, spec/15 §8.6 (c)).
 fn session(high: bool) -> ApprovalSession {
     let prepare = if high {
         PrepareState::Ready(ReadyContent::Signing(Box::new(request(RiskLevel::High))))
     } else {
         PrepareState::Ready(ReadyContent::Connect(ConnectView { accounts: 1 }))
     };
-    ApprovalSession::new(
+    let mut session = ApprovalSession::new(
         ApprovalGate {
             prepare,
             ack_checked: high,
@@ -93,7 +99,9 @@ fn session(high: bool) -> ApprovalSession {
         },
         START,
     )
-    .unwrap_or_else(|_| unreachable!("a valid session"))
+    .unwrap_or_else(|_| unreachable!("a valid session"));
+    session.complete_holds_at_release();
+    session
 }
 
 fn map(rev: u64, high: bool) -> HitMap {
@@ -231,6 +239,8 @@ fn finger(action: i32, x: i32, y: i32, at: u64, down: u64) -> Touch {
     }
 }
 
+/// 2026-11-28 (A3-9 review): a High hold completes at its release after 2 s, never on a tick
+/// (before, the tick at 2 s approved).
 #[test]
 fn a_clean_two_second_hold_approves_high_and_a_tap_standard() {
     let mut world = World::new(true);
@@ -241,12 +251,16 @@ fn a_clean_two_second_hold_approves_high_and_a_tap_standard() {
         world.touch(&finger(ACTION_DOWN, 750, 1_700, down, down), now),
         InteractionStatus::Pending
     );
-    let mut status = InteractionStatus::Pending;
-    while status == InteractionStatus::Pending && now < down + 2_200 {
+    while now < down + 2_500 {
         now += 50;
-        status = world.tick(now, now);
+        assert_eq!(world.tick(now, now), InteractionStatus::Pending, "{now}");
     }
-    assert_eq!(status, InteractionStatus::Approved);
+    assert!(world.session.interaction().hold_source().is_some());
+    now += 20;
+    assert_eq!(
+        world.touch(&finger(ACTION_UP, 750, 1_700, now, down), now),
+        InteractionStatus::Approved
+    );
     assert!(now >= down + HIGH_RISK_HOLD_MS);
 
     let mut world = World::new(false);
@@ -281,6 +295,33 @@ fn a_stalled_short_tap_never_approves_high() {
     );
     // The ticks after it go on: the hold was reset, nothing completes.
     let mut now = down + 2_200;
+    for _ in 0..60 {
+        now += 50;
+        assert_eq!(world.tick(now, now), InteractionStatus::Pending);
+    }
+}
+
+/// 2026-11-28 (A3-9 review, the reviewer's probe): a 0.2 s tap whose release reaches Rust 2 s
+/// late while the window's ticks keep coming in time (an input queue delayed apart from the
+/// timer) never approves a High request: no tick completes the hold, and the late release is
+/// judged by its own event time. Before the review the tick at 2 s approved.
+#[test]
+fn a_late_release_with_live_ticks_never_approves_high() {
+    let mut world = World::new(true);
+    let mut now = START;
+    world.shown(&mut now);
+    let down = now;
+    let _ = world.touch(&finger(ACTION_DOWN, 750, 1_700, down, down), now);
+    while now < down + 2_000 {
+        now += 50;
+        assert_eq!(world.tick(now, now), InteractionStatus::Pending, "{now}");
+    }
+    // The release of the finger lifted at 0.2 s, sent by Java when it got it.
+    let release = Touch {
+        sent_ms: now,
+        ..finger(ACTION_UP, 750, 1_700, down + 200, down)
+    };
+    assert_eq!(world.touch(&release, now), InteractionStatus::Pending);
     for _ in 0..60 {
         now += 50;
         assert_eq!(world.tick(now, now), InteractionStatus::Pending);
@@ -391,6 +432,14 @@ struct Gen {
     down: u64,
     /// A well-behaved hold under way until this time, if any.
     hold_until: Option<u64>,
+    /// 2026-11-28 (A3-9 review): the hold's finger was really lifted at this time, under 2 s
+    /// after its press, and its release is still on its way (delivered at `hold_until`, ticks
+    /// in time meanwhile). Cleared when that release is generated.
+    late_up: Option<u64>,
+    /// When the finger of the latest press was really lifted, if that is known to be before its
+    /// release arrived (`late_up`); cleared by the next press. No High approval may come from a
+    /// press whose finger was lifted before its 2 s.
+    lifted: Option<u64>,
     /// The newest touch and tick event times (real ones never go back).
     touch_at: u64,
     tick_at: u64,
@@ -452,6 +501,7 @@ fn gen_touch(rng: &mut Rng, state: &mut Gen) -> Touch {
     state.touch_at = state.touch_at.max(event.min(now));
     if action == ACTION_DOWN {
         state.down = event;
+        state.lifted = None;
     }
     let count = match action {
         ACTION_MOVE | ACTION_UP if noisy && rng.chance(2) => 70,
@@ -577,9 +627,47 @@ fn gen_noise(rng: &mut Rng, state: &mut Gen) -> Fact {
 fn gen_fact(rng: &mut Rng, state: &mut Gen) -> Fact {
     if let Some(until) = state.hold_until {
         if state.now >= until {
+            if let Some(lift) = state.late_up.take() {
+                state.hold_until = None;
+                // The release of a finger lifted earlier, sent by Java when it got it.
+                let (x, y) = approve_point(rng);
+                let event = lift.max(state.touch_at);
+                state.touch_at = event;
+                return Fact::Touch(Touch {
+                    rev: state.rev,
+                    action: ACTION_UP,
+                    pointers: 1,
+                    samples: vec![Sample {
+                        x,
+                        y,
+                        event_ms: event,
+                    }],
+                    down_ms: state.down,
+                    sent_ms: state.now,
+                    scroll: 0,
+                    flags: 0,
+                    source: SOURCE_TOUCHSCREEN,
+                    tool: TOOL_TYPE_FINGER,
+                    focus: true,
+                });
+            }
+            // The release (`gen_touch` reads the hold), then the hold is over.
             let touch = gen_touch(rng, state);
             state.hold_until = None;
             return Fact::Touch(touch);
+        }
+        if state.late_up.is_some() {
+            // The finger is up: no touch of it comes before its release; the ticks keep coming.
+            return if rng.chance(90) {
+                let at = state.now.saturating_sub(rng.below(20)).max(state.tick_at);
+                state.tick_at = at;
+                Fact::Tick(Stamp {
+                    event_ms: at,
+                    sent_ms: state.now,
+                })
+            } else {
+                gen_noise(rng, state)
+            };
         }
         return if rng.chance(70) {
             let at = state.now.saturating_sub(rng.below(20)).max(state.tick_at);
@@ -595,11 +683,21 @@ fn gen_fact(rng: &mut Rng, state: &mut Gen) -> Fact {
         };
     }
     if rng.chance(8) {
-        // A well-behaved press on `승인`, to be held for 0.1–3 s.
+        // A well-behaved press on `승인`, to be held for 0.1–3 s; or (2026-11-28 A3-9 review)
+        // lifted after 0.1–1.9 s with its release delivered 2–2.5 s after the press.
         let (x, y) = approve_point(rng);
         state.down = state.now;
         state.touch_at = state.now;
-        state.hold_until = Some(state.now + 100 + rng.below(2_900));
+        if rng.chance(25) {
+            let lift = state.now + 100 + rng.below(1_800);
+            state.late_up = Some(lift);
+            state.lifted = Some(lift);
+            state.hold_until = Some(state.now + HIGH_RISK_HOLD_MS + rng.below(500));
+        } else {
+            state.late_up = None;
+            state.lifted = None;
+            state.hold_until = Some(state.now + 100 + rng.below(2_900));
+        }
         return Fact::Touch(Touch {
             rev: state.rev,
             action: ACTION_DOWN,
@@ -735,6 +833,8 @@ fn fuzz_run(rng: &mut Rng, high: bool, approvals: &mut u32) {
         rev: 1,
         down: START,
         hold_until: None,
+        late_up: None,
+        lifted: None,
         touch_at: 0,
         tick_at: 0,
     };
@@ -752,11 +852,18 @@ fn fuzz_run(rng: &mut Rng, high: bool, approvals: &mut u32) {
     }
     let mut candidate: Option<Candidate> = None;
     for _ in 0..160 {
-        state.now += match rng.below(100) {
-            0..=4 => 0,
-            5..=89 => 10 + rng.below(50),
-            90..=96 => 200 + rng.below(100),
-            _ => 300 + rng.below(3_000),
+        // During a well-behaved hold (and while its release is on its way) the window's timer
+        // keeps its time, mostly: a High hold now approves only at its release, so the run needs
+        // holds that last their 2 s (2026-11-28 A3-9 review).
+        state.now += if state.hold_until.is_some() && rng.chance(97) {
+            10 + rng.below(40)
+        } else {
+            match rng.below(100) {
+                0..=4 => 0,
+                5..=89 => 10 + rng.below(50),
+                90..=96 => 200 + rng.below(100),
+                _ => 300 + rng.below(3_000),
+            }
         };
         let now = state.now;
         let fact = gen_fact(rng, &mut state);
@@ -795,44 +902,47 @@ fn fuzz_run(rng: &mut Rng, high: bool, approvals: &mut u32) {
             Fact::Scrolled(rev, scroll) => world.touch.scrolled(*rev, *scroll),
         };
         let status = world.apply(&inputs, now);
-        let previous = candidate;
         candidate = oracle_after(&fact, candidate, &mut oracle, armed_since, now);
         if let Fact::Map(rev) = fact {
             oracle.rev = rev;
         }
         if status == InteractionStatus::Approved {
             *approvals += 1;
-            let release = matches!(&fact, Fact::Touch(touch) if touch.action == ACTION_UP);
-            let tick = matches!(fact, Fact::Tick(_));
-            assert!(release || tick, "approved by {fact:?}");
-            let press = if release {
-                candidate
-            } else {
-                previous.and(candidate)
+            // 2026-11-28 (A3-9 review): only a release approves, High included (before, a tick
+            // handled 2 s after the press could, and the oracle checked only that handling time).
+            assert!(
+                matches!(&fact, Fact::Touch(touch) if touch.action == ACTION_UP),
+                "approved by {fact:?}"
+            );
+            let Fact::Touch(touch) = &fact else {
+                return;
             };
             assert!(
-                press.is_some(),
+                candidate.is_some(),
                 "approved with no clean press on `승인`: {fact:?}"
             );
-            let Some(press) = press else {
+            let Some(press) = candidate else {
                 return;
             };
             assert!(
                 !press.stalled,
                 "approved across a stall: {fact:?} {press:?}"
             );
-            if let Fact::Touch(touch) = &fact {
-                let at = touch.samples.last().map_or(0, |sample| sample.event_ms);
-                assert!(
-                    !high || at >= press.down + HIGH_RISK_HOLD_MS,
-                    "a High release under 2 s: {fact:?} {press:?}"
-                );
-            }
-            if let Fact::Tick(stamp) = &fact {
-                assert!(high, "a Standard request approved by a tick");
-                assert!(now >= press.down + HIGH_RISK_HOLD_MS, "{press:?} {now}");
-                assert!(now.saturating_sub(stamp.event_ms) <= MAX_AGE_MS);
-            }
+            let at = touch.samples.last().map_or(0, |sample| sample.event_ms);
+            assert!(
+                !high || at >= press.down + HIGH_RISK_HOLD_MS,
+                "a High release under 2 s: {fact:?} {press:?}"
+            );
+            // A finger really lifted before its 2 s, whose release was still on its way, never
+            // approves High (the release that arrives is late; nothing before it completes).
+            assert!(
+                !high
+                    || state
+                        .lifted
+                        .is_none_or(|lift| lift >= press.down + HIGH_RISK_HOLD_MS),
+                "a High hold approved after its finger was lifted: {fact:?} {press:?} {:?}",
+                state.lifted
+            );
             return;
         }
         if status == InteractionStatus::Rejected {

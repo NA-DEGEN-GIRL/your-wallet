@@ -10453,6 +10453,12 @@ const ANDROID_MAPPED: [&str; 6] = [
 /// the activation nor Space is ever built on Android).
 const ANDROID_NEVER: [&str; 3] = ["ApproveActivated", "SpacePressed", "SpaceReleased"];
 
+/// The approval types only the map names in yw-android, as bare words (2026-11-28 A3-9 review: a
+/// renamed import or an alias, `ApprovalSignal as Sig` or `type Sig = ApprovalSignal`, then built
+/// `Sig::Seen { .. }` with none of [`ANDROID_MAPPED`]); and no file, the map included, renames one
+/// with `as`.
+const ANDROID_MAPPED_TYPES: [&str; 3] = ["ApprovalInput", "ApprovalSignal", "InteractionEvent"];
+
 /// Whether `word` occurs in `code` with no identifier character right before it.
 fn names_from(code: &str, word: &str) -> bool {
     code.match_indices(word)
@@ -10481,9 +10487,19 @@ fn android_approval_findings(files: &[Src]) -> (Vec<String>, usize) {
         if code.contains("Cmd::Approval(") {
             findings.push(format!("{name}: sends `Cmd::Approval(`"));
         }
+        for word in ANDROID_MAPPED_TYPES {
+            if renames(code, word) > 0 {
+                findings.push(format!("{name}: renames `{word}`"));
+            }
+        }
         if name != ANDROID_APPROVAL_MAP_FILE {
             for word in ANDROID_MAPPED {
                 if names_from(code, word) {
+                    findings.push(format!("{name}: names `{word}`"));
+                }
+            }
+            for word in ANDROID_MAPPED_TYPES {
+                if has_word(code, word) {
                     findings.push(format!("{name}: names `{word}`"));
                 }
             }
@@ -10520,7 +10536,10 @@ fn android_approval_findings(files: &[Src]) -> (Vec<String>, usize) {
 /// the map included, names `ApproveActivated`, `SpacePressed` or `SpaceReleased`; none sends
 /// `Cmd::Approval(` yet (the approval host comes in A3-8 and changes this line), and the map names
 /// no wallet, `Cmd` or `Effect`. yw-android's own source check `no_approval_input_is_decoded` keeps
-/// the wire free of an approval decoder.
+/// the wire free of an approval decoder. 2026-11-28 (A3-9 review): outside the map no file names
+/// `ApprovalInput`, `ApprovalSignal` or `InteractionEvent` at all, and no file renames one with
+/// `as` ([`ANDROID_MAPPED_TYPES`]; before, a renamed import or an alias in a folder file such as
+/// `ui_host/` built `ToggleAck` or `Seen` unseen).
 #[test]
 fn android_approval_input_is_built_only_by_the_mapper() {
     let files = production_code();
@@ -10561,6 +10580,38 @@ fn android_approval_findings_on_made_up_code() {
         (
             other("fn f() { wallet.on_cmd(Cmd::Approval(input)); }"),
             "sends `Cmd::Approval(`",
+        ),
+        // 2026-11-28 (A3-9 review): a renamed import in a folder file, and an alias.
+        (
+            src(
+                "yw-android/src/ui_host/x.rs",
+                "use yw_engine::approval::flow::{ApprovalInput as In, ApprovalSignal as Sig}; fn \
+                 f() { In { shown, foreground: true, signal: Sig::ToggleAck } }",
+            ),
+            "renames `ApprovalInput`",
+        ),
+        (
+            src(
+                "yw-android/src/ui_host/x.rs",
+                "use yw_engine::approval::flow::{ApprovalInput as In, ApprovalSignal as Sig};",
+            ),
+            "names `ApprovalSignal`",
+        ),
+        (
+            other("type Sig = ApprovalSignal; fn f() { let s = Sig::Seen { view_rev, regions }; }"),
+            "names `ApprovalSignal`",
+        ),
+        (
+            other("fn f(input: ApprovalInput) {}"),
+            "names `ApprovalInput`",
+        ),
+        (
+            src(
+                ANDROID_APPROVAL_MAP_FILE,
+                "use yw_engine::approval::interaction::InteractionEvent as E; const fn input(&self) \
+                 -> ApprovalInput { ApprovalInput { shown } } fn down(&self) { PointerPressed }",
+            ),
+            "renames `InteractionEvent`",
         ),
         (
             src(

@@ -63,7 +63,10 @@ pub struct Services {
     /// monospace columns and reports them with `ApprovalSignal::Metrics` and the regions seen
     /// with `ApprovalSignal::Seen`. Every approval flow is then opened with the "모두 본 뒤 arm"
     /// rule on and never arms before the window's first `Metrics`
-    /// (`ApprovalSession::await_display_facts`). Only narrows; not in `Debug`.
+    /// (`ApprovalSession::await_display_facts`). 2026-11-28 (A3-9 review, spec/15 §8.6 (c)):
+    /// and its High holds complete only at their release
+    /// (`ApprovalSession::complete_holds_at_release`; the touch map judges a release by its own
+    /// event times). Only narrows; not in `Debug`.
     pub seen_all: bool,
 }
 

@@ -933,6 +933,49 @@ fn a_batched_move_is_followed_sample_by_sample() {
     assert_eq!(feed(&mut touch, &up(ACK, T, T + 50)), []);
 }
 
+/// 2026-11-28 (A3-9 review): a fact whose times fail moves no time of the window, so one sent time
+/// far ahead (a hover, a tick, a key release) does not make every later fact "go back": a clean
+/// tap still holds and releases, and a fresh `Back` still rejects.
+#[test]
+fn a_fact_with_bad_times_moves_no_time() {
+    let ahead = T + 10_000_000;
+    let mut touch = ready(false);
+    let hover = Touch {
+        sent_ms: ahead,
+        ..finger(ACTION_HOVER_MOVE, CONTENT, T)
+    };
+    assert_eq!(signals(&touch.touch(&hover, ARMED, T)), []);
+    let _ = touch.tick(
+        Stamp {
+            event_ms: T,
+            sent_ms: ahead,
+        },
+        T,
+    );
+    let release = Key {
+        code: KEYCODE_ENTER,
+        down: false,
+        repeat: 0,
+        stamp: Stamp {
+            event_ms: T,
+            sent_ms: ahead,
+        },
+    };
+    assert_eq!(signals(&touch.key(release, T)), []);
+    assert_eq!(
+        feed(&mut touch, &finger(ACTION_DOWN, APPROVE, T + 10)),
+        [PRESSED]
+    );
+    assert_eq!(feed(&mut touch, &up(APPROVE, T + 10, T + 60)), [RELEASED]);
+    let back = Key {
+        code: KEYCODE_BACK,
+        down: true,
+        repeat: 0,
+        stamp: stamp(T + 100),
+    };
+    assert_eq!(signals(&touch.key(back, T + 100)), [OTHER, REJECTED]);
+}
+
 #[test]
 fn stale_layouts_never_act() {
     // An old revision, a scroll out of range.
@@ -1189,6 +1232,7 @@ fn regions_are_seen_line_by_line_in_the_viewport() {
     // A line taller than the viewport, or wider, is never seen.
     let mut touch = ready(false);
     let _ = touch.set_map(HitMap {
+        rev: 2,
         regions: vec![
             vec![Rect::new(0, 0, 1_000, 1_501)],
             vec![Rect::new(0, 0, 1_001, 10)],
@@ -1197,40 +1241,140 @@ fn regions_are_seen_line_by_line_in_the_viewport() {
         ..map(false)
     });
     for scroll in [0, 1, 750, 1_500] {
-        assert_eq!(signals(&touch.scrolled(1, scroll)), []);
+        assert_eq!(signals(&touch.scrolled(2, scroll)), []);
     }
     // More than 64 regions: one report per 64.
     let mut touch = ready(false);
     let _ = touch.set_map(HitMap {
+        rev: 2,
         regions: (0..70).map(|_| vec![Rect::new(0, 0, 10, 10)]).collect(),
         ..map(false)
     });
     assert_eq!(
-        signals(&touch.scrolled(1, 0)),
+        signals(&touch.scrolled(2, 0)),
         [seen(0, u64::MAX), seen(64, 0b11_1111)]
     );
+}
+
+/// 2026-11-28 (A3-9 review): a revision names one exact map. A different map under the same
+/// revision (a new `view_rev`, new regions or zones) or under an earlier one is not kept: no
+/// scroll report counts and no tap acts until a map with a greater revision comes, so nothing of
+/// an older drawing counts against a newer view. A refused map's revision counts as given.
+#[test]
+fn a_new_map_needs_a_greater_revision() {
+    let seen = |view_rev| ApprovalSignal::Seen {
+        view_rev,
+        regions: RegionSet { base: 0, bits: 0b1 },
+    };
+    // The same revision with a new view: the old drawing's report and tap do nothing.
+    let mut touch = ready(false);
+    let same_rev = HitMap {
+        view_rev: VIEW_REV + 4,
+        ..map(false)
+    };
+    assert_eq!(signals(&touch.set_map(same_rev)), []);
+    assert_eq!(signals(&touch.scrolled(1, 0)), []);
+    assert_eq!(feed(&mut touch, &finger(ACTION_DOWN, ACCOUNT0, T)), [OTHER]);
+    assert_eq!(feed(&mut touch, &up(ACCOUNT0, T, T + 50)), []);
+    assert_eq!(
+        feed(&mut touch, &finger(ACTION_DOWN, APPROVE, T + 2_000)),
+        [OTHER]
+    );
+    // The same map again is no new layout either: still refused.
+    assert_eq!(signals(&touch.set_map(map(false))), []);
+    assert_eq!(signals(&touch.scrolled(1, 0)), []);
+    // A greater revision is kept, and its own facts count.
+    let next = HitMap {
+        rev: 3,
+        view_rev: VIEW_REV + 4,
+        ..map(false)
+    };
+    assert_eq!(signals(&touch.set_map(next)), []);
+    assert_eq!(signals(&touch.scrolled(3, 0)), [seen(VIEW_REV + 4)]);
+    assert_eq!(
+        feed(
+            &mut touch,
+            &Touch {
+                rev: 3,
+                ..finger(ACTION_DOWN, ACCOUNT0, T + 4_000)
+            }
+        ),
+        [OTHER]
+    );
+    assert_eq!(
+        feed(
+            &mut touch,
+            &Touch {
+                rev: 3,
+                ..up(ACCOUNT0, T + 4_000, T + 4_050)
+            }
+        ),
+        [ApprovalSignal::ToggleAccount {
+            index: 0,
+            view_rev: VIEW_REV + 4,
+        }]
+    );
+    // A revision that goes back (a hash of the positions, say) is refused, and breaks a hold.
+    let mut touch = ready(false);
+    assert_eq!(
+        signals(&touch.set_map(HitMap {
+            rev: 5,
+            ..map(false)
+        })),
+        []
+    );
+    let at5 = |touch: Touch| Touch { rev: 5, ..touch };
+    assert_eq!(
+        feed(&mut touch, &at5(finger(ACTION_DOWN, APPROVE, T))),
+        [PRESSED]
+    );
+    assert_eq!(signals(&touch.set_map(map(false))), [LOST]);
+    assert_eq!(signals(&touch.scrolled(1, 0)), []);
+    assert_eq!(
+        feed(&mut touch, &finger(ACTION_DOWN, APPROVE, T + 2_000)),
+        [RELEASED, OTHER]
+    );
+    // A refused (out of bounds) map's revision counts as given.
+    let mut touch = ready(false);
+    let bad = HitMap {
+        rev: 9,
+        content_height: -1,
+        ..map(false)
+    };
+    assert_eq!(signals(&touch.set_map(bad)), []);
+    let later = HitMap {
+        rev: 8,
+        ..map(false)
+    };
+    assert_eq!(signals(&touch.set_map(later)), []);
+    assert_eq!(signals(&touch.scrolled(8, 0)), []);
 }
 
 #[test]
 fn a_map_past_its_bounds_is_refused() {
     let bad = [
         HitMap {
+            rev: 2,
             regions: vec![Vec::new()],
             ..map(false)
         },
         HitMap {
+            rev: 2,
             viewport: Rect::new(10, 0, 0, 10),
             ..map(false)
         },
         HitMap {
+            rev: 2,
             content_height: -1,
             ..map(false)
         },
         HitMap {
+            rev: 2,
             zones: vec![window(Rect::new(0, 0, 1, 1), Hit::Approve); MAX_ZONES + 1],
             ..map(false)
         },
         HitMap {
+            rev: 2,
             zones: vec![window(Rect::new(1, 0, 0, 1), Hit::Approve)],
             ..map(false)
         },
@@ -1241,7 +1385,7 @@ fn a_map_past_its_bounds_is_refused() {
         let _ = touch.set_map(map);
         assert_eq!(feed(&mut touch, &finger(ACTION_DOWN, APPROVE, T)), [OTHER]);
         assert_eq!(feed(&mut touch, &up(APPROVE, T, T + 50)), []);
-        assert_eq!(signals(&touch.scrolled(1, 0)), []);
+        assert_eq!(signals(&touch.scrolled(2, 0)), []);
     }
     assert!(map(true).check());
     // No map at all.

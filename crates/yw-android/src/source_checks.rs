@@ -3,19 +3,34 @@
 
 use std::path::PathBuf;
 
-/// Every `.rs` file of `src` with its text (comments included).
+/// Every `.rs` file of `src` and its folders with its text (comments included), named by its path
+/// under `src` with `/` (`lib.rs`, `ui_host/tests.rs`). 2026-11-28 (A3-9 review): the folders
+/// too; before, only the files right in `src`, so production code in `cred/`, `http_io/`,
+/// `secret_host/`, `tz/` or `ui_host/` was never read.
 fn sources() -> Vec<(String, String)> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|ext| ext == "rs") {
+    fn walk(dir: &std::path::Path, prefix: &str, files: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            files.push((name, std::fs::read_to_string(&path).unwrap()));
+            if path.is_dir() {
+                walk(&path, &format!("{prefix}{name}/"), files);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push((
+                    format!("{prefix}{name}"),
+                    std::fs::read_to_string(&path).unwrap(),
+                ));
+            }
         }
     }
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&dir, "", &mut files);
     files.sort();
     assert!(files.len() >= 10, "src was read");
+    assert!(
+        files.iter().any(|(name, _)| name == "ui_host/tests.rs"),
+        "the folders were read"
+    );
     files
 }
 
@@ -268,20 +283,29 @@ fn rust_never_calls_java() {
 /// `ApprovalInput` or `ApprovalSignal`; `Cmd::Approval(` stays in no file until the approval host
 /// (A3-8) sends what the mapper built. The yw-app source check
 /// `android_approval_input_is_built_only_by_the_mapper` pins the events it builds.
+/// 2026-11-28 (A3-9 review): every file of `src` and its folders is read (`sources`), the map's
+/// own tests (`approval_input/`) being the map's; `InteractionEvent` is the map's too; and no
+/// file, the map included, renames the three with `as` (a renamed import or alias in a folder
+/// file passed both checks before).
 #[test]
 fn no_approval_input_is_decoded() {
+    const MAPPED: [&str; 3] = ["ApprovalInput", "ApprovalSignal", "InteractionEvent"];
     let mut mapper = false;
     for (name, text) in sources() {
         if name == "source_checks.rs" {
             continue;
         }
+        let map = name == "approval_input.rs" || name.starts_with("approval_input/");
         for line in code_lines(&text) {
             assert!(!line.contains("Cmd::Approval("), "{name}: {line}");
-            if name == "approval_input.rs" {
+            for token in MAPPED {
+                assert!(!line.contains(&format!("{token} as ")), "{name}: {line}");
+            }
+            if map {
                 mapper |= line.contains("ApprovalInput {");
                 continue;
             }
-            for token in ["ApprovalInput", "ApprovalSignal"] {
+            for token in MAPPED {
                 assert!(!line.contains(token), "{name}: {line}");
             }
         }

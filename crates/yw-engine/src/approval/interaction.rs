@@ -26,6 +26,10 @@
 //! [`ApprovalSession::await_display_facts`]: the "모두 본 뒤 arm" rule is on from the start and
 //! nothing arms before the shell's first display facts (before, both rules came on only with the
 //! first report, so a window that armed before it had neither).
+//!
+//! 2026-11-28 (A3-9 review, spec/15 §8.6 (c)): such a shell's sessions also complete a High hold
+//! only at its own release ([`ApprovalSession::complete_holds_at_release`]); on Windows any event
+//! after 2 s completes it, as before.
 
 use yw_core::approval::{ApprovalRequest, RiskLevel, SimNoneReason, SimVerdict, SimulationBinding};
 
@@ -180,6 +184,8 @@ pub struct ApprovalInteraction {
     armed: bool,
     /// The most recent press of any kind (see [`InteractionEvent::is_press`]).
     last_press_ms: Option<u64>,
+    /// A High hold completes only at its own release ([`Self::complete_holds_at_release`]).
+    release_completes: bool,
 }
 
 impl ApprovalInteraction {
@@ -209,7 +215,37 @@ impl ApprovalInteraction {
             blocked_inputs: 0,
             armed: true,
             last_press_ms: None,
+            release_completes: false,
         })
+    }
+
+    /// A High hold completes only at its own release, never on another event (2026-11-28, A3-9
+    /// review, spec/15 §8.6 (c), 주인 위임 결정(2026-11-26)): the shell whose platform flag
+    /// `seen_all` is set (Android) has every session opened with it
+    /// ([`ApprovalSession::complete_holds_at_release`]). Its touch map sends a release only after
+    /// a press of 2 s by the release's own event times, but the release of a short tap can reach
+    /// the wallet late while its ticks keep coming in time (an input queue delayed apart from the
+    /// window's timer): without this, a tick handled 2 s after the press would complete the hold
+    /// before the late release showed it was a 0.2 s tap. With it, the hold still needs 2 s by
+    /// the processing time and the release of the same source, so it only narrows. Windows never
+    /// calls it (its hold completes on the tick at 2 s, as before).
+    pub const fn complete_holds_at_release(&mut self) {
+        self.release_completes = true;
+    }
+
+    /// Whether `event` may complete a High hold that has run its 2 s
+    /// ([`Self::complete_holds_at_release`]: only the release of the hold's own source).
+    fn completes_on(&self, event: InteractionEvent) -> bool {
+        if !self.release_completes {
+            return true;
+        }
+        match event {
+            InteractionEvent::PointerReleased { .. } => {
+                self.hold_source() == Some(HoldSource::Pointer)
+            }
+            InteractionEvent::SpaceReleased { .. } => self.hold_source() == Some(HoldSource::Space),
+            _ => false,
+        }
     }
 
     /// Arms or disarms approval input (spec/04 §3.4-2). Disarming clears an active hold and
@@ -272,7 +308,9 @@ impl ApprovalInteraction {
             self.reset_for_event(event);
             return self.status;
         }
-        if self.hold_completed(now_ms) {
+        // 2026-11-28 (A3-9 review): with `release_completes` only the hold's own release
+        // completes it (`completes_on`); before, and still on Windows, any event did.
+        if self.hold_completed(now_ms) && self.completes_on(event) {
             self.approve();
             return self.status;
         }
@@ -827,6 +865,21 @@ impl ApprovalSession {
         self.rearm(now_ms);
     }
 
+    /// A High hold of this session completes only at its own release (2026-11-28 A3-9 review,
+    /// spec/15 §8.6 (c); [`ApprovalInteraction::complete_holds_at_release`]): called with
+    /// [`Self::await_display_facts`] when the session is opened by a shell whose platform flag
+    /// `seen_all` is set (Android); kept across content replacements and restarts. Only narrows;
+    /// Windows never calls it.
+    pub const fn complete_holds_at_release(&mut self) {
+        self.interaction.complete_holds_at_release();
+    }
+
+    /// Whether a High hold completes only at its release ([`Self::complete_holds_at_release`]).
+    #[must_use]
+    pub const fn holds_complete_at_release(&self) -> bool {
+        self.interaction.release_completes
+    }
+
     /// Whether the session waits for the shell's first display facts
     /// ([`Self::await_display_facts`]). Display only.
     #[must_use]
@@ -981,11 +1034,14 @@ impl ApprovalSession {
     }
 
     /// A fresh interaction that still remembers the last press: the press-gap rule spans
-    /// content replacement and restarts.
+    /// content replacement and restarts. 2026-11-28 (A3-9 review): and the release rule
+    /// ([`Self::complete_holds_at_release`]).
     fn renew_interaction(&mut self, now_ms: u64) -> Result<(), InteractionError> {
         let last_press_ms = self.interaction.last_press_ms;
+        let release_completes = self.interaction.release_completes;
         self.interaction = Self::interaction_for(&self.gate, now_ms)?;
         self.interaction.last_press_ms = last_press_ms;
+        self.interaction.release_completes = release_completes;
         Ok(())
     }
 

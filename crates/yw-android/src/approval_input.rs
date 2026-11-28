@@ -26,6 +26,12 @@
 //!   an obscured sample, a key, a focus loss, a new layout or display facts break the hold
 //!   (`CaptureLost`, or `ForegroundLost` for the focus); a batched `ACTION_MOVE` is judged sample
 //!   by sample, so leaving `승인` and coming back inside one batch still leaves it.
+//!   2026-11-28 (A3-9 review): a High hold is completed only by that release — the wallet opens
+//!   every flow of this shell with `ApprovalSession::complete_holds_at_release`, so no tick or
+//!   other event completes it, however long the engine's clock says it ran. The release of a
+//!   short tap may reach Rust late while the window's ticks keep coming in time (an input queue
+//!   delayed apart from the window's timer); before, the tick handled 2 s after the press
+//!   approved before that release showed a 0.2 s tap.
 //!
 //! Time (spec/15 §8.6 time rules, A3 plan critic 10): every fact carries its event time and the
 //! uptime Java sent it at, and the host passes the uptime it handles it at (`SystemClock`'s
@@ -36,12 +42,23 @@
 //! between two inputs during a hold breaks it first; a time in the future of its sending, a
 //! sending in the future of the handling, or a time going back is `CaptureLost` (or `OtherPress`
 //! for a press). Touch, tick and key times are each checked against their own stream (an input
-//! event is stamped before a tick that runs ahead of its dispatch), sent times across all.
+//! event is stamped before a tick that runs ahead of its dispatch), sent times across all; a fact
+//! whose times fail moves neither (2026-11-28 A3-9 review).
+//!
+//! The host's `now_ms` (2026-11-28 A3-9 review, spec/15 §8.6 (i)): the uptime (`uptimeMillis`'s
+//! base, the base of the event times) read after the host lock is taken, in the same critical
+//! section as the `Cmd::Approval` dispatch of the inputs it returns, whose wallet clock
+//! (`CLOCK_BOOTTIME` on Android) is read in that dispatch. The two clocks differ only by deep
+//! sleep, which needs the screen off, and the screen going off locks the wallet (the approval is
+//! rejected). A `now_ms` read before waiting for the lock would make late facts look fresh.
 //!
 //! Late, broken or obscured facts never act: no reject, toggle, retry or AI action comes from
-//! them (they still count as presses). The layout's revision names its positions: a repaint that
-//! moves nothing keeps it (the bar's countdown and hold progress), so a hold is not broken by its
-//! own progress, while a new revision breaks any press under way.
+//! them (they still count as presses). The layout's revision names one exact map: a repaint that
+//! changes nothing of it keeps it (the bar's countdown and hold progress are not in the map), so a
+//! hold is not broken by its own progress, while any other map needs a greater revision and
+//! breaks any press under way (2026-11-28 A3-9 review: a map with a reused or earlier revision is
+//! not kept, so no fact of an older drawing counts against it; before, "names its positions",
+//! and a new view under the same revision took the old drawing's reports and taps).
 //!
 //! Seen regions (spec/15 §8.5): a scroll report of the current revision marks every line rect of
 //! [`HitMap::regions`] wholly inside the viewport (bar and bands are outside it), while the window
@@ -246,8 +263,8 @@ pub struct Zone {
 /// by the approval host from `approval::layout`, A3-8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HitMap {
-    /// The revision Java draws and sends back with each touch and scroll report; it names the
-    /// positions (module doc).
+    /// The revision Java draws and sends back with each touch and scroll report; it names this
+    /// exact map, and another map needs a greater one (module doc, [`ApprovalTouch::set_map`]).
     pub rev: u64,
     /// The flow's view revision the layout was made from (`ToggleAccount`, `Seen`).
     pub view_rev: u64,
@@ -416,6 +433,8 @@ struct Press {
 pub struct ApprovalTouch {
     shown: ShownId,
     map: Option<HitMap>,
+    /// The greatest revision [`Self::set_map`] was given (a new map needs a greater one).
+    top_rev: Option<u64>,
     resumed: bool,
     focused: bool,
     press: Option<Press>,
@@ -441,6 +460,7 @@ impl ApprovalTouch {
         Self {
             shown,
             map: None,
+            top_rev: None,
             resumed: false,
             focused: false,
             press: None,
@@ -533,8 +553,13 @@ impl ApprovalTouch {
     }
 
     /// A gap of more than [`MAX_GAP_MS`] since the window's previous input breaks a hold; then
-    /// this input's times become the previous ones.
-    fn stall(&mut self, out: &mut Vec<ApprovalInput>, sent_ms: u64, now_ms: u64) {
+    /// this input's handling time becomes the previous one, and its sent time too when its times
+    /// are in order (`ok`, its stamp passed [`Self::stamp_ok`]). 2026-11-28 (A3-9 review): before,
+    /// the sent time was kept even when the times failed, so one sent time far ahead (a hover
+    /// would do) made every later fact "go back": nothing approved and a fresh `Back` no longer
+    /// rejected for the rest of the window's life. The handling time is the host's own clock and
+    /// is kept for every input.
+    fn stall(&mut self, out: &mut Vec<ApprovalInput>, sent_ms: u64, now_ms: u64, ok: bool) {
         let gap = self
             .last_now_ms
             .is_some_and(|last| now_ms.saturating_sub(last) > MAX_GAP_MS)
@@ -545,7 +570,9 @@ impl ApprovalTouch {
             self.break_press(out);
         }
         self.last_now_ms = Some(self.last_now_ms.map_or(now_ms, |last| last.max(now_ms)));
-        self.last_sent_ms = Some(self.last_sent_ms.map_or(sent_ms, |last| last.max(sent_ms)));
+        if ok {
+            self.last_sent_ms = Some(self.last_sent_ms.map_or(sent_ms, |last| last.max(sent_ms)));
+        }
     }
 
     /// Whether `stamp` and `now_ms` are in order against the stream's previous time `last`.
@@ -581,13 +608,21 @@ impl ApprovalTouch {
 
     /// A new layout of the window (A3-8): a different map breaks a press under way and forgets
     /// the lines seen. A map past its bounds is not kept (no touch acts until the next one).
+    /// 2026-11-28 (A3-9 review): a revision names one exact map — the map Java drew and sends
+    /// back with each touch and scroll report. A different map is kept only with a revision
+    /// greater than every one given before (refused maps included); one that reuses or goes back
+    /// to an earlier revision is not kept either, so a report or a tap of an older drawing can
+    /// never count against a newer view (before, a new `view_rev` or region set under the same
+    /// `rev` took the old drawing's scroll reports and taps as its own).
     pub fn set_map(&mut self, map: HitMap) -> Vec<ApprovalInput> {
         let mut out = Vec::new();
         if self.map.as_ref() == Some(&map) {
             return out;
         }
         self.break_press(&mut out);
-        if map.check() {
+        let fresh = self.top_rev.is_none_or(|top| map.rev > top);
+        self.top_rev = Some(self.top_rev.map_or(map.rev, |top| top.max(map.rev)));
+        if fresh && map.check() {
             self.seen = map
                 .regions
                 .iter()
@@ -603,9 +638,10 @@ impl ApprovalTouch {
         out
     }
 
-    /// One touch, handled at uptime `now_ms`. `armed_since`: the uptime the host first saw this
-    /// window's gate armed since it last was not (the drawn bar's `armed`), `None` while it is
-    /// not.
+    /// One touch, handled at uptime `now_ms` (read under the host lock, in the critical section
+    /// that dispatches the returned inputs: module doc). `armed_since`: the uptime the host
+    /// first saw this window's gate armed since it last was not (the drawn bar's `armed`), `None`
+    /// while it is not.
     pub fn touch(
         &mut self,
         touch: &Touch,
@@ -614,7 +650,7 @@ impl ApprovalTouch {
     ) -> Vec<ApprovalInput> {
         let mut out = Vec::new();
         let times_ok = self.touch_times_ok(touch, now_ms);
-        self.stall(&mut out, touch.sent_ms, now_ms);
+        self.stall(&mut out, touch.sent_ms, now_ms, times_ok);
         let Some(&current) = touch.samples.last() else {
             self.break_press(&mut out);
             self.other_press(&mut out, now_ms);
@@ -869,13 +905,14 @@ impl ApprovalTouch {
         }
     }
 
-    /// The window's 50 ms timer ran at `stamp` and is handled at `now_ms`: `Event(Tick)` and its
-    /// tail, after a `CaptureLost` when a hold was stalled or the tick is late or out of order.
+    /// The window's 50 ms timer ran at `stamp` and is handled at `now_ms` (as for [`Self::touch`]):
+    /// `Event(Tick)` and its tail, after a `CaptureLost` when a hold was stalled or the tick is
+    /// late or out of order. A tick never completes a High hold (module doc: the release does).
     pub fn tick(&mut self, stamp: Stamp, now_ms: u64) -> Vec<ApprovalInput> {
         let mut out = Vec::new();
         let ok = self.stamp_ok(stamp, self.last_tick_ms, now_ms);
         let late = now_ms.saturating_sub(stamp.event_ms) > MAX_AGE_MS;
-        self.stall(&mut out, stamp.sent_ms, now_ms);
+        self.stall(&mut out, stamp.sent_ms, now_ms, ok);
         if (!ok || late) && self.holding() {
             self.break_press(&mut out);
         }
@@ -893,7 +930,7 @@ impl ApprovalTouch {
         let mut out = Vec::new();
         let ok = self.stamp_ok(key.stamp, self.last_key_ms, now_ms);
         let fresh = ok && now_ms.saturating_sub(key.stamp.event_ms) <= MAX_AGE_MS;
-        self.stall(&mut out, key.stamp.sent_ms, now_ms);
+        self.stall(&mut out, key.stamp.sent_ms, now_ms, ok);
         if ok {
             self.last_key_ms = key.stamp.event_ms;
         }

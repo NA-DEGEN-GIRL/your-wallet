@@ -573,6 +573,8 @@ fn a_seen_all_shell_never_approves_before_its_first_metrics_and_seen() {
             session.seen_pending(),
             "{schedule:?}: the rule is on from the open"
         );
+        // 2026-11-28 (A3-9 review): and a High hold completes only at its release.
+        assert!(session.holds_complete_at_release(), "{schedule:?}");
         // Every region seen and the delay long over, but no display facts yet.
         let seen = ApprovalSignal::Seen {
             view_rev: rev,
@@ -671,7 +673,9 @@ fn without_the_flag_only_the_shown_windows_metrics_narrow() {
         let (mut wallet, mut shell, clock) = shown_ready(false, schedule, T0);
         let (id, rev, session) = shown(&wallet);
         assert!(
-            !session.display_facts_pending() && !session.seen_pending(),
+            !session.display_facts_pending()
+                && !session.seen_pending()
+                && !session.holds_complete_at_release(),
             "{schedule:?}"
         );
         ack_if_asked(&mut wallet, &mut shell, &clock, T0 + 10, id);

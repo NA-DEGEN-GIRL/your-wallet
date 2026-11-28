@@ -550,6 +550,14 @@ impl ApprovalFlow {
         self.session.await_display_facts(now);
     }
 
+    /// The flow is shown by the same shell (2026-11-28 A3-9 review, spec/15 §8.6 (c)): a High
+    /// hold completes only at its own release, never on a tick
+    /// ([`ApprovalSession::complete_holds_at_release`]). Called with
+    /// [`Self::await_display_facts`].
+    pub(crate) fn complete_holds_at_release(&mut self) {
+        self.session.complete_holds_at_release();
+    }
+
     /// Critical regions of the view drawn at `view_rev` were on screen
     /// (`ApprovalSignal::Seen`, 2026-11-28 A3-7, spec/15 §8.5). A report of another view changes
     /// nothing (as an account toggle, A-13). Returns whether it completed the view's regions

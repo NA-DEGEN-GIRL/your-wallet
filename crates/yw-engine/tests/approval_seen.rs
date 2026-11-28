@@ -522,6 +522,78 @@ fn nothing_arms_before_the_first_display_facts() {
     assert_eq!(s.event(102_000, ENTER), InteractionStatus::Approved);
 }
 
+/// 2026-11-28 (A3-9 review, spec/15 §8.6 (c)): a session that completes High holds only at their
+/// release approves on no tick or other event after 2 s — the release of a short tap may still be
+/// on its way — but at the hold's own release once 2 s have run by the processing time; a
+/// release before then, or one of another source, completes nothing. The rule survives a content
+/// replacement. Without it (Windows) the tick at 2 s completes the hold, as before.
+#[test]
+fn a_release_rule_session_completes_a_high_hold_only_at_its_release() {
+    let space_release = InteractionEvent::SpaceReleased {
+        physical_down: false,
+    };
+    let held = |release_rule: bool| {
+        let mut s = session(signing(RiskLevel::High), 0);
+        if release_rule {
+            s.complete_holds_at_release();
+        }
+        s.set_ack(0, true);
+        assert_eq!(s.event(1_000, PRESS), InteractionStatus::Pending);
+        assert!(s.interaction().hold_source().is_some());
+        s
+    };
+    // Windows: the tick at 2 s completes it.
+    let mut s = held(false);
+    assert!(!s.holds_complete_at_release());
+    assert_eq!(
+        s.event(1_000 + HIGH_RISK_HOLD_MS, InteractionEvent::Tick),
+        InteractionStatus::Approved
+    );
+    // The rule: ticks, moves inside the button and a release of another source do not complete
+    // it; its own release does.
+    let mut s = held(true);
+    assert!(s.holds_complete_at_release());
+    for at in [3_000, 3_050, 5_000, 9_000] {
+        assert_eq!(
+            s.event(at, InteractionEvent::Tick),
+            InteractionStatus::Pending
+        );
+        assert_eq!(
+            s.event(at, InteractionEvent::PointerMoved { inside: true }),
+            InteractionStatus::Pending
+        );
+    }
+    assert_eq!(s.event(9_100, space_release), InteractionStatus::Pending);
+    assert!(s.interaction().hold_source().is_some(), "still held");
+    assert_eq!(s.event(9_200, RELEASE), InteractionStatus::Approved);
+    // A release before 2 s by the processing time completes nothing and ends the hold.
+    let mut s = held(true);
+    assert_eq!(
+        s.event(1_000 + HIGH_RISK_HOLD_MS - 1, RELEASE),
+        InteractionStatus::Pending
+    );
+    assert!(s.interaction().hold_source().is_none());
+    assert_eq!(
+        s.event(1_000 + 2 * HIGH_RISK_HOLD_MS, InteractionEvent::Tick),
+        InteractionStatus::Pending
+    );
+    // Kept across a content replacement.
+    let mut s = held(true);
+    assert!(s.replace_content(1_500, signing(RiskLevel::High)).is_ok());
+    assert!(s.holds_complete_at_release());
+    s.set_ack(1_500, true);
+    assert_eq!(s.event(3_000, PRESS), InteractionStatus::Pending);
+    assert!(s.interaction().hold_source().is_some());
+    assert_eq!(
+        s.event(3_000 + HIGH_RISK_HOLD_MS, InteractionEvent::Tick),
+        InteractionStatus::Pending
+    );
+    assert_eq!(
+        s.event(3_000 + HIGH_RISK_HOLD_MS + 50, RELEASE),
+        InteractionStatus::Approved
+    );
+}
+
 /// The bottom bar agrees with the session: the button reads `끝까지 내려 보세요` and is not
 /// armed while a region is unseen (no arm-delay line then), a too-narrow window asks to be
 /// widened, and a blocked view keeps `승인할 수 없음`.

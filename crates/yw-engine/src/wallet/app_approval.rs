@@ -772,8 +772,11 @@ impl Wallet {
         // (Android) has the "모두 본 뒤 arm" rule on from the open, and nothing arms before its
         // first `ApprovalSignal::Metrics` (before, both narrow-screen rules came on only with that
         // signal, so a window ready before it was approvable without them). Windows: off.
+        // 2026-11-28 (A3-9 review, spec/15 §8.6 (c)): the same shell's High holds complete only
+        // at their release (its touch map judges the release by its own event times).
         if self.services.seen_all {
             flow.await_display_facts(now);
+            flow.complete_holds_at_release();
         }
         self.evm.approval = Some(flow);
         if let Some(after) = after {
