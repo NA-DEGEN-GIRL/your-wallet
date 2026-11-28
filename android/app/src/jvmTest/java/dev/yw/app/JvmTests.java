@@ -56,6 +56,7 @@ public final class JvmTests {
         run("an approval bar replaces only the bar of its own revision", JvmTests::approvalBar);
         run("every approval ink Rust writes has a colour", JvmTests::approvalInks);
         run("approval windows close by approval window, by instance and by resync", JvmTests::approvalWindows);
+        run("a window closed and the next opened in one batch waits for the next start", JvmTests::startFromFinishing);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);
@@ -1212,6 +1213,27 @@ public final class JvmTests {
         }
         check(expected == 1150, "every sample sent");
         check(ApprovalWire.touches(2, 4, 0, 1, new long[][] {{1, 2, 3}}, 3, 3, 0, 0, 4098, 1, true).size() == 1, "one fact");
+        // 2026-11-28 A3-10 review: the bounds (a `>=` in the split loop passed the 150 case): {samples, facts, last's}.
+        int[][] bounds = {{1, 1, 1}, {64, 1, 64}, {65, 2, 1}, {128, 2, 64}, {129, 3, 1}};
+        for (int[] bound : bounds) {
+            long[][] some = new long[bound[0]][];
+            for (int at = 0; at < some.length; at++) {
+                some[at] = new long[] {at, at, 1000 + at};
+            }
+            java.util.List<byte[]> split = ApprovalWire.touches(2, 4, 1, 1, some, 900, 1200, 0, 0, 4098, 1, true);
+            check(split.size() == bound[1], bound[0] + " samples: " + bound[1] + " facts");
+            int sent = 0;
+            for (int at = 0; at < split.size(); at++) {
+                Object fact = Json.parse(split.get(at));
+                int count = Json.list(fact, "s").size();
+                boolean ending = at == split.size() - 1;
+                check(count > 0 && count <= ApprovalWire.SAMPLES_MAX, bound[0] + " samples: every fact has 1 to 64");
+                check(Json.number(fact, "a", -1) == (ending ? 1 : 2), bound[0] + " samples: moves, then the event's action");
+                check(!ending || count == bound[2], bound[0] + " samples: the last fact's count");
+                sent += count;
+            }
+            check(sent == bound[0], bound[0] + " samples: none lost");
+        }
     }
 
     /** The model of yw-android approval_wire::tests::the_frames. */
@@ -1313,6 +1335,42 @@ public final class JvmTests {
         windows.destroyed(late);
         windows.close(7);
         check(first.closed && !windows.admits(7, false), "a_close closes the approval window's every instance");
+        windows.destroyed(first);
+        // 2026-11-28 A3-10 review (spec/15 §18 76): a held ready is closed, then the same ShownId asked again.
+        windows.reopen(7);
+        check(windows.launch(7, true) && windows.admits(7, false), "a_open after a_close of the same ShownId starts it");
+        FakeWin again = new FakeWin(7, 3);
+        windows.created(again);
+        check(windows.findWin(3) == again && !windows.launch(7, true), "the new window lives, not started twice");
+        check(!windows.admits(7, true), "a restored one still does not");
+    }
+
+    /**
+     * 2026-11-28 A3-10 review (spec/15 §8.4): a close and an open in one batch; the window that called finish() is
+     * no Activity to start from, so the open waits for the next onStart (the screen below coming back).
+     */
+    private static void startFromFinishing() {
+        StartFrom<FakeWin> top = new StartFrom<>();
+        SecretWindows<FakeWin> windows = new SecretWindows<>();
+        java.util.function.Predicate<FakeWin> finishing = window -> window.closed;
+        FakeWin main = new FakeWin(0, 0);
+        top.started(main);
+        check(top.from(finishing) == main, "the main screen in front");
+        check(windows.launch(7, top.from(finishing) != null), "the first approval starts from it");
+        FakeWin first = new FakeWin(7, 1);
+        windows.created(first);
+        top.started(first);
+        // a_close 7, then a_open 8, applied back to back: first has called finish() but not stopped yet.
+        windows.close(7);
+        check(first.closed && top.from(finishing) == null, "a finishing window is none to start from");
+        check(!windows.launch(8, top.from(finishing) != null), "the open waits");
+        top.gone(first);
+        check(top.from(finishing) == null, "and stays waiting once it is gone");
+        top.started(main);
+        check(windows.takePending() == 8 && windows.launch(8, top.from(finishing) != null),
+                "the next start takes it, from the screen that asked");
+        top.gone(first);
+        check(top.from(finishing) == main, "a late stop of the closed window does not clear the one in front");
     }
 
     private static String text(byte[] bytes) {

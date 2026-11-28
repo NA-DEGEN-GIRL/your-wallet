@@ -43,6 +43,15 @@ import java.util.Map;
  * one starts), {@code a_close} closes every window of its approval window, {@code a_close_win} one instance,
  * {@code a_keep} every window not named, and {@code a_chars}, {@code a_model}, {@code a_bar} go to the instance they
  * name.
+ *
+ * <p>2026-11-28 A3-10 review (spec/15 §8.4, §5.4): a window is never started from an Activity that is finishing
+ * ({@link StartFrom}; Rust's close of one window and open of the next come as two frames in a row, and an Activity
+ * started from a finishing one goes into a new task the launcher does not bring back): the open waits for the next
+ * {@code onStart}. An {@code a_open} is authoritative ({@link SecretWindows#reopen}: Rust asks again under the same
+ * {@code ShownId} after a held ready, §18 76). And the approval windows follow the main screen's gate: from
+ * {@code life back} until Rust's {@code shown} of the next {@code front} they draw only their background
+ * ({@link ApprovalActivity#setScreenShown}), so the request drawn before leaving is not seen before the time-away
+ * check.
  */
 final class Screen {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -60,8 +69,11 @@ final class Screen {
     /** The dot counts of {@link #model}'s credential edits by slot (2026-11-27 A3-3). */
     private static final Map<Long, Object> DOTS = new HashMap<>();
     private static MainActivity shown;
-    /** The started Activity that can start a secret window (main or secret), or null (2026-11-25 A2-7). */
-    private static Activity top;
+    /**
+     * The started Activity that can start a secret or approval window (2026-11-25 A2-7; 2026-11-28 A3-10 review: not a
+     * finishing one, {@link StartFrom}).
+     */
+    private static final StartFrom<Activity> TOP = new StartFrom<>();
 
     private Screen() {}
 
@@ -90,7 +102,7 @@ final class Screen {
      * started Activity sends {@code life front} (2026-11-25 A2-7 review, spec/15 §5.4).
      */
     static void started(Activity activity) {
-        top = activity;
+        TOP.started(activity);
         if (WINDOWS.started()) {
             GATE.front();
             send(UiWire.life("front"));
@@ -110,17 +122,32 @@ final class Screen {
      * (2026-11-25 A2-7 review: a secret window covering the main Activity is not; before, MainActivity's onStop sent it).
      */
     static void stopped(Activity activity) {
-        if (top == activity) {
-            top = null;
-        }
+        TOP.gone(activity);
         if (WINDOWS.stopped()) {
             // 2026-11-25 A2-8: hidden until the time-away check of the next front (FrontGate).
             GATE.back();
             if (shown != null) {
                 shown.setScreenShown(false);
             }
+            // 2026-11-28 A3-10 review: the approval windows too.
+            for (ApprovalActivity window : APPROVALS.liveWindows()) {
+                window.setScreenShown(false);
+            }
             send(UiWire.life("back"));
         }
+    }
+
+    /**
+     * A secret or approval window Rust closed called {@code finish()} (2026-11-28 A3-10 review): it is no window to
+     * start the next one from, even before it stops ({@link StartFrom}).
+     */
+    static void finishing(Activity activity) {
+        TOP.gone(activity);
+    }
+
+    /** Whether the main screen's gate hides the content now (2026-11-28 A3-10 review: an approval window made now). */
+    static boolean screenHidden() {
+        return GATE.hidden();
     }
 
     /** A secret window was made. */
@@ -164,18 +191,24 @@ final class Screen {
      * Starts the approval window of {@code shown} (2026-11-28 A3-10, spec/15 §8.4) from the app's Activity in front,
      * unless one of it exists or is starting; with none in front, as soon as one starts (Rust asks only while one is,
      * spec/15 §5.4). Without FLAG_ACTIVITY_NEW_TASK it opens in the task of the Activity that started it (its own
-     * taskAffinity applies only to a new task), so finishing it returns to the screen that asked.
+     * taskAffinity applies only to a new task), so finishing it returns to the screen that asked. 2026-11-28 A3-10
+     * review: never from a finishing Activity ({@link StartFrom}); the open then waits for the next start.
      */
     private static void launchApproval(long shown) {
-        if (APPROVALS.launch(shown, top != null)) {
-            top.startActivity(new Intent(top, ApprovalActivity.class).putExtra(ApprovalActivity.EXTRA_SHOWN, shown));
+        Activity from = TOP.from(Activity::isFinishing);
+        if (APPROVALS.launch(shown, from != null)) {
+            from.startActivity(new Intent(from, ApprovalActivity.class).putExtra(ApprovalActivity.EXTRA_SHOWN, shown));
         }
     }
 
-    /** Starts the secret window of {@code serial}, unless one of it exists or is starting (2026-11-25 A2-7 review). */
+    /**
+     * Starts the secret window of {@code serial}, unless one of it exists or is starting (2026-11-25 A2-7 review);
+     * never from a finishing Activity (2026-11-28 A3-10 review).
+     */
     private static void launch(long serial) {
-        if (WINDOWS.launch(serial, top != null)) {
-            top.startActivity(new Intent(top, SecretActivity.class).putExtra(SecretActivity.EXTRA_SERIAL, serial));
+        Activity from = TOP.from(Activity::isFinishing);
+        if (WINDOWS.launch(serial, from != null)) {
+            from.startActivity(new Intent(from, SecretActivity.class).putExtra(SecretActivity.EXTRA_SERIAL, serial));
         }
     }
 
@@ -244,8 +277,14 @@ final class Screen {
                 break;
             }
             case "shown":
-                if (GATE.shown(Json.number(frame, "n", -1)) && shown != null) {
-                    shown.setScreenShown(true);
+                if (GATE.shown(Json.number(frame, "n", -1))) {
+                    if (shown != null) {
+                        shown.setScreenShown(true);
+                    }
+                    // 2026-11-28 A3-10 review: the approval windows follow the same gate.
+                    for (ApprovalActivity window : APPROVALS.liveWindows()) {
+                        window.setScreenShown(true);
+                    }
                 }
                 break;
             case "s_open":
@@ -261,9 +300,13 @@ final class Screen {
                 WINDOWS.keep(SecretWire.kept(frame));
                 break;
             // 2026-11-28 A3-10 (spec/15 §8.4): the approval windows' frames (yw-android approval_wire).
-            case "a_open":
-                launchApproval(Json.number(frame, "shown", -1));
+            case "a_open": {
+                // 2026-11-28 A3-10 review: authoritative, also for a ShownId closed after a held ready (§18 76).
+                long asked = Json.number(frame, "shown", -1);
+                APPROVALS.reopen(asked);
+                launchApproval(asked);
                 break;
+            }
             case "a_close":
                 APPROVALS.close(Json.number(frame, "shown", -1));
                 break;

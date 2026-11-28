@@ -38,15 +38,17 @@
             android:excludeFromRecents="true"
             android:taskAffinity="dev.yw.app.secret"
             android:windowSoftInputMode="stateAlwaysHidden"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|touchscreen|mcc|mnc" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|touchscreen|mcc|mnc|fontWeightAdjustment|grammaticalGender" />
         <!-- The approval window A01 (spec/15 §8.4; 2026-11-28 A3-10): not exported, not in the recent apps, an affinity
-             of its own, never recreated on a configuration change; not FLAG_SECURE (as Windows: it holds no secret). -->
+             of its own, never recreated on a configuration change; not FLAG_SECURE (as Windows: it holds no secret).
+             2026-11-28 A3-10 review: both window Activities also handle fontWeightAdjustment (Bold text, API 31+) and
+             grammaticalGender (API 34+); before, either recreated them, which closed the window (an approval: rejected). -->
         <activity
             android:name=".ApprovalActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:taskAffinity="dev.yw.app.approval"
             android:windowSoftInputMode="stateAlwaysHidden"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|touchscreen|mcc|mnc" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|touchscreen|mcc|mnc|fontWeightAdjustment|grammaticalGender" />
     </application>
 </manifest>

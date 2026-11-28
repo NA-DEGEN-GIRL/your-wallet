@@ -27,7 +27,8 @@ import java.util.Set;
  * <p>2026-11-28 A3-10 (spec/15 §8.4): a second instance keeps the approval windows ({@link ApprovalActivity}) by the
  * same rules, the session being the approval window's {@code ShownId} ({@code a_open}, {@code a_close}, {@code a_keep}
  * with win 0 for an asked one; {@code a_close_win} by instance alone, {@link #findWin}). Its started count is unused:
- * the app's count stays the secret instance's ({@link Screen#started}).
+ * the app's count stays the secret instance's ({@link Screen#started}). 2026-11-28 A3-10 review: an {@code a_open}
+ * takes its {@code ShownId} out of the closed ones first ({@link #reopen}).
  */
 final class SecretWindows<W extends SecretWindows.Win> {
     /** A secret window as the registry sees it. */
@@ -105,6 +106,20 @@ final class SecretWindows<W extends SecretWindows.Win> {
         return !restored && serial >= 0 && !closed.contains(serial);
     }
 
+    /**
+     * The approval windows' {@code a_open} is authoritative (2026-11-28 A3-10 review, spec/15 §8.4, §18 76): Rust asks
+     * an approval window again under the same {@code ShownId} after it closed the window whose ready came while the
+     * open was held (a secret or credential window asked after the {@code a_open}, or the app in the background), so
+     * the {@code ShownId} is no longer a closed one. A late instance of the earlier ask that is still starting is not
+     * refused here: Rust takes only a ready of a fresh instance for the asked window and closes every other one
+     * ({@code a_close_win}). Only the approval windows' registry calls this; a secret session is never asked again.
+     * Before, the re-ask found the {@code ShownId} closed, started nothing, and Rust failed the open after 10 s
+     * (E-APP-009).
+     */
+    void reopen(long serial) {
+        closed.remove(serial);
+    }
+
     /** {@code s_close}: every window of the session closes, and one still starting for it closes itself. */
     void close(long serial) {
         if (serial < 0) {
@@ -177,6 +192,11 @@ final class SecretWindows<W extends SecretWindows.Win> {
     /** The live windows (tests). */
     int liveCount() {
         return live.size();
+    }
+
+    /** A copy of the live windows (2026-11-28 A3-10 review: the approval windows follow the main screen's gate). */
+    List<W> liveWindows() {
+        return new ArrayList<>(live);
     }
 
     /** An Activity of the app started; true when it is the first one (the app came to the front). */

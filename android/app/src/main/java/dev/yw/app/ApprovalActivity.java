@@ -41,6 +41,12 @@ import android.widget.FrameLayout;
  * <p><b>Close</b>: Rust closes it ({@code a_close}, {@code a_close_win}, {@code a_keep}); a window destroyed otherwise
  * sends {@code a_gone} (the close box: rejected). It finishes into the task that started it, so the screen that asked
  * comes back.
+ *
+ * <p>2026-11-28 A3-10 review: the Bold text setting and the grammatical gender are configuration changes it handles
+ * too (manifest; before, either recreated it, which rejected the approval); paints are made anew only when density,
+ * font scale, locale or font weight changed, and then {@code a_metrics} always goes; a bar alone keeps a fling going;
+ * the window follows the main screen's gate (§5.4, {@link #setScreenShown}); Screen never starts a window from this one
+ * once Rust closed it.
  */
 public final class ApprovalActivity extends Activity implements SecretWindows.Win {
     /** The intent extra: the approval window's ShownId. */
@@ -74,6 +80,8 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
     private ApprovalView view;
     /** The display facts sent last: width, height, density, font scale, monospace 0. */
     private int[] sentMetrics;
+    /** What the paints were made for: density, font scale, locales, font weight (2026-11-28 A3-10 review). */
+    private String paintsFor;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -115,8 +123,27 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         });
         root.addView(view, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        paintsFor = paintsKey(getResources().getConfiguration());
+        // 2026-11-28 A3-10 review: behind the main screen's gate when made before Rust's time-away check (FrontGate).
+        view.setShown(!Screen.screenHidden());
         setContentView(root);
         Screen.approvalCreated(this);
+    }
+
+    /** Everything the role paints depend on (2026-11-28 A3-10 review). */
+    private static String paintsKey(Configuration config) {
+        return config.densityDpi + "|" + config.fontScale + "|" + config.getLocales().toLanguageTags() + "|"
+                + ApprovalView.weightAdjustment(config);
+    }
+
+    /**
+     * The main screen's gate (2026-11-28 A3-10 review, spec/15 §5.4): hidden from {@code life back} until Rust's
+     * {@code shown} of the next {@code front} ({@link ApprovalView#setShown}).
+     */
+    void setScreenShown(boolean on) {
+        if (view != null) {
+            view.setShown(on);
+        }
     }
 
     private void send(byte[] input) {
@@ -139,9 +166,16 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
     /**
      * The view was laid out or its size, density or font scale changed: the first time {@code a_ready} (and the resume
      * and focus state), afterwards {@code a_metrics} when anything changed, and the drawing is dropped until Rust's model
-     * for the new display (its widths were measured for the old one).
+     * for the new display (its widths were measured for the old one). With {@code repainted} (the paints were made
+     * anew: a locale or font weight change, which none of the five facts shows) {@code a_metrics} goes even when the
+     * facts are the same, so Rust measures every width again (2026-11-28 A3-10 review: before, a locale change drew the
+     * old layout with the new paints).
      */
     private void metricsChanged() {
+        metricsChanged(false);
+    }
+
+    private void metricsChanged(boolean repainted) {
         if (closedByRust || view.getWidth() <= 0 || view.getHeight() <= 0) {
             return;
         }
@@ -161,7 +195,7 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
             Choreographer.getInstance().postFrameCallbackDelayed(tick, ApprovalWire.TICK_MS);
             return;
         }
-        if (java.util.Arrays.equals(now, sentMetrics)) {
+        if (!repainted && java.util.Arrays.equals(now, sentMetrics)) {
             return;
         }
         sentMetrics = now;
@@ -244,8 +278,15 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         if (view == null) {
             return; // finished in onCreate (not admitted), no views
         }
-        view.paints();
-        metricsChanged();
+        // 2026-11-28 A3-10 review: the paints are made anew only when what they depend on changed, and then the
+        // drawing is dropped and every width measured again (a rotation keeps them; its size change comes later).
+        String key = paintsKey(config);
+        boolean repaint = !key.equals(paintsFor);
+        if (repaint) {
+            paintsFor = key;
+            view.paints();
+        }
+        metricsChanged(repaint);
         view.invalidate();
     }
 
@@ -282,6 +323,8 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         ticking = false;
         Choreographer.getInstance().removeFrameCallback(tick);
         finish();
+        // 2026-11-28 A3-10 review: the next window is not started from this one (Screen, StartFrom).
+        Screen.finishing(this);
     }
 
     /** {@code a_chars}: the asked code points' advances and the role's line height, answered with {@code a_widths}. */
@@ -314,7 +357,8 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         if (closedByRust || Json.number(frame, "win", -1) != win || model == null) {
             return;
         }
-        view.setModel(model.withBar(frame));
+        // 2026-11-28 A3-10 review: a bar alone, so a fling goes on (ApprovalView#setBar).
+        view.setBar(model.withBar(frame));
     }
 
     /** One touch, as Rust reads it (class doc); coordinates in the view's pixels. */

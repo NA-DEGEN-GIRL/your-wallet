@@ -66,6 +66,8 @@ final class ApprovalView extends View {
     private final int flingMax;
     private VelocityTracker velocity;
     private ApprovalModel model;
+    /** The main screen's gate (2026-11-28 A3-10 review, {@link #setShown}). */
+    private boolean shown = true;
     private int scroll;
     private long drawnRev;
     private long reportedRev = -1;
@@ -92,9 +94,15 @@ final class ApprovalView extends View {
         paints();
     }
 
-    /** The role paints at the current density and font scale (again after a configuration change). */
+    /**
+     * The role paints at the current density, font scale, locale and font weight (again after such a change; the
+     * window then drops its drawing and sends {@code a_metrics}, so every width is measured anew with these paints).
+     * 2026-11-28 A3-10 review: and with the Bold text setting (API 31+ {@code fontWeightAdjustment}) added to each
+     * role's weight, as the system's own text views do; before, the setting recreated the window.
+     */
     void paints() {
         DisplayMetrics display = getResources().getDisplayMetrics();
+        int adjust = weightAdjustment(getResources().getConfiguration());
         paints.clear();
         metrics.clear();
         for (Map.Entry<String, float[]> role : SIZES.entrySet()) {
@@ -102,10 +110,24 @@ final class ApprovalView extends View {
             Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
             paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size[0], display));
             Typeface face = size[2] > 0 ? Typeface.MONOSPACE : Typeface.DEFAULT;
-            paint.setTypeface(size[1] > 0 ? Typeface.create(face, Typeface.BOLD) : face);
+            if (adjust == 0) {
+                paint.setTypeface(size[1] > 0 ? Typeface.create(face, Typeface.BOLD) : face);
+            } else {
+                int weight = Math.max(1, Math.min(1000, (size[1] > 0 ? 700 : 400) + adjust));
+                paint.setTypeface(Typeface.create(face, weight, false));
+            }
             paints.put(role.getKey(), paint);
             metrics.put(role.getKey(), paint.getFontMetricsInt());
         }
+    }
+
+    /** The Bold text setting's weight adjustment (0: none, or below API 31). */
+    static int weightAdjustment(android.content.res.Configuration config) {
+        if (android.os.Build.VERSION.SDK_INT < 31) {
+            return 0;
+        }
+        int adjust = config.fontWeightAdjustment;
+        return adjust == android.content.res.Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED ? 0 : adjust;
     }
 
     /** The advance of code point {@code point} in {@code role}, rounded up as Rust takes it; -1 for an unknown role. */
@@ -137,6 +159,39 @@ final class ApprovalView extends View {
         invalidate();
     }
 
+    /**
+     * Draws {@code next}, the model held with another bar of the same revision ({@code a_bar}: the countdown, hold
+     * progress), from now on: the layout and the content are the same, so a fling in progress goes on (2026-11-28
+     * A3-10 review: before, every bar went through {@link #setModel}, which stopped a fling once a second). Null (a bar
+     * that does not read) drops the drawing as {@link #setModel} does.
+     */
+    void setBar(ApprovalModel next) {
+        if (next == null || model == null || next.rev != model.rev || next.items != model.items) {
+            setModel(next);
+            return;
+        }
+        model = next;
+        invalidate();
+    }
+
+    /**
+     * Whether the main screen's gate lets the window be seen (2026-11-28 A3-10 review, spec/15 §5.4, {@link FrontGate}):
+     * from {@code life back} until Rust's {@code shown} of the next {@code front} only the background is drawn, and the
+     * revision on the screen is 0 (no map Rust holds), so neither the request drawn before leaving is seen nor a touch
+     * acts before the time-away check. Before, the window drew its last model on the way back until Rust's close came.
+     */
+    void setShown(boolean on) {
+        if (shown == on) {
+            return;
+        }
+        shown = on;
+        if (!on) {
+            drawnRev = 0;
+            scroller.forceFinished(true);
+        }
+        invalidate();
+    }
+
     /** The model held now, or null. */
     ApprovalModel model() {
         return model;
@@ -162,16 +217,17 @@ final class ApprovalView extends View {
     protected void onDraw(Canvas canvas) {
         Integer bg = ApprovalModel.color("bg");
         canvas.drawColor(bg == null ? 0xffffffff : bg);
-        ApprovalModel drawn = model;
+        ApprovalModel drawn = shown ? model : null;
         drawnRev = drawn == null ? 0 : drawn.rev;
         if (drawn != null) {
-            draw(canvas, drawn.top, 0, 0);
+            draw(canvas, drawn, drawn.top, 0, 0, Integer.MIN_VALUE, Integer.MAX_VALUE);
             int[] view = drawn.view;
             canvas.save();
             canvas.clipRect(view[0], view[1], view[2], view[3]);
-            draw(canvas, drawn.items, view[0], view[1] - scroll);
+            // 2026-11-28 A3-10 review: only the items inside the viewport (a long calldata is many lines).
+            draw(canvas, drawn, drawn.items, view[0], view[1] - scroll, scroll, scroll + (view[3] - view[1]));
             canvas.restore();
-            draw(canvas, drawn.bar, 0, 0);
+            draw(canvas, drawn, drawn.bar, 0, 0, Integer.MIN_VALUE, Integer.MAX_VALUE);
         }
         if (drawnRev != reportedRev || scroll != reportedScroll) {
             removeCallbacks(report);
@@ -190,10 +246,20 @@ final class ApprovalView extends View {
         }
     }
 
-    private void draw(Canvas canvas, List<ApprovalModel.Item> items, int dx, int dy) {
+    /**
+     * Draws {@code items} moved by ({@code dx}, {@code dy}), skipping those wholly outside [{@code from}, {@code to})
+     * in their own coordinates (2026-11-28 A3-10 review: every content item was drawn, code point by code point, at
+     * every scroll step, fling frame and bar; the clip discarded only the pixels). A text line spans its role's line
+     * height (the larger of the model's and this paint's) below its top.
+     */
+    private void draw(Canvas canvas, ApprovalModel drawn, List<ApprovalModel.Item> items, int dx, int dy, int from,
+            int to) {
         for (ApprovalModel.Item item : items) {
             if (!item.text) {
                 int[] b = item.box;
+                if (b[3] < from || b[1] > to) {
+                    continue;
+                }
                 box.set(b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy);
                 fill.setStyle(Paint.Style.FILL);
                 fill.setColor(item.fill);
@@ -211,6 +277,10 @@ final class ApprovalView extends View {
             if (paint == null || font == null) {
                 continue;
             }
+            int height = Math.max(drawn.height(item.role), font.bottom - font.top);
+            if ((long) item.y + height < from || item.y > to) {
+                continue;
+            }
             float baseline = item.y + dy - font.top;
             for (int at = 0; at < item.points.length; at++) {
                 paint.setColor(item.colors[at]);
@@ -221,7 +291,7 @@ final class ApprovalView extends View {
     }
 
     private boolean insideViewport(float x, float y) {
-        ApprovalModel drawn = model;
+        ApprovalModel drawn = shown ? model : null; // 2026-11-28 A3-10 review: nothing scrolls behind the gate
         if (drawn == null) {
             return false;
         }

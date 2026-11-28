@@ -280,6 +280,8 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         closedByRust = true;
         wipeAll();
         finish();
+        // 2026-11-28 A3-10 review: no window is started from this one any more (Screen, StartFrom).
+        Screen.finishing(this);
     }
 
     /** A window model ({@code s_model}): drawn only when it is this window's. */
