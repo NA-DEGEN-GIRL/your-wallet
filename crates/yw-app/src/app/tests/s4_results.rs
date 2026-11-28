@@ -10438,6 +10438,9 @@ fn wording_only_picks_words() {
 /// The Android approval window's input map (2026-11-28, spec/15 §8.6 A3-9).
 const ANDROID_APPROVAL_MAP_FILE: &str = "yw-android/src/approval_input.rs";
 
+/// The Android approval host, the one sender of what the map built (2026-11-28, spec/15 §8 A3-8).
+const ANDROID_APPROVAL_HOST_FILE: &str = "yw-android/src/approval_host.rs";
+
 /// What only the Android map may name in yw-android: the pointer events it builds, any
 /// interaction event or approval signal path, and the approval input literal.
 const ANDROID_MAPPED: [&str; 6] = [
@@ -10482,10 +10485,26 @@ fn android_approval_findings(files: &[Src]) -> (Vec<String>, usize) {
                 findings.push(format!("{name}: names `{word}`"));
             }
         }
-        // Until the approval host (A3-8) sends what the map built, nothing sends an approval
-        // input (`Cmd::Approval(`); the map itself never does.
-        if code.contains("Cmd::Approval(") {
-            findings.push(format!("{name}: sends `Cmd::Approval(`"));
+        // 2026-11-28 A3-8: the approval host sends what the map built in one place, its fn
+        // `fact`; no other file or fn names `Cmd::Approval` (a call or the variant as a value; not
+        // `Cmd::ApprovalOpened`). Before A3-8 nothing sent one (`Cmd::Approval(` was refused in
+        // every file).
+        let sends: Vec<String> = code
+            .match_indices("Cmd::Approval")
+            .filter(|&(at, word)| {
+                code.as_bytes()
+                    .get(at + word.len())
+                    .is_none_or(|byte| !is_ident(*byte))
+            })
+            .map(|(at, _)| fn_at(code, &src.blocks, at).unwrap_or_default())
+            .collect();
+        let allowed: &[&str] = if name == ANDROID_APPROVAL_HOST_FILE {
+            &["fact"]
+        } else {
+            &[]
+        };
+        if sends != allowed {
+            findings.push(format!("{name}: sends `Cmd::Approval` in {sends:?}"));
         }
         for word in ANDROID_MAPPED_TYPES {
             if renames(code, word) > 0 {
@@ -10533,9 +10552,9 @@ fn android_approval_findings(files: &[Src]) -> (Vec<String>, usize) {
 /// approval input map `approval_input.rs` names a pointer event, an `InteractionEvent::` or
 /// `ApprovalSignal::` path or an `ApprovalInput {` literal; it has one such literal (fn `input`)
 /// and builds `PointerPressed` once (fn `down`, after its press checks); no file of the crate,
-/// the map included, names `ApproveActivated`, `SpacePressed` or `SpaceReleased`; none sends
-/// `Cmd::Approval(` yet (the approval host comes in A3-8 and changes this line), and the map names
-/// no wallet, `Cmd` or `Effect`. yw-android's own source check `no_approval_input_is_decoded` keeps
+/// the map included, names `ApproveActivated`, `SpacePressed` or `SpaceReleased`; only the approval
+/// host's fn `fact` sends what the map built (`Cmd::Approval`, 2026-11-28 A3-8: before, no file
+/// sent one), and the map names no wallet, `Cmd` or `Effect`. yw-android's own source check `no_approval_input_is_decoded` keeps
 /// the wire free of an approval decoder. 2026-11-28 (A3-9 review): outside the map no file names
 /// `ApprovalInput`, `ApprovalSignal` or `InteractionEvent` at all, and no file renames one with
 /// `as` ([`ANDROID_MAPPED_TYPES`]; before, a renamed import or an alias in a folder file such as
@@ -10544,6 +10563,7 @@ fn android_approval_findings(files: &[Src]) -> (Vec<String>, usize) {
 fn android_approval_input_is_built_only_by_the_mapper() {
     let files = production_code();
     let _ = src_of(&files, ANDROID_APPROVAL_MAP_FILE);
+    let _ = src_of(&files, ANDROID_APPROVAL_HOST_FILE);
     let (findings, read) = android_approval_findings(&files);
     assert!(findings.is_empty(), "{findings:#?}");
     assert!(read >= 20, "yw-android was read: {read}");
@@ -10551,6 +10571,7 @@ fn android_approval_input_is_built_only_by_the_mapper() {
 
 /// [`android_approval_findings`] on made-up code: it can fail.
 #[test]
+#[expect(clippy::too_many_lines, reason = "one made-up case per finding")]
 fn android_approval_findings_on_made_up_code() {
     let src = |file: &str, text: &str| Src::new(file.to_owned(), code_only(text));
     let map = src(
@@ -10579,7 +10600,27 @@ fn android_approval_findings_on_made_up_code() {
         ),
         (
             other("fn f() { wallet.on_cmd(Cmd::Approval(input)); }"),
-            "sends `Cmd::Approval(`",
+            "sends `Cmd::Approval` in [\"f\"]",
+        ),
+        // 2026-11-28 A3-8: the variant as a value counts too, and in the host only fn `fact`.
+        (
+            other("fn f() { inputs.into_iter().map(Cmd::Approval); }"),
+            "sends `Cmd::Approval` in [\"f\"]",
+        ),
+        (
+            src(
+                ANDROID_APPROVAL_HOST_FILE,
+                "impl ApprovalHost { pub fn fact(&self) { x.map(Cmd::Approval); } fn draw(&self) \
+                 { wallet.on_cmd(Cmd::Approval(i)); } }",
+            ),
+            "sends `Cmd::Approval` in [\"fact\", \"draw\"]",
+        ),
+        (
+            src(
+                ANDROID_APPROVAL_HOST_FILE,
+                "impl ApprovalHost { pub fn fact(&self) {} }",
+            ),
+            "sends `Cmd::Approval` in []",
         ),
         // 2026-11-28 (A3-9 review): a renamed import in a folder file, and an alias.
         (

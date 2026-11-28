@@ -287,17 +287,50 @@ fn rust_never_calls_java() {
 /// own tests (`approval_input/`) being the map's; `InteractionEvent` is the map's too; and no
 /// file, the map included, renames the three with `as` (a renamed import or alias in a folder
 /// file passed both checks before).
+/// 2026-11-28 A3-8 (spec/15 §8, §8.6 (i)): the approval host sends what the map built, in one
+/// place — the one code line of the crate that names `Cmd::Approval` (as a call or as a value: a
+/// name followed by no identifier character, so `Cmd::ApprovalOpened` is not it) is
+/// `approval_host.rs`'s, inside its `pub fn fact` — and the handling uptime is read in one place,
+/// `UiHost::approval_fact` (`self.uptime()`), which hands it to `fact` and sends the commands it
+/// returns. Before A3-8 no line named `Cmd::Approval(`.
 #[test]
 fn no_approval_input_is_decoded() {
     const MAPPED: [&str; 3] = ["ApprovalInput", "ApprovalSignal", "InteractionEvent"];
     let mut mapper = false;
+    let mut sends = Vec::new();
+    let mut uptime_reads = Vec::new();
     for (name, text) in sources() {
         if name == "source_checks.rs" {
             continue;
         }
         let map = name == "approval_input.rs" || name.starts_with("approval_input/");
+        let mut func = String::new();
         for line in code_lines(&text) {
-            assert!(!line.contains("Cmd::Approval("), "{name}: {line}");
+            if let Some(rest) = line
+                .strip_prefix("pub fn ")
+                .or_else(|| line.strip_prefix("fn "))
+                .or_else(|| line.strip_prefix("pub(crate) fn "))
+                .or_else(|| line.strip_prefix("pub const fn "))
+                .or_else(|| line.strip_prefix("const fn "))
+            {
+                func = rest
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+            }
+            let names_send = line.match_indices("Cmd::Approval").any(|(at, word)| {
+                !line[at + word.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+            if names_send {
+                sends.push((name.clone(), func.clone()));
+            }
+            if line.contains("self.uptime()") {
+                uptime_reads.push((name.clone(), func.clone()));
+            }
             for token in MAPPED {
                 assert!(!line.contains(&format!("{token} as ")), "{name}: {line}");
             }
@@ -311,4 +344,41 @@ fn no_approval_input_is_decoded() {
         }
     }
     assert!(mapper, "the mapper was read");
+    assert_eq!(
+        sends,
+        [("approval_host.rs".to_owned(), "fact".to_owned())],
+        "the one send of the map's inputs"
+    );
+    assert_eq!(
+        uptime_reads,
+        [("ui_host.rs".to_owned(), "approval_fact".to_owned())],
+        "the one read of the handling uptime"
+    );
+    // That fn hands the uptime to `fact` and sends what it returns, each with its drain.
+    let ui = sources()
+        .into_iter()
+        .find(|(name, _)| name == "ui_host.rs")
+        .map(|(_, text)| text)
+        .unwrap();
+    let mut lines = code_lines(&ui).skip_while(|line| !line.starts_with("fn approval_fact("));
+    let head = lines.next();
+    let body: Vec<&str> = head
+        .into_iter()
+        .chain(lines.take_while(|line| {
+            !(line.starts_with("pub ") || line.starts_with("fn ") || line.starts_with("#["))
+        }))
+        .collect();
+    assert_eq!(
+        body.get(1..5),
+        Some(
+            &[
+                "let now_up = self.uptime();",
+                "let mut frames = Vec::new();",
+                "let cmds = self.approval.fact(&self.wallet, step, now_up, &mut frames);",
+                "self.frames.extend(frames);",
+            ][..]
+        ),
+        "{body:?}"
+    );
+    assert!(body.contains(&"self.wallet.on_cmd(cmd);") && body.contains(&"self.drain();"));
 }

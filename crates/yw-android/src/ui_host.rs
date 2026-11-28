@@ -84,16 +84,22 @@
 //! suffix when there is none, the input was refused, or the instant is outside it). A table that
 //! differs from the one held draws the screen again; the same table draws nothing (no stale press).
 //! Before A3-3b every screen showed UTC.
+//!
+//! 2026-11-28 A3-8 (spec/15 §8, §3.2): the approval window (`crate::approval_host`). Its effects go
+//! to the host (before, an open was answered `Failed(E-APP-009)` here and the rest did nothing),
+//! its facts (`crate::approval_wire`, `a_…`, tried first) to [`UiHost::approval_fact`], which
+//! reads the handling uptime under the host lock and sends what the input map built, each an entry
+//! with its drain; every entry ends with the host's draw (`take_frames`); the main tick fails an
+//! open whose window did not get ready in 10 s; the resync adds `a_keep`. The open waits while a
+//! secret or credential window is open or asked, or the app is in the background.
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
 
 use yw_core::lang::Lang;
 use yw_core::secret::Zeroizing;
-use yw_engine::approval::flow::{ApprovalEffect, OpenOutcome};
 use yw_engine::cmd::{Cmd, CopyMark};
 use yw_engine::effect::{Effect, Folder, RevealTarget, TimerId};
-use yw_engine::errors::ErrorCode;
 use yw_engine::form::CredField;
 use yw_engine::logging::{self, Field};
 use yw_engine::protection::Surface;
@@ -106,6 +112,7 @@ use yw_engine::wallet::secret_session::SecretAction;
 use yw_engine::wire::{self, Input, InputOutcome, Life, WireError};
 use yw_json::{Number, Object, Value};
 
+use crate::approval_host::{ApprovalHost, Step};
 use crate::away::{Away, BACKGROUND_LOCK_MS};
 use crate::cred::CredHost;
 use crate::io_request::UiKind;
@@ -113,7 +120,7 @@ use crate::secret_host::{Reply, SecretHost, Shape};
 use crate::secret_wire::SecretInput;
 use crate::tz::TzTable;
 
-use crate::{device, secret_keys, secret_wire, tz};
+use crate::{approval_wire, device, secret_keys, secret_wire, tz};
 
 /// What the Android build offers (spec/15 §11.3, §9.3–§9.4, §8.5): no secret copy, no word paste,
 /// no `rpc.json`, no Chrome extension, no folders; the narrow-screen `seen_all` rule on; and
@@ -130,6 +137,10 @@ pub const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     key_shortcuts: false,
     wording: Wording::Android,
 };
+
+/// The most rounds of the approval window's draw at the end of one entry (an `AiPaint`, then the
+/// layout, then what its new map's `CaptureLost` led to; 2026-11-28 A3-8).
+const DRAW_ROUNDS: usize = 4;
 
 /// The most copies waiting for their answer (older ones are forgotten: their answer is dropped).
 const COPIES_MAX: usize = 16;
@@ -217,6 +228,11 @@ pub struct UiHost {
     secret: SecretHost,
     /// The credential windows and buffers (2026-11-27 A3-3).
     cred: CredHost,
+    /// The approval window (2026-11-28 A3-8).
+    approval: ApprovalHost,
+    /// The handling uptime of an approval fact (2026-11-28 A3-8, spec/15 §8.6 (i)):
+    /// `crate::clock::uptime_ms` (`None`), a test's clock in tests.
+    uptime: Option<std::sync::Arc<dyn Fn() -> u64 + Send + Sync>>,
     facts: AndroidFacts,
     /// The marks of the copies Java has not answered yet, by frame id.
     copies: BTreeMap<u64, CopyMark>,
@@ -255,6 +271,8 @@ impl UiHost {
             wallet,
             secret: SecretHost::new(),
             cred: CredHost::new(),
+            approval: ApprovalHost::new(),
+            uptime: None,
             facts: AndroidFacts::NEW,
             copies: BTreeMap::new(),
             last_copy: 0,
@@ -272,6 +290,20 @@ impl UiHost {
     pub const fn with_background_ms(mut self, ms: u64) -> Self {
         self.background_ms = ms;
         self
+    }
+
+    /// The same host with another handling uptime (tests; 2026-11-28 A3-8).
+    #[must_use]
+    pub fn with_uptime(mut self, uptime: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
+        self.uptime = Some(uptime);
+        self
+    }
+
+    /// The handling uptime now (`crate::clock::uptime_ms`, or the test's clock).
+    fn uptime(&self) -> u64 {
+        self.uptime
+            .as_ref()
+            .map_or_else(crate::clock::uptime_ms, |uptime| uptime())
     }
 
     /// The wallet.
@@ -304,9 +336,67 @@ impl UiHost {
         }
     }
 
-    /// The frames made since they were last taken, in order.
+    /// The frames made since they were last taken, in order. 2026-11-28 A3-8: first the approval
+    /// window's end of the entry ([`Self::flush_approval`]), so every entry ends with it.
     pub fn take_frames(&mut self) -> Vec<Vec<u8>> {
+        self.flush_approval();
         core::mem::take(&mut self.frames)
+    }
+
+    /// The approval window at the end of an entry (2026-11-28 A3-8, `crate::approval_host`): a
+    /// window whose flow ended goes, a waiting open is asked of Java when no secret or credential
+    /// window is open or asked and the app is in front (spec/15 §8.4, §5.4), and what changed is
+    /// drawn (an AI body's `AiPaint` first, then the layout; a few rounds at most).
+    fn flush_approval(&mut self) {
+        let mut frames = Vec::new();
+        let stale = self.approval.sync(&self.wallet, &mut frames);
+        self.frames.extend(frames);
+        for cmd in stale {
+            self.answered = true;
+            self.wallet.on_cmd(cmd);
+            self.drain();
+        }
+        let mut frames = Vec::new();
+        let blocked = self.secret.asked_serial().is_some()
+            || self.secret.open_window().is_some()
+            || !self.cred.kept().is_empty()
+            || self.away.is_away();
+        let now_ms = self.wallet.clock.now_ms();
+        self.approval.release(blocked, now_ms, &mut frames);
+        self.frames.extend(frames);
+        for _ in 0..DRAW_ROUNDS {
+            if !self.approval.needs_draw() {
+                break;
+            }
+            self.approval_fact(Step::Draw);
+        }
+    }
+
+    /// One approval step (2026-11-28 A3-8): the host's answers and the inputs its map built go to
+    /// the wallet in order, each an entry with its drain; after each, and at the end, the host notes
+    /// whether the drawn bar is armed. spec/15 §8.6 (i): the handling uptime is read here, under the
+    /// host lock (every `UiHost` method runs under `shell::HOST`), in the same critical section
+    /// that sends what the map built with it.
+    fn approval_fact(&mut self, step: Step) {
+        let now_up = self.uptime();
+        let mut frames = Vec::new();
+        let cmds = self.approval.fact(&self.wallet, step, now_up, &mut frames);
+        self.frames.extend(frames);
+        for cmd in cmds {
+            if matches!(cmd, Cmd::ApprovalOpened { .. }) {
+                self.answered = true;
+            }
+            self.wallet.on_cmd(cmd);
+            self.drain();
+            self.approval.observe(&self.wallet, now_up);
+        }
+        self.approval.observe(&self.wallet, now_up);
+    }
+
+    /// The approval host (tests).
+    #[must_use]
+    pub const fn approval(&self) -> &ApprovalHost {
+        &self.approval
     }
 
     /// One input from `call` (yw-engine `wire::decode_input`): handed to the wallet, then the
@@ -317,6 +407,10 @@ impl UiHost {
     /// # Errors
     ///
     /// [`WireError`] when the bytes are no input; nothing changes then.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per kind of input: the shell's, the windows', the engine's"
+    )]
     pub fn on_wire_input(
         &mut self,
         bytes: &[u8],
@@ -329,6 +423,17 @@ impl UiHost {
         }
         if bytes == WAKE_INPUT {
             self.wake();
+            return Ok((InputOutcome::Done, self.take_frames()));
+        }
+        // 2026-11-28 A3-8: an approval window's fact (`a_…`, which no other input begins with).
+        if approval_wire::is_approval_fact(bytes) {
+            let fact = approval_wire::decode(bytes).ok_or(WireError::Shape)?;
+            // A touch, a key or Back is the user's input (the idle clock), as on the secret
+            // windows; a ready, size, widths, focus, tick, scroll or end is not.
+            if fact.is_user_input() {
+                self.user_input();
+            }
+            self.approval_fact(Step::Fact(fact));
             return Ok((InputOutcome::Done, self.take_frames()));
         }
         // 2026-11-27 A3-3b: Java's offset table (`crate::tz`); not the user's input.
@@ -402,8 +507,15 @@ impl UiHost {
                     .tick(&mut self.wallet, now_ms, &mut frames, &mut reply);
                 // 2026-11-27 A3-3: and a credential window's wait.
                 self.cred.tick(now_ms, &mut frames);
+                // 2026-11-28 A3-8: and an asked approval window's (E-APP-009 after 10 s).
+                let opened = self.approval.tick(now_ms, &mut frames);
                 self.frames.extend(frames);
                 self.answer(reply);
+                for cmd in opened {
+                    self.answered = true;
+                    self.wallet.on_cmd(cmd);
+                    self.drain();
+                }
                 if now_ms.saturating_sub(self.last_flush_ms) >= LOG_FLUSH_MS {
                     self.last_flush_ms = now_ms;
                     logging::flush();
@@ -698,6 +810,11 @@ impl UiHost {
         let secret = self.secret.resync(now_ms, &self.cred.kept());
         self.frames.extend(secret);
         self.frames.extend(self.cred.resync());
+        // 2026-11-28 A3-8: the approval windows that may exist (`a_keep`), the asked one's
+        // `a_open`; the open one's whole model comes with this resync's end (`take_frames`).
+        let mut frames = Vec::new();
+        self.approval.resync(&mut frames);
+        self.frames.extend(frames);
         let mut frames = Vec::new();
         self.draw_into(&mut frames);
         self.frames.extend(frames);
@@ -827,23 +944,23 @@ impl UiHost {
                 answers.push(Answer::Cmd(Cmd::Opened { ok: false, which }));
             }
             Effect::OpenFolder(Folder::Extension) => answers.push(Answer::Cmd(Cmd::FolderMissing)),
-            // The approval window is A3: an open fails like a window that could not be made.
-            Effect::Approval(ApprovalEffect::Open { shown, .. }) => {
-                answers.push(Answer::Cmd(Cmd::ApprovalOpened {
-                    shown,
-                    outcome: OpenOutcome::Failed(ErrorCode::App009),
-                    wide: false,
-                }));
-            }
+            // 2026-11-28 A3-8: the approval window (`crate::approval_host`); an open is answered
+            // when Java's window is ready (or fails after 10 s). Before, every open was answered
+            // `Failed(E-APP-009)` here and the other approval effects did nothing.
+            Effect::Approval(effect) => answers.extend(
+                self.approval
+                    .apply(effect, frames)
+                    .into_iter()
+                    .map(Answer::Cmd),
+            ),
             // 2026-11-25 A2-7: the secret windows (`crate::secret_host`); before, every open was
             // answered `Refused(E-SEC-001)` here.
             Effect::Secret(effect) => self.apply_secret(effect, frames, answers),
-            // Nothing on Android in A2: no folder button is drawn (`open_folders` off), no
-            // approval window exists to close or repaint, no secret copy is pending,
+            // Nothing on Android in A2: no folder button is drawn (`open_folders` off), no secret
+            // copy is pending (2026-11-28 A3-8: the approval effects are applied above),
             // no key worker runs yet (A2-8), the main window is the app's task, the scroll
             // memory comes later (A7). (2026-11-27 A3-3: `ClearCred` is applied above.)
             Effect::OpenFolder(Folder::Data | Folder::Logs)
-            | Effect::Approval(_)
             | Effect::AwaitKeyLock { .. }
             | Effect::RaiseMain
             | Effect::ScreenLeaving { .. }

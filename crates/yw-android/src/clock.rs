@@ -77,6 +77,27 @@ impl Clock for AndroidClock {
     }
 }
 
+/// The uptime in milliseconds (2026-11-28 A3-8, spec/15 §8.6 (i)): on Android
+/// `clock_gettime(CLOCK_MONOTONIC)` (`crate::boottime::uptime_ms`), the base of
+/// `SystemClock.uptimeMillis()` and of every `MotionEvent` and `KeyEvent` time Java reports, so the
+/// approval window's input map compares a fact's own times with the time it is handled; off
+/// Android an `Instant` from the first reading. A failed read gives 0, which makes every fact look
+/// as if it came from the future (`CaptureLost`, never a press: fail closed).
+#[must_use]
+pub fn uptime_ms() -> u64 {
+    #[cfg(target_os = "android")]
+    {
+        crate::boottime::uptime_ms().unwrap_or(0)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use std::sync::OnceLock;
+        use std::time::Instant;
+        static START: OnceLock<Instant> = OnceLock::new();
+        u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(0)
+    }
+}
+
 /// The one clock of the wallet, handed to a worker that takes a `Box<dyn Clock>` (2026-11-25
 /// A2-8): every reading comes from the same [`AndroidClock`], so the workers and the wallet share
 /// one time base (Windows: yw-app `system_clock::ArcClock`).

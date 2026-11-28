@@ -54,8 +54,15 @@
 //! 2026-11-28 A3-9 (spec/15 §8.1, §8.2, §8.4, §8.6): [`approval_input`], the one builder of the
 //! approval window's inputs (touch, key, focus, lifecycle, tick, scroll, AI and close facts
 //! against Rust's own hit map; the approval host that feeds it comes in A3-8).
+//!
+//! 2026-11-28 A3-8 (spec/15 §8, §3.2): [`approval_host`], the approval window's shell half (the
+//! two-phase open, the layout in Rust from Java's measured widths, the model and bar frames, the
+//! map's revisions, the one place that sends the input map's outputs to the wallet) and
+//! [`approval_wire`] (its facts and frames); `clock::uptime_ms` is the handling time.
 
+pub mod approval_host;
 pub mod approval_input;
+pub mod approval_wire;
 pub mod away;
 pub mod clock;
 pub mod cred;

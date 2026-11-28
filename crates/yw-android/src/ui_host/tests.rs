@@ -364,7 +364,9 @@ fn a_resync_sends_the_state_again() {
     let frames = texts(&host.resync());
     // 2026-11-25 A2-7 review: first the secret windows that may exist (none here).
     assert_eq!(frames[0], r#"{"t":"s_keep","wins":[]}"#, "{frames:?}");
-    assert!(frames[1].starts_with(r#"{"t":"model","#), "{frames:?}");
+    // 2026-11-28 A3-8: then the approval windows that may exist (none here).
+    assert_eq!(frames[1], r#"{"t":"a_keep","wins":[]}"#, "{frames:?}");
+    assert!(frames[2].starts_with(r#"{"t":"model","#), "{frames:?}");
     // 2026-11-25 A2-8: then the `shown` of the `front` events handled so far (none here).
     assert_eq!(
         frames[frames.len() - 2],

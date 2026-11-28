@@ -1,0 +1,890 @@
+//! The approval host on the gate's Windows build (2026-11-28 A3-8, spec/15 §8): a wallet with no
+//! workers whose app `HyperCore` transfer is ready without one, driven through the screen host as
+//! Java's approval window would drive it (facts in, frames out), on a test clock that is both the
+//! wallet's and the uptime.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use yw_core::bip32::path::AccountIndex;
+use yw_core::evm::address::parse_address;
+use yw_core::hypercore::display::HcRecipient;
+use yw_core::hypercore::{HcAction, HcNetwork, HcPayload};
+use yw_core::vault::{EvmKeySource, FileKind};
+use yw_engine::apikeys::ApiKeys;
+use yw_engine::app_store::{AppStore, SealedRead};
+use yw_engine::approval::QueueSource;
+use yw_engine::approval::flow::ShownId;
+use yw_engine::effect::Effect;
+use yw_engine::secret::{SecretEffect, SecretKind};
+use yw_engine::services::Services;
+use yw_engine::settings::Settings;
+use yw_engine::testkit::{FlowTestExt, RecordingShell, Schedule, WalletTestExt};
+use yw_engine::wallet::app_evm::QueuedItem;
+use yw_engine::wallet::app_hypercore::HcApprovalItem;
+use yw_engine::wallet::lock::LockReason;
+use yw_engine::wallet::{AppMode, Screen, Wallet};
+use yw_json::Value;
+use yw_platform::clock::Clock;
+
+use crate::approval_input::{Frame, Hit, HitMap, Rect};
+use crate::ui_host::UiHost;
+
+const ACCOUNT_A: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
+const ACCOUNT_B: &str = "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0";
+
+/// The wallet's clock, moved with the uptime.
+#[derive(Debug, Default)]
+struct ManualClock(AtomicU64);
+
+impl Clock for ManualClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn now_unix_ms(&self) -> u64 {
+        1_800_000_000_000 + self.now_ms()
+    }
+
+    fn sleep_ms(&self, _ms: u64) {}
+}
+
+struct NoFiles;
+
+impl AppStore for NoFiles {
+    fn write_settings(&self, _json: &[u8]) -> bool {
+        true
+    }
+
+    fn read_sealed_keys(&self) -> SealedRead {
+        SealedRead::NotFound
+    }
+
+    fn write_sealed_keys(&self, _plain: &[u8]) -> bool {
+        true
+    }
+
+    fn vault_file_info(&self) -> Option<(u64, u64)> {
+        None
+    }
+
+    fn prev_exists(&self, _kind: FileKind) -> bool {
+        false
+    }
+
+    fn reset_candidates(&self, _include_settings: bool) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// An unlocked wallet with no workers on `clock` (Android: `seen_all`).
+fn wallet_on(clock: &Arc<ManualClock>) -> Wallet {
+    let shared: Arc<dyn Clock> = Arc::clone(clock) as _;
+    let mut wallet = Wallet::new(
+        Box::new(NoFiles),
+        Services {
+            llm: Arc::new(|_endpoint| None),
+            walletconnect: None,
+            ua_platform: "android",
+            seen_all: true,
+        },
+        false,
+        Settings::default(),
+        ApiKeys::default(),
+        shared,
+        clock.now_ms(),
+    );
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.screen = Screen::Main;
+    wallet
+}
+
+/// A `HyperCore` USD transfer of the app (ready without a worker).
+fn hypercore_item(wallet: &Wallet) -> QueuedItem {
+    let action = HcAction::new(
+        HcNetwork::Testnet,
+        wallet.clock.now_unix_ms(),
+        HcPayload::UsdSend {
+            destination: parse_address(ACCOUNT_B).unwrap(),
+            amount: "1".to_owned(),
+        },
+    );
+    QueuedItem::HyperCore(Box::new(HcApprovalItem {
+        action,
+        account: parse_address(ACCOUNT_A).unwrap(),
+        signer: EvmKeySource::Derived(AccountIndex::ZERO),
+        token: None,
+        recipient: HcRecipient {
+            notes: Vec::new(),
+            look_alike: false,
+            not_in_book: true,
+        },
+    }))
+}
+
+fn ask(wallet: &mut Wallet) {
+    let item = hypercore_item(wallet);
+    wallet.evm.queue.enqueue(QueueSource::App, item).unwrap();
+    wallet.show_next_approval();
+}
+
+/// The approval state a scenario ends in (names and counts only), as the engine's
+/// `tests/approval_flow.rs` prints it.
+fn state(wallet: &Wallet) -> String {
+    format!(
+        "mode={:?} screen={:?} shown={:?} unanswered={:?} queue={} kept={}",
+        wallet.mode,
+        wallet.screen,
+        wallet
+            .evm
+            .approval
+            .as_ref()
+            .map(yw_engine::wallet::approval_flow::ApprovalFlow::shown),
+        wallet.open_unanswered(),
+        wallet.evm.queue.len(),
+        wallet.after_open_steps().len(),
+    )
+}
+
+/// The screen host and its clock, played as Java's approval window would.
+struct Lab {
+    host: UiHost,
+    clock: Arc<ManualClock>,
+    now: u64,
+    win: u32,
+}
+
+impl Lab {
+    fn new() -> Self {
+        let clock = Arc::new(ManualClock::default());
+        let mut lab = Self {
+            host: UiHost::new(wallet_on(&clock)).with_uptime({
+                let clock = Arc::clone(&clock);
+                Arc::new(move || clock.now_ms())
+            }),
+            clock,
+            now: 0,
+            win: 0,
+        };
+        lab.at(10_000);
+        let _ = lab.host.start();
+        lab
+    }
+
+    /// Both clocks at `ms`.
+    fn at(&mut self, ms: u64) {
+        self.now = ms;
+        // The wallet's clock is also the uptime here (`UiHost::with_uptime`).
+        self.clock.0.store(ms, Ordering::SeqCst);
+    }
+
+    fn later(&mut self, ms: u64) {
+        self.at(self.now + ms);
+    }
+
+    fn send(&mut self, input: &str) -> Vec<String> {
+        let (_, frames) = self.host.on_wire_input(input.as_bytes()).unwrap();
+        texts(&frames)
+    }
+
+    fn wallet(&self) -> &Wallet {
+        self.host.wallet()
+    }
+
+    fn shown(&self) -> Option<ShownId> {
+        self.wallet()
+            .evm
+            .approval
+            .as_ref()
+            .map(yw_engine::wallet::approval_flow::ApprovalFlow::shown)
+    }
+
+    /// Queues the transfer and asks for its window; the frames of that entry.
+    fn ask(&mut self) -> Vec<String> {
+        ask(self.host.wallet_mut());
+        self.host.drain();
+        texts(&self.host.take_frames())
+    }
+
+    /// A ready of the next instance. Its device facts do not parse (the worst case's bands): only
+    /// `device::tests` records facts in the process.
+    fn ready_input(&mut self, shown: ShownId, height: i32) -> String {
+        self.win += 1;
+        format!(
+            r#"{{"t":"a_ready","shown":{},"win":{},"w":1080,"h":{height},"dens":2625,"font":1000,"mono":26,"sdk":"x","patch":"","adb":true,"adbw":true}}"#,
+            shown.0, self.win
+        )
+    }
+
+    /// Answers every `a_chars` in `frames` (and the ones its answers lead to): each code point 24
+    /// pixels, line height 60; the frames that came after.
+    fn answer(&mut self, mut frames: Vec<String>) -> Vec<String> {
+        let mut after = Vec::new();
+        for _ in 0..8 {
+            let asks: Vec<(u64, u64, usize)> =
+                frames.iter().filter_map(|frame| chars_of(frame)).collect();
+            after.extend(frames.clone());
+            if asks.is_empty() {
+                return after;
+            }
+            frames = Vec::new();
+            for (win, req, count) in asks {
+                let widths = vec!["24"; count].join(",");
+                self.later(1);
+                frames.extend(self.send(&format!(
+                    r#"{{"t":"a_widths","win":{win},"req":{req},"h":60,"w":[{widths}]}}"#
+                )));
+            }
+        }
+        unreachable!("the widths never settled: {frames:?}");
+    }
+
+    /// The open window, ready and drawn, in front: the frames of the open.
+    fn opened(&mut self, height: i32) -> Vec<String> {
+        let asked = self.ask();
+        let shown = self.shown().unwrap();
+        assert!(
+            asked.contains(&format!(r#"{{"t":"a_open","shown":{}}}"#, shown.0)),
+            "{asked:?}"
+        );
+        self.later(100);
+        let ready = self.ready_input(shown, height);
+        let frames = self.send(&ready);
+        let frames = self.answer(frames);
+        let win = self.win;
+        self.later(10);
+        let _ = self.send(&format!(r#"{{"t":"a_life","win":{win},"e":"resume"}}"#));
+        self.later(1);
+        let _ = self.send(&format!(r#"{{"t":"a_life","win":{win},"e":"focus"}}"#));
+        frames
+    }
+
+    fn map(&self) -> HitMap {
+        self.host.approval().map().unwrap().clone()
+    }
+
+    fn zone(&self, hit: Hit) -> Option<(i32, i32)> {
+        let map = self.map();
+        map.zones.iter().find(|zone| zone.hit == hit).map(|zone| {
+            let (cx, cy) = (
+                i32::midpoint(zone.rect.left, zone.rect.right),
+                i32::midpoint(zone.rect.top, zone.rect.bottom),
+            );
+            match zone.frame {
+                Frame::Window => (cx, cy),
+                Frame::Content => (cx + map.viewport.left, cy + map.viewport.top),
+            }
+        })
+    }
+
+    fn scroll(&mut self, y: i32) -> Vec<String> {
+        let (win, rev) = (self.win, self.map().rev);
+        self.later(1);
+        let frames = self.send(&format!(
+            r#"{{"t":"a_scroll","win":{win},"rev":{rev},"y":{y}}}"#
+        ));
+        self.answer(frames)
+    }
+
+    /// The 50 ms tick (Java answers the widths a new bar text asks for at once).
+    fn tick(&mut self) -> Vec<String> {
+        self.later(50);
+        let (win, at) = (self.win, self.now);
+        let frames = self.send(&format!(
+            r#"{{"t":"a_tick","win":{win},"at":{at},"sent":{at}}}"#
+        ));
+        self.answer(frames)
+    }
+
+    fn touch_at(&mut self, action: i32, (x, y): (i32, i32), down: u64, flags: u32) -> Vec<String> {
+        let (win, rev, at) = (self.win, self.map().rev, self.now);
+        let frames = self.send(&format!(
+            r#"{{"t":"a_touch","win":{win},"rev":{rev},"a":{action},"p":1,"s":[[{x},{y},{at}]],"down":{down},"sent":{at},"scroll":0,"flags":{flags},"src":4098,"tool":1,"focus":true}}"#
+        ));
+        self.answer(frames)
+    }
+
+    /// A clean tap on `hit`.
+    fn tap(&mut self, hit: Hit) -> Vec<String> {
+        let point = self.zone(hit).unwrap();
+        self.later(5);
+        let down = self.now;
+        let mut frames = self.touch_at(0, point, down, 0);
+        self.later(40);
+        frames.extend(self.touch_at(1, point, down, 0));
+        frames
+    }
+
+    fn key_jobs(&self) -> usize {
+        self.wallet().key_queue.len()
+    }
+}
+
+fn texts(frames: &[Vec<u8>]) -> Vec<String> {
+    frames
+        .iter()
+        .map(|frame| String::from_utf8(frame.clone()).unwrap())
+        .collect()
+}
+
+/// An `a_chars` frame's window, request and code point count.
+fn chars_of(frame: &str) -> Option<(u64, u64, usize)> {
+    if !frame.starts_with(r#"{"t":"a_chars","#) {
+        return None;
+    }
+    let value = yw_json::parse(frame.as_bytes(), &yw_json::Limits::RESPONSE).ok()?;
+    let object = value.as_object()?;
+    Some((
+        object.get("win")?.as_number()?.as_u64()?,
+        object.get("req")?.as_number()?.as_u64()?,
+        object.get("chars")?.as_str()?.chars().count(),
+    ))
+}
+
+fn kinds(frames: &[String]) -> Vec<String> {
+    frames
+        .iter()
+        .filter(|frame| frame.starts_with(r#"{"t":"a_"#))
+        .map(|frame| {
+            let value: Value =
+                yw_json::parse(frame.as_bytes(), &yw_json::Limits::RESPONSE).unwrap();
+            value
+                .as_object()
+                .and_then(|object| object.get("t"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// spec/15 §8.4 (D27, §18 76): an open waits while a secret window is asked or open and while the
+/// app is in the background; nothing is answered while it waits; it is asked when they end.
+#[test]
+fn an_open_waits_for_a_secret_window_and_the_background() {
+    let mut lab = Lab::new();
+    // A secret window asked of Java.
+    let serial = lab.host.wallet_mut().begin_secret(
+        SecretKind::Unlock,
+        yw_engine::wallet::Purpose::Unlock,
+        false,
+    );
+    lab.host
+        .wallet_mut()
+        .emit(Effect::Secret(SecretEffect::OpenInput {
+            serial,
+            kind: SecretKind::Unlock,
+            step: None,
+            topmost: false,
+            lang: yw_core::lang::Lang::Ko,
+        }));
+    lab.host.drain();
+    let _ = lab.host.take_frames();
+    assert!(lab.host.secret().asked_serial().is_some());
+    let frames = lab.ask();
+    assert!(!kinds(&frames).contains(&"a_open".to_owned()), "{frames:?}");
+    // The secret window gets ready (open): the approval still waits.
+    let _ = lab.send(&format!(
+        r#"{{"t":"s_ready","serial":{serial},"win":1,"secure":true,"sdk":"x","patch":"","adb":true,"adbw":true}}"#
+    ));
+    assert_eq!(lab.host.secret().open_window(), Some((serial, 1)));
+    assert!(!kinds(&frames).contains(&"a_open".to_owned()), "{frames:?}");
+    let shown = lab.shown().unwrap();
+    assert_eq!(lab.host.approval().state(), (Some(shown), None, None));
+    assert_eq!(lab.wallet().open_unanswered(), Some(shown), "not answered");
+    // Its 10 s never runs while it waits.
+    lab.later(20_000);
+    let frames = lab.send(r#"{"t":"tick"}"#);
+    assert!(kinds(&frames).is_empty(), "{frames:?}");
+    assert_eq!(lab.shown(), Some(shown));
+    // The secret window ends: the open is asked.
+    lab.host
+        .wallet_mut()
+        .emit(Effect::Secret(SecretEffect::Close { serial }));
+    lab.host.drain();
+    let frames = texts(&lab.host.take_frames());
+    assert!(
+        frames.contains(&format!(r#"{{"t":"a_open","shown":{}}}"#, shown.0)),
+        "{frames:?}"
+    );
+    assert_eq!(lab.host.approval().state(), (None, Some(shown), None));
+
+    // In the background: a new open waits for the front.
+    let mut lab = Lab::new();
+    let _ = lab.send(r#"{"t":"life","e":"back"}"#);
+    let frames = lab.ask();
+    assert!(!kinds(&frames).contains(&"a_open".to_owned()), "{frames:?}");
+    lab.later(1_000);
+    let frames = lab.send(r#"{"t":"life","e":"front"}"#);
+    assert!(kinds(&frames).contains(&"a_open".to_owned()), "{frames:?}");
+}
+
+/// The two-phase open: only a fresh ready of the asked window answers it (`Shown`, then the
+/// display facts at once); a ready of another window or an instance not above every one seen
+/// closes that instance alone; no ready in 10 s fails the open (E-APP-009, the item rejected).
+#[test]
+fn an_open_is_answered_only_by_its_ready() {
+    let mut lab = Lab::new();
+    let _ = lab.ask();
+    let shown = lab.shown().unwrap();
+    // A ready for another approval window: that instance closes, nothing is answered.
+    lab.later(10);
+    let other = lab.ready_input(ShownId(shown.0 + 1), 2_200);
+    assert_eq!(lab.send(&other), [r#"{"t":"a_close_win","win":1}"#]);
+    assert_eq!(lab.wallet().open_unanswered(), Some(shown));
+    // A ready of an instance not above every one seen: refused too.
+    lab.win = 0;
+    let stale = lab.ready_input(shown, 2_200);
+    assert_eq!(lab.send(&stale), [r#"{"t":"a_close_win","win":1}"#]);
+    assert_eq!(lab.wallet().open_unanswered(), Some(shown));
+    // The fresh one answers the open, then the first display facts (no other input before).
+    let ready = lab.ready_input(shown, 2_200);
+    let frames = lab.send(&ready);
+    assert_eq!(lab.wallet().open_unanswered(), None, "answered");
+    assert_eq!(lab.host.approval().state(), (None, None, Some((shown, 2))));
+    let flow = lab.wallet().evm.approval.as_ref().unwrap();
+    assert!(
+        !flow.session().display_facts_pending(),
+        "the display facts came with the ready"
+    );
+    assert!(kinds(&frames).contains(&"a_chars".to_owned()), "{frames:?}");
+    // A second instance of the same window after it: closed alone, the open one stays.
+    let again = lab.ready_input(shown, 2_200);
+    assert_eq!(lab.send(&again), [r#"{"t":"a_close_win","win":3}"#]);
+    assert_eq!(lab.host.approval().state(), (None, None, Some((shown, 2))));
+
+    // No ready in 10 s.
+    let mut lab = Lab::new();
+    let _ = lab.ask();
+    let shown = lab.shown().unwrap();
+    lab.later(9_999);
+    let _ = lab.send(r#"{"t":"tick"}"#);
+    assert_eq!(lab.shown(), Some(shown));
+    lab.later(1);
+    let frames = lab.send(r#"{"t":"tick"}"#);
+    assert!(
+        frames.contains(&format!(r#"{{"t":"a_close","shown":{}}}"#, shown.0)),
+        "{frames:?}"
+    );
+    assert_eq!(lab.shown(), None, "the open failed");
+    assert_eq!(lab.wallet().evm.queue.len(), 0, "the item rejected");
+    assert_eq!(lab.wallet().open_unanswered(), None);
+    // Its late ready closes that instance.
+    let late = lab.ready_input(shown, 2_200);
+    assert_eq!(lab.send(&late), [r#"{"t":"a_close_win","win":1}"#]);
+}
+
+/// The window gone before its ready fails the open; gone after it is the close box (rejected).
+#[test]
+fn a_window_gone_fails_or_rejects() {
+    let mut lab = Lab::new();
+    let _ = lab.ask();
+    let shown = lab.shown().unwrap();
+    let frames = lab.send(&format!(r#"{{"t":"a_gone","shown":{},"win":1}}"#, shown.0));
+    assert!(kinds(&frames).contains(&"a_close".to_owned()), "{frames:?}");
+    assert_eq!(lab.shown(), None);
+    assert_eq!(lab.wallet().evm.queue.len(), 0);
+
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let shown = lab.shown().unwrap();
+    let jobs = lab.key_jobs();
+    let win = lab.win;
+    let _ = lab.send(&format!(
+        r#"{{"t":"a_gone","shown":{},"win":{win}}}"#,
+        shown.0
+    ));
+    assert_eq!(lab.shown(), None, "rejected");
+    assert_eq!(lab.wallet().evm.queue.len(), 0);
+    assert_eq!(lab.key_jobs(), jobs, "nothing signed");
+    assert_eq!(lab.host.approval().state(), (None, None, None));
+}
+
+/// spec/15 §8.5, F-3: nothing is drawn before every width is known; the window is laid out with
+/// the measured widths, every region has its lines, every text item fits the window's width (no
+/// value cut), and a wrong answer is refused.
+#[test]
+fn the_layout_waits_for_its_widths() {
+    let mut lab = Lab::new();
+    let _ = lab.ask();
+    let shown = lab.shown().unwrap();
+    lab.later(10);
+    let ready = lab.ready_input(shown, 2_200);
+    let frames = lab.send(&ready);
+    // Only an empty model (and an empty map: no touch acts) before the widths.
+    for frame in frames
+        .iter()
+        .filter(|frame| frame.starts_with(r#"{"t":"a_model","#))
+    {
+        assert!(frame.contains(r#""items":[],"bar":[]"#), "{frame}");
+    }
+    assert!(
+        lab.host
+            .approval()
+            .map()
+            .is_none_or(|map| map.zones.is_empty())
+    );
+    // A wrong count is refused (nothing drawn).
+    let (win, req, count) = frames.iter().find_map(|frame| chars_of(frame)).unwrap();
+    let wrong = vec!["24"; count + 1].join(",");
+    let refused = lab.send(&format!(
+        r#"{{"t":"a_widths","win":{win},"req":{req},"h":60,"w":[{wrong}]}}"#
+    ));
+    assert!(
+        !kinds(&refused).contains(&"a_model".to_owned()),
+        "{refused:?}"
+    );
+    assert!(
+        lab.host
+            .approval()
+            .map()
+            .is_none_or(|map| map.zones.is_empty())
+    );
+    // The other roles answered right: the refused role is asked again (a new request) at the
+    // next layout, and answered right the window is drawn.
+    let others: Vec<String> = frames
+        .iter()
+        .filter(|frame| chars_of(frame).is_some_and(|(_, other, _)| other != req))
+        .cloned()
+        .collect();
+    let frames = lab.answer(others);
+    assert!(
+        frames
+            .iter()
+            .filter_map(|frame| chars_of(frame))
+            .any(|(_, again, _)| again > req + 4),
+        "{frames:?}"
+    );
+    let models: Vec<&String> = frames
+        .iter()
+        .filter(|frame| frame.starts_with(r#"{"t":"a_model","#))
+        .collect();
+    assert!(!models.is_empty(), "{frames:?}");
+    let map = lab.map();
+    assert!(map.check());
+    assert!(!map.regions.is_empty() && map.regions.iter().all(|region| !region.is_empty()));
+    assert!(map.zones.iter().any(|zone| zone.hit == Hit::Approve));
+    assert!(map.zones.iter().any(|zone| zone.hit == Hit::Reject));
+    // `거부` bottom left, `승인` opposite (spec/15 §8.1).
+    let rect = |hit| {
+        map.zones
+            .iter()
+            .find(|zone| zone.hit == hit)
+            .map(|zone| zone.rect)
+            .unwrap()
+    };
+    let (reject, approve) = (rect(Hit::Reject), rect(Hit::Approve));
+    assert!(reject.right <= approve.left && reject.top == approve.top);
+    assert!(approve.bottom <= 2_200 && approve.top >= map.viewport.bottom);
+    // Every text line fits: 24 px per code point from its x, inside the window.
+    let model: Value = yw_json::parse(
+        models[models.len() - 1].as_bytes(),
+        &yw_json::Limits::RESPONSE,
+    )
+    .unwrap();
+    let object = model.as_object().unwrap();
+    for part in ["items", "bar", "top"] {
+        for item in object.get(part).unwrap().as_array().unwrap() {
+            let item = item.as_object().unwrap();
+            if item.get("k").and_then(Value::as_str) != Some("text") {
+                continue;
+            }
+            let x = item
+                .get("x")
+                .unwrap()
+                .as_number()
+                .unwrap()
+                .as_i64()
+                .unwrap();
+            let line = item.get("s").unwrap().as_str().unwrap();
+            let width = i64::try_from(line.chars().count()).unwrap() * 24;
+            assert!(x >= 0 && x + width <= 1_080, "{part}: {line:?} at {x}");
+        }
+    }
+}
+
+/// A tap on `거부` rejects (nothing signed); an old revision's tap does nothing.
+#[test]
+fn a_tap_on_reject_rejects() {
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let jobs = lab.key_jobs();
+    let point = lab.zone(Hit::Reject).unwrap();
+    // A tap of an older revision: nothing.
+    lab.later(5);
+    let (win, rev, at) = (lab.win, lab.map().rev, lab.now);
+    let old = rev - 1;
+    for action in [0, 1] {
+        let _ = lab.send(&format!(
+            r#"{{"t":"a_touch","win":{win},"rev":{old},"a":{action},"p":1,"s":[[{},{},{at}]],"down":{at},"sent":{at},"scroll":0,"flags":0,"src":4098,"tool":1,"focus":true}}"#,
+            point.0, point.1
+        ));
+    }
+    assert!(lab.shown().is_some(), "an old revision's tap did nothing");
+    let frames = lab.tap(Hit::Reject);
+    assert_eq!(lab.shown(), None, "rejected");
+    assert!(kinds(&frames).contains(&"a_close".to_owned()), "{frames:?}");
+    assert_eq!(lab.wallet().evm.queue.len(), 0);
+    assert_eq!(lab.key_jobs(), jobs, "nothing signed");
+    // A later fact of that window closes it again (a lost close).
+    lab.later(50);
+    let at = lab.now;
+    assert_eq!(
+        lab.send(&format!(
+            r#"{{"t":"a_tick","win":{win},"at":{at},"sent":{at}}}"#
+        )),
+        [format!(r#"{{"t":"a_close_win","win":{win}}}"#)]
+    );
+}
+
+/// spec/15 §8.5, §8.6: no approval before every critical region was on screen (a scroll report of
+/// the current revision), the 1 s after it, and a press made after the host saw the bar armed;
+/// then a clean press approves and signs once.
+#[test]
+fn a_touch_approves_only_after_seen_and_armed() {
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let jobs = lab.key_jobs();
+    let high = lab.map().high;
+    if lab.zone(Hit::Ack).is_some() {
+        let _ = lab.tap(Hit::Ack);
+    }
+    // Ticks for 2 s with nothing seen: never armed.
+    for _ in 0..40 {
+        let _ = lab.tick();
+    }
+    assert_eq!(lab.host.approval().armed_since(), None, "nothing seen");
+    // A press now does nothing.
+    let point = lab.zone(Hit::Approve).unwrap();
+    lab.later(5);
+    let down = lab.now;
+    let _ = lab.touch_at(0, point, down, 0);
+    lab.later(40);
+    let _ = lab.touch_at(1, point, down, 0);
+    assert!(lab.shown().is_some() && lab.key_jobs() == jobs);
+    // A scroll report of an older revision counts nothing.
+    let (win, rev) = (lab.win, lab.map().rev);
+    lab.later(1);
+    let _ = lab.send(&format!(
+        r#"{{"t":"a_scroll","win":{win},"rev":{},"y":0}}"#,
+        rev - 1
+    ));
+    for _ in 0..30 {
+        let _ = lab.tick();
+    }
+    assert_eq!(lab.host.approval().armed_since(), None);
+    // The current one: every region was on screen (the window is tall enough).
+    let _ = lab.scroll(0);
+    let seen_at = lab.now;
+    while lab.now < seen_at + 950 {
+        let _ = lab.tick();
+        assert_eq!(lab.host.approval().armed_since(), None, "within the second");
+    }
+    for _ in 0..4 {
+        let _ = lab.tick();
+    }
+    let armed = lab.host.approval().armed_since().unwrap();
+    assert!(armed >= seen_at + 1_000);
+    // An obscured press does nothing.
+    lab.later(30);
+    let down = lab.now;
+    let _ = lab.touch_at(0, point, down, 1);
+    lab.later(40);
+    let _ = lab.touch_at(1, point, down, 1);
+    assert!(lab.shown().is_some() && lab.key_jobs() == jobs, "obscured");
+    // Past the 1 s after any press, a clean one approves.
+    for _ in 0..25 {
+        let _ = lab.tick();
+    }
+    lab.later(5);
+    let down = lab.now;
+    let _ = lab.touch_at(0, point, down, 0);
+    if high {
+        while lab.now < down + 2_050 {
+            let _ = lab.tick();
+        }
+    }
+    lab.later(40);
+    let frames = lab.touch_at(1, point, down, 0);
+    assert_eq!(lab.shown(), None, "approved: {frames:?}");
+    assert_eq!(lab.key_jobs(), jobs + 1, "signed once");
+    assert!(kinds(&frames).contains(&"a_close".to_owned()), "{frames:?}");
+}
+
+/// A lock closes the window (spec/04 §3.7: rejected), and the resync names the windows that may
+/// exist: the open one, then an asked one with its `a_open`, then none.
+#[test]
+fn a_lock_closes_and_the_resync_keeps_the_right_window() {
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let shown = lab.shown().unwrap();
+    let win = lab.win;
+    let frames = texts(&lab.host.resync());
+    assert!(
+        frames.contains(&format!(
+            r#"{{"t":"a_keep","wins":[{{"shown":{},"win":{win}}}]}}"#,
+            shown.0
+        )),
+        "{frames:?}"
+    );
+    assert!(
+        kinds(&frames).contains(&"a_model".to_owned()),
+        "the whole model again"
+    );
+    lab.host.lock(LockReason::Manual);
+    let frames = texts(&lab.host.take_frames());
+    assert!(
+        frames.contains(&format!(r#"{{"t":"a_close","shown":{}}}"#, shown.0)),
+        "{frames:?}"
+    );
+    assert_eq!(lab.host.approval().state(), (None, None, None));
+    let frames = texts(&lab.host.resync());
+    assert!(
+        frames.contains(&r#"{"t":"a_keep","wins":[]}"#.to_owned()),
+        "{frames:?}"
+    );
+
+    let mut lab = Lab::new();
+    let _ = lab.ask();
+    let shown = lab.shown().unwrap();
+    let frames = texts(&lab.host.resync());
+    let keep = format!(
+        r#"{{"t":"a_keep","wins":[{{"shown":{},"win":0}}]}}"#,
+        shown.0
+    );
+    let open = format!(r#"{{"t":"a_open","shown":{}}}"#, shown.0);
+    let at = |frame: &String| frames.iter().position(|item| item == frame);
+    assert!(at(&keep).is_some() && at(&keep) < at(&open), "{frames:?}");
+}
+
+/// spec/15 §8.4, §8.5: a display change is `Metrics` to the flow (a new view revision), the old
+/// drawing is replaced by an empty one (a greater revision, no zone) until the new widths come,
+/// then the window is drawn again.
+#[test]
+fn a_display_change_measures_again() {
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let before = lab.map();
+    let view_rev = lab.wallet().evm.approval.as_ref().unwrap().paint().view_rev;
+    let win = lab.win;
+    lab.later(10);
+    let frames = lab.send(&format!(
+        r#"{{"t":"a_metrics","win":{win},"w":900,"h":20000,"dens":2625,"font":1300,"mono":30}}"#
+    ));
+    let empty = lab.map();
+    assert!(
+        empty.rev > before.rev && empty.zones.is_empty(),
+        "{empty:?}"
+    );
+    assert_ne!(
+        lab.wallet().evm.approval.as_ref().unwrap().paint().view_rev,
+        view_rev,
+        "a new view"
+    );
+    assert!(kinds(&frames).contains(&"a_chars".to_owned()), "{frames:?}");
+    let frames = lab.answer(frames);
+    assert!(kinds(&frames).contains(&"a_model".to_owned()), "{frames:?}");
+    let after = lab.map();
+    assert!(after.rev > empty.rev && !after.zones.is_empty());
+}
+
+/// The bar's countdown is an `a_bar` of the same revision (a model of the same revision only when
+/// a new character's width came): the map, and a hold on it, stands.
+#[test]
+fn the_countdown_keeps_the_revision() {
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let _ = lab.scroll(0);
+    let rev = lab.map().rev;
+    let mut bars = 0;
+    for _ in 0..300 {
+        let frames = lab.tick();
+        for frame in frames
+            .iter()
+            .filter(|frame| frame.starts_with(r#"{"t":"a_model","#))
+        {
+            assert!(frame.contains(&format!(r#""rev":{rev},"#)), "{frame}");
+        }
+        bars += kinds(&frames)
+            .iter()
+            .filter(|kind| *kind == "a_bar")
+            .count();
+    }
+    assert!(bars >= 2, "the seconds and the arm show in the bar");
+    assert_eq!(lab.map().rev, rev);
+}
+
+/// The engine's Wallet-only scenarios (`yw-engine/tests/approval_flow.rs`) through this host give
+/// the deferred schedule's outcomes: an open answered; an open and a lock in one entry make no
+/// window (the open answered `Failed` after the batch); a lock closes the shown window.
+#[test]
+fn the_engine_scenarios_end_as_under_the_deferred_schedule() {
+    // The reference: the recording shell, deferred.
+    let reference = |steps: &dyn Fn(&mut Wallet, &mut RecordingShell)| {
+        let clock = Arc::new(ManualClock::default());
+        clock.0.store(10_000, Ordering::SeqCst);
+        let mut wallet = wallet_on(&clock);
+        let mut shell = RecordingShell::new(Schedule::Deferred);
+        steps(&mut wallet, &mut shell);
+        state(&wallet)
+    };
+
+    // An open answered.
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let expected = reference(&|wallet, shell| shell.entry(wallet, ask));
+    assert_eq!(state(lab.wallet()), expected);
+
+    // An open, then a lock, in one entry.
+    let mut lab = Lab::new();
+    ask(lab.host.wallet_mut());
+    let vault_present = lab.host.wallet_mut().lock_steps(LockReason::Manual);
+    lab.host.wallet_mut().lock_after_wait(vault_present);
+    lab.host.drain();
+    let frames = texts(&lab.host.take_frames());
+    assert!(!kinds(&frames).contains(&"a_open".to_owned()), "{frames:?}");
+    let expected = reference(&|wallet, shell| {
+        shell.entry(wallet, |wallet| {
+            ask(wallet);
+            let vault_present = wallet.lock_steps(LockReason::Manual);
+            wallet.lock_after_wait(vault_present);
+        });
+    });
+    assert_eq!(state(lab.wallet()), expected);
+
+    // A lock in a later entry.
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    lab.host.lock(LockReason::Manual);
+    let _ = lab.host.take_frames();
+    let expected = reference(&|wallet, shell| {
+        shell.entry(wallet, ask);
+        shell.entry(wallet, |wallet| {
+            let vault_present = wallet.lock_steps(LockReason::Manual);
+            wallet.lock_after_wait(vault_present);
+        });
+    });
+    assert_eq!(state(lab.wallet()), expected);
+}
+
+/// spec/15 §8.6 (i): the host reads the uptime once per step, under the host lock, in the fn that
+/// sends what the map built; no frame of a window carries an `ApprovalInput`'s fields as such.
+#[test]
+fn no_frame_carries_a_secret_or_the_request_bytes() {
+    let mut lab = Lab::new();
+    let frames = lab.opened(20_000);
+    for frame in &frames {
+        assert!(!frame.contains("\"payload\""), "{frame}");
+        assert!(!frame.contains("signature"), "{frame}");
+    }
+    // The model names no rectangle outside the window.
+    let map = lab.map();
+    for zone in &map.zones {
+        if zone.frame == Frame::Window {
+            assert!(zone.rect.right <= 1_080 && zone.rect.bottom <= 20_000);
+        }
+    }
+    let _ = Rect::new(0, 0, 0, 0);
+}
