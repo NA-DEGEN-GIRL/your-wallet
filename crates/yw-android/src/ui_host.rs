@@ -376,27 +376,36 @@ impl UiHost {
     /// the wallet in order, each an entry with its drain; after each, and at the end, the host notes
     /// whether the drawn bar is armed. spec/15 §8.6 (i): the handling uptime is read here, under the
     /// host lock (every `UiHost` method runs under `shell::HOST`), in the same critical section
-    /// that sends what the map built with it.
+    /// that sends what the map built with it. 2026-11-28 A3-8 review: the arm is noted with a
+    /// second uptime, read after the step's frames were queued (`drawn_up`), so `armed_since` is
+    /// never before the armed bar left Rust; before, the handling uptime was used, read before.
     fn approval_fact(&mut self, step: Step) {
         let now_up = self.uptime();
         let mut frames = Vec::new();
         let cmds = self.approval.fact(&self.wallet, step, now_up, &mut frames);
         self.frames.extend(frames);
+        let drawn_up = self.uptime();
         for cmd in cmds {
             if matches!(cmd, Cmd::ApprovalOpened { .. }) {
                 self.answered = true;
             }
             self.wallet.on_cmd(cmd);
             self.drain();
-            self.approval.observe(&self.wallet, now_up);
+            self.approval.observe(&self.wallet, drawn_up);
         }
-        self.approval.observe(&self.wallet, now_up);
+        self.approval.observe(&self.wallet, drawn_up);
     }
 
     /// The approval host (tests).
     #[must_use]
     pub const fn approval(&self) -> &ApprovalHost {
         &self.approval
+    }
+
+    /// The approval host, to change (tests: 2026-11-28 A3-8 review).
+    #[cfg(test)]
+    pub(crate) const fn approval_mut(&mut self) -> &mut ApprovalHost {
+        &mut self.approval
     }
 
     /// One input from `call` (yw-engine `wire::decode_input`): handed to the wallet, then the

@@ -101,8 +101,9 @@ fn wallet_on(clock: &Arc<ManualClock>) -> Wallet {
     wallet
 }
 
-/// A `HyperCore` USD transfer of the app (ready without a worker).
-fn hypercore_item(wallet: &Wallet) -> QueuedItem {
+/// A `HyperCore` USD transfer of the app (ready without a worker); High risk (H03) when the
+/// recipient looks like a known one.
+fn hypercore_item(wallet: &Wallet, look_alike: bool) -> QueuedItem {
     let action = HcAction::new(
         HcNetwork::Testnet,
         wallet.clock.now_unix_ms(),
@@ -118,14 +119,18 @@ fn hypercore_item(wallet: &Wallet) -> QueuedItem {
         token: None,
         recipient: HcRecipient {
             notes: Vec::new(),
-            look_alike: false,
+            look_alike,
             not_in_book: true,
         },
     }))
 }
 
 fn ask(wallet: &mut Wallet) {
-    let item = hypercore_item(wallet);
+    ask_item(wallet, false);
+}
+
+fn ask_item(wallet: &mut Wallet, high: bool) {
+    let item = hypercore_item(wallet, high);
     wallet.evm.queue.enqueue(QueueSource::App, item).unwrap();
     wallet.show_next_approval();
 }
@@ -154,6 +159,11 @@ struct Lab {
     clock: Arc<ManualClock>,
     now: u64,
     win: u32,
+    /// The window's width and its monospace `0`, pixels.
+    width: i32,
+    mono: i32,
+    /// The transfer asked is High risk.
+    high: bool,
 }
 
 impl Lab {
@@ -167,6 +177,9 @@ impl Lab {
             clock,
             now: 0,
             win: 0,
+            width: 1_080,
+            mono: 26,
+            high: false,
         };
         lab.at(10_000);
         let _ = lab.host.start();
@@ -203,7 +216,8 @@ impl Lab {
 
     /// Queues the transfer and asks for its window; the frames of that entry.
     fn ask(&mut self) -> Vec<String> {
-        ask(self.host.wallet_mut());
+        let high = self.high;
+        ask_item(self.host.wallet_mut(), high);
         self.host.drain();
         texts(&self.host.take_frames())
     }
@@ -213,8 +227,8 @@ impl Lab {
     fn ready_input(&mut self, shown: ShownId, height: i32) -> String {
         self.win += 1;
         format!(
-            r#"{{"t":"a_ready","shown":{},"win":{},"w":1080,"h":{height},"dens":2625,"font":1000,"mono":26,"sdk":"x","patch":"","adb":true,"adbw":true}}"#,
-            shown.0, self.win
+            r#"{{"t":"a_ready","shown":{},"win":{},"w":{},"h":{height},"dens":2625,"font":1000,"mono":{},"sdk":"x","patch":"","adb":true,"adbw":true}}"#,
+            shown.0, self.win, self.width, self.mono
         )
     }
 
@@ -887,4 +901,261 @@ fn no_frame_carries_a_secret_or_the_request_bytes() {
         }
     }
     let _ = Rect::new(0, 0, 0, 0);
+}
+
+/// 2026-11-28 A3-8 review: a resync after the UI queue dropped the open window's `a_chars` asks
+/// every missing width again with new requests, and answered, the window is drawn; an answer to a
+/// request of before the resync does nothing. Before, the lost requests stayed asked and the
+/// window stayed empty until its 120 s rejected it.
+#[test]
+fn a_resync_after_lost_widths_asks_again_and_draws() {
+    let mut lab = Lab::new();
+    let _ = lab.ask();
+    let shown = lab.shown().unwrap();
+    lab.later(10);
+    let ready = lab.ready_input(shown, 20_000);
+    let lost: Vec<(u64, u64, usize)> = lab
+        .send(&ready)
+        .iter()
+        .filter_map(|frame| chars_of(frame))
+        .collect();
+    assert!(!lost.is_empty());
+    let last_lost = lost.iter().map(|(_, req, _)| *req).max().unwrap();
+    // The queue dropped them: the resync asks again.
+    let frames = texts(&lab.host.resync());
+    let asked: Vec<(u64, u64, usize)> = frames.iter().filter_map(|frame| chars_of(frame)).collect();
+    assert!(!asked.is_empty(), "{frames:?}");
+    assert!(
+        asked.iter().all(|(_, req, _)| *req > last_lost),
+        "{asked:?}"
+    );
+    // A late answer to a lost request draws nothing.
+    let (win, req, count) = lost[0];
+    let widths = vec!["24"; count].join(",");
+    let late = lab.send(&format!(
+        r#"{{"t":"a_widths","win":{win},"req":{req},"h":60,"w":[{widths}]}}"#
+    ));
+    assert!(
+        late.iter().all(|frame| chars_of(frame).is_none())
+            && !kinds(&late).contains(&"a_model".to_owned()),
+        "{late:?}"
+    );
+    // The new ones answered: drawn.
+    let frames = lab.answer(frames);
+    assert!(kinds(&frames).contains(&"a_model".to_owned()), "{frames:?}");
+    let map = lab.map();
+    assert!(
+        map.zones.iter().any(|zone| zone.hit == Hit::Approve),
+        "{map:?}"
+    );
+    assert_eq!(
+        lab.host.approval().state(),
+        (None, None, Some((shown, lab.win)))
+    );
+}
+
+/// 2026-11-28 A3-8 review (spec/15 §8.6 (d)): the arm counts only once the bar sent to Java was
+/// laid out armed. An arm whose bar waits for widths leaves `armed_since` empty (Java still draws
+/// the grey button) until those come and the armed bar goes out.
+#[test]
+fn an_arm_whose_bar_waits_for_widths_is_not_seen() {
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let _ = lab.scroll(0);
+    let seen_at = lab.now;
+    while lab.now < seen_at + 900 {
+        let _ = lab.tick();
+    }
+    assert_eq!(lab.host.approval().armed_since(), None);
+    // Every width is needed again (as if never answered): the next bar waits for them.
+    lab.host.approval_mut().forget_widths();
+    let mut asked = Vec::new();
+    while lab.now < seen_at + 1_500 {
+        lab.later(50);
+        let (win, at) = (lab.win, lab.now);
+        let frames = lab.send(&format!(
+            r#"{{"t":"a_tick","win":{win},"at":{at},"sent":{at}}}"#
+        ));
+        assert!(
+            !kinds(&frames).iter().any(|kind| kind == "a_bar"),
+            "{frames:?}"
+        );
+        asked.extend(frames.into_iter().filter(|frame| chars_of(frame).is_some()));
+        assert_eq!(lab.host.approval().armed_since(), None, "a grey button");
+    }
+    let now = lab.wallet().clock.now_ms();
+    assert!(
+        lab.wallet()
+            .evm
+            .approval
+            .as_ref()
+            .unwrap()
+            .paint()
+            .bar(now)
+            .armed,
+        "the flow is armed"
+    );
+    assert!(!asked.is_empty());
+    let answered_at = lab.now;
+    let _ = lab.answer(asked);
+    let armed = lab.host.approval().armed_since().unwrap();
+    assert!(armed > answered_at, "{armed} {answered_at}");
+}
+
+/// 2026-11-28 A3-8 review: the bar keeps room for the longest status it can show, so a High-risk
+/// hold's seconds never grow it (the map, and so the hold, stands on every width) and the hold
+/// approves. Before, the first time the status wrapped to a third line the revision rose and cut
+/// the hold.
+#[test]
+fn a_high_risk_hold_keeps_the_revision_on_a_narrow_window() {
+    for width in (280..=420).step_by(20).chain((480..=1_080).step_by(120)) {
+        let mut lab = Lab::new();
+        lab.high = true;
+        lab.width = width;
+        lab.mono = 2;
+        let _ = lab.opened(20_000);
+        assert!(lab.map().high, "{width}");
+        let jobs = lab.key_jobs();
+        let _ = lab.tap(Hit::Ack);
+        let _ = lab.scroll(0);
+        for _ in 0..30 {
+            let _ = lab.tick();
+        }
+        assert!(
+            lab.host.approval().armed_since().is_some(),
+            "{width}: armed"
+        );
+        let point = lab.zone(Hit::Approve).unwrap();
+        let rev = lab.map().rev;
+        lab.later(5);
+        let down = lab.now;
+        let _ = lab.touch_at(0, point, down, 0);
+        while lab.now < down + 2_050 {
+            let _ = lab.tick();
+            assert_eq!(lab.map().rev, rev, "{width}: the hold moved the bar");
+        }
+        lab.later(40);
+        let _ = lab.touch_at(1, point, down, 0);
+        assert_eq!(lab.shown(), None, "{width}: approved");
+        assert_eq!(lab.key_jobs(), jobs + 1, "{width}: signed once");
+    }
+}
+
+/// 2026-11-28 A3-8 review (spec/15 §8.5): the window's width budget counts the code points whose
+/// answers are on the way, over every role and every plan before the answers. Before, each role
+/// was checked against the known widths alone (7 times 4 096 could be asked).
+#[test]
+fn the_width_budget_counts_what_is_on_the_way() {
+    use std::collections::BTreeSet;
+
+    use super::layout::{Missing, Role};
+    use super::{CHARS_MAX, OpenWin};
+    use crate::approval_wire::Metrics;
+
+    let metrics = Metrics {
+        width: 1_080,
+        height: 2_200,
+        density: 2_625,
+        font: 1_000,
+        mono: 26,
+    };
+    let mut open = OpenWin::new(ShownId(1), 1, metrics, Vec::new());
+    let many =
+        |from: u32| -> BTreeSet<char> { (from..from + 3_000).filter_map(char::from_u32).collect() };
+    let asked = |open: &OpenWin| -> usize { open.asks.iter().map(|ask| ask.chars.len()).sum() };
+    let mut missing = Missing::default();
+    missing.chars.insert(Role::Body, many(0x4E00));
+    missing.chars.insert(Role::Bold, many(0x6000));
+    let mut frames = Vec::new();
+    open.ask(missing, &mut frames);
+    assert_eq!(
+        asked(&open),
+        3_000,
+        "one role: the other would pass the budget"
+    );
+    assert!(asked(&open) <= CHARS_MAX);
+    // A second plan before the answers asks nothing past it either.
+    let mut more = Missing::default();
+    more.chars.insert(Role::Caption, many(0xAC00));
+    open.ask(more, &mut frames);
+    assert_eq!(asked(&open), 3_000);
+}
+
+/// 2026-11-28 A3-8 review (spec/15 §8.4, §18 76): a secret window opened after the `a_open`, or
+/// the app gone to the background, holds the open again: the ready that comes meanwhile is not
+/// taken (`a_close`, nothing answered, no 10 s), and the open is asked anew when it ends.
+#[test]
+fn a_ready_under_a_later_secret_window_or_the_background_waits_again() {
+    let mut lab = Lab::new();
+    let _ = lab.ask();
+    let shown = lab.shown().unwrap();
+    assert_eq!(lab.host.approval().state(), (None, Some(shown), None));
+    // A secret window asked after the `a_open`.
+    let serial = lab.host.wallet_mut().begin_secret(
+        SecretKind::Unlock,
+        yw_engine::wallet::Purpose::Unlock,
+        false,
+    );
+    lab.host
+        .wallet_mut()
+        .emit(Effect::Secret(SecretEffect::OpenInput {
+            serial,
+            kind: SecretKind::Unlock,
+            step: None,
+            topmost: false,
+            lang: yw_core::lang::Lang::Ko,
+        }));
+    lab.host.drain();
+    let _ = lab.host.take_frames();
+    // It gets ready (open) before the approval's ready comes.
+    let _ = lab.send(&format!(
+        r#"{{"t":"s_ready","serial":{serial},"win":1,"secure":true,"sdk":"x","patch":"","adb":true,"adbw":true}}"#
+    ));
+    assert_eq!(lab.host.secret().open_window(), Some((serial, 1)));
+    lab.later(10);
+    let ready = lab.ready_input(shown, 20_000);
+    let frames = lab.send(&ready);
+    assert!(
+        frames.contains(&format!(r#"{{"t":"a_close","shown":{}}}"#, shown.0)),
+        "{frames:?}"
+    );
+    assert_eq!(lab.host.approval().state(), (Some(shown), None, None));
+    assert_eq!(lab.wallet().open_unanswered(), Some(shown), "not answered");
+    lab.later(20_000);
+    let _ = lab.send(r#"{"t":"tick"}"#);
+    assert_eq!(lab.shown(), Some(shown), "no 10 s while it waits");
+    // The secret window ends: asked anew, and its ready answers.
+    lab.host
+        .wallet_mut()
+        .emit(Effect::Secret(SecretEffect::Close { serial }));
+    lab.host.drain();
+    let frames = texts(&lab.host.take_frames());
+    assert!(
+        frames.contains(&format!(r#"{{"t":"a_open","shown":{}}}"#, shown.0)),
+        "{frames:?}"
+    );
+    let ready = lab.ready_input(shown, 20_000);
+    let _ = lab.send(&ready);
+    assert_eq!(lab.wallet().open_unanswered(), None, "answered");
+    assert_eq!(
+        lab.host.approval().state(),
+        (None, None, Some((shown, lab.win)))
+    );
+
+    // The app goes to the background after the `a_open`.
+    let mut lab = Lab::new();
+    let _ = lab.ask();
+    let shown = lab.shown().unwrap();
+    let _ = lab.send(r#"{"t":"life","e":"back"}"#);
+    lab.later(10);
+    let ready = lab.ready_input(shown, 20_000);
+    let frames = lab.send(&ready);
+    assert!(
+        frames.contains(&format!(r#"{{"t":"a_close","shown":{}}}"#, shown.0)),
+        "{frames:?}"
+    );
+    assert_eq!(lab.host.approval().state(), (Some(shown), None, None));
+    lab.later(1_000);
+    let frames = lab.send(r#"{"t":"life","e":"front"}"#);
+    assert!(kinds(&frames).contains(&"a_open".to_owned()), "{frames:?}");
 }

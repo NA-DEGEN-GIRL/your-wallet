@@ -293,6 +293,8 @@ fn rust_never_calls_java() {
 /// `approval_host.rs`'s, inside its `pub fn fact` — and the handling uptime is read in one place,
 /// `UiHost::approval_fact` (`self.uptime()`), which hands it to `fact` and sends the commands it
 /// returns. Before A3-8 no line named `Cmd::Approval(`.
+/// 2026-11-28 A3-8 review: the same fn reads the uptime a second time, right after the step's
+/// frames were queued (`drawn_up`), and notes the arm only with it.
 #[test]
 fn no_approval_input_is_decoded() {
     const MAPPED: [&str; 3] = ["ApprovalInput", "ApprovalSignal", "InteractionEvent"];
@@ -349,10 +351,15 @@ fn no_approval_input_is_decoded() {
         [("approval_host.rs".to_owned(), "fact".to_owned())],
         "the one send of the map's inputs"
     );
+    // 2026-11-28 A3-8 review: and the arm's uptime, read in the same fn after the frames were
+    // queued (pinned below); before, the one read served both.
     assert_eq!(
         uptime_reads,
-        [("ui_host.rs".to_owned(), "approval_fact".to_owned())],
-        "the one read of the handling uptime"
+        [
+            ("ui_host.rs".to_owned(), "approval_fact".to_owned()),
+            ("ui_host.rs".to_owned(), "approval_fact".to_owned())
+        ],
+        "the one read of the handling uptime, and the arm's"
     );
     // That fn hands the uptime to `fact` and sends what it returns, each with its drain.
     let ui = sources()
@@ -369,16 +376,24 @@ fn no_approval_input_is_decoded() {
         }))
         .collect();
     assert_eq!(
-        body.get(1..5),
+        body.get(1..6),
         Some(
             &[
                 "let now_up = self.uptime();",
                 "let mut frames = Vec::new();",
                 "let cmds = self.approval.fact(&self.wallet, step, now_up, &mut frames);",
                 "self.frames.extend(frames);",
+                "let drawn_up = self.uptime();",
             ][..]
         ),
         "{body:?}"
     );
     assert!(body.contains(&"self.wallet.on_cmd(cmd);") && body.contains(&"self.drain();"));
+    // The arm is noted only with the second read.
+    assert!(
+        body.iter()
+            .filter(|line| line.contains("observe("))
+            .all(|line| *line == "self.approval.observe(&self.wallet, drawn_up);"),
+        "{body:?}"
+    );
 }

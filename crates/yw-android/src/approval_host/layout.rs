@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use yw_core::lang::Lang;
+use yw_core::lang::{Lang, Text};
 use yw_engine::approval::flow::BarFacts;
 use yw_engine::approval::layout::{Break, layout};
 use yw_engine::approval::text;
@@ -1288,10 +1288,49 @@ fn status_line(input: &Input<'_>) -> (String, u32) {
     (status, urgent)
 }
 
+/// The longest status line the window can show while its view stands (2026-11-28 A3-8 review):
+/// the countdown, the most requests that can wait (63: 64 in all, spec/04 §3.6), the status
+/// message whole, and on a High-risk view a hold's seconds. The bar keeps its lines.
+fn widest_status(input: &Input<'_>) -> String {
+    let lang = input.lang;
+    let facts = &input.bar;
+    let remaining = if facts.countdown {
+        facts.remaining_ms
+    } else {
+        120_000
+    };
+    let mut parts = vec![
+        text::REMAINING.fill(lang, [&remaining_text(remaining)]),
+        text::WAITING.fill(lang, [&input.waiting.max(63).to_string()]),
+    ];
+    if let Some(message) = input.status {
+        parts.push(message.to_owned());
+    }
+    if input.view.high {
+        parts.push(text::HELD.fill(lang, ["1", "9"]));
+    }
+    parts.join(" · ")
+}
+
+/// Every next step the bar can show (yw-engine `approval::flow` `next_step`): the bar keeps room
+/// for the longest (2026-11-28 A3-8 review).
+const STEPS: [Text; 7] = [
+    text::WIDEN,
+    text::CONNECT_PICK,
+    text::ACK_FIRST,
+    text::HOLD_EARLY,
+    text::ARM_WAIT,
+    text::ARM_WAIT_BACKGROUND,
+    text::HOLD_NOW,
+];
+
 /// The bottom bar (spec/04 §3.2 하단, spec/15 §8.1): the retry buttons when offered, the status
 /// line, the next step (bold), and the buttons, `거부` at the bottom left where the thumb lands
 /// first and `승인` opposite. The status and step keep at least two lines each and never fewer
-/// than `input.reserved`, so the buttons stay put while the texts change.
+/// than `input.reserved`, so the buttons stay put while the texts change. 2026-11-28 A3-8 review:
+/// and never fewer than the longest status ([`widest_status`]) and the longest next step
+/// ([`STEPS`]) take — before, the first time a status wrapped to a third line (a High-risk hold's
+/// seconds on a narrow window) the bar grew, the map changed and that hold was cut.
 #[expect(
     clippy::too_many_lines,
     reason = "the bar's rows top to bottom in one pass"
@@ -1368,7 +1407,8 @@ fn bar(pen: &mut Pen<'_>, input: &Input<'_>) -> Bar {
         y = y.saturating_add(status_h);
         used_status = used_status.saturating_add(1);
     }
-    let keep_status = used_status.max(2).max(input.reserved.0);
+    let widest = pen.lines(Role::Caption, &widest_status(input), width).len();
+    let keep_status = used_status.max(2).max(input.reserved.0).max(widest);
     y = y.saturating_add(
         status_h
             .saturating_mul(i32::try_from(keep_status.saturating_sub(used_status)).unwrap_or(0)),
@@ -1391,7 +1431,12 @@ fn bar(pen: &mut Pen<'_>, input: &Input<'_>) -> Bar {
             used_step = used_step.saturating_add(1);
         }
     }
-    let keep_step = used_step.max(2).max(input.reserved.1);
+    let longest_step = STEPS
+        .iter()
+        .map(|step| pen.lines(Role::Bold, step.get(lang), width).len())
+        .max()
+        .unwrap_or(0);
+    let keep_step = used_step.max(2).max(input.reserved.1).max(longest_step);
     y = y.saturating_add(
         step_h.saturating_mul(i32::try_from(keep_step.saturating_sub(used_step)).unwrap_or(0)),
     );

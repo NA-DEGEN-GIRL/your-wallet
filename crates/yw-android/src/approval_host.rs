@@ -10,7 +10,8 @@
 //! **Open** (spec/15 §8.4). `ApprovalEffect::Open` is not sent at once: it waits while a secret or
 //! credential window is open or asked, and while the app is in the background (spec/15 §5.4: the
 //! approval Activity is started only while one of the app's own Activities is in front; D27, §18
-//! 76). While it waits no answer is given, so the flow's preparation, its 10 s wait and the 120 s
+//! 76); a ready that comes while one of them holds again puts it back to waiting (2026-11-28 A3-8
+//! review: both orders of §18 76). While it waits no answer is given, so the flow's preparation, its 10 s wait and the 120 s
 //! display time have not started; the request's own deadline, cancel and the lock still run (a
 //! `Close` drops it). Then `a_open`, and the open is answered only when Java's window reports
 //! `a_ready` for it (the two-phase open of the secret windows, §9.1): `Cmd::ApprovalOpened`
@@ -30,12 +31,16 @@
 //! changed (or whose display changed) meanwhile shows an empty model with an empty map, on which
 //! no touch acts. A drawn layout's map (`HitMap`) keeps its revision while nothing touchable
 //! changes (the countdown, a hold's progress and the next step are `a_bar`s of the same revision);
-//! any other change is a new, greater revision (spec/15 §8.6). The bar keeps its lines once grown,
-//! so its buttons do not move under a finger while its texts change.
+//! any other change is a new, greater revision (spec/15 §8.6). The bar keeps room for the longest
+//! status and next step the window can show (2026-11-28 A3-8 review: before, only for the lines it
+//! had grown to, so a hold's first wrapped seconds moved the buttons and cut that hold) and keeps
+//! its lines once grown, so its buttons do not move under a finger while its texts change.
 //!
 //! **Arm time** (spec/15 §8.6 (d)). The host records the uptime it first saw the drawn bar armed
 //! (`armed_since`, reset when it is not) after every input it sends and every draw: a `DOWN` made
-//! before that never approves. **Handling time** (spec/15 §8.6 (i)): the uptime is read by
+//! before that never approves. Drawn means the last bar sent to Java was laid out armed (2026-11-28
+//! A3-8 review: before, the flow's state while any drawing was up), and the uptime is read after
+//! the entry's frames were queued. **Handling time** (spec/15 §8.6 (i)): the uptime is read by
 //! `UiHost::approval_fact` after the host lock is taken, in the same critical section that sends
 //! what [`ApprovalHost::fact`] returns.
 //!
@@ -105,6 +110,9 @@ struct Sent {
     items: Value,
     bar: Value,
     fonts_known: usize,
+    /// The bar was laid out with the approve button armed (2026-11-28 A3-8 review: what
+    /// `armed_since` waits for, not the flow's state alone).
+    armed: bool,
 }
 
 /// The open window.
@@ -122,6 +130,8 @@ struct OpenWin {
     asks: Vec<Ask>,
     next_req: u64,
     refusals: u8,
+    /// The width budget's refusal was logged for this display (once, 2026-11-28 A3-8 review).
+    refused_logged: bool,
     rev: u64,
     map: Option<HitMap>,
     /// The content (and so everything) must be laid out again.
@@ -153,6 +163,7 @@ impl OpenWin {
             asks: Vec::new(),
             next_req: 0,
             refusals: 0,
+            refused_logged: false,
             rev: 0,
             map: None,
             dirty: true,
@@ -173,6 +184,7 @@ impl OpenWin {
         self.fonts = Fonts::new();
         self.asks.clear();
         self.refusals = 0;
+        self.refused_logged = false;
         self.reserved = (0, 0);
         self.laid = None;
         self.dirty = true;
@@ -185,6 +197,10 @@ impl OpenWin {
     }
 
     /// Asks Java for what a layout lacked (each code point once while its answer is on the way).
+    /// 2026-11-28 A3-8 review: the [`CHARS_MAX`] budget counts the code points known, those whose
+    /// answers are on the way (every role, this pass's asks included) and the new ones; before, it
+    /// counted the known ones alone, so several roles or two plans before the answers could learn
+    /// past it. Its refusal is logged once per display, not at every redraw.
     fn ask(&mut self, missing: Missing, frames: &mut Vec<Vec<u8>>) {
         for (role, chars) in missing.chars {
             let asked: Vec<char> = self
@@ -201,10 +217,23 @@ impl OpenWin {
             if new.is_empty() && (role_asked || self.fonts.has_role(role)) {
                 continue;
             }
+            let in_flight = self
+                .asks
+                .iter()
+                .map(|ask| ask.chars.len())
+                .fold(0_usize, usize::saturating_add);
             if self.refusals >= REFUSALS_MAX
-                || self.fonts.known().saturating_add(new.len()) > CHARS_MAX
+                || self
+                    .fonts
+                    .known()
+                    .saturating_add(in_flight)
+                    .saturating_add(new.len())
+                    > CHARS_MAX
             {
-                logging::warn("approval", "approval.chars_refused", &[]);
+                if !self.refused_logged {
+                    self.refused_logged = true;
+                    logging::warn("approval", "approval.chars_refused", &[]);
+                }
                 continue;
             }
             let mut pieces: Vec<Vec<char>> = new.chunks(ASK_MAX).map(<[char]>::to_vec).collect();
@@ -267,6 +296,9 @@ pub struct ApprovalHost {
     open: Option<OpenWin>,
     /// The highest instance seen in a ready answer.
     last_win: u32,
+    /// What held the open back at the end of the last entry ([`Self::release`]'s `blocked`):
+    /// a ready that comes while it holds is not taken (2026-11-28 A3-8 review).
+    held: bool,
 }
 
 impl fmt::Debug for ApprovalHost {
@@ -280,6 +312,7 @@ impl fmt::Debug for ApprovalHost {
                 &self.open.as_ref().map(|open| (open.shown, open.win)),
             )
             .field("last_win", &self.last_win)
+            .field("held", &self.held)
             .finish()
     }
 }
@@ -299,6 +332,7 @@ impl ApprovalHost {
             asked: None,
             open: None,
             last_win: 0,
+            held: false,
         }
     }
 
@@ -322,6 +356,15 @@ impl ApprovalHost {
     #[must_use]
     pub fn armed_since(&self) -> Option<u64> {
         self.open.as_ref().and_then(|open| open.armed_since)
+    }
+
+    /// Forgets the open window's measured widths, as if they were never answered (tests: a layout
+    /// that needs widths again, 2026-11-28 A3-8 review).
+    #[cfg(test)]
+    pub(crate) fn forget_widths(&mut self) {
+        if let Some(open) = self.open.as_mut() {
+            open.fonts = Fonts::new();
+        }
     }
 
     /// Whether a window may be asked, is asked or is open.
@@ -431,8 +474,10 @@ impl ApprovalHost {
     }
 
     /// Asks Java for the waiting window when nothing holds it back (module doc): `blocked` is a
-    /// secret or credential window open or asked, or the app in the background.
+    /// secret or credential window open or asked, or the app in the background. It is kept for the
+    /// next entry's ready (2026-11-28 A3-8 review, [`Self::ready`]).
     pub fn release(&mut self, blocked: bool, now_ms: u64, frames: &mut Vec<Vec<u8>>) {
+        self.held = blocked;
         if blocked || self.asked.is_some() || self.open.is_some() {
             return;
         }
@@ -458,6 +503,10 @@ impl ApprovalHost {
 
     /// The windows that may exist again, after the UI queue dropped its frames: `a_keep`, the
     /// asked window's `a_open`, and the open window's whole model at the next draw.
+    /// 2026-11-28 A3-8 review: the open window's width requests are forgotten and it is laid out
+    /// again, so every width still missing is asked again with new request numbers (an answer to
+    /// an old one is dropped). Before, the `a_chars` the queue dropped stayed asked, were never
+    /// sent again, and the window stayed empty until its 120 s rejected it.
     pub fn resync(&mut self, frames: &mut Vec<Vec<u8>>) {
         let mut kept = Vec::new();
         if let Some((shown, _)) = self.asked {
@@ -472,17 +521,25 @@ impl ApprovalHost {
         }
         if let Some(open) = self.open.as_mut() {
             open.sent = None;
+            open.asks.clear();
+            open.dirty = true;
             open.waiting = false;
         }
     }
 
     /// Records when the open window's drawn bar was first seen armed (`armed_since`, module doc):
-    /// `now_up` is the handling uptime of the entry.
+    /// `now_up` is an uptime read after the entry's frames were queued.
+    /// 2026-11-28 A3-8 review: only while the last bar sent to Java was laid out armed (and the
+    /// flow is armed still). Before, a non-blank drawing and the flow's own state sufficed, so an
+    /// arm whose bar waited for new widths counted while Java still drew a grey button.
     pub fn observe(&mut self, wallet: &Wallet, now_up: u64) {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        let drawn = open.sent.as_ref().is_some_and(|sent| !sent.blank);
+        let drawn = open
+            .sent
+            .as_ref()
+            .is_some_and(|sent| !sent.blank && sent.armed);
         let armed = drawn
             && wallet
                 .evm
@@ -586,6 +643,11 @@ impl ApprovalHost {
 
     /// `a_ready`: the asked window's second phase (module doc), answered `Shown` with its width
     /// class; anything else closes that instance.
+    /// 2026-11-28 A3-8 review (spec/15 §8.4, §18 76): a ready that comes while a secret or
+    /// credential window opened after the `a_open`, or while the app went to the background, is
+    /// not taken: that window closes (`a_close`) and the open waits again unanswered, to be asked
+    /// anew when nothing holds it. Before, it was answered `Shown` and its 120 s ran under the
+    /// other window.
     fn ready(
         &mut self,
         wallet: &Wallet,
@@ -606,6 +668,11 @@ impl ApprovalHost {
             return None;
         };
         self.asked = None;
+        if self.held {
+            frames.push(close_frame(asked.0));
+            self.pending = Some(asked);
+            return None;
+        }
         let bands = device::bands_with(facts, Surface::Approval, wallet.clock.now_unix_ms());
         // The wide layout of Windows (at least 640 DIP; spec/04 §3.3): what the hex rows follow
         // until the columns come, which they do right after this answer.
@@ -684,6 +751,7 @@ impl ApprovalHost {
             density: open.metrics.density,
             reserved: open.reserved,
         };
+        let bar_armed = input.bar.armed;
         let laid = match open.laid.take() {
             Some((view_rev, mut laid)) if !full && view_rev == paint.view_rev => {
                 let (bar, missing) = layout::bar_only(&input, &open.fonts);
@@ -735,6 +803,7 @@ impl ApprovalHost {
                 items: empty.clone(),
                 bar: empty,
                 fonts_known: open.fonts.known(),
+                armed: false,
             });
             open.map = Some(map.clone());
             return Plan::Map(map);
@@ -793,6 +862,7 @@ impl ApprovalHost {
             items,
             bar,
             fonts_known: known,
+            armed: bar_armed,
         });
         open.dirty = false;
         open.bar_dirty = false;
