@@ -49,7 +49,7 @@ use yw_core::secret::Zeroizing;
 use yw_engine::approval::flow::OpenOutcome;
 use yw_engine::errors::ErrorCode;
 use yw_engine::logging::{self, Field};
-use yw_engine::protection::Band;
+use yw_engine::protection::{Band, with_overlay};
 use yw_engine::screen::facts::PlatformFlags;
 use yw_engine::secret::form::{FormAction, SecretForm, WORD_CANDIDATES_MAX, WordMark};
 use yw_engine::secret::input::SecretButton;
@@ -147,6 +147,8 @@ struct OpenWin {
     win: u32,
     form: SecretForm,
     bands: Vec<Band>,
+    /// A touch of the window was obscured (the overlay band stays; 2026-11-28 A5-1).
+    obscured: bool,
 }
 
 /// What the screen host does after the secret host took an input or an effect: the answers to
@@ -239,6 +241,7 @@ impl DisplayHost for AndroidDisplayHost<'_> {
             win: window,
             form,
             bands: core::mem::take(&mut self.bands),
+            obscured: false,
         });
     }
 }
@@ -392,6 +395,30 @@ impl SecretHost {
                 self.steps(win, secret_keys::back_steps(), now_ms, frames, reply);
             }
             SecretInput::Gone { serial, win } => self.on_gone(wallet, serial, win, frames, reply),
+            // 2026-11-28 A5-1 (spec/15 §8.2, §8.3): the window's facts again — its bands follow
+            // them; an obscured touch — the hold ends and the overlay band shows.
+            SecretInput::Facts { win, facts } => {
+                if let Some(open) = self.open.as_mut().filter(|open| open.win == win) {
+                    let fresh = with_overlay(bands(facts), open.obscured);
+                    if fresh != open.bands {
+                        open.bands = fresh;
+                        frames.push(model(open, now_ms));
+                    }
+                }
+            }
+            SecretInput::Obscured { win } => {
+                if let Some(open) = self
+                    .open
+                    .as_mut()
+                    .filter(|open| open.win == win && !open.obscured)
+                {
+                    open.obscured = true;
+                    open.bands = with_overlay(core::mem::take(&mut open.bands), true);
+                    logging::info("secret", "secret.obscured", &[]);
+                    frames.push(model(open, now_ms));
+                }
+                self.steps(win, secret_keys::obscured_steps(), now_ms, frames, reply);
+            }
         }
     }
 
@@ -487,6 +514,7 @@ impl SecretHost {
                     win,
                     form,
                     bands,
+                    obscured: false,
                 });
                 OpenOutcome::Shown {
                     capture_excluded: true,
@@ -951,7 +979,7 @@ fn model(open: &OpenWin, now_ms: u64) -> Vec<u8> {
             Value::Array(
                 open.bands
                     .iter()
-                    .map(|band| text(band.text(lang)))
+                    .map(|band| text(&band.text(lang)))
                     .collect(),
             ),
         ),

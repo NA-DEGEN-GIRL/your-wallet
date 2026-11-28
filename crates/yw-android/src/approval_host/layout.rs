@@ -553,7 +553,7 @@ fn bands(pen: &mut Pen<'_>, input: &Input<'_>) -> (Vec<Item>, i32) {
         let height = pen.height(Role::Bold);
         let mut lines = Vec::new();
         let mut ly = top.saturating_add(pad);
-        for (line, _, _) in pen.lines(Role::Bold, band.text(input.lang), inner) {
+        for (line, _, _) in pen.lines(Role::Bold, &band.text(input.lang), inner) {
             lines.push(Item::Text {
                 x: pen.px(MARGIN_DIP),
                 y: ly,

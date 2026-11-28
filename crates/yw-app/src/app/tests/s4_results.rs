@@ -3655,10 +3655,12 @@ fn the_display_secret_moves_only_in_the_composition(files: &[Src]) {
         "only a secure ready verifies: {}",
         ready[0]
     );
+    // 2026-11-28 A5-1 (spec/15 §8.2): the open window also starts with no obscured touch seen
+    // (`obscured: false`, the overlay band's flag); before, the four fields only.
     assert_eq!(
         body_of("fill_and_show"),
         [
-            "{*self.slot=Some(OpenWin{serial,win:window,form,bands:core::mem::take(&mutself.bands),});}"
+            "{*self.slot=Some(OpenWin{serial,win:window,form,bands:core::mem::take(&mutself.bands),obscured:false,});}"
         ],
         "AndroidDisplayHost::fill_and_show"
     );

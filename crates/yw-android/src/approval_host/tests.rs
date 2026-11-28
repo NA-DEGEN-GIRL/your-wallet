@@ -227,7 +227,7 @@ impl Lab {
     fn ready_input(&mut self, shown: ShownId, height: i32) -> String {
         self.win += 1;
         format!(
-            r#"{{"t":"a_ready","shown":{},"win":{},"w":{},"h":{height},"dens":2625,"font":1000,"mono":{},"sdk":"x","patch":"","adb":true,"adbw":true}}"#,
+            r#"{{"t":"a_ready","shown":{},"win":{},"w":{},"h":{height},"dens":2625,"font":1000,"mono":{},"sdk":"x","patch":"","adb":true,"adbw":true,"a11yn":0,"a11y":[]}}"#,
             shown.0, self.win, self.width, self.mono
         )
     }
@@ -401,7 +401,7 @@ fn an_open_waits_for_a_secret_window_and_the_background() {
     assert!(!kinds(&frames).contains(&"a_open".to_owned()), "{frames:?}");
     // The secret window gets ready (open): the approval still waits.
     let _ = lab.send(&format!(
-        r#"{{"t":"s_ready","serial":{serial},"win":1,"secure":true,"sdk":"x","patch":"","adb":true,"adbw":true}}"#
+        r#"{{"t":"s_ready","serial":{serial},"win":1,"secure":true,"sdk":"x","patch":"","adb":true,"adbw":true,"a11yn":0,"a11y":[]}}"#
     ));
     assert_eq!(lab.host.secret().open_window(), Some((serial, 1)));
     assert!(!kinds(&frames).contains(&"a_open".to_owned()), "{frames:?}");
@@ -701,17 +701,49 @@ fn a_touch_approves_only_after_seen_and_armed() {
     }
     let armed = lab.host.approval().armed_since().unwrap();
     assert!(armed >= seen_at + 1_000);
-    // An obscured press does nothing.
+    // An obscured press does nothing; 2026-11-28 A5-1 (spec/15 §8.2): it also brings the overlay
+    // band, a display change — a new layout, the arm and the regions seen start again.
+    let rev = lab.map().rev;
     lab.later(30);
     let down = lab.now;
-    let _ = lab.touch_at(0, point, down, 1);
+    let frames = lab.touch_at(0, point, down, 1);
+    let after = lab.answer(frames);
+    assert!(
+        after.iter().any(|frame| frame.contains("a_model")),
+        "{after:?}"
+    );
     lab.later(40);
     let _ = lab.touch_at(1, point, down, 1);
     assert!(lab.shown().is_some() && lab.key_jobs() == jobs, "obscured");
+    assert!(lab.map().rev > rev, "laid out again with the overlay band");
+    assert_eq!(
+        lab.host.approval().armed_since(),
+        None,
+        "the arm starts again"
+    );
+    // A clean touch first (after an obscured one no scroll report counts, spec/15 §8.2): on the
+    // content's first pixel row, which no control takes.
+    let viewport = lab.map().viewport;
+    lab.later(5);
+    let down = lab.now;
+    let corner = (viewport.left + 1, viewport.top + 1);
+    let _ = lab.touch_at(0, corner, down, 0);
+    lab.later(40);
+    let _ = lab.touch_at(1, corner, down, 0);
+    if lab.zone(Hit::Ack).is_some() {
+        let _ = lab.tap(Hit::Ack);
+    }
+    let point = lab.zone(Hit::Approve).unwrap();
+    let _ = lab.scroll(0);
     // Past the 1 s after any press, a clean one approves.
     for _ in 0..25 {
         let _ = lab.tick();
     }
+    assert!(
+        lab.host.approval().armed_since().is_some(),
+        "armed again: {:?}",
+        lab.host.approval().state()
+    );
     lab.later(5);
     let down = lab.now;
     let _ = lab.touch_at(0, point, down, 0);
@@ -725,6 +757,49 @@ fn a_touch_approves_only_after_seen_and_armed() {
     assert_eq!(lab.shown(), None, "approved: {frames:?}");
     assert_eq!(lab.key_jobs(), jobs + 1, "signed once");
     assert!(kinds(&frames).contains(&"a_close".to_owned()), "{frames:?}");
+}
+
+/// 2026-11-28 A5-1 (spec/15 §8.2, §8.3): the overlay band comes with the first obscured touch
+/// only, and facts that give the same bands again change nothing (no new layout). Facts that
+/// parse are not sent here (they would be recorded in the process; `device::tests` covers them).
+#[test]
+fn the_overlay_band_comes_once_and_equal_facts_change_nothing() {
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let win = lab.win;
+    let rev = lab.map().rev;
+    lab.later(1);
+    let frames = lab.send(&format!(
+        r#"{{"t":"a_facts","win":{win},"sdk":"x","patch":"","adb":true,"adbw":true,"a11yn":0,"a11y":[]}}"#
+    ));
+    assert!(
+        !kinds(&frames).contains(&"a_model".to_owned()),
+        "{frames:?}"
+    );
+    assert_eq!(lab.map().rev, rev);
+    let point = lab.zone(Hit::Reject).unwrap();
+    lab.later(5);
+    let down = lab.now;
+    let after = lab.touch_at(0, point, down, 2);
+    assert!(
+        after.iter().any(|frame| frame.contains("a_model")),
+        "{after:?}"
+    );
+    let banded = lab.map().rev;
+    assert!(banded > rev);
+    // An obscured reject does not reject.
+    lab.later(40);
+    let _ = lab.touch_at(1, point, down, 2);
+    assert!(lab.shown().is_some());
+    // A second obscured touch lays nothing out again.
+    let point = lab.zone(Hit::Reject).unwrap();
+    lab.later(5);
+    let down = lab.now;
+    let _ = lab.touch_at(0, point, down, 1);
+    assert_eq!(lab.map().rev, banded);
+    lab.later(40);
+    let _ = lab.touch_at(1, point, down, 1);
+    assert!(lab.shown().is_some());
 }
 
 /// A lock closes the window (spec/04 §3.7: rejected), and the resync names the windows that may
@@ -1109,7 +1184,7 @@ fn a_ready_under_a_later_secret_window_or_the_background_waits_again() {
     let _ = lab.host.take_frames();
     // It gets ready (open) before the approval's ready comes.
     let _ = lab.send(&format!(
-        r#"{{"t":"s_ready","serial":{serial},"win":1,"secure":true,"sdk":"x","patch":"","adb":true,"adbw":true}}"#
+        r#"{{"t":"s_ready","serial":{serial},"win":1,"secure":true,"sdk":"x","patch":"","adb":true,"adbw":true,"a11yn":0,"a11y":[]}}"#
     ));
     assert_eq!(lab.host.secret().open_window(), Some((serial, 1)));
     lab.later(10);

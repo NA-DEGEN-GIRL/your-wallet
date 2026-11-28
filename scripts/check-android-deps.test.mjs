@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { deflateRawSync } from "node:zlib";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
-  PERMISSIONS, WINDOW_ACTIVITIES, checkApk, checkManifest, checkNetworkConfig, checkRuntime, configFiles, readExpected, resolvedRuntime,
+  PERMISSIONS, QUERIES_ACTIONS, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkManifest, checkNetworkConfig, checkRuntime, configFiles, readExpected, resolvedRuntime,
   zipEntries,
 } from "./check-android-deps.mjs";
 
@@ -142,6 +143,19 @@ test("the APK carries no repository revision and no Kotlin runtime (spec/15 §4.
   assert.throws(() => zipEntries(Buffer.from("not a zip")), /not a zip file/u);
 });
 
+test("no dex names a class of the hostile test apps (2026-11-28 A5-1, spec/15 §8.2, §8.3)", () => {
+  const base = { name: "lib/arm64-v8a/libyw.so", align: 16_384 };
+  const clean = Buffer.from("dex\n035\0Ldev/yw/app/MainActivity;\0", "latin1");
+  const dirty = Buffer.from(`dex\n035\0${TEST_APP_CLASS}cover/Cover;\0`, "latin1");
+  assert.deepEqual(checkApk(apk([base, { name: "classes.dex", data: clean }]), ["arm64-v8a"]), []);
+  assert.deepEqual(checkApk(apk([base, { name: "classes2.dex", data: dirty }]), ["arm64-v8a"]),
+    [`classes2.dex names a class of the hostile test apps (${TEST_APP_CLASS})`]);
+  // Deflated dexes are read too.
+  const deflated = deflateRawSync(dirty);
+  assert.deepEqual(checkApk(apk([base, { name: "classes.dex", data: deflated, method: 8 }]), ["arm64-v8a"]),
+    [`classes.dex names a class of the hostile test apps (${TEST_APP_CLASS})`]);
+});
+
 test("the APK has no place for a test CA (2026-11-26 A3-2, spec/15 §12)", () => {
   const base = { name: "lib/arm64-v8a/libyw.so", align: 16_384 };
   for (const name of ["res/raw/yw_test_ca.pem", "res/raw-v24/x", "assets/ca.crt", "res/x.der", "a.cer", "k.p12", "t.bks", "res/Ab.pem"]) {
@@ -238,13 +252,20 @@ const windowActivity = (name, { recents = "true", affinity = `${name.toLowerCase
   ...(affinity === null ? [] : [`            A: ${NS}:taskAffinity(0x01010012)="${affinity}" (Raw: "${affinity}")`]),
 ];
 const WINDOWS = [...windowActivity("dev.yw.app.SecretActivity"), ...windowActivity("dev.yw.app.ApprovalActivity")];
-function manifest({ application = [], components = null, extra = [], debuggable = null, permissions = ["android.permission.INTERNET"], windows = WINDOWS } = {}) {
+const QUERIES = [
+  "      E: queries (line=8)",
+  "          E: intent (line=9)",
+  "              E: action (line=10)",
+  `                A: ${NS}:name(0x01010003)="android.accessibilityservice.AccessibilityService" (Raw: "android.accessibilityservice.AccessibilityService")`,
+];
+function manifest({ application = [], components = null, extra = [], debuggable = null, permissions = PERMISSIONS, windows = WINDOWS, queries = QUERIES } = {}) {
   const lines = [
     `N: android=${NS} (line=2)`,
     "  E: manifest (line=2)",
     `    A: ${NS}:versionCode(0x0101021b)=1`,
     "    A: package=\"dev.yw.app\" (Raw: \"dev.yw.app\")",
     ...permissions.flatMap(usesPermission),
+    ...queries,
     ...extra,
     "      E: uses-sdk (line=12)",
     `        A: ${NS}:minSdkVersion(0x0101020c)=29`,
@@ -285,18 +306,35 @@ test("the manifest passes: INTERNET only, no backup, only the launcher exported"
   assert.deepEqual(checkManifest(manifest({ debuggable: "true" }), "release"), ["release build is debuggable"]);
 });
 
-test("the permission list is exact: INTERNET once and nothing else (2026-11-26 A3-2, spec/15 §12)", () => {
-  assert.deepEqual(PERMISSIONS, ["android.permission.INTERNET"]);
-  assert.deepEqual(checkManifest(manifest({ permissions: [] }), "release"), ["permission android.permission.INTERNET is not requested"]);
-  assert.deepEqual(checkManifest(manifest({ permissions: ["android.permission.INTERNET", "android.permission.INTERNET"] }), "release"),
+test("the permission list is exact: INTERNET and HIDE_OVERLAY_WINDOWS once and nothing else (2026-11-26 A3-2, 2026-11-28 A5-1)", () => {
+  assert.deepEqual(PERMISSIONS, ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS"]);
+  assert.deepEqual(checkManifest(manifest({ permissions: ["android.permission.HIDE_OVERLAY_WINDOWS"] }), "release"),
+    ["permission android.permission.INTERNET is not requested"]);
+  assert.deepEqual(checkManifest(manifest({ permissions: ["android.permission.INTERNET"] }), "release"),
+    ["permission android.permission.HIDE_OVERLAY_WINDOWS is not requested"]);
+  assert.deepEqual(checkManifest(manifest({ permissions: [...PERMISSIONS, "android.permission.INTERNET"] }), "release"),
     ["uses-permission android.permission.INTERNET"]);
   for (const name of ["android.permission.ACCESS_NETWORK_STATE", "android.permission.POST_NOTIFICATIONS", "android.permission.SYSTEM_ALERT_WINDOW",
     "android.permission.QUERY_ALL_PACKAGES", "android.permission.WAKE_LOCK", "android.permission.CAMERA"]) {
     assert.deepEqual(checkManifest(manifest({ extra: usesPermission(name) }), "release"), [`uses-permission ${name}`]);
   }
   const sdk23 = ["      E: uses-permission-sdk-23 (line=6)", `        A: ${NS}:name(0x01010003)="android.permission.INTERNET" (Raw: "android.permission.INTERNET")`];
-  assert.deepEqual(checkManifest(manifest({ permissions: [], extra: sdk23 }), "release"),
+  assert.deepEqual(checkManifest(manifest({ permissions: ["android.permission.HIDE_OVERLAY_WINDOWS"], extra: sdk23 }), "release"),
     ["uses-permission-sdk-23 android.permission.INTERNET", "permission android.permission.INTERNET is not requested"]);
+});
+
+test("queries name only the accessibility service intent (2026-11-28 A5-1, spec/15 §8.3)", () => {
+  assert.deepEqual(QUERIES_ACTIONS, ["android.accessibilityservice.AccessibilityService"]);
+  assert.deepEqual(checkManifest(manifest({ queries: [] }), "release"), []);
+  const pkg = ["      E: queries (line=8)", "          E: package (line=9)", `            A: ${NS}:name(0x01010003)="com.x" (Raw: "com.x")`];
+  assert.deepEqual(checkManifest(manifest({ queries: pkg }), "release"), ["queries element other than the accessibility service intent: package com.x"]);
+  const view = QUERIES.map((line) => line.replaceAll("android.accessibilityservice.AccessibilityService", "android.intent.action.VIEW"));
+  assert.deepEqual(checkManifest(manifest({ queries: view }), "release"),
+    ["queries element other than the accessibility service intent: intent android.intent.action.VIEW"]);
+  const data = [...QUERIES, "              E: data (line=11)"];
+  assert.deepEqual(checkManifest(manifest({ queries: data }), "release"),
+    ["queries element other than the accessibility service intent: intent android.accessibilityservice.AccessibilityService"]);
+  assert.deepEqual(checkManifest(manifest({ queries: [...QUERIES, ...QUERIES] }), "release"), ["2 queries elements, expected at most one"]);
   const own = ["      E: permission (line=6)", `        A: ${NS}:name(0x01010003)="dev.yw.app.X" (Raw: "dev.yw.app.X")`];
   assert.deepEqual(checkManifest(manifest({ extra: own }), "release"), ["permission dev.yw.app.X"]);
   const noConfig = manifest().replace(/.*networkSecurityConfig.*\n/u, "");

@@ -6,13 +6,21 @@
 //!
 //! Inputs (strict yw-json, exactly these members, at most [`SECRET_INPUT_MAX`] bytes):
 //!
-//! - `{"t":"s_ready","serial":S,"win":W,"secure":B,"sdk":N,"patch":"…","adb":B,"adbw":B}`: the
-//!   window Java opened for secret session `S` (Activity instance `W`, counted up from 1 in the
-//!   process and never reused) is attached, and `secure` is what it read back of its own
-//!   `FLAG_SECURE` (spec/15 §9.1: the second phase of the open, §18 42 N23). The facts are those
-//!   it read for this open (spec/15 §8.2: the debugging band), by the facts input's rules
-//!   (`crate::interim::facts_of`); facts that do not parse leave the worst case (the window still
-//!   opens).
+//! - `{"t":"s_ready","serial":S,"win":W,"secure":B,"sdk":N,"patch":"…","adb":B,"adbw":B,
+//!   "a11yn":N,"a11y":[…]}`: the window Java opened for secret session `S` (Activity instance
+//!   `W`, counted up from 1 in the process and never reused) is attached, and `secure` is what it
+//!   read back of its own `FLAG_SECURE` (spec/15 §9.1: the second phase of the open, §18 42 N23).
+//!   The facts are those it read for this open (spec/15 §8.2: the debugging band; 2026-11-28
+//!   A5-1, §8.3: and the accessibility services), by the window facts' rules
+//!   (`crate::interim::window_facts_of`); facts that do not parse leave the worst case (the window
+//!   still opens).
+//! - `{"t":"s_facts","win":W,<the six facts members>}` (2026-11-28 A5-1, spec/15 §8.2, §8.3):
+//!   window `W` read the facts again because a setting behind them changed (an accessibility
+//!   service or debugging turned on or off) or it came back to the front; its bands follow them.
+//! - `{"t":"s_obscured","win":W}` (2026-11-28 A5-1, spec/15 §8.2): a touch of window `W` came
+//!   with `FLAG_WINDOW_IS_OBSCURED` or `FLAG_WINDOW_IS_PARTIALLY_OBSCURED`; Java dropped it (the
+//!   window's views got `ACTION_CANCEL` instead and nothing more of that gesture). The host cuts
+//!   any hold and shows the overlay band.
 //! - `{"t":"s_btn","win":W,"b":"<word>","i":N,"e":"down"|"up"|"out"}`: a button, a field's
 //!   `보기` (`reveal`, `i` its field) or a field box (`field`, `i` its index) of window `W`
 //!   (`crate::secret_keys::control`).
@@ -39,8 +47,9 @@ use yw_json::{Number, Object, Value};
 
 use crate::secret_keys::{Control, Edge, WIN_MAX, control};
 
-/// The longest secret-window input read.
-pub const SECRET_INPUT_MAX: usize = 1_024;
+/// The longest secret-window input read (2026-11-28 A5-1: 2 KiB, for the accessibility labels of a
+/// ready or facts input; before, 1 KiB).
+pub const SECRET_INPUT_MAX: usize = 2_048;
 
 /// How every input of this half begins.
 const HEAD: &[u8] = b"{\"t\":\"s_";
@@ -87,6 +96,18 @@ pub enum SecretInput {
         /// The window.
         win: u32,
     },
+    /// The window read its facts again (2026-11-28 A5-1).
+    Facts {
+        /// The window.
+        win: u32,
+        /// The facts (`None`: the worst case).
+        facts: Option<DeviceFacts>,
+    },
+    /// A touch of the window was obscured and dropped (2026-11-28 A5-1).
+    Obscured {
+        /// The window.
+        win: u32,
+    },
 }
 
 /// Whether `bytes` say they are a secret-window input (they begin with `{"t":"s_`), whether or
@@ -117,19 +138,26 @@ pub fn decode(bytes: &[u8]) -> Option<SecretInput> {
     }
     let limits = yw_json::Limits {
         max_bytes: SECRET_INPUT_MAX,
-        max_depth: 1,
-        max_nodes: 24,
-        max_items: 12,
+        max_depth: 2,
+        max_nodes: 40,
+        max_items: 24,
     };
     let value = yw_json::parse(bytes, &limits).ok()?;
     let object = value.as_object()?;
     let members = object.len();
     match object.get("t")?.as_str()? {
-        "s_ready" if members == 8 => Some(SecretInput::Ready {
+        "s_ready" if members == 10 => Some(SecretInput::Ready {
             serial: object.get("serial")?.as_number()?.as_u64()?,
             win: win_of(object)?,
             secure: object.get("secure")?.as_bool()?,
-            facts: crate::interim::facts_of(object),
+            facts: crate::interim::window_facts_of(object),
+        }),
+        "s_facts" if members == 8 => Some(SecretInput::Facts {
+            win: win_of(object)?,
+            facts: crate::interim::window_facts_of(object),
+        }),
+        "s_obscured" if members == 2 => Some(SecretInput::Obscured {
+            win: win_of(object)?,
         }),
         "s_btn" if members == 5 => {
             let index = usize::try_from(object.get("i")?.as_number()?.as_u64()?).ok()?;
@@ -217,7 +245,7 @@ fn serial_frame(kind: &str, serial: u64) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use yw_engine::protection::{DeviceFacts, PatchDate};
+    use yw_engine::protection::{Accessibility, DeviceFacts, PatchDate};
     use yw_engine::secret::input::SecretButton;
 
     use super::{
@@ -227,9 +255,10 @@ mod tests {
 
     /// The bytes Java's `SecretWire` builds (pinned by `JvmTests.secretInputs`).
     #[test]
+    #[expect(clippy::too_many_lines, reason = "one case per input kind")]
     fn the_java_inputs() {
         assert_eq!(
-            decode(br#"{"t":"s_ready","serial":4,"win":2,"secure":true,"sdk":29,"patch":"2021-01-01","adb":true,"adbw":false}"#),
+            decode(br#"{"t":"s_ready","serial":4,"win":2,"secure":true,"sdk":29,"patch":"2021-01-01","adb":true,"adbw":false,"a11yn":0,"a11y":[]}"#),
             Some(SecretInput::Ready {
                 serial: 4,
                 win: 2,
@@ -239,6 +268,7 @@ mod tests {
                     patch: PatchDate::parse("2021-01-01"),
                     adb: true,
                     adb_wifi: false,
+                    a11y: Accessibility::NONE,
                 }),
             })
         );
@@ -270,9 +300,67 @@ mod tests {
             decode(br#"{"t":"s_gone","serial":4,"win":2}"#),
             Some(SecretInput::Gone { serial: 4, win: 2 })
         );
+        // 2026-11-28 A5-1: a window's facts again, and an obscured touch.
+        let facts = decode(br#"{"t":"s_facts","win":2,"sdk":36,"patch":"2026-10-01","adb":false,"adbw":false,"a11yn":2,"a11y":["Rea\u202eder",""]}"#);
+        let facts = facts
+            .and_then(|input| match input {
+                SecretInput::Facts { win: 2, facts } => facts,
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            facts.a11y,
+            Accessibility::from_labels(2, &["Rea\u{202e}der", ""]).unwrap()
+        );
+        assert_eq!(
+            decode(br#"{"t":"s_obscured","win":2}"#),
+            Some(SecretInput::Obscured { win: 2 })
+        );
+        // The list out of shape, or unreadable (null), is unknown: never none.
+        for a11y in [
+            r#""a11yn":null,"a11y":[]"#,
+            r#""a11yn":1,"a11y":["a","b"]"#,
+            r#""a11yn":5,"a11y":["a","b","c","d","e"]"#,
+            r#""a11yn":1,"a11y":[7]"#,
+            r#""a11yn":-1,"a11y":[]"#,
+            r#""a11yn":1,"a11y":"a""#,
+            r#""a11yx":1,"a11y":[]"#,
+        ] {
+            let input = format!(
+                r#"{{"t":"s_facts","win":2,"sdk":36,"patch":"","adb":false,"adbw":false,{a11y}}}"#
+            );
+            assert!(
+                matches!(
+                    decode(input.as_bytes()),
+                    Some(SecretInput::Facts {
+                        facts: Some(DeviceFacts {
+                            a11y: Accessibility::Unknown,
+                            ..
+                        }),
+                        ..
+                    })
+                ),
+                "{input}"
+            );
+        }
+        // A label too long is unknown too (Java cuts at 32 code points).
+        let long = format!(
+            r#"{{"t":"s_facts","win":2,"sdk":36,"patch":"","adb":false,"adbw":false,"a11yn":1,"a11y":["{}"]}}"#,
+            "x".repeat(161)
+        );
+        assert!(matches!(
+            decode(long.as_bytes()),
+            Some(SecretInput::Facts {
+                facts: Some(DeviceFacts {
+                    a11y: Accessibility::Unknown,
+                    ..
+                }),
+                ..
+            })
+        ));
         // Facts that do not parse leave the worst case; the ready is still taken.
         assert_eq!(
-            decode(br#"{"t":"s_ready","serial":4,"win":2,"secure":false,"sdk":"x","patch":"","adb":true,"adbw":false}"#),
+            decode(br#"{"t":"s_ready","serial":4,"win":2,"secure":false,"sdk":"x","patch":"","adb":true,"adbw":false,"a11yn":0,"a11y":[]}"#),
             Some(SecretInput::Ready {
                 serial: 4,
                 win: 2,
@@ -286,15 +374,18 @@ mod tests {
     fn everything_else_is_refused() {
         for bad in [
             &br#"{"t":"s_ready","serial":4,"win":2,"secure":true}"#[..],
-            br#"{"t":"s_ready","serial":4,"win":0,"secure":true,"sdk":29,"patch":"","adb":true,"adbw":false}"#,
-            br#"{"t":"s_ready","serial":-4,"win":2,"secure":true,"sdk":29,"patch":"","adb":true,"adbw":false}"#,
-            br#"{"t":"s_ready","serial":4,"win":2,"secure":1,"sdk":29,"patch":"","adb":true,"adbw":false}"#,
-            br#"{"t":"s_ready","serial":4,"win":8388608,"secure":true,"sdk":29,"patch":"","adb":true,"adbw":false}"#,
+            br#"{"t":"s_ready","serial":4,"win":0,"secure":true,"sdk":29,"patch":"","adb":true,"adbw":false,"a11yn":0,"a11y":[]}"#,
+            br#"{"t":"s_ready","serial":-4,"win":2,"secure":true,"sdk":29,"patch":"","adb":true,"adbw":false,"a11yn":0,"a11y":[]}"#,
+            br#"{"t":"s_ready","serial":4,"win":2,"secure":1,"sdk":29,"patch":"","adb":true,"adbw":false,"a11yn":0,"a11y":[]}"#,
+            br#"{"t":"s_ready","serial":4,"win":8388608,"secure":true,"sdk":29,"patch":"","adb":true,"adbw":false,"a11yn":0,"a11y":[]}"#,
             br#"{"t":"s_btn","win":2,"b":"copy","i":0,"e":"down"}"#,
             br#"{"t":"s_btn","win":2,"b":"primary","i":0,"e":"move"}"#,
             br#"{"t":"s_btn","win":2,"b":"primary","e":"down"}"#,
             br#"{"t":"s_btn","win":2,"b":"primary","i":0,"e":"down","x":1}"#,
             br#"{"t":"s_focus","win":2}"#,
+            br#"{"t":"s_obscured","win":2,"x":1}"#,
+            br#"{"t":"s_obscured","win":0}"#,
+            br#"{"t":"s_facts","win":2,"sdk":36,"patch":"","adb":false,"adbw":false}"#,
             br#"{"t":"s_back","win":2,"win":3}"#,
             br#"{"t":"s_gone","win":2}"#,
             br#"{"t":"s_other","win":2}"#,

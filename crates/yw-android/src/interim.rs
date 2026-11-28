@@ -37,7 +37,7 @@
 use std::path::PathBuf;
 
 use yw_core::lang::Lang;
-use yw_engine::protection::{Band, DeviceFacts, PatchDate};
+use yw_engine::protection::{Accessibility, Band, DeviceFacts, PatchDate};
 
 /// The status request (`{"t":"status"}`).
 pub const STATUS: &[u8] = br#"{"t":"status"}"#;
@@ -182,7 +182,52 @@ pub fn facts_of(object: &yw_json::Object) -> Option<DeviceFacts> {
         patch,
         adb: object.get("adb")?.as_bool()?,
         adb_wifi: object.get("adbw")?.as_bool()?,
+        // The main screen's facts carry no list (that screen has no accessibility band); a
+        // window's do ([`window_facts_of`]).
+        a11y: Accessibility::Unknown,
     })
+}
+
+/// The members a window's facts have besides the four of [`facts_of`] (2026-11-28 A5-1, spec/15
+/// §8.3): `a11yn` and `a11y`.
+pub const WINDOW_FACTS_EXTRA: usize = 2;
+
+/// The most labels `a11y` may hold (Java sends at most four).
+pub const A11Y_LABELS_MAX: usize = 4;
+
+/// The longest label read, in bytes (Java cuts each to 32 code points).
+pub const A11Y_LABEL_MAX: usize = 160;
+
+/// The facts a secret or approval window read for its open or after a change (2026-11-28 A5-1,
+/// spec/15 §8.2, §8.3): the four members of [`facts_of`] and the accessibility services,
+/// `"a11yn":N` (how many enabled services are not part of the system image; `null`: the list
+/// could not be read) and `"a11y":["…",…]` (the first labels, at most [`A11Y_LABELS_MAX`], `""`
+/// for none). The list as sent or unknown: an `a11yn`/`a11y` member that is missing, `null` or out
+/// of shape reads as [`Accessibility::Unknown`] (the generic band), never as none.
+#[must_use]
+pub fn window_facts_of(object: &yw_json::Object) -> Option<DeviceFacts> {
+    let facts = facts_of(object)?;
+    Some(DeviceFacts {
+        a11y: accessibility_of(object).unwrap_or(Accessibility::Unknown),
+        ..facts
+    })
+}
+
+fn accessibility_of(object: &yw_json::Object) -> Option<Accessibility> {
+    let count = object.get("a11yn")?.as_number()?.as_u64()?;
+    let labels = object.get("a11y")?.as_array()?;
+    if labels.len() > A11Y_LABELS_MAX {
+        return None;
+    }
+    let mut texts = Vec::with_capacity(labels.len());
+    for label in labels {
+        let text = label.as_str()?;
+        if text.len() > A11Y_LABEL_MAX {
+            return None;
+        }
+        texts.push(text);
+    }
+    Accessibility::from_labels(count, &texts)
 }
 
 /// The answer of the facts input: the bands' texts in `lang`, one per line (no line end after the
@@ -192,7 +237,8 @@ pub fn facts_of(object: &yw_json::Object) -> Option<DeviceFacts> {
 pub fn bands_answer(bands: &[Band], lang: Lang) -> Vec<u8> {
     let mut out = Vec::new();
     for band in bands {
-        let text = band.text(lang).as_bytes();
+        let text = band.text(lang);
+        let text = text.as_bytes();
         let extra = usize::from(!out.is_empty());
         if out.len().saturating_add(extra).saturating_add(text.len()) > BANDS_MAX {
             break;
@@ -224,7 +270,7 @@ mod tests {
     use std::path::Path;
 
     use yw_core::lang::Lang;
-    use yw_engine::protection::{Band, DeviceFacts, PatchDate};
+    use yw_engine::protection::{Accessibility, Band, DeviceFacts, PatchDate};
 
     use super::{
         ABI, BANDS_MAX, Interim, JAVA_UNCAUGHT, MAX_INPUT, START_MAX, STATUS, STATUS_LINE,
@@ -315,6 +361,7 @@ mod tests {
                 patch: PatchDate::parse("2021-01-01"),
                 adb: true,
                 adb_wifi: false,
+                a11y: Accessibility::Unknown,
             })
         );
         assert_eq!(
@@ -324,6 +371,7 @@ mod tests {
                 patch: None,
                 adb: false,
                 adb_wifi: true,
+                a11y: Accessibility::Unknown,
             })
         );
         // A patch that is not a valid date is unknown, not a refused input.
@@ -397,8 +445,8 @@ mod tests {
         assert_eq!(
             text.split('\n').collect::<Vec<_>>(),
             [
-                Band::TestBuild.text(Lang::Ko),
-                Band::WeakDevice.text(Lang::Ko)
+                Band::TestBuild.text(Lang::Ko).as_ref(),
+                Band::WeakDevice.text(Lang::Ko).as_ref()
             ]
         );
         let all = bands_answer(

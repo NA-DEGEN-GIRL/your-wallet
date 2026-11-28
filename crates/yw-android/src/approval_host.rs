@@ -51,6 +51,15 @@
 //! window's destruction are the close box (rejected); a lock closes the window (the flow's
 //! `Close`).
 //!
+//! **Bands** (2026-11-28 A5-1, spec/15 §8.2, §8.3). The warning bands come from the facts the
+//! window read for its open (`a_ready`) and again whenever a setting behind them changed or it
+//! came back to the front (`a_facts`: the debugging settings, the accessibility services); the
+//! first touch with an obscured flag adds the overlay band for the rest of the window's life (the
+//! input map already made it an unarmed press and cut any hold). A change of the bands moves the
+//! content, so it is a display change as `a_metrics` is: the flow gets `Metrics` (hold, checkbox
+//! and regions seen reset, the arm delay restarts) and the old drawing is replaced by an empty
+//! one until the new layout is drawn.
+//!
 //! Platform-neutral (no `unsafe`): the gate's Windows build tests it (`tests`).
 #![forbid(unsafe_code)]
 
@@ -63,11 +72,11 @@ use yw_engine::cmd::Cmd;
 use yw_engine::errors::ErrorCode;
 use yw_engine::explain::panel::body_lines;
 use yw_engine::logging;
-use yw_engine::protection::{Band, Surface};
+use yw_engine::protection::{Band, Surface, with_overlay};
 use yw_engine::wallet::Wallet;
 use yw_json::Value;
 
-use crate::approval_input::{ApprovalTouch, HitMap, Rect};
+use crate::approval_input::{ApprovalTouch, HitMap, Rect, raw};
 use crate::approval_wire::{
     ASK_MAX, Fact, Metrics, ModelParts, bar_frame, chars_frame, close_frame, close_win_frame,
     items_value, keep_frame, model_frame, open_frame,
@@ -125,6 +134,8 @@ struct OpenWin {
     win: u32,
     metrics: Metrics,
     bands: Vec<Band>,
+    /// A touch of this window came with an obscured flag (the overlay band stays, A5-1).
+    obscured: bool,
     touch: ApprovalTouch,
     fonts: Fonts,
     asks: Vec<Ask>,
@@ -158,6 +169,7 @@ impl OpenWin {
             win,
             metrics,
             bands,
+            obscured: false,
             touch: ApprovalTouch::new(shown),
             fonts: Fonts::new(),
             asks: Vec::new(),
@@ -190,6 +202,19 @@ impl OpenWin {
         self.dirty = true;
         self.waiting = false;
         self.blank_due = true;
+    }
+
+    /// New bands (2026-11-28 A5-1, module doc): whether they differ, and then a display change —
+    /// the layout is made again from an empty drawing (the caller sends the flow `Metrics`).
+    fn rebanded(&mut self, bands: Vec<Band>) -> bool {
+        if bands == self.bands {
+            return false;
+        }
+        self.bands = bands;
+        self.laid = None;
+        self.dirty = true;
+        self.blank_due = true;
+        true
     }
 
     fn columns(&self) -> u16 {
@@ -557,6 +582,10 @@ impl ApprovalHost {
     /// One step (module doc), handled at uptime `now_up`: the answers and approval inputs for the
     /// wallet, in order, each to be sent as its own entry with its drain. The only place of this
     /// crate that sends what the input map built (`Cmd::Approval`).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per fact kind, the bands' display change with the touch and facts arms"
+    )]
     pub fn fact(
         &mut self,
         wallet: &Wallet,
@@ -627,7 +656,39 @@ impl ApprovalHost {
                         open.widths(req, height, &widths);
                         Vec::new()
                     }
-                    Fact::Touch { touch, .. } => open.touch.touch(&touch, open.armed_since, now_up),
+                    Fact::Touch { touch, .. } => {
+                        let mut inputs = open.touch.touch(&touch, open.armed_since, now_up);
+                        let obscured = touch.flags
+                            & (raw::FLAG_WINDOW_IS_OBSCURED
+                                | raw::FLAG_WINDOW_IS_PARTIALLY_OBSCURED)
+                            != 0;
+                        if obscured && !open.obscured {
+                            open.obscured = true;
+                            logging::info("approval", "approval.obscured", &[]);
+                            let bands = with_overlay(open.bands.clone(), true);
+                            if open.rebanded(bands) {
+                                let columns = open.columns();
+                                inputs.extend(open.touch.metrics(columns));
+                            }
+                        }
+                        inputs
+                    }
+                    Fact::Facts { facts, .. } => {
+                        let bands = with_overlay(
+                            device::bands_with(
+                                facts,
+                                Surface::Approval,
+                                wallet.clock.now_unix_ms(),
+                            ),
+                            open.obscured,
+                        );
+                        if open.rebanded(bands) {
+                            let columns = open.columns();
+                            open.touch.metrics(columns)
+                        } else {
+                            Vec::new()
+                        }
+                    }
                     Fact::Key { key, .. } => open.touch.key(key, now_up),
                     Fact::Life { life, .. } => open.touch.life(life),
                     Fact::Tick { stamp, .. } => open.touch.tick(stamp, now_up),

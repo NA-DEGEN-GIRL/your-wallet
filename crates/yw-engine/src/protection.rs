@@ -15,10 +15,25 @@
 //! - [`Band::Debugging`]: the secret and approval screens while `adb_enabled` or
 //!   `adb_wifi_enabled` is on (spec/15 §8.2). Those two settings change while the app runs, so the
 //!   shell passes fresh facts whenever such a screen opens (A2 plan critic 25), not only at start.
+//! - [`Band::Accessibility`] (2026-11-28 A5-1, spec/15 §8.3): the secret and approval screens
+//!   while an accessibility service that is not part of the system image is on, naming its app
+//!   (at most [`APP_NAMES_MAX`] names, each cut to [`APP_NAME_BYTES`] bytes and drawn with
+//!   every character the approval display forbids escaped as `[U+XXXX]`: the label is the other
+//!   app's own text, attacker text). A list the shell could not read, or did not send, is the
+//!   generic band ([`Accessibility::Unknown`]). An `isAccessibilityTool` declaration never exempts
+//!   a service (the service makes it itself).
+//! - [`Band::Overlay`] (2026-11-28 A5-1, spec/15 §8.2): `다른 앱이 화면 위에 있습니다`, which the
+//!   shell's window host adds once a touch of that window came with an obscured flag
+//!   ([`with_overlay`]); never from the facts.
 //!
-//! No facts yet (`None`) reads as the worst case: the weak-device band, and the debugging band
-//! where it applies.
+//! No facts yet (`None`) reads as the worst case: the weak-device band, and the debugging and the
+//! generic accessibility band where they apply.
 
+use std::borrow::Cow;
+use std::fmt;
+use std::fmt::Write as _;
+
+use yw_core::approval::is_forbidden_display_char;
 use yw_core::lang::Lang;
 
 use crate::logging::format_utc;
@@ -45,6 +60,20 @@ pub mod text {
         /// The debugging band of the secret and approval screens (spec/15 §8.2).
         BAND_DEBUGGING = "USB·무선 디버깅이 켜져 있습니다. 컴퓨터가 대신 누를 수 있습니다"
             / "USB or wireless debugging is on. A computer can press buttons for you.";
+        /// The accessibility band (spec/15 §8.3; 2026-11-28 A5-1): `{0}` the app names.
+        BAND_ACCESSIBILITY(1) = "켜진 접근성 서비스: {0}. 이 앱은 화면을 읽고, 덮고, 대신 누를 수 있습니다"
+            / "Accessibility service on: {0}. This app can read the screen, cover it and press buttons for you.";
+        /// The accessibility band when the list could not be read (spec/15 §8.3).
+        BAND_ACCESSIBILITY_UNKNOWN = "켜진 접근성 서비스를 확인하지 못했습니다. 켜진 서비스는 화면을 읽고, 덮고, 대신 누를 수 있습니다"
+            / "Could not check which accessibility services are on. A service that is on can read the screen, cover it and press buttons for you.";
+        /// An app whose name could not be read, in the accessibility band.
+        APP_NO_NAME = "이름을 읽지 못한 앱" / "an app whose name could not be read";
+        /// More apps than the band names: `{0}` the names, `{1}` how many more.
+        APP_MORE(2) = "{0} 외 {1}개" / "{0} and {1} more";
+        /// The obscured-touch notice of the approval and secret windows (spec/15 §8.2; 2026-11-28
+        /// A5-1).
+        BAND_OVERLAY = "다른 앱이 화면 위에 있습니다. 가려진 동안의 누름은 받지 않습니다"
+            / "Another app is on top of the screen. Touches while it covers this window are ignored.";
     }
 }
 
@@ -186,6 +215,9 @@ pub struct DeviceFacts {
     pub adb: bool,
     /// `Settings.Global` `adb_wifi_enabled` (API 30+; off on API 29).
     pub adb_wifi: bool,
+    /// The accessibility services that are on (2026-11-28 A5-1, spec/15 §8.3); the main screen's
+    /// facts input does not carry them ([`Accessibility::Unknown`]: that screen has no such band).
+    pub a11y: Accessibility,
 }
 
 impl DeviceFacts {
@@ -214,6 +246,164 @@ impl DeviceFacts {
     }
 }
 
+/// The most UTF-8 bytes of an app's label kept, cut at a character boundary (2026-11-28 A5-1,
+/// spec/15 §8.3: 48 Latin letters or 16 Hangul syllables; small enough that the device facts
+/// stay a small `Copy` value): the rest is cut and the name ends with `…`.
+pub const APP_NAME_BYTES: usize = 48;
+
+/// The most app names the accessibility band lists; more are counted (`외 N개`).
+pub const APP_NAMES_MAX: usize = 3;
+
+/// The most services counted (a sanity bound).
+pub const APP_COUNT_MAX: u8 = 99;
+
+/// An app's label as the shell read it (the other app's own text: attacker text), its first
+/// [`APP_NAME_BYTES`] bytes, fixed-size so that the facts stay `Copy`. Its `Debug` prints the
+/// length only. Drawn by [`AppName::shown`], which escapes every character the approval display
+/// forbids (spec/03 §9.2: controls, bidi, invisible and look-alike spaces, combining marks) and the
+/// whitespace at both ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AppName {
+    bytes: [u8; APP_NAME_BYTES],
+    len: u8,
+    cut: bool,
+}
+
+impl fmt::Debug for AppName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AppName")
+            .field("len", &self.len)
+            .field("cut", &self.cut)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AppName {
+    /// The first [`APP_NAME_BYTES`] bytes of `label` (whole characters); `None` for an empty one
+    /// (no label could be read).
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        let mut kept = 0_usize;
+        for (at, character) in label.char_indices() {
+            let end = at.saturating_add(character.len_utf8());
+            if end > APP_NAME_BYTES {
+                break;
+            }
+            kept = end;
+        }
+        let mut bytes = [0_u8; APP_NAME_BYTES];
+        let head = label.as_bytes().get(..kept)?;
+        bytes.get_mut(..kept)?.copy_from_slice(head);
+        (kept > 0).then(|| Self {
+            bytes,
+            len: u8::try_from(kept).unwrap_or(u8::MAX),
+            cut: kept < label.len(),
+        })
+    }
+
+    /// The name as drawn: every forbidden display character and the whitespace at both ends as
+    /// `[U+XXXX]`, then `…` when the label was cut.
+    #[must_use]
+    pub fn shown(&self) -> String {
+        let text = self
+            .bytes
+            .get(..usize::from(self.len))
+            .and_then(|bytes| core::str::from_utf8(bytes).ok())
+            .unwrap_or("");
+        let kept: Vec<char> = text.chars().collect();
+        let first = kept.iter().position(|character| !character.is_whitespace());
+        let last = kept
+            .iter()
+            .rposition(|character| !character.is_whitespace());
+        let mut out = String::with_capacity(kept.len().saturating_mul(2));
+        for (index, &character) in kept.iter().enumerate() {
+            let inside = matches!((first, last), (Some(first), Some(last)) if (first..=last).contains(&index));
+            if is_forbidden_display_char(character) || !inside {
+                let _ = write!(out, "[U+{:04X}]", u32::from(character));
+            } else {
+                out.push(character);
+            }
+        }
+        if self.cut {
+            out.push('…');
+        }
+        out
+    }
+}
+
+/// The accessibility services that are on (2026-11-28 A5-1, spec/15 §8.3), as the shell read
+/// them for one window: Java lists the enabled services whose app is not part of the system image
+/// (`ApplicationInfo.FLAG_SYSTEM`); a service it could not place counts as one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accessibility {
+    /// The list could not be read, or was not sent: the generic band (fail toward the warning).
+    Unknown,
+    /// `count` such services (at most [`APP_COUNT_MAX`]) and the first names (`None`: no label).
+    Services {
+        /// How many.
+        count: u8,
+        /// The first [`APP_NAMES_MAX`] of them, in the shell's order.
+        names: [Option<AppName>; APP_NAMES_MAX],
+    },
+}
+
+impl Accessibility {
+    /// No such service is on.
+    pub const NONE: Self = Self::Services {
+        count: 0,
+        names: [None; APP_NAMES_MAX],
+    };
+
+    /// From the count and the labels the shell sent (`""`: no label); `None` when the count is
+    /// below the labels'.
+    #[must_use]
+    pub fn from_labels(count: u64, labels: &[&str]) -> Option<Self> {
+        if count < u64::try_from(labels.len()).ok()? {
+            return None;
+        }
+        let mut names = [None; APP_NAMES_MAX];
+        for (slot, label) in names.iter_mut().zip(labels) {
+            *slot = AppName::from_label(label);
+        }
+        Some(Self::Services {
+            count: u8::try_from(count.min(u64::from(APP_COUNT_MAX))).ok()?,
+            names,
+        })
+    }
+
+    /// The band is drawn: a service is on, or the list is unknown.
+    #[must_use]
+    pub const fn warns(&self) -> bool {
+        match self {
+            Self::Unknown => true,
+            Self::Services { count, .. } => *count > 0,
+        }
+    }
+
+    /// The band's text (module doc).
+    fn text(&self, lang: Lang) -> String {
+        let Self::Services { count, names } = *self else {
+            return text::BAND_ACCESSIBILITY_UNKNOWN.get(lang).to_owned();
+        };
+        let listed = usize::from(count).min(APP_NAMES_MAX);
+        let shown: Vec<String> = names
+            .iter()
+            .take(listed)
+            .map(|name| {
+                name.as_ref()
+                    .map_or_else(|| text::APP_NO_NAME.get(lang).to_owned(), AppName::shown)
+            })
+            .collect();
+        let mut list = shown.join(", ");
+        let more = usize::from(count).saturating_sub(listed);
+        if more > 0 {
+            list = text::APP_MORE.fill(lang, [&list, &more.to_string()]);
+        }
+        text::BAND_ACCESSIBILITY.fill(lang, [&list])
+    }
+}
+
 /// Where the bands are drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
@@ -225,7 +415,7 @@ pub enum Surface {
     Approval,
 }
 
-/// One warning band (spec/15 §1.1, §8.2, §17).
+/// One warning band (spec/15 §1.1, §8.2, §8.3, §17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Band {
     /// A build before A7-9.
@@ -234,29 +424,49 @@ pub enum Band {
     WeakDevice,
     /// USB or wireless debugging on (secret and approval screens).
     Debugging,
+    /// An accessibility service outside the system image on, or the list unknown (secret and
+    /// approval screens; 2026-11-28 A5-1).
+    Accessibility(Accessibility),
+    /// A touch of this window came with an obscured flag (added by the window host, never from
+    /// the facts; 2026-11-28 A5-1).
+    Overlay,
 }
 
 impl Band {
-    /// The band's text.
+    /// The band's text (the accessibility band names the apps, module doc). 2026-11-28 A5-1: a
+    /// `Cow`; before, every text was a fixed `&'static str`.
     #[must_use]
-    pub const fn text(self, lang: Lang) -> &'static str {
+    pub fn text(self, lang: Lang) -> Cow<'static, str> {
         match self {
-            Self::TestBuild => text::BAND_TEST_BUILD,
-            Self::WeakDevice => text::BAND_WEAK_DEVICE,
-            Self::Debugging => text::BAND_DEBUGGING,
+            Self::TestBuild => Cow::Borrowed(text::BAND_TEST_BUILD.get(lang)),
+            Self::WeakDevice => Cow::Borrowed(text::BAND_WEAK_DEVICE.get(lang)),
+            Self::Debugging => Cow::Borrowed(text::BAND_DEBUGGING.get(lang)),
+            Self::Accessibility(services) => Cow::Owned(services.text(lang)),
+            Self::Overlay => Cow::Borrowed(text::BAND_OVERLAY.get(lang)),
         }
-        .get(lang)
     }
 
     /// The band as a screen item: a `주의` banner that cannot be closed.
     #[must_use]
     pub fn item(self, lang: Lang) -> Item {
-        Item::Banner(self.text(lang).to_owned(), Tone::Warn)
+        Item::Banner(self.text(lang).into_owned(), Tone::Warn)
     }
 }
 
-/// The bands of one surface, top first: the test-build band, the weak-device band, then the
-/// debugging band (module doc). `facts` `None` (not read yet) is the worst case.
+/// `bands` with [`Band::Overlay`] once at the end when `obscured`: the bands of a window whose host
+/// saw an obscured touch (2026-11-28 A5-1, spec/15 §8.2).
+#[must_use]
+pub fn with_overlay(mut bands: Vec<Band>, obscured: bool) -> Vec<Band> {
+    bands.retain(|band| *band != Band::Overlay);
+    if obscured {
+        bands.push(Band::Overlay);
+    }
+    bands
+}
+
+/// The bands of one surface, top first: the test-build band, the weak-device band, the debugging
+/// band, then the accessibility band (module doc). `facts` `None` (not read yet) is the worst
+/// case.
 #[must_use]
 pub fn bands(
     facts: Option<&DeviceFacts>,
@@ -265,9 +475,10 @@ pub fn bands(
     now_unix_ms: u64,
 ) -> Vec<Band> {
     let weak = facts.is_none_or(|facts| facts.tier().is_weak() || facts.patch_is_old(now_unix_ms));
-    let debugging = matches!(surface, Surface::Secret | Surface::Approval)
-        && facts.is_none_or(DeviceFacts::debugging);
-    let mut out = Vec::with_capacity(3);
+    let window = matches!(surface, Surface::Secret | Surface::Approval);
+    let debugging = window && facts.is_none_or(DeviceFacts::debugging);
+    let accessibility = facts.map_or(Accessibility::Unknown, |facts| facts.a11y);
+    let mut out = Vec::with_capacity(4);
     if test_build {
         out.push(Band::TestBuild);
     }
@@ -277,6 +488,9 @@ pub fn bands(
     if debugging {
         out.push(Band::Debugging);
     }
+    if window && accessibility.warns() {
+        out.push(Band::Accessibility(accessibility));
+    }
     out
 }
 
@@ -284,7 +498,10 @@ pub fn bands(
 mod tests {
     use yw_core::lang::{Lang, has_hangul};
 
-    use super::{Band, DeviceFacts, PatchDate, Surface, Tier, bands, text};
+    use super::{
+        APP_NAME_BYTES, Accessibility, AppName, Band, DeviceFacts, PatchDate, Surface, Tier, bands,
+        text, with_overlay,
+    };
     use crate::screen::Tone;
     use crate::screen::model::Item;
 
@@ -297,7 +514,129 @@ mod tests {
             patch: PatchDate::parse(patch),
             adb,
             adb_wifi,
+            a11y: Accessibility::NONE,
         }
+    }
+
+    fn services(count: u64, labels: &[&str]) -> Accessibility {
+        Accessibility::from_labels(count, labels).unwrap()
+    }
+
+    /// spec/15 §8.3 (2026-11-28 A5-1): the accessibility band on the window surfaces only, from
+    /// the facts of the open; unknown (or no facts) is the generic band; none is no band.
+    #[test]
+    fn accessibility_band_table() {
+        let with = |a11y: Accessibility| DeviceFacts {
+            a11y,
+            ..facts(36, "2026-10-01", false, false)
+        };
+        let reader = services(1, &["Reader"]);
+        for surface in [Surface::Secret, Surface::Approval] {
+            assert_eq!(
+                bands(Some(&with(reader)), surface, false, NOW),
+                [Band::Accessibility(reader)]
+            );
+            assert_eq!(
+                bands(Some(&with(Accessibility::Unknown)), surface, false, NOW),
+                [Band::Accessibility(Accessibility::Unknown)]
+            );
+            assert!(bands(Some(&with(Accessibility::NONE)), surface, false, NOW).is_empty());
+            assert!(
+                bands(None, surface, false, NOW)
+                    .contains(&Band::Accessibility(Accessibility::Unknown))
+            );
+        }
+        assert!(bands(Some(&with(reader)), Surface::Main, false, NOW).is_empty());
+        assert!(
+            bands(
+                Some(&with(Accessibility::Unknown)),
+                Surface::Main,
+                false,
+                NOW
+            )
+            .is_empty()
+        );
+        // After the debugging band.
+        let both = DeviceFacts {
+            adb: true,
+            ..with(reader)
+        };
+        assert_eq!(
+            bands(Some(&both), Surface::Approval, true, NOW),
+            [
+                Band::TestBuild,
+                Band::Debugging,
+                Band::Accessibility(reader)
+            ]
+        );
+    }
+
+    /// Attacker text: the label is cut and every forbidden character (and the whitespace at both
+    /// ends) is escaped; names are listed up to three, then counted.
+    #[test]
+    fn app_names_are_escaped_cut_and_counted() {
+        let band = |count, labels: &[&str], lang| {
+            Band::Accessibility(services(count, labels))
+                .text(lang)
+                .into_owned()
+        };
+        assert_eq!(
+            band(1, &["Reader"], Lang::Ko),
+            "켜진 접근성 서비스: Reader. 이 앱은 화면을 읽고, 덮고, 대신 누를 수 있습니다"
+        );
+        assert_eq!(
+            band(1, &["Rea\u{202E}der\u{200B}\n"], Lang::En),
+            "Accessibility service on: Rea[U+202E]der[U+200B][U+000A]. This app can read the screen, cover it and press buttons for you."
+        );
+        assert_eq!(
+            band(1, &[" Wallet "], Lang::En),
+            "Accessibility service on: [U+0020]Wallet[U+0020]. This app can read the screen, cover it and press buttons for you."
+        );
+        let long = "x".repeat(APP_NAME_BYTES + 5);
+        assert!(band(1, &[&long], Lang::En).contains(&format!("{}…", "x".repeat(APP_NAME_BYTES))));
+        // Cut at a character boundary: 16 Hangul syllables are 48 bytes; a 17th is cut.
+        let hangul = "가".repeat(17);
+        assert!(band(1, &[&hangul], Lang::En).contains(&format!("{}…", "가".repeat(16))));
+        assert!(
+            core::mem::size_of::<DeviceFacts>() <= 200,
+            "the facts stay small"
+        );
+        assert_eq!(
+            band(2, &["", "B"], Lang::Ko),
+            "켜진 접근성 서비스: 이름을 읽지 못한 앱, B. 이 앱은 화면을 읽고, 덮고, 대신 누를 수 있습니다"
+        );
+        assert_eq!(
+            band(6, &["A", "B", "C", "D"], Lang::En),
+            "Accessibility service on: A, B, C and 3 more. This app can read the screen, cover it and press buttons for you."
+        );
+        // Counted services without labels sent are unnamed apps.
+        assert!(band(2, &[], Lang::Ko).contains("이름을 읽지 못한 앱, 이름을 읽지 못한 앱"));
+        assert_eq!(Accessibility::from_labels(1, &["A", "B"]), None);
+        assert!(
+            Band::Accessibility(Accessibility::Unknown)
+                .text(Lang::Ko)
+                .starts_with("켜진 접근성 서비스를 확인하지 못했습니다")
+        );
+        assert_eq!(AppName::from_label(""), None);
+        assert_eq!(
+            format!("{:?}", AppName::from_label("Secret").unwrap()),
+            "AppName { len: 6, cut: false, .. }"
+        );
+    }
+
+    #[test]
+    fn the_overlay_band_goes_last_once() {
+        let base = vec![Band::TestBuild, Band::Debugging];
+        assert_eq!(with_overlay(base.clone(), false), base);
+        let once = with_overlay(base.clone(), true);
+        assert_eq!(once, [Band::TestBuild, Band::Debugging, Band::Overlay]);
+        assert_eq!(with_overlay(once.clone(), true), once);
+        assert_eq!(with_overlay(once, false), base);
+        assert!(
+            Band::Overlay
+                .text(Lang::Ko)
+                .starts_with("다른 앱이 화면 위에 있습니다")
+        );
     }
 
     #[test]
@@ -484,7 +823,11 @@ mod tests {
                 want,
                 "{facts:?} {surface:?}"
             );
-            let without: Vec<Band> = want.iter().copied().filter(|b| *b != TestBuild).collect();
+            let without: Vec<Band> = want
+                .iter()
+                .copied()
+                .filter(|band| *band != TestBuild)
+                .collect();
             assert_eq!(
                 bands(Some(&facts), surface, false, NOW),
                 without,
@@ -495,31 +838,39 @@ mod tests {
 
     #[test]
     fn no_facts_is_the_worst_case() {
+        let unknown = Band::Accessibility(Accessibility::Unknown);
         assert_eq!(
             bands(None, Surface::Main, true, NOW),
             [Band::TestBuild, Band::WeakDevice]
         );
         assert_eq!(
             bands(None, Surface::Secret, false, NOW),
-            [Band::WeakDevice, Band::Debugging]
+            [Band::WeakDevice, Band::Debugging, unknown]
         );
         assert_eq!(
             bands(None, Surface::Approval, false, NOW),
-            [Band::WeakDevice, Band::Debugging]
+            [Band::WeakDevice, Band::Debugging, unknown]
         );
     }
 
     #[test]
     fn bands_are_warning_banners_in_both_languages() {
-        for band in [Band::TestBuild, Band::WeakDevice, Band::Debugging] {
+        for band in [
+            Band::TestBuild,
+            Band::WeakDevice,
+            Band::Debugging,
+            Band::Accessibility(Accessibility::Unknown),
+            Band::Accessibility(services(1, &["Reader"])),
+            Band::Overlay,
+        ] {
             for lang in [Lang::Ko, Lang::En] {
                 assert_eq!(
                     band.item(lang),
-                    Item::Banner(band.text(lang).to_owned(), Tone::Warn)
+                    Item::Banner(band.text(lang).into_owned(), Tone::Warn)
                 );
             }
-            assert!(has_hangul(band.text(Lang::Ko)));
-            assert!(!has_hangul(band.text(Lang::En)));
+            assert!(has_hangul(&band.text(Lang::Ko)));
+            assert!(!has_hangul(&band.text(Lang::En)));
         }
         assert_eq!(
             Band::WeakDevice.text(Lang::Ko),
@@ -531,6 +882,11 @@ mod tests {
             "USB·무선 디버깅이 켜져 있습니다. 컴퓨터가 대신 누를 수 있습니다",
             "spec/15 §8.2"
         );
-        assert_eq!(text::ALL.len(), 7);
+        assert_eq!(
+            Band::Overlay.text(Lang::Ko),
+            "다른 앱이 화면 위에 있습니다. 가려진 동안의 누름은 받지 않습니다",
+            "spec/15 §8.2"
+        );
+        assert_eq!(text::ALL.len(), 12);
     }
 }

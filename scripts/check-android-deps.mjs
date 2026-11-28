@@ -6,9 +6,12 @@
 //     빠진 항목, 해석 못 한 항목은 실패다(§4.2: 목록을 바꾸는 것은 의존성 추가와 같다).
 //   node scripts/check-android-deps.mjs apk <정렬한 APK> <abi[,abi]>
 //     lib/<abi>/libyw.so가 정확히 그 ABI들에 하나씩, 압축 없이(stored) 데이터 오프셋이 16 384의 배수(§13 5); 다른 .so 없음;
-//     META-INF/version-control-info.textproto(빌드 PC 저장소의 판, §4.3) 없음; Kotlin 런타임의 흔적(kotlin/, *.kotlin_module) 없음.
+//     META-INF/version-control-info.textproto(빌드 PC 저장소의 판, §4.3) 없음; Kotlin 런타임의 흔적(kotlin/, *.kotlin_module) 없음;
+//     (2026-11-28 A5-1) 어느 classes*.dex에도 시험용 적대 앱(android/testapps, 패키지 dev.yw.lab)의 클래스 이름이 없음.
 //   node scripts/check-android-deps.mjs manifest <aapt2 dump xmltree 출력> <release|debug>
-//     권한 요청이 정확히 PERMISSIONS(2026-11-26 A3-2: INTERNET 하나; 전에는 하나도 없었다, §12, §18 42 N16)이고 각각 한 번;
+//     권한 요청이 정확히 PERMISSIONS(2026-11-26 A3-2: INTERNET 하나; 전에는 하나도 없었다, §12, §18 42 N16; 2026-11-28 A5-1:
+//     HIDE_OVERLAY_WINDOWS를 더해 둘, §8.2)이고 각각 한 번; <queries>는 접근성 서비스 동작 하나의 intent만(2026-11-28 A5-1, §8.3:
+//     띠에 앱 이름을 쓰려고; package·provider·다른 동작은 실패) — QUERY_ALL_PACKAGES는 권한 목록이 막는다;
 //     networkSecurityConfig가 있다; 백업·기기 이전 끔(§5.1); 모든 구성 요소는 exported="false"이고 런처 Activity 하나만
 //     true(§13); release는 debuggable이 아니다. 창 Activity(비밀·승인, 2026-11-28 A3-10, §8.4·§9.1)는 하나씩 있고
 //     최근 앱에서 빠지며 앱과 다른 작업 친화성을 가진다.
@@ -21,6 +24,7 @@
 //     키 파일이 없음을 본다.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { inflateRawSync } from "node:zlib";
 
 /** The coordinates `group:name:version` of the expected-list file (comments and blank lines skipped). */
 export function readExpected(text) {
@@ -110,15 +114,36 @@ export function zipEntries(bytes) {
     const name = buffer.toString("utf8", at + 46, at + 46 + nameLength);
     if (buffer.readUInt32LE(local) !== 0x0403_4b50) throw new Error(`broken local header: ${name}`);
     const dataOffset = local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
-    entries.push({ name, method, dataOffset });
+    const compressedSize = buffer.readUInt32LE(at + 20);
+    entries.push({ name, method, dataOffset, compressedSize });
     at += 46 + nameLength + extraLength + commentLength;
   }
   return entries;
 }
 
+/**
+ * The package of the hostile test apps (2026-11-28 A5-1, spec/15 §8.2, §8.3, android/testapps): never in the wallet APK,
+ * so no dex of it may name a class of theirs.
+ */
+export const TEST_APP_CLASS = "Ldev/yw/lab/";
+
+/** The bytes of one zip entry (stored or deflated). */
+function entryBytes(buffer, entry) {
+  const data = buffer.subarray(entry.dataOffset, entry.dataOffset + entry.compressedSize);
+  if (entry.method === 0) return data;
+  if (entry.method === 8) return inflateRawSync(data);
+  throw new Error(`${entry.name}: unknown compression method ${entry.method}`);
+}
+
 export function checkApk(bytes, abis) {
   const problems = [];
   const entries = zipEntries(bytes);
+  const buffer = Buffer.from(bytes);
+  for (const entry of entries.filter(({ name }) => /^classes\d*\.dex$/u.test(name))) {
+    if (entryBytes(buffer, entry).includes(Buffer.from(TEST_APP_CLASS, "ascii"))) {
+      problems.push(`${entry.name} names a class of the hostile test apps (${TEST_APP_CLASS})`);
+    }
+  }
   const expected = new Set(abis.map((abi) => `lib/${abi}/libyw.so`));
   const libraries = entries.filter(({ name }) => name.endsWith(".so"));
   for (const { name, method, dataOffset } of libraries) {
@@ -183,10 +208,12 @@ const COMPONENTS = new Set(["activity", "activity-alias", "service", "receiver",
 const PERMISSION_ELEMENTS = new Set(["uses-permission", "uses-permission-sdk-23", "permission", "permission-group", "permission-tree"]);
 /**
  * The exact permissions the app requests, each once with uses-permission (2026-11-26 A3-2: INTERNET, the first; before,
- * none). Each later step that needs one adds it here in its own commit (A5-1 HIDE_OVERLAY_WINDOWS, A5-4 USE_BIOMETRIC,
- * A6-3 NFC, A7-2 FOREGROUND_SERVICE, A7-3 CAMERA; spec/15 §12, §18 56).
+ * none). Each later step that needs one adds it here in its own commit (A5-1 HIDE_OVERLAY_WINDOWS — added 2026-11-28 —,
+ * A5-4 USE_BIOMETRIC, A6-3 NFC, A7-2 FOREGROUND_SERVICE, A7-3 CAMERA; spec/15 §12, §18 56).
  */
-export const PERMISSIONS = ["android.permission.INTERNET"];
+export const PERMISSIONS = ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS"];
+/** The one intent action a <queries> element may name (2026-11-28 A5-1, spec/15 §8.3: the accessibility services' labels). */
+export const QUERIES_ACTIONS = ["android.accessibilityservice.AccessibilityService"];
 /**
  * The window Activities (2026-11-28 A3-10, spec/15 §8.4, §9.1): each is in the manifest once, not exported (above),
  * excluded from the recent apps and with a task affinity of its own (never the app's), so no other app's task can take
@@ -237,6 +264,18 @@ export function checkManifest(text, variant) {
   let exported = 0;
   const requested = [];
   const windows = [];
+  const queries = manifest.children.filter((child) => child.name === "queries");
+  if (queries.length > 1) problems.push(`${queries.length} queries elements, expected at most one`);
+  for (const query of queries) {
+    for (const child of query.children) {
+      const actions = child.children.filter((grand) => grand.name === "action");
+      const others = child.children.filter((grand) => grand.name !== "action");
+      const name = actions[0]?.attributes.get("name") ?? child.attributes.get("name") ?? "";
+      if (child.name !== "intent" || actions.length !== 1 || others.length !== 0 || !QUERIES_ACTIONS.includes(name)) {
+        problems.push(`queries element other than the accessibility service intent: ${child.name} ${name}`.trim());
+      }
+    }
+  }
   walk(manifest, (element) => {
     if (PERMISSION_ELEMENTS.has(element.name)) {
       const name = element.attributes.get("name") ?? "";

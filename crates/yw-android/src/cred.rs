@@ -51,7 +51,7 @@ use yw_core::lang::Lang;
 use yw_core::secret::Zeroizing;
 use yw_engine::form::{CredField, CredSource};
 use yw_engine::logging;
-use yw_engine::protection::{Band, DeviceFacts};
+use yw_engine::protection::{Band, DeviceFacts, with_overlay};
 use yw_engine::screen::model::{Act, CtlKind};
 use yw_engine::secret::input::SecretButton;
 use yw_engine::secret::text;
@@ -94,6 +94,8 @@ struct OpenWin {
     win: u32,
     lang: Lang,
     bands: Vec<Band>,
+    /// A touch of the window was obscured (the overlay band stays; 2026-11-28 A5-1).
+    obscured: bool,
     /// The field's `보기` is held.
     revealing: bool,
     /// The window has the focus (a reveal ends when it loses it).
@@ -354,6 +356,7 @@ impl CredHost {
                     win,
                     lang: asked.lang,
                     bands: bands(facts),
+                    obscured: false,
                     revealing: false,
                     focused: true,
                 });
@@ -393,6 +396,30 @@ impl CredHost {
             SecretInput::Back { win } => {
                 if self.open_win() == Some(win) {
                     self.close(frames);
+                }
+                false
+            }
+            // 2026-11-28 A5-1 (spec/15 §8.2, §8.3): the window's facts again — its bands follow
+            // them; an obscured touch — a held `보기` ends and the overlay band shows.
+            SecretInput::Facts { win, facts } => {
+                if let Some(open) = self.open.as_mut().filter(|open| open.win == win) {
+                    let fresh = with_overlay(bands(facts), open.obscured);
+                    if fresh != open.bands {
+                        open.bands = fresh;
+                        self.push_model(frames);
+                    }
+                }
+                false
+            }
+            SecretInput::Obscured { win } => {
+                if let Some(open) = self.open.as_mut().filter(|open| open.win == win) {
+                    open.revealing = false;
+                    if !open.obscured {
+                        open.obscured = true;
+                        open.bands = with_overlay(core::mem::take(&mut open.bands), true);
+                        logging::info("secret", "cred.obscured", &[]);
+                    }
+                    self.push_model(frames);
                 }
                 false
             }
@@ -569,7 +596,7 @@ impl CredHost {
                 Value::Array(
                     open.bands
                         .iter()
-                        .map(|band| text_of(band.text(lang)))
+                        .map(|band| text_of(&band.text(lang)))
                         .collect(),
                 ),
             ),

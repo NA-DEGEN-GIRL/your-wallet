@@ -171,6 +171,14 @@ final class ApprovalWire {
         return utf8("{\"t\":\"a_back\",\"win\":" + win + "}");
     }
 
+    /**
+     * {@code {"t":"a_facts","win":W,<facts members>}} (2026-11-28 A5-1, spec/15 §8.2, §8.3): the window read its facts
+     * again; members as DeviceFacts.windowMembers.
+     */
+    static byte[] facts(int win, String factsMembers) {
+        return utf8("{\"t\":\"a_facts\",\"win\":" + win + "," + factsMembers + "}");
+    }
+
     /** {@code {"t":"a_gone","shown":S,"win":W}}. */
     static byte[] gone(long shown, int win) {
         return utf8("{\"t\":\"a_gone\",\"shown\":" + shown + ",\"win\":" + win + "}");

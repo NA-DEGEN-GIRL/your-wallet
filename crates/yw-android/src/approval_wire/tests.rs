@@ -2,7 +2,7 @@
 //! Java's approval window sends and the frames it reads, byte for byte (Java's `ApprovalWire`,
 //! A3-10, pins the same bytes in its JVM tests).
 
-use yw_engine::protection::{DeviceFacts, PatchDate};
+use yw_engine::protection::{Accessibility, DeviceFacts, PatchDate};
 
 use super::{
     Fact, Metrics, ModelParts, bar_frame, chars_frame, close_frame, close_win_frame, decode,
@@ -23,7 +23,7 @@ const METRICS: Metrics = Metrics {
 #[expect(clippy::too_many_lines, reason = "one case per fact kind")]
 fn the_java_facts() {
     assert_eq!(
-        decode(br#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"2026-10-01","adb":false,"adbw":false}"#),
+        decode(br#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"2026-10-01","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#),
         Some(Fact::Ready {
             shown: 3,
             win: 2,
@@ -33,12 +33,31 @@ fn the_java_facts() {
                 patch: PatchDate::parse("2026-10-01"),
                 adb: false,
                 adb_wifi: false,
+                a11y: Accessibility::NONE,
             }),
         })
     );
+    // 2026-11-28 A5-1: the facts again, with a service on (spec/15 §8.3).
+    assert_eq!(
+        decode(br#"{"t":"a_facts","win":2,"sdk":35,"patch":"2026-10-01","adb":true,"adbw":false,"a11yn":1,"a11y":["Reader"]}"#),
+        Some(Fact::Facts {
+            win: 2,
+            facts: Some(DeviceFacts {
+                sdk: 35,
+                patch: PatchDate::parse("2026-10-01"),
+                adb: true,
+                adb_wifi: false,
+                a11y: Accessibility::from_labels(1, &["Reader"]).unwrap(),
+            }),
+        })
+    );
+    assert_eq!(
+        decode(br#"{"t":"a_facts","win":2,"sdk":35,"patch":"2026-10-01","adb":true}"#),
+        None
+    );
     // Facts that do not parse leave the worst case; the ready is still taken.
     assert!(matches!(
-        decode(br#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":"x","patch":"","adb":true,"adbw":false}"#),
+        decode(br#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":"x","patch":"","adb":true,"adbw":false,"a11yn":0,"a11y":[]}"#),
         Some(Fact::Ready { facts: None, .. })
     ));
     assert_eq!(
@@ -150,13 +169,13 @@ fn everything_else_is_refused() {
     for bad in [
         // A member too few or too many, a value out of range or of another type.
         &br#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26}"#[..],
-        br#"{"t":"a_ready","shown":3,"win":0,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"","adb":false,"adbw":false}"#,
-        br#"{"t":"a_ready","shown":3,"win":8388608,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"","adb":false,"adbw":false}"#,
-        br#"{"t":"a_ready","shown":3,"win":2,"w":0,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"","adb":false,"adbw":false}"#,
-        br#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":99,"font":1000,"mono":26,"sdk":35,"patch":"","adb":false,"adbw":false}"#,
-        br#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":10001,"mono":26,"sdk":35,"patch":"","adb":false,"adbw":false}"#,
-        br#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":0,"sdk":35,"patch":"","adb":false,"adbw":false}"#,
-        br#"{"t":"a_ready","shown":-3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"","adb":false,"adbw":false}"#,
+        br#"{"t":"a_ready","shown":3,"win":0,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
+        br#"{"t":"a_ready","shown":3,"win":8388608,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
+        br#"{"t":"a_ready","shown":3,"win":2,"w":0,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
+        br#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":99,"font":1000,"mono":26,"sdk":35,"patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
+        br#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":10001,"mono":26,"sdk":35,"patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
+        br#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":0,"sdk":35,"patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
+        br#"{"t":"a_ready","shown":-3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
         br#"{"t":"a_metrics","win":2,"w":1080,"h":100001,"dens":2625,"font":1000,"mono":26}"#,
         br#"{"t":"a_widths","win":2,"req":0,"h":40,"w":[10]}"#,
         br#"{"t":"a_widths","win":2,"req":1,"h":0,"w":[10]}"#,

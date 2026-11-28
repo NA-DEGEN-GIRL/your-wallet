@@ -47,6 +47,12 @@ import android.widget.FrameLayout;
  * font scale, locale or font weight changed, and then {@code a_metrics} always goes; a bar alone keeps a fling going;
  * the window follows the main screen's gate (§5.4, {@link #setScreenShown}); Screen never starts a window from this one
  * once Rust closed it.
+ *
+ * <p>2026-11-28 A5-1 (spec/15 §8.2, §8.3): from API 31 the window hides every other app's overlay window while it is up
+ * (setHideOverlayWindows, the HIDE_OVERLAY_WINDOWS permission); a touch another window covered still goes to Rust with
+ * its flags (Rust makes it an unarmed press, cuts a hold and shows the overlay band). The facts of the ready carry the
+ * accessibility services that are on; the window watches the settings behind them and sends {@code a_facts} when one
+ * changes and when it resumes ({@link DeviceFacts.Watch}), so the bands follow a service that starts while it is open.
  */
 public final class ApprovalActivity extends Activity implements SecretWindows.Win {
     /** The intent extra: the approval window's ShownId. */
@@ -82,6 +88,9 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
     private int[] sentMetrics;
     /** What the paints were made for: density, font scale, locales, font weight (2026-11-28 A3-10 review). */
     private String paintsFor;
+    /** The facts members sent last (2026-11-28 A5-1): sent again only when they changed. */
+    private String sentFacts;
+    private final DeviceFacts.Watch watch = new DeviceFacts.Watch(this::factsChanged);
 
     @Override
     protected void onCreate(Bundle state) {
@@ -95,6 +104,10 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
             return;
         }
         win = ++lastWin;
+        if (Build.VERSION.SDK_INT >= 31) {
+            // spec/15 §8.2 (2026-11-28 A5-1): no other app's overlay window while this one is up.
+            getWindow().setHideOverlayWindows(true);
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             setRecentsScreenshotEnabled(false);
             getOnBackInvokedDispatcher()
@@ -128,6 +141,22 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         view.setShown(!Screen.screenHidden());
         setContentView(root);
         Screen.approvalCreated(this);
+        watch.start(this);
+    }
+
+    /**
+     * A setting behind the facts changed, or the window resumed (2026-11-28 A5-1): the facts again, when they differ
+     * from the ones sent last.
+     */
+    private void factsChanged() {
+        if (!readySent || closedByRust) {
+            return;
+        }
+        String now = DeviceFacts.windowMembers(this);
+        if (!now.equals(sentFacts)) {
+            sentFacts = now;
+            send(ApprovalWire.facts(win, now));
+        }
     }
 
     /** Everything the role paints depend on (2026-11-28 A3-10 review). */
@@ -183,8 +212,8 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         if (!readySent) {
             readySent = true;
             sentMetrics = now;
-            Screen.send(ApprovalWire.ready(shown, win, now[0], now[1], now[2], now[3], now[4],
-                    DeviceFacts.members(this)));
+            sentFacts = DeviceFacts.windowMembers(this);
+            Screen.send(ApprovalWire.ready(shown, win, now[0], now[1], now[2], now[3], now[4], sentFacts));
             if (resumed) {
                 send(ApprovalWire.life(win, "resume"));
             }
@@ -228,6 +257,7 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         super.onResume();
         resumed = true;
         send(ApprovalWire.life(win, "resume"));
+        factsChanged();
     }
 
     @Override
@@ -292,6 +322,7 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
 
     @Override
     protected void onDestroy() {
+        watch.stop(this);
         ticking = false;
         Choreographer.getInstance().removeFrameCallback(tick);
         main.removeCallbacks(mainTick);

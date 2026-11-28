@@ -109,8 +109,8 @@ fn runs() -> u32 {
         .unwrap_or(1_000_000)
 }
 
-const SEEDS: [&str; 10] = [
-    r#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"2026-10-01","adb":false,"adbw":false}"#,
+const SEEDS: [&str; 11] = [
+    r#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"2026-10-01","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
     r#"{"t":"a_metrics","win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26}"#,
     r#"{"t":"a_widths","win":2,"req":1,"h":40,"w":[10,0,22,4096]}"#,
     r#"{"t":"a_touch","win":2,"rev":4,"a":0,"p":1,"s":[[10,-3,1000],[12,20,1004]],"down":1000,"sent":1005,"scroll":30,"flags":2,"src":4098,"tool":1,"focus":true}"#,
@@ -120,6 +120,7 @@ const SEEDS: [&str; 10] = [
     r#"{"t":"a_scroll","win":2,"rev":4,"y":120}"#,
     r#"{"t":"a_back","win":2}"#,
     r#"{"t":"a_gone","shown":3,"win":2}"#,
+    r#"{"t":"a_facts","win":2,"sdk":35,"patch":"2026-10-01","adb":true,"adbw":false,"a11yn":2,"a11y":["Rea\u202eder",""]}"#,
 ];
 
 /// Every decoded fact keeps its bounds.
@@ -152,7 +153,8 @@ fn check(fact: &Fact) {
         | Fact::Life { .. }
         | Fact::Tick { .. }
         | Fact::Back { .. }
-        | Fact::Gone { .. } => {}
+        | Fact::Gone { .. }
+        | Fact::Facts { .. } => {}
     }
 }
 
@@ -402,7 +404,7 @@ fn fuzz_lite_android_approval_host() {
         if asked.is_some() || (open.is_none() && mutator.chance(30)) {
             win += 1 + u64::try_from(mutator.below(2)).unwrap_or(0);
             let input = format!(
-                r#"{{"t":"a_ready","shown":{},"win":{win},"w":{},"h":{},"dens":{},"font":1000,"mono":{},"sdk":"x","patch":"","adb":true,"adbw":true}}"#,
+                r#"{{"t":"a_ready","shown":{},"win":{win},"w":{},"h":{},"dens":{},"font":1000,"mono":{},"sdk":"x","patch":"","adb":true,"adbw":true,"a11yn":0,"a11y":[]}}"#,
                 if mutator.chance(90) {
                     shown.0
                 } else {

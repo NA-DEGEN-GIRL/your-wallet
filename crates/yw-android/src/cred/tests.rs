@@ -156,7 +156,7 @@ fn open(host: &mut UiHost, field: CredField, win: u32) -> Vec<String> {
         "{frames:?}"
     );
     let ready = format!(
-        r#"{{"t":"s_ready","serial":{serial},"win":{win},"secure":true,"sdk":"x","patch":"","adb":false,"adbw":false}}"#
+        r#"{{"t":"s_ready","serial":{serial},"win":{win},"secure":true,"sdk":"x","patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}}"#
     );
     let (_, frames) = input(host, &ready);
     assert_eq!(host.cred().open_win(), Some(win));
@@ -341,7 +341,7 @@ fn stale_wrong_and_late_inputs_open_and_type_nothing() {
     let serial = SERIAL_BASE + 1;
     let ready = |win: u32, secure: bool, serial: u64| {
         format!(
-            r#"{{"t":"s_ready","serial":{serial},"win":{win},"secure":{secure},"sdk":"x","patch":"","adb":false,"adbw":false}}"#
+            r#"{{"t":"s_ready","serial":{serial},"win":{win},"secure":{secure},"sdk":"x","patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}}"#
         )
     };
     let (_, frames) = input(&mut host, &ready(3, false, serial));
@@ -489,7 +489,7 @@ fn lock_background_and_screen_change_wipe_the_buffers() {
     let _ = input(
         &mut host,
         &format!(
-            r#"{{"t":"s_ready","serial":{serial},"win":3,"secure":true,"sdk":"x","patch":"","adb":false,"adbw":false}}"#
+            r#"{{"t":"s_ready","serial":{serial},"win":3,"secure":true,"sdk":"x","patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}}"#
         ),
     );
     assert!(host.secret().open_window().is_some());

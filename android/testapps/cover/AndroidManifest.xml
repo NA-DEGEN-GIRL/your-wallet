@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A hostile test app for the emulator only (spec/15 §8.2, spec/09 §2.6; 2026-11-28 A5-1): an ordinary overlay app.
+     Built by scripts/build-testapps.ps1, never by Gradle, never in the wallet APK, never on a phone. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.yw.lab.cover">
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <application android:label="Lab Cover" android:allowBackup="false">
+        <receiver android:name="dev.yw.lab.cover.Cover" android:exported="true" />
+    </application>
+</manifest>

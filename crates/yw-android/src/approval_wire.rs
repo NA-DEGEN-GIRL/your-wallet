@@ -13,10 +13,14 @@
 //! the Activity instance Java counts up from 1 and never reuses, at most [`WIN_MAX`]):
 //!
 //! - `{"t":"a_ready","shown":S,"win":W,"w":PX,"h":PX,"dens":D,"font":F,"mono":M,"sdk":N,
-//!   "patch":"…","adb":B,"adbw":B}`: the window Java started for approval window `S` is attached
-//!   (the second phase of the open, spec/15 §8.4): its content size in pixels, its density and font
-//!   scale × 1 000, the width of `0` in the monospace role (pixels, rounded up), and the device
-//!   facts it read for this open (spec/15 §8.2; facts that do not parse leave the worst case);
+//!   "patch":"…","adb":B,"adbw":B,"a11yn":N,"a11y":[…]}`: the window Java started for approval
+//!   window `S` is attached (the second phase of the open, spec/15 §8.4): its content size in
+//!   pixels, its density and font scale × 1 000, the width of `0` in the monospace role (pixels,
+//!   rounded up), and the device facts it read for this open (spec/15 §8.2; 2026-11-28 A5-1, §8.3:
+//!   and the accessibility services, `crate::interim::window_facts_of`; facts that do not parse
+//!   leave the worst case);
+//! - `{"t":"a_facts","win":W,<the six facts members>}` (2026-11-28 A5-1, spec/15 §8.2, §8.3): the
+//!   window read its facts again (a setting behind them changed, or it came back to the front);
 //! - `{"t":"a_metrics","win":W,"w":PX,"h":PX,"dens":D,"font":F,"mono":M}`: its size, density, font
 //!   scale or posture changed (a display change, spec/15 §8.5);
 //! - `{"t":"a_widths","win":W,"req":N,"h":PX,"w":[…]}`: the answer to `a_chars` `N`: the role's
@@ -162,6 +166,13 @@ pub enum Fact {
         /// The instance.
         win: u32,
     },
+    /// The window read its device facts again (2026-11-28 A5-1).
+    Facts {
+        /// The instance.
+        win: u32,
+        /// The facts (`None`: the worst case).
+        facts: Option<DeviceFacts>,
+    },
 }
 
 impl Fact {
@@ -178,7 +189,8 @@ impl Fact {
             | Self::Tick { win, .. }
             | Self::Scroll { win, .. }
             | Self::Back { win }
-            | Self::Gone { win, .. } => *win,
+            | Self::Gone { win, .. }
+            | Self::Facts { win, .. } => *win,
         }
     }
 
@@ -282,11 +294,15 @@ pub fn decode(bytes: &[u8]) -> Option<Fact> {
     let object = value.as_object()?;
     let members = object.len();
     match object.get("t")?.as_str()? {
-        "a_ready" if members == 12 => Some(Fact::Ready {
+        "a_ready" if members == 14 => Some(Fact::Ready {
             shown: u64_of(object, "shown")?,
             win: win_of(object)?,
             metrics: metrics_of(object)?,
-            facts: crate::interim::facts_of(object),
+            facts: crate::interim::window_facts_of(object),
+        }),
+        "a_facts" if members == 8 => Some(Fact::Facts {
+            win: win_of(object)?,
+            facts: crate::interim::window_facts_of(object),
         }),
         "a_metrics" if members == 7 => Some(Fact::Metrics {
             win: win_of(object)?,

@@ -67,6 +67,22 @@ final class SecretWire {
         return utf8("{\"t\":\"s_back\",\"win\":" + win + "}");
     }
 
+    /**
+     * {@code {"t":"s_facts","win":W,<facts members>}} (2026-11-28 A5-1, spec/15 §8.2, §8.3): the window read its facts
+     * again (a setting behind them changed, or it came back to the front); members as DeviceFacts.windowMembers.
+     */
+    static byte[] facts(int win, String factsMembers) {
+        return utf8("{\"t\":\"s_facts\",\"win\":" + win + "," + factsMembers + "}");
+    }
+
+    /**
+     * {@code {"t":"s_obscured","win":W}} (2026-11-28 A5-1, spec/15 §8.2): a touch came with an obscured flag; it was
+     * dropped and the gesture cancelled.
+     */
+    static byte[] obscured(int win) {
+        return utf8("{\"t\":\"s_obscured\",\"win\":" + win + "}");
+    }
+
     /** {@code {"t":"s_gone","serial":S,"win":W}}. */
     static byte[] gone(long serial, int win) {
         return utf8("{\"t\":\"s_gone\",\"serial\":" + serial + ",\"win\":" + win + "}");

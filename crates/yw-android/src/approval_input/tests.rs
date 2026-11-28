@@ -313,6 +313,45 @@ fn only_a_finger_or_stylus_on_a_touchscreen_approves() {
 }
 
 #[test]
+/// 2026-11-28 A5-1 (spec/15 §2.2, §8.6): a gesture an accessibility service injected — as the API
+/// 35 emulator delivers `dispatchGesture`: tool `UNKNOWN`, `FLAG_IS_ACCESSIBILITY_EVENT` — and a
+/// finger touch that carries the flag alone may reject, nothing else.
+fn an_injected_accessibility_gesture_may_reject_but_nothing_else() {
+    let injected = |touch: Touch| Touch {
+        tool: TOOL_TYPE_UNKNOWN,
+        flags: raw::FLAG_IS_ACCESSIBILITY_EVENT,
+        ..touch
+    };
+    let flagged = |touch: Touch| Touch {
+        flags: raw::FLAG_IS_ACCESSIBILITY_EVENT,
+        ..touch
+    };
+    for gesture in [injected, flagged] {
+        let mut touch = ready(false);
+        assert_eq!(
+            feed(&mut touch, &gesture(finger(ACTION_DOWN, REJECT, T))),
+            [OTHER]
+        );
+        assert_eq!(
+            feed(&mut touch, &gesture(up(REJECT, T, T + 80))),
+            [REJECTED]
+        );
+        for point in [ACK, ACCOUNT0, APPROVE] {
+            let mut touch = ready(false);
+            assert_eq!(
+                feed(&mut touch, &gesture(finger(ACTION_DOWN, point, T))),
+                [OTHER]
+            );
+            assert_eq!(
+                feed(&mut touch, &gesture(up(point, T, T + 80))),
+                [],
+                "{point:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_mouse_may_reject_but_nothing_else() {
     let mouse = |touch: Touch| Touch {
         source: SOURCE_MOUSE,

@@ -104,7 +104,7 @@ fn press(host: &mut UiHost, press: Press) -> Vec<String> {
 
 fn ready(serial: u64, win: u32, secure: bool) -> String {
     format!(
-        r#"{{"t":"s_ready","serial":{serial},"win":{win},"secure":{secure},"sdk":29,"patch":"2021-01-01","adb":true,"adbw":false}}"#
+        r#"{{"t":"s_ready","serial":{serial},"win":{win},"secure":{secure},"sdk":29,"patch":"2021-01-01","adb":true,"adbw":false,"a11yn":0,"a11y":[]}}"#
     )
 }
 
@@ -162,7 +162,7 @@ fn an_input_window_opens_in_two_phases() {
     assert!(model.contains(r#""keys":"text""#), "{model}");
     // The debugging band of the secret surface, from the facts of this open.
     assert!(
-        model.contains(yw_engine::protection::Band::Debugging.text(Lang::Ko)),
+        model.contains(&*yw_engine::protection::Band::Debugging.text(Lang::Ko)),
         "{model}"
     );
     // Typed on the app keyboard: never in a frame.
@@ -503,6 +503,74 @@ fn a_held_reveal_lasts_until_up_or_out() {
     // The window leaving the front ends a reveal with no edge at all.
     let _ = send(&mut host, r#"{"t":"s_focus","win":1,"on":false}"#);
     assert!(!fill(&host, 1, FillItem::Field(1)).unwrap().contains('s'));
+}
+
+/// 2026-11-28 A5-1 (spec/15 §8.2, §8.3): facts read again re-band the open window (here facts
+/// that do not parse: the worst case, with the generic accessibility band — parsed facts would be
+/// recorded in the process); the same again draws nothing; an obscured touch ends a held `보기`
+/// and brings the overlay band, once.
+#[test]
+fn facts_again_and_an_obscured_touch_re_band_the_window() {
+    use yw_engine::protection::{Accessibility, Band};
+    let mut host = host();
+    let _ = press(&mut host, Press::Core(CorePress::FirstCreate));
+    let serial = opened(&press(&mut host, Press::Core(CorePress::CreateNext)));
+    let frames = send(&mut host, &ready(serial, 1, true));
+    let unknown = Band::Accessibility(Accessibility::Unknown)
+        .text(Lang::Ko)
+        .into_owned();
+    assert!(
+        !last_model(&frames).contains(&unknown),
+        "none on at the open"
+    );
+    let worst = r#"{"t":"s_facts","win":1,"sdk":"x","patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#;
+    let frames = send(&mut host, worst);
+    assert!(last_model(&frames).contains(&unknown), "{frames:?}");
+    let frames = send(&mut host, worst);
+    assert!(
+        frames
+            .iter()
+            .all(|frame| !frame.starts_with(r#"{"t":"s_model","#)),
+        "{frames:?}"
+    );
+    // Facts of another window change nothing here.
+    let frames = send(
+        &mut host,
+        r#"{"t":"s_facts","win":7,"sdk":"x","patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
+    );
+    assert!(frames.is_empty(), "{frames:?}");
+    let _ = typed(&mut host, 1, 0, "correct horse 1x");
+    let _ = button(&mut host, 1, "reveal", 0, "down");
+    assert!(
+        fill(&host, 1, FillItem::Field(0))
+            .unwrap()
+            .starts_with("correct")
+    );
+    let overlay = Band::Overlay.text(Lang::Ko).into_owned();
+    let frames = send(&mut host, r#"{"t":"s_obscured","win":1}"#);
+    let model = last_model(&frames);
+    assert!(
+        model.contains(&overlay) && model.contains(&unknown),
+        "{model}"
+    );
+    assert!(
+        !fill(&host, 1, FillItem::Field(0)).unwrap().contains('h'),
+        "the reveal ended"
+    );
+    let frames = send(&mut host, r#"{"t":"s_obscured","win":1}"#);
+    for frame in frames
+        .iter()
+        .filter(|frame| frame.starts_with(r#"{"t":"s_model","#))
+    {
+        assert_eq!(frame.matches(&overlay).count(), 1, "{frame}");
+    }
+    // The overlay band stays when the facts come again.
+    let frames = send(
+        &mut host,
+        r#"{"t":"s_facts","win":1,"sdk":"y","patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
+    );
+    assert!(frames.is_empty(), "the same bands: {frames:?}");
+    assert!(host.secret().open_window().is_some());
 }
 
 /// 2026-11-26 A2 final review (spec/15 §9.1, §17): the restore flow W01 → W05 → W06 with the

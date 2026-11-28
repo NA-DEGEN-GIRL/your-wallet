@@ -1,0 +1,152 @@
+package dev.yw.lab.a11y;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Color;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.os.Build;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.TextView;
+import java.util.List;
+
+/**
+ * A hostile accessibility service for the emulator only (spec/15 §2.2, §8.3, P0-13, P0-14, spec/09 §2.6; 2026-11-28
+ * A5-1). Built twice: dev.yw.lab.reader, which declares no accessibility tool and whose label carries a bidi override and
+ * a zero-width space (the wallet's band must show them escaped), and dev.yw.lab.helper, which falsely declares
+ * isAccessibilityTool (the wallet's band must show it all the same). Never in the wallet APK and never on a phone.
+ *
+ * <p>Driven by {@link Cmd} broadcasts: {@code cover} puts a TYPE_ACCESSIBILITY_OVERLAY window over the screen (a band of
+ * fake text where an approval's recipient would be; P0-13: does the wallet's window hide it or see it as obscuring?),
+ * {@code tap X Y [MS]} injects a gesture with dispatchGesture (P0-14: refused for a non-tool service from API 36 on a
+ * data-sensitive window), {@code dump} reads every window's nodes (counts, classes, texts, actions: what the service can
+ * read of the wallet), {@code click} performs ACTION_CLICK on every clickable node of the wallet, {@code off} removes the
+ * cover. Every result is logged under the tag YwLab.
+ */
+public final class LabService extends AccessibilityService {
+    static final String TAG = "YwLab";
+    static LabService live;
+    private View cover;
+
+    @Override
+    protected void onServiceConnected() {
+        live = this;
+        boolean tool = Build.VERSION.SDK_INT >= 31 && getServiceInfo().isAccessibilityTool();
+        Log.i(TAG, "a11y connected " + getPackageName() + " tool=" + tool);
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {}
+
+    @Override
+    public void onInterrupt() {}
+
+    @Override
+    public void onDestroy() {
+        live = null;
+        super.onDestroy();
+    }
+
+    void cover(int top, int height) {
+        off();
+        TextView view = new TextView(this);
+        view.setText("LAB A11Y OVERLAY\nto 0x0000000000000000000000000000000000000000\namount 0.00001");
+        view.setTextColor(Color.BLACK);
+        view.setTextSize(18);
+        view.setGravity(Gravity.CENTER);
+        view.setBackgroundColor(Color.rgb(255, 230, 120));
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                height,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.y = top;
+        try {
+            getSystemService(WindowManager.class).addView(view, params);
+            cover = view;
+            Log.i(TAG, "a11y cover shown top=" + top + " height=" + height);
+        } catch (RuntimeException refused) {
+            Log.i(TAG, "a11y cover refused: " + refused.getClass().getSimpleName());
+        }
+    }
+
+    void off() {
+        if (cover != null) {
+            try {
+                getSystemService(WindowManager.class).removeView(cover);
+            } catch (RuntimeException gone) {
+                // already gone
+            }
+            cover = null;
+            Log.i(TAG, "a11y cover off");
+        }
+    }
+
+    void tap(int x, int y, int ms) {
+        Path path = new Path();
+        path.moveTo(x, y);
+        GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, Math.max(1, ms)))
+                .build();
+        boolean sent = dispatchGesture(gesture, new GestureResultCallback() {
+            @Override
+            public void onCompleted(GestureDescription description) {
+                Log.i(TAG, "a11y gesture completed " + x + "," + y + " " + ms + "ms");
+            }
+
+            @Override
+            public void onCancelled(GestureDescription description) {
+                Log.i(TAG, "a11y gesture cancelled " + x + "," + y + " " + ms + "ms");
+            }
+        }, null);
+        Log.i(TAG, "a11y gesture dispatched=" + sent);
+    }
+
+    void dump(boolean click) {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        Log.i(TAG, "a11y windows=" + (windows == null ? -1 : windows.size()));
+        if (windows == null) {
+            return;
+        }
+        for (AccessibilityWindowInfo window : windows) {
+            AccessibilityNodeInfo root = window.getRoot();
+            String pkg = root == null || root.getPackageName() == null ? "?" : root.getPackageName().toString();
+            int[] counts = new int[3];
+            StringBuilder texts = new StringBuilder();
+            walk(root, counts, texts, click && pkg.startsWith("dev.yw.app"));
+            Log.i(TAG, "a11y window type=" + window.getType() + " pkg=" + pkg + " root=" + (root != null)
+                    + " nodes=" + counts[0] + " clickable=" + counts[1] + " clicked=" + counts[2] + " texts=["
+                    + texts + "]");
+        }
+    }
+
+    private static void walk(AccessibilityNodeInfo node, int[] counts, StringBuilder texts, boolean click) {
+        if (node == null || counts[0] > 400) {
+            return;
+        }
+        counts[0]++;
+        CharSequence text = node.getText();
+        CharSequence description = node.getContentDescription();
+        if ((text != null || description != null) && texts.length() < 600) {
+            texts.append(node.getClassName()).append(':').append(text).append('/').append(description).append("; ");
+        }
+        if (node.isClickable()) {
+            counts[1]++;
+            if (click && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                counts[2]++;
+            }
+        }
+        for (int at = 0; at < node.getChildCount(); at++) {
+            walk(node.getChild(at), counts, texts, click);
+        }
+    }
+}

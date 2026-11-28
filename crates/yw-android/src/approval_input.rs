@@ -11,7 +11,10 @@
 //! - Only a touch: a finger or a stylus (`TOOL_TYPE_FINGER`, `TOOL_TYPE_STYLUS`) on a
 //!   touchscreen source with no mouse, touchpad or relative-mouse bit. A mouse, a trackpad, an
 //!   unknown tool, an eraser or a palm is an [`InteractionEvent::OtherPress`]; it may still reject
-//!   (a tap on `거부`), nothing else. `ApproveActivated`, `SpacePressed` and `SpaceReleased` are
+//!   (a tap on `거부`), nothing else. (2026-11-28 A5-1, spec/15 §2.2, §8.6) So is a touch with
+//!   `FLAG_IS_ACCESSIBILITY_EVENT` (0x800): an accessibility service injected it
+//!   (`dispatchGesture`). On the API 35 emulator such a gesture came with tool type `UNKNOWN` and
+//!   this flag, so either refuses it; the flag is the second, independent reason. `ApproveActivated`, `SpacePressed` and `SpaceReleased` are
 //!   never built (no key approves: an app cannot tell an injected `KeyEvent` from a real one).
 //! - The press must begin as a clean `ACTION_DOWN` on `승인`: one pointer, neither obscured flag
 //!   (`FLAG_WINDOW_IS_OBSCURED`, `FLAG_WINDOW_IS_PARTIALLY_OBSCURED`), the window focused (the
@@ -126,6 +129,9 @@ pub mod raw {
     pub const FLAG_WINDOW_IS_PARTIALLY_OBSCURED: u32 = 0x2;
     /// `FLAG_CANCELED` (API 33+: the pointer's gesture was cancelled).
     pub const FLAG_CANCELED: u32 = 0x20;
+    /// `FLAG_IS_ACCESSIBILITY_EVENT` (0x800): an accessibility service injected the touch
+    /// (2026-11-28 A5-1; seen on every `dispatchGesture` event on the API 35 emulator).
+    pub const FLAG_IS_ACCESSIBILITY_EVENT: u32 = 0x800;
     /// `InputDevice.SOURCE_TOUCHSCREEN`.
     pub const SOURCE_TOUCHSCREEN: u32 = 0x1002;
     /// `SOURCE_STYLUS`.
@@ -669,7 +675,8 @@ impl ApprovalTouch {
             current: self.map.as_ref().is_some_and(|map| {
                 map.rev == touch.rev && (0..=map.max_scroll()).contains(&touch.scroll)
             }),
-            device: approving_device(touch.source, touch.tool),
+            device: approving_device(touch.source, touch.tool)
+                && touch.flags & raw::FLAG_IS_ACCESSIBILITY_EVENT == 0,
             obscured,
             canceled,
             clean_window: touch.pointers == 1 && touch.focus && self.foreground(),

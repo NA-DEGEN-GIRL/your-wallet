@@ -69,7 +69,7 @@ pub fn bands_with(fresh: Option<DeviceFacts>, surface: Surface, now_unix_ms: u64
 
 #[cfg(test)]
 mod tests {
-    use yw_engine::protection::{Band, DeviceFacts, PatchDate, Surface};
+    use yw_engine::protection::{Accessibility, Band, DeviceFacts, PatchDate, Surface};
 
     use super::{TEST_BUILD, bands_with, current};
 
@@ -89,7 +89,12 @@ mod tests {
     #[test]
     fn only_the_facts_of_the_open_decide() {
         assert_eq!(current(), None);
-        let worst = [Band::TestBuild, Band::WeakDevice, Band::Debugging];
+        let worst = [
+            Band::TestBuild,
+            Band::WeakDevice,
+            Band::Debugging,
+            Band::Accessibility(Accessibility::Unknown),
+        ];
         assert_eq!(bands_with(None, Surface::Secret, NOW), worst);
         assert_eq!(current(), None);
         let device = DeviceFacts {
@@ -97,6 +102,7 @@ mod tests {
             patch: PatchDate::parse("2026-10-01"),
             adb: true,
             adb_wifi: false,
+            a11y: Accessibility::NONE,
         };
         assert_eq!(
             bands_with(Some(device), Surface::Main, NOW),
@@ -123,5 +129,18 @@ mod tests {
             [Band::TestBuild, Band::WeakDevice]
         );
         assert_eq!(current(), Some(off), "a worst-case open keeps the facts");
+        // 2026-11-28 A5-1 (spec/15 §8.3): a service on names its app on the window surfaces.
+        let reader = DeviceFacts {
+            a11y: Accessibility::from_labels(1, &["Reader"]).unwrap(),
+            ..off
+        };
+        assert_eq!(
+            bands_with(Some(reader), Surface::Approval, NOW),
+            [Band::TestBuild, Band::Accessibility(reader.a11y)]
+        );
+        assert_eq!(
+            bands_with(Some(reader), Surface::Main, NOW),
+            [Band::TestBuild]
+        );
     }
 }

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A hostile accessibility service for the emulator only (spec/15 §8.3, P0-14; 2026-11-28 A5-1): the same service as
+     dev.yw.lab.reader, but it falsely declares isAccessibilityTool, which a sideloaded app may do. Built by
+     scripts/build-testapps.ps1, never by Gradle, never in the wallet APK, never on a phone. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.yw.lab.helper">
+    <application android:label="Lab Helper" android:allowBackup="false">
+        <service
+            android:name="dev.yw.lab.a11y.LabService"
+            android:label="Lab Helper service"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/lab_service" />
+        </service>
+        <receiver android:name="dev.yw.lab.a11y.Cmd" android:exported="true" />
+        <activity android:name="dev.yw.lab.a11y.TouchProbe" android:exported="true" />
+    </application>
+</manifest>

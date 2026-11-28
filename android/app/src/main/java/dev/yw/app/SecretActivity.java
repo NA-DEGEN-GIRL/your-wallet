@@ -50,6 +50,12 @@ import java.util.List;
  * band is whole ({@link BandFit}; below its lowest step they are cut from the bottom); the button row stays at the end of
  * the scrolled content, so that W08's acknowledgement is reached past the words; and the sizes follow a display density
  * that changes while the window is open (2026-11-26 A3-0b review: those of the kept views too, {@link #sizes}).
+ *
+ * <p>2026-11-28 A5-1 (spec/15 §8.2, §8.3): from API 31 the window hides every other app's overlay window while it is up
+ * (setHideOverlayWindows, the HIDE_OVERLAY_WINDOWS permission); a touch another window covered reaches no key, button or
+ * field ({@link Obscured}: the views get ACTION_CANCEL, Rust gets {@code s_obscured}, cuts any hold and shows the overlay
+ * band). The ready's facts carry the accessibility services that are on; the window watches the settings behind them
+ * and sends {@code s_facts} when one changes and when it gets the focus again ({@link DeviceFacts.Watch}).
  */
 public final class SecretActivity extends Activity implements SecretWindows.Win {
     /** The intent extra: the secret session's serial. */
@@ -97,6 +103,11 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
     private LinearLayout body;
     private LinearLayout buttons;
     private final HeldButtons held = new HeldButtons();
+    /** The obscured-touch rule (2026-11-28 A5-1). */
+    private final Obscured obscured = new Obscured();
+    /** The facts members sent last (2026-11-28 A5-1): sent again only when they changed. */
+    private String sentFacts;
+    private final DeviceFacts.Watch watch = new DeviceFacts.Watch(this::factsChanged);
     private LinearLayout candidates;
     private KeyPad keypad;
     private Object model;
@@ -132,6 +143,10 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         }
         density = getResources().getDisplayMetrics().density;
         win = ++lastWin;
+        if (Build.VERSION.SDK_INT >= 31) {
+            // spec/15 §8.2 (2026-11-28 A5-1): no other app's overlay window while this one is up.
+            getWindow().setHideOverlayWindows(true);
+        }
         Screen.secretCreated(this);
         Root root = new Root(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -170,6 +185,45 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         keypad.set("none", false);
         root.addView(keypad);
         setContentView(root);
+        watch.start(this);
+    }
+
+    /**
+     * Every touch of the window passes the obscured rule first (2026-11-28 A5-1, spec/15 §8.2, {@link Obscured}): a
+     * touch another window covered reaches no key, button or field; the views get ACTION_CANCEL once and Rust is told.
+     */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        switch (obscured.step(event.getActionMasked(), event.getFlags())) {
+            case CANCEL:
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+                if (readySent && !closedByRust) {
+                    Screen.send(SecretWire.obscured(win));
+                }
+                return true;
+            case DROP:
+                return true;
+            default:
+                return super.dispatchTouchEvent(event);
+        }
+    }
+
+    /**
+     * A setting behind the facts changed, or the window got the focus again (2026-11-28 A5-1, spec/15 §8.2, §8.3): the
+     * facts again, when they differ from the ones sent last.
+     */
+    private void factsChanged() {
+        if (!readySent || closedByRust) {
+            return;
+        }
+        String now = DeviceFacts.windowMembers(this);
+        if (!now.equals(sentFacts)) {
+            sentFacts = now;
+            Screen.send(SecretWire.facts(win, now));
+        }
     }
 
     /**
@@ -190,7 +244,8 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         }
         readySent = true;
         boolean secure = secure();
-        Screen.send(SecretWire.ready(serial, win, secure, DeviceFacts.members(this)));
+        sentFacts = DeviceFacts.windowMembers(this);
+        Screen.send(SecretWire.ready(serial, win, secure, sentFacts));
         if (!secure) {
             closedByRust = true;
             finish();
@@ -227,6 +282,9 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         super.onWindowFocusChanged(hasFocus);
         if (readySent && !closedByRust) {
             Screen.send(SecretWire.focus(win, hasFocus));
+            if (hasFocus) {
+                factsChanged();
+            }
         }
     }
 
@@ -254,6 +312,7 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
 
     @Override
     protected void onDestroy() {
+        watch.stop(this);
         wipeAll();
         Screen.secretDestroyed(this);
         if (!closedByRust && serial >= 0) {

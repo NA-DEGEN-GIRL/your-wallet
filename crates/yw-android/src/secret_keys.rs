@@ -217,6 +217,14 @@ pub fn back_steps() -> Vec<Step> {
     vec![Step::Key(SecretKey::Escape)]
 }
 
+/// The steps of an obscured touch (2026-11-28 A5-1, spec/15 §8.2): Java dropped it and cancelled
+/// the gesture, so a held button (W08's hold, a field's `보기`) ends here too, whatever Java's own
+/// `out` did.
+#[must_use]
+pub fn obscured_steps() -> Vec<Step> {
+    vec![Step::CaptureLost]
+}
+
 #[cfg(test)]
 mod tests {
     use yw_engine::secret::input::{SecretButton, SecretKey, SecretPointer, SecretTarget};

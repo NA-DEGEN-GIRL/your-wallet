@@ -57,6 +57,9 @@ public final class JvmTests {
         run("every approval ink Rust writes has a colour", JvmTests::approvalInks);
         run("approval windows close by approval window, by instance and by resync", JvmTests::approvalWindows);
         run("a window closed and the next opened in one batch waits for the next start", JvmTests::startFromFinishing);
+        run("accessibility labels are cut, escaped and kept valid", JvmTests::a11yLabels);
+        run("the enabled services that count, and their names", JvmTests::a11yList);
+        run("an obscured touch cancels its gesture once", JvmTests::obscuredRule);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);
@@ -283,10 +286,17 @@ public final class JvmTests {
         check(SecretWire.field(1, 256) == -1 && SecretWire.field(1, -1) == -1, "no target");
         check(SecretWire.field(SecretWire.WIN_MAX, 0x3f) == 0x7fffff3f, "largest token");
         check(Arrays.equals(
-                        SecretWire.ready(4, 2, true, Wire.factsMembers(29, "2021-01-01", true, false)),
+                        SecretWire.ready(4, 2, true, Wire.factsMembers(29, "2021-01-01", true, false) + "," + Wire.a11yMembers(0, java.util.List.of())),
                         utf8("{\"t\":\"s_ready\",\"serial\":4,\"win\":2,\"secure\":true,\"sdk\":29,\"patch\":\"2021-01-01\","
-                                + "\"adb\":true,\"adbw\":false}")),
+                                + "\"adb\":true,\"adbw\":false,\"a11yn\":0,\"a11y\":[]}")),
                 "ready");
+        // 2026-11-28 A5-1: the facts again and an obscured touch (secret_wire::tests::the_java_inputs).
+        check(text(SecretWire.facts(2, Wire.factsMembers(36, "2026-10-01", false, false) + ","
+                                + Wire.a11yMembers(2, java.util.List.of("Rea\u202eder", ""))))
+                        .equals("{\"t\":\"s_facts\",\"win\":2,\"sdk\":36,\"patch\":\"2026-10-01\",\"adb\":false,"
+                                + "\"adbw\":false,\"a11yn\":2,\"a11y\":[\"Rea\\u202eder\",\"\"]}"),
+                "facts again");
+        check(Arrays.equals(SecretWire.obscured(2), utf8("{\"t\":\"s_obscured\",\"win\":2}")), "obscured");
         check(Arrays.equals(
                         SecretWire.button(2, "reveal", 1, "down"),
                         utf8("{\"t\":\"s_btn\",\"win\":2,\"b\":\"reveal\",\"i\":1,\"e\":\"down\"}")),
@@ -299,6 +309,73 @@ public final class JvmTests {
                         Wire.facts(29, "2021-01-01", true, false),
                         ascii("{\"t\":\"facts\",\"sdk\":29,\"patch\":\"2021-01-01\",\"adb\":true,\"adbw\":false}")),
                 "facts");
+    }
+
+    /** 2026-11-28 A5-1 (spec/15 §8.3): Wire.a11yMembers and its label rules. */
+    private static void a11yLabels() {
+        check(Wire.a11yMembers(0, java.util.List.of()).equals("\"a11yn\":0,\"a11y\":[]"), "none");
+        check(Wire.a11yMembers(0, null).equals("\"a11yn\":null,\"a11y\":[]"), "unreadable");
+        check(Wire.a11yMembers(1, java.util.List.of("a", "b")).equals("\"a11yn\":null,\"a11y\":[]"), "count below");
+        check(Wire.a11yMembers(6, java.util.List.of("A", "B", "C", "D", "E", "F"))
+                .equals("\"a11yn\":6,\"a11y\":[\"A\",\"B\",\"C\",\"D\"]"), "four labels");
+        check(Wire.a11yMembers(500, java.util.List.of()).equals("\"a11yn\":99,\"a11y\":[]"), "count capped");
+        // Quotes, backslashes, controls and non-ASCII as \\u escapes; ASCII as it is.
+        check(Wire.escapeLabel("a\"b\\c\n\u202e\u00e9").equals("a\\u0022b\\u005cc\\u000a\\u202e\\u00e9"), "escapes");
+        // A pair stays a pair; a lone surrogate becomes U+FFFD; 32 code points kept.
+        check(Wire.escapeLabel("\ud83d\ude00").equals("\\ud83d\\ude00"), "pair");
+        check(Wire.escapeLabel("x\ud83d").equals("x\\ufffd"), "lone high");
+        check(Wire.escapeLabel("\ude00y").equals("\\ufffdy"), "lone low");
+        String long40 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN";
+        check(Wire.escapeLabel(long40).equals(long40.substring(0, 32)), "cut");
+        StringBuilder pairs = new StringBuilder();
+        for (int at = 0; at < 40; at++) {
+            pairs.append("\ud83d\ude00");
+        }
+        check(Wire.escapeLabel(pairs.toString()).length() == 32 * 12, "cut by code point");
+        check(Wire.escapeLabel(null).isEmpty(), "null");
+    }
+
+    /** 2026-11-28 A5-1 (spec/15 §8.3): A11yList joins the manager's list and the setting. */
+    private static void a11yList() {
+        check("p.q/p.q.S".equals(A11yList.normalize("p.q/.S")), "short form");
+        check("p/x.S".equals(A11yList.normalize(" p/x.S ")), "long form");
+        check(A11yList.normalize("nothing") == null && A11yList.normalize("/x") == null
+                && A11yList.normalize("p/") == null && A11yList.normalize("a/b/c") == null, "not components");
+        java.util.function.Function<String, A11yList.Entry> none = component -> null;
+        check(A11yList.members(null, "p/.S", none).equals("\"a11yn\":null,\"a11y\":[]"), "no list");
+        check(A11yList.members(java.util.List.of(), null, none).equals("\"a11yn\":0,\"a11y\":[]"), "nothing on");
+        A11yList.Entry talkback = new A11yList.Entry("sys/sys.T", true, "TalkBack");
+        A11yList.Entry reader = new A11yList.Entry("evil/evil.R", false, "Reader");
+        // A system service does not count; a user one does, named (its tool declaration is never read).
+        check(A11yList.members(java.util.List.of(talkback, reader), "sys/.T:evil/.R", none)
+                .equals("\"a11yn\":1,\"a11y\":[\"Reader\"]"), "system skipped");
+        // Unknown system flag counts; no label is "".
+        check(A11yList.members(java.util.List.of(new A11yList.Entry(null, null, null)), "", none)
+                .equals("\"a11yn\":1,\"a11y\":[\"\"]"), "unknown counts");
+        // A component only the setting names: looked up; unreadable counts unnamed; a system one does not count.
+        check(A11yList.members(java.util.List.of(), "hidden/.H", none).equals("\"a11yn\":1,\"a11y\":[\"\"]"), "hidden");
+        check(A11yList.members(java.util.List.of(), "sys/.T", component -> talkback)
+                .equals("\"a11yn\":0,\"a11y\":[]"), "hidden system");
+        check(A11yList.members(java.util.List.of(), "evil/.R", component -> reader)
+                .equals("\"a11yn\":1,\"a11y\":[\"Reader\"]"), "hidden user");
+        // A setting part that is no component counts (fail toward the warning); empty parts do not.
+        check(A11yList.members(java.util.List.of(), "garbage::", none).equals("\"a11yn\":1,\"a11y\":[\"\"]"), "garbage");
+    }
+
+    /** 2026-11-28 A5-1 (spec/15 §8.2): Obscured, the secret windows' rule. */
+    private static void obscuredRule() {
+        Obscured rule = new Obscured();
+        int move = 2;
+        int up = 1;
+        check(rule.step(Obscured.ACTION_DOWN, 0) == Obscured.Step.PASS, "clean down");
+        check(rule.step(move, 0) == Obscured.Step.PASS, "clean move");
+        check(rule.step(move, Obscured.FLAG_PARTIALLY_OBSCURED) == Obscured.Step.CANCEL, "cut mid-gesture");
+        check(rule.step(move, 0) == Obscured.Step.DROP, "rest dropped");
+        check(rule.step(up, Obscured.FLAG_OBSCURED) == Obscured.Step.DROP, "cancelled once");
+        check(rule.step(Obscured.ACTION_DOWN, Obscured.FLAG_OBSCURED) == Obscured.Step.CANCEL, "obscured down");
+        check(rule.step(up, 0) == Obscured.Step.DROP, "its up dropped");
+        check(rule.step(Obscured.ACTION_DOWN, 0) == Obscured.Step.PASS, "next gesture clean");
+        check(rule.step(up, 0x4) == Obscured.Step.PASS, "other flags pass");
     }
 
     /** A secret window as the registry sees it (no Activity). */
@@ -1143,9 +1220,15 @@ public final class JvmTests {
 
     /** 2026-11-28 A3-10: the facts of yw-android approval_wire::tests::the_java_facts, byte for byte. */
     private static void approvalFacts() {
-        check(text(ApprovalWire.ready(3, 2, 1080, 2200, 2625, 1000, 26, Wire.factsMembers(35, "2026-10-01", false, false)))
+        check(text(ApprovalWire.ready(3, 2, 1080, 2200, 2625, 1000, 26, Wire.factsMembers(35, "2026-10-01", false, false)
+                        + "," + Wire.a11yMembers(0, java.util.List.of())))
                 .equals("{\"t\":\"a_ready\",\"shown\":3,\"win\":2,\"w\":1080,\"h\":2200,\"dens\":2625,\"font\":1000,\"mono\":26,"
-                        + "\"sdk\":35,\"patch\":\"2026-10-01\",\"adb\":false,\"adbw\":false}"), "ready");
+                        + "\"sdk\":35,\"patch\":\"2026-10-01\",\"adb\":false,\"adbw\":false,\"a11yn\":0,\"a11y\":[]}"), "ready");
+        check(text(ApprovalWire.facts(2, Wire.factsMembers(35, "2026-10-01", true, false) + ","
+                                + Wire.a11yMembers(1, java.util.List.of("Reader"))))
+                        .equals("{\"t\":\"a_facts\",\"win\":2,\"sdk\":35,\"patch\":\"2026-10-01\",\"adb\":true,"
+                                + "\"adbw\":false,\"a11yn\":1,\"a11y\":[\"Reader\"]}"),
+                "facts again");
         check(text(ApprovalWire.metrics(2, 1080, 2200, 2625, 1000, 26))
                 .equals("{\"t\":\"a_metrics\",\"win\":2,\"w\":1080,\"h\":2200,\"dens\":2625,\"font\":1000,\"mono\":26}"), "metrics");
         check(text(ApprovalWire.widths(2, 1, 40, new int[] {10, 0, 22}))

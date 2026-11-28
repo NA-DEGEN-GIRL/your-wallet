@@ -4,9 +4,19 @@
      system CAs only, certificate transparency on API 36+ in res/xml-v36).
      Backups and device transfers are off (§5.1); no other app may capture its audio. Every component is
      exported="false" except the launcher Activity (2026-11-25 A2-7: SecretActivity added, exported="false"; 2026-11-28 A3-10: ApprovalActivity, exported="false"). The label is the only text of the Java side (§3.3 N24, spec/14).
-     scripts/check-android-deps.mjs checks the packaged manifest and both network security configs. -->
+     scripts/check-android-deps.mjs checks the packaged manifest and both network security configs.
+     2026-11-28 A5-1 (spec/15 §8.2, §8.3): HIDE_OVERLAY_WINDOWS, a normal permission (API 31+), so the approval and
+     secret windows can hide other apps' overlay windows while they are up; and one <queries> entry, the
+     AccessibilityService action, so those windows can read the labels of the accessibility services that are on (their
+     band names the app). No QUERY_ALL_PACKAGES. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+    <queries>
+        <intent>
+            <action android:name="android.accessibilityservice.AccessibilityService" />
+        </intent>
+    </queries>
     <application
         android:name=".App"
         android:allowBackup="false"

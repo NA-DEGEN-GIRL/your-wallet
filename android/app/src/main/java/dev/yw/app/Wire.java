@@ -92,6 +92,69 @@ final class Wire {
         return "\"sdk\":" + level + ",\"patch\":\"" + date + "\",\"adb\":" + adb + ",\"adbw\":" + adbWifi;
     }
 
+    /** The most labels a window's facts carry (yw-android interim::A11Y_LABELS_MAX). */
+    static final int A11Y_LABELS_MAX = 4;
+
+    /** The code points of a label kept (Rust keeps 32 and cuts the rest; yw-engine protection::APP_NAME_CHARS). */
+    static final int A11Y_LABEL_POINTS = 32;
+
+    /**
+     * The two accessibility members of a window's facts (2026-11-28 A5-1, spec/15 §8.3, yw-android
+     * interim::window_facts_of): {@code "a11yn":N,"a11y":["…",…]}, N the enabled services whose app is not part of the
+     * system image, the first {@link #A11Y_LABELS_MAX} of their labels ("" for one with no label). {@code labels} null
+     * (the list could not be read) is {@code "a11yn":null,"a11y":[]}, which Rust reads as unknown (the generic band). A
+     * label is the other app's own text: cut to {@link #A11Y_LABEL_POINTS} code points, a lone surrogate replaced by
+     * U+FFFD (so the JSON stays valid UTF-16), and written with every character outside printable ASCII, '"' and '\' as
+     * a {@code \}{@code uXXXX} escape. Rust escapes what it draws.
+     */
+    static String a11yMembers(int count, java.util.List<String> labels) {
+        if (labels == null || count < labels.size()) {
+            return "\"a11yn\":null,\"a11y\":[]";
+        }
+        StringBuilder out = new StringBuilder("\"a11yn\":").append(Math.min(count, 99)).append(",\"a11y\":[");
+        int listed = Math.min(labels.size(), A11Y_LABELS_MAX);
+        for (int at = 0; at < listed; at++) {
+            if (at > 0) {
+                out.append(',');
+            }
+            out.append('"').append(escapeLabel(labels.get(at))).append('"');
+        }
+        return out.append(']').toString();
+    }
+
+    /** One label as a JSON string body (see {@link #a11yMembers}). */
+    static String escapeLabel(String label) {
+        if (label == null) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        int points = 0;
+        for (int at = 0; at < label.length() && points < A11Y_LABEL_POINTS; points++) {
+            char unit = label.charAt(at);
+            boolean pair = Character.isHighSurrogate(unit) && at + 1 < label.length()
+                    && Character.isLowSurrogate(label.charAt(at + 1));
+            if (pair) {
+                hex(out, unit);
+                hex(out, label.charAt(at + 1));
+                at += 2;
+                continue;
+            }
+            if (Character.isSurrogate(unit)) {
+                hex(out, '�');
+            } else if (unit < 0x20 || unit > 0x7e || unit == '"' || unit == '\\') {
+                hex(out, unit);
+            } else {
+                out.append(unit);
+            }
+            at++;
+        }
+        return out.toString();
+    }
+
+    private static void hex(StringBuilder out, char unit) {
+        out.append(String.format(java.util.Locale.ROOT, "\\u%04x", (int) unit));
+    }
+
     /**
      * Whether a Settings.Global switch reads as on, from its raw string (2026-11-25 A2-5 review, spec/15 §8.2): an
      * integer other than 0 is on and 0 is off; anything else (an empty or non-integer value) is on, and so is a missing
