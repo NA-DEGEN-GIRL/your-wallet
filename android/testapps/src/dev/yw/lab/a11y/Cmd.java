@@ -7,7 +7,8 @@ import android.util.Log;
 
 /**
  * The commands of {@link LabService} (emulator only, 2026-11-28 A5-1): {@code am broadcast -f 32 -n
- * <package>/dev.yw.lab.a11y.Cmd --es do cover|tap|dump|click|off [--ei x X --ei y Y --ei ms MS --ei top T --ei height H]}.
+ * <package>/dev.yw.lab.a11y.Cmd --es do cover|tap|dump|click|settext|off [--ei x X --ei y Y --ei ms MS --ei top T --ei height H
+ * --ei index N --es text T]}. 2026-11-29 A5-1 review: {@code settext}, the lab's one-step fill of a plain edit.
  */
 public final class Cmd extends BroadcastReceiver {
     @Override
@@ -26,6 +27,8 @@ public final class Cmd extends BroadcastReceiver {
             service.dump(false);
         } else if ("click".equals(what)) {
             service.dump(true);
+        } else if ("settext".equals(what)) {
+            service.setText(intent.getIntExtra("index", -1), intent.getStringExtra("text"));
         } else {
             service.off();
         }

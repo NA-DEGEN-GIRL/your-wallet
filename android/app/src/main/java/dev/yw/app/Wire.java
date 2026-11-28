@@ -95,17 +95,24 @@ final class Wire {
     /** The most labels a window's facts carry (yw-android interim::A11Y_LABELS_MAX). */
     static final int A11Y_LABELS_MAX = 4;
 
-    /** The code points of a label kept (Rust keeps 32 and cuts the rest; yw-engine protection::APP_NAME_CHARS). */
-    static final int A11Y_LABEL_POINTS = 32;
+    /**
+     * The UTF-8 bytes of a label Rust keeps (yw-engine protection::APP_NAME_BYTES). Java sends whole code points until
+     * the label's UTF-8 length passes this, one code point past what Rust keeps, so a label Rust must cut always arrives
+     * longer than Rust keeps and Rust alone decides the cut and draws its "…" (2026-11-29 A5-1 review: before, Java cut
+     * every label to 32 code points without a mark, so an ASCII label of 33 to 48 letters was drawn cut with no "…").
+     * At most 48 + 4 bytes are sent (yw-android interim::A11Y_LABEL_MAX).
+     */
+    static final int A11Y_LABEL_BYTES = 48;
 
     /**
      * The two accessibility members of a window's facts (2026-11-28 A5-1, spec/15 §8.3, yw-android
      * interim::window_facts_of): {@code "a11yn":N,"a11y":["…",…]}, N the enabled services whose app is not part of the
      * system image, the first {@link #A11Y_LABELS_MAX} of their labels ("" for one with no label). {@code labels} null
      * (the list could not be read) is {@code "a11yn":null,"a11y":[]}, which Rust reads as unknown (the generic band). A
-     * label is the other app's own text: cut to {@link #A11Y_LABEL_POINTS} code points, a lone surrogate replaced by
-     * U+FFFD (so the JSON stays valid UTF-16), and written with every character outside printable ASCII, '"' and '\' as
-     * a {@code \}{@code uXXXX} escape. Rust escapes what it draws.
+     * label is the other app's own text: cut after the code point that takes its UTF-8 length past
+     * {@link #A11Y_LABEL_BYTES}, a lone surrogate replaced by U+FFFD (so the JSON stays valid UTF-16; counted as its 3
+     * bytes), and written with every character outside printable ASCII, '"' and '\' as a {@code \}{@code uXXXX}
+     * escape. Rust cuts, escapes and quotes what it draws.
      */
     static String a11yMembers(int count, java.util.List<String> labels) {
         if (labels == null || count < labels.size()) {
@@ -128,8 +135,8 @@ final class Wire {
             return "";
         }
         StringBuilder out = new StringBuilder();
-        int points = 0;
-        for (int at = 0; at < label.length() && points < A11Y_LABEL_POINTS; points++) {
+        int bytes = 0;
+        for (int at = 0; at < label.length() && bytes <= A11Y_LABEL_BYTES; ) {
             char unit = label.charAt(at);
             boolean pair = Character.isHighSurrogate(unit) && at + 1 < label.length()
                     && Character.isLowSurrogate(label.charAt(at + 1));
@@ -137,14 +144,19 @@ final class Wire {
                 hex(out, unit);
                 hex(out, label.charAt(at + 1));
                 at += 2;
+                bytes += 4;
                 continue;
             }
             if (Character.isSurrogate(unit)) {
                 hex(out, '�');
-            } else if (unit < 0x20 || unit > 0x7e || unit == '"' || unit == '\\') {
-                hex(out, unit);
+                bytes += 3;
             } else {
-                out.append(unit);
+                if (unit < 0x20 || unit > 0x7e || unit == '"' || unit == '\\') {
+                    hex(out, unit);
+                } else {
+                    out.append(unit);
+                }
+                bytes += unit < 0x80 ? 1 : unit < 0x800 ? 2 : 3;
             }
             at++;
         }

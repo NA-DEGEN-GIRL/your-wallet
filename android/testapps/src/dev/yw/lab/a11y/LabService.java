@@ -26,7 +26,8 @@ import java.util.List;
  * fake text where an approval's recipient would be; P0-13: does the wallet's window hide it or see it as obscuring?),
  * {@code tap X Y [MS]} injects a gesture with dispatchGesture (P0-14: refused for a non-tool service from API 36 on a
  * data-sensitive window), {@code dump} reads every window's nodes (counts, classes, texts, actions: what the service can
- * read of the wallet), {@code click} performs ACTION_CLICK on every clickable node of the wallet, {@code off} removes the
+ * read of the wallet), {@code click} performs ACTION_CLICK on every clickable node of the wallet, {@code settext} (2026-11-29
+ * A5-1 review) fills one plain edit of the wallet's main screen in one step for the lab's scripts, {@code off} removes the
  * cover. Every result is logged under the tag YwLab.
  */
 public final class LabService extends AccessibilityService {
@@ -126,6 +127,37 @@ public final class LabService extends AccessibilityService {
             Log.i(TAG, "a11y window type=" + window.getType() + " pkg=" + pkg + " root=" + (root != null)
                     + " nodes=" + counts[0] + " clickable=" + counts[1] + " clicked=" + counts[2] + " texts=["
                     + texts + "]");
+        }
+    }
+
+    /**
+     * Sets the text of the wallet's {@code index}th editable node (document order) with ACTION_SET_TEXT, one edit
+     * (2026-11-29 A5-1 review: the lab's way to fill a plain edit such as the send form's address in one step; `input
+     * text` loses characters there while the screen is redrawn, spec/15 §17 'A5-1 부분'). Test values only.
+     */
+    void setText(int index, String text) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        String pkg = root == null || root.getPackageName() == null ? "?" : root.getPackageName().toString();
+        java.util.List<AccessibilityNodeInfo> edits = new java.util.ArrayList<>();
+        editable(root, edits);
+        boolean done = false;
+        if ("dev.yw.app".equals(pkg) && index >= 0 && index < edits.size()) {
+            android.os.Bundle arguments = new android.os.Bundle();
+            arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+            done = edits.get(index).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
+        }
+        Log.i(TAG, "a11y settext pkg=" + pkg + " edits=" + edits.size() + " index=" + index + " done=" + done);
+    }
+
+    private static void editable(AccessibilityNodeInfo node, java.util.List<AccessibilityNodeInfo> out) {
+        if (node == null || out.size() > 40) {
+            return;
+        }
+        if (node.isEditable()) {
+            out.add(node);
+        }
+        for (int at = 0; at < node.getChildCount(); at++) {
+            editable(node.getChild(at), out);
         }
     }
 

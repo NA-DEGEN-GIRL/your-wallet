@@ -1605,7 +1605,7 @@
 | BAND_TEST_BUILD | 시험용 빌드입니다. 실제 복구 단어와 실제 자금을 쓰지 마세요 | This is a test build. Do not use a real recovery phrase or real funds. |
 | BAND_WEAK_DEVICE | 이 기기는 보호가 약합니다(시험용으로만 쓰세요) | This device's protection is weak (use it for testing only). |
 | BAND_DEBUGGING | USB·무선 디버깅이 켜져 있습니다. 컴퓨터가 대신 누를 수 있습니다 | USB or wireless debugging is on. A computer can press buttons for you. |
-| BAND_ACCESSIBILITY | 켜진 접근성 서비스: {0}. 이 앱은 화면을 읽고, 덮고, 대신 누를 수 있습니다 | Accessibility service on: {0}. This app can read the screen, cover it and press buttons for you. |
+| BAND_ACCESSIBILITY | 설치한 앱의 접근성 서비스가 켜져 있습니다: {0}. 이 앱은 화면을 읽고, 덮고, 대신 누를 수 있습니다 | An installed app's accessibility service is on: {0}. This app can read the screen, cover it and press buttons for you. |
 | BAND_ACCESSIBILITY_UNKNOWN | 켜진 접근성 서비스를 확인하지 못했습니다. 켜진 서비스는 화면을 읽고, 덮고, 대신 누를 수 있습니다 | Could not check which accessibility services are on. A service that is on can read the screen, cover it and press buttons for you. |
 | APP_NO_NAME | 이름을 읽지 못한 앱 | an app whose name could not be read |
 | APP_MORE | {0} 외 {1}개 | {0} and {1} more |

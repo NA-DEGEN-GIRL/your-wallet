@@ -195,8 +195,11 @@ pub const WINDOW_FACTS_EXTRA: usize = 2;
 /// The most labels `a11y` may hold (Java sends at most four).
 pub const A11Y_LABELS_MAX: usize = 4;
 
-/// The longest label read, in bytes (Java cuts each to 32 code points).
-pub const A11Y_LABEL_MAX: usize = 160;
+/// The longest label read, in bytes: Java sends whole code points until the UTF-8 length passes
+/// the 48 bytes yw-engine keeps (`Wire.A11Y_LABEL_BYTES`), so at most 48 + 4 (2026-11-29 A5-1
+/// review: a label that must be cut arrives longer than what is kept, and the engine alone draws
+/// its `…`; before, Java cut at 32 code points with no mark and this was 160).
+pub const A11Y_LABEL_MAX: usize = yw_engine::protection::APP_NAME_BYTES + 4;
 
 /// The facts a secret or approval window read for its open or after a change (2026-11-28 A5-1,
 /// spec/15 §8.2, §8.3): the four members of [`facts_of`] and the accessibility services,
@@ -276,6 +279,40 @@ mod tests {
         ABI, BANDS_MAX, Interim, JAVA_UNCAUGHT, MAX_INPUT, START_MAX, STATUS, STATUS_LINE,
         bands_answer, classify, facts, is_facts, start_dir,
     };
+
+    /// 2026-11-29 A5-1 review (spec/15 §8.3): the labels `JvmTests.a11yLabels` has Java send — a
+    /// label Rust keeps whole arrives whole and is drawn with no `…`; one Rust must cut arrives one
+    /// code point longer than Rust keeps and is drawn cut with `…`; longer than Java ever sends is
+    /// unknown.
+    #[test]
+    fn a_label_rust_must_cut_arrives_longer() {
+        let shown = |label: &str| {
+            let input = format!(
+                r#"{{"t":"s_facts","win":2,"sdk":36,"patch":"","adb":false,"adbw":false,"a11yn":1,"a11y":["{label}"]}}"#
+            );
+            let value = yw_json::parse(input.as_bytes(), &yw_json::Limits::REQUEST).unwrap();
+            let facts = super::window_facts_of(value.as_object().unwrap()).unwrap();
+            Band::Accessibility(facts.a11y).text(Lang::En).into_owned()
+        };
+        let forty = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN";
+        assert!(shown(forty).contains(&format!("\u{201C}{forty}\u{201D}")));
+        let x48 = "x".repeat(48);
+        assert!(shown(&x48).contains(&format!("\u{201C}{x48}\u{201D}")));
+        // Java's cut of 60 letters: 49.
+        assert!(shown(&"x".repeat(49)).contains(&format!("\u{201C}{x48}…\u{201D}")));
+        // Java's cut of 20 syllables: 17 (51 bytes).
+        assert!(
+            shown(&"\\uac00".repeat(17))
+                .contains(&format!("\u{201C}{}…\u{201D}", "\u{AC00}".repeat(16)))
+        );
+        // 13 pairs (52 bytes), the most Java sends.
+        assert!(shown(&"\\ud83d\\ude00".repeat(13)).contains('…'));
+        let too_long = shown(&"x".repeat(super::A11Y_LABEL_MAX + 1));
+        assert_eq!(
+            too_long,
+            Band::Accessibility(Accessibility::Unknown).text(Lang::En)
+        );
+    }
 
     /// The same bytes as `dev.yw.app.Wire` (pinned on the Java side by `JvmTests.interimInputs`).
     #[test]

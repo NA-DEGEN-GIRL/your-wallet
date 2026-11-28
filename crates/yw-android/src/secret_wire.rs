@@ -343,7 +343,8 @@ mod tests {
                 "{input}"
             );
         }
-        // A label too long is unknown too (Java cuts at 32 code points).
+        // A label too long is unknown too (Java sends at most 52 bytes; 2026-11-29 A5-1 review:
+        // before, 32 code points and 160).
         let long = format!(
             r#"{{"t":"s_facts","win":2,"sdk":36,"patch":"","adb":false,"adbw":false,"a11yn":1,"a11y":["{}"]}}"#,
             "x".repeat(161)

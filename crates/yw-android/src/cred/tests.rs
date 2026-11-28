@@ -275,6 +275,77 @@ fn a_tap_opens_the_window_and_keys_fill_the_buffer() {
     );
 }
 
+/// 2026-11-29 A5-1 review (spec/15 §8.2, §8.3): through the screen host's routing, an obscured
+/// touch of the credential window ends a held `보기` and brings the overlay band once; facts that
+/// come after keep it (no new model when the bands are the same); another window's facts and
+/// obscured touches change nothing.
+#[test]
+fn an_obscured_touch_and_later_facts_keep_the_overlay_band() {
+    use yw_engine::protection::Band;
+    let overlay = Band::Overlay.text(Lang::Ko).into_owned();
+    let models = |frames: &[String]| -> Vec<String> {
+        frames
+            .iter()
+            .filter(|frame| frame.starts_with(r#"{"t":"s_model","#))
+            .cloned()
+            .collect()
+    };
+    let store = Store::default();
+    let mut host = host(RpcTemplate::Alchemy, &store);
+    let _ = host.start();
+    let frames = open(&mut host, CredField::AlchemyKey, 1);
+    assert!(
+        models(&frames)
+            .iter()
+            .all(|model| !model.contains(&overlay)),
+        "{frames:?}"
+    );
+    typed(&mut host, 1, "abc");
+    let field = i64::try_from(handle(1, FillItem::Field(0))).unwrap();
+    let _ = input(
+        &mut host,
+        r#"{"t":"s_btn","win":1,"b":"reveal","i":0,"e":"down"}"#,
+    );
+    assert_eq!(host.secret_fill(field).unwrap().as_slice(), units("abc"));
+    // Another window's obscured touch and facts: nothing.
+    for other in [
+        r#"{"t":"s_obscured","win":2}"#,
+        r#"{"t":"s_facts","win":2,"sdk":"x","patch":"","adb":true,"adbw":true,"a11yn":0,"a11y":[]}"#,
+    ] {
+        let (_, frames) = input(&mut host, other);
+        assert!(models(&frames).is_empty(), "{other}: {frames:?}");
+    }
+    assert_eq!(host.secret_fill(field).unwrap().as_slice(), units("abc"));
+    let (_, frames) = input(&mut host, r#"{"t":"s_obscured","win":1}"#);
+    let drawn = models(&frames);
+    assert!(!drawn.is_empty(), "{frames:?}");
+    for model in &drawn {
+        assert_eq!(model.matches(&overlay).count(), 1, "{model}");
+    }
+    assert_eq!(
+        host.secret_fill(field).unwrap().as_slice(),
+        vec![0x25CF_u16; 3].as_slice(),
+        "the reveal ended"
+    );
+    let (_, frames) = input(&mut host, r#"{"t":"s_obscured","win":1}"#);
+    for model in models(&frames) {
+        assert_eq!(model.matches(&overlay).count(), 1, "{model}");
+    }
+    // The same bands from new facts: no new model, the band stays.
+    let (_, frames) = input(
+        &mut host,
+        r#"{"t":"s_facts","win":1,"sdk":"y","patch":"","adb":false,"adbw":false,"a11yn":null,"a11y":[]}"#,
+    );
+    assert!(models(&frames).is_empty(), "{frames:?}");
+    assert_eq!(host.cred().open_win(), Some(1));
+    // The window drawn again (a resync) still has it once.
+    let drawn = models(&texts(&host.resync()));
+    assert!(!drawn.is_empty());
+    for model in &drawn {
+        assert_eq!(model.matches(&overlay).count(), 1, "{model}");
+    }
+}
+
 /// The press that reads the field saves it (`apikeys.ks` is written, the store's call), and the
 /// handler's own `ClearCred` wipes the buffer and the dots; a press that reads no credential
 /// leaves the buffer as it is.

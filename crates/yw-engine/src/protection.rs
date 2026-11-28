@@ -17,9 +17,11 @@
 //!   shell passes fresh facts whenever such a screen opens (A2 plan critic 25), not only at start.
 //! - [`Band::Accessibility`] (2026-11-28 A5-1, spec/15 §8.3): the secret and approval screens
 //!   while an accessibility service that is not part of the system image is on, naming its app
-//!   (at most [`APP_NAMES_MAX`] names, each cut to [`APP_NAME_BYTES`] bytes and drawn with
-//!   every character the approval display forbids escaped as `[U+XXXX]`: the label is the other
-//!   app's own text, attacker text). A list the shell could not read, or did not send, is the
+//!   (at most [`APP_NAMES_MAX`] names, each cut to [`APP_NAME_BYTES`] bytes and drawn in quotes
+//!   with every character the approval display forbids escaped as `[U+XXXX]`, at most
+//!   [`APP_NAME_SHOWN_MAX`] characters: the label is the other app's own text, attacker text;
+//!   2026-11-29 A5-1 review: the quotes, the drawn bound and the words `설치한 앱의`). A list the
+//!   shell could not read, or did not send, is the
 //!   generic band ([`Accessibility::Unknown`]). An `isAccessibilityTool` declaration never exempts
 //!   a service (the service makes it itself).
 //! - [`Band::Overlay`] (2026-11-28 A5-1, spec/15 §8.2): `다른 앱이 화면 위에 있습니다`, which the
@@ -60,9 +62,13 @@ pub mod text {
         /// The debugging band of the secret and approval screens (spec/15 §8.2).
         BAND_DEBUGGING = "USB·무선 디버깅이 켜져 있습니다. 컴퓨터가 대신 누를 수 있습니다"
             / "USB or wireless debugging is on. A computer can press buttons for you.";
-        /// The accessibility band (spec/15 §8.3; 2026-11-28 A5-1): `{0}` the app names.
-        BAND_ACCESSIBILITY(1) = "켜진 접근성 서비스: {0}. 이 앱은 화면을 읽고, 덮고, 대신 누를 수 있습니다"
-            / "Accessibility service on: {0}. This app can read the screen, cover it and press buttons for you.";
+        /// The accessibility band (spec/15 §8.3; 2026-11-28 A5-1): `{0}` the app names, each in
+        /// quotes ([`super::AppName::shown`]). 2026-11-29 A5-1 review: the sentence says the
+        /// service is an installed app's (the band names no system-image service, so a label
+        /// copied from a system tool does not pass as it), and the names are quoted; before,
+        /// `켜진 접근성 서비스: {0}. …` with the bare labels.
+        BAND_ACCESSIBILITY(1) = "설치한 앱의 접근성 서비스가 켜져 있습니다: {0}. 이 앱은 화면을 읽고, 덮고, 대신 누를 수 있습니다"
+            / "An installed app's accessibility service is on: {0}. This app can read the screen, cover it and press buttons for you.";
         /// The accessibility band when the list could not be read (spec/15 §8.3).
         BAND_ACCESSIBILITY_UNKNOWN = "켜진 접근성 서비스를 확인하지 못했습니다. 켜진 서비스는 화면을 읽고, 덮고, 대신 누를 수 있습니다"
             / "Could not check which accessibility services are on. A service that is on can read the screen, cover it and press buttons for you.";
@@ -251,6 +257,40 @@ impl DeviceFacts {
 /// stay a small `Copy` value): the rest is cut and the name ends with `…`.
 pub const APP_NAME_BYTES: usize = 48;
 
+/// The most characters one name is drawn with, its escapes counted (2026-11-29 A5-1 review: an
+/// escape draws one character as eight, so a label of forbidden characters made the band some
+/// 770 characters long and pushed the bands under it out of a low window): a longer one is cut
+/// at a whole character or escape and ends with `…`.
+pub const APP_NAME_SHOWN_MAX: usize = 64;
+
+/// The quotes each drawn name stands in (2026-11-29 A5-1 review): the label is the other app's
+/// text, the quotes and the words around them the wallet's, so a label such as `없음` or one
+/// shaped like the band's own sentence cannot pass as part of it. A quote character inside a
+/// label is escaped ([`is_quote_like`]).
+pub const APP_NAME_QUOTES: (char, char) = ('\u{201C}', '\u{201D}');
+
+/// A double-quote-like character, escaped inside a drawn name so that a label cannot close its
+/// quotes (2026-11-29 A5-1 review). Look-alikes outside this short list stay a residual: the
+/// sentence and the count around the quotes are still the wallet's.
+#[must_use]
+pub const fn is_quote_like(character: char) -> bool {
+    matches!(
+        character,
+        '"' | '\u{201C}'
+            | '\u{201D}'
+            | '\u{201E}'
+            | '\u{201F}'
+            | '\u{2033}'
+            | '\u{2036}'
+            | '\u{275D}'
+            | '\u{275E}'
+            | '\u{301D}'
+            | '\u{301E}'
+            | '\u{301F}'
+            | '\u{FF02}'
+    )
+}
+
 /// The most app names the accessibility band lists; more are counted (`외 N개`).
 pub const APP_NAMES_MAX: usize = 3;
 
@@ -260,8 +300,13 @@ pub const APP_COUNT_MAX: u8 = 99;
 /// An app's label as the shell read it (the other app's own text: attacker text), its first
 /// [`APP_NAME_BYTES`] bytes, fixed-size so that the facts stay `Copy`. Its `Debug` prints the
 /// length only. Drawn by [`AppName::shown`], which escapes every character the approval display
-/// forbids (spec/03 §9.2: controls, bidi, invisible and look-alike spaces, combining marks) and the
-/// whitespace at both ends.
+/// forbids (spec/03 §9.2: controls, bidi, invisible and look-alike spaces, combining marks), the
+/// whitespace at both ends and the quote characters, and puts the name in quotes.
+///
+/// The cut is decided here only (2026-11-29 A5-1 review): Java sends whole code points until the
+/// label's UTF-8 length passes [`APP_NAME_BYTES`] (one code point past what is kept), so a label
+/// longer than that always arrives longer and is drawn with `…`. Before, Java cut every label to
+/// 32 code points without a mark, so an ASCII label of 33 to 48 letters was drawn cut with no `…`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AppName {
     bytes: [u8; APP_NAME_BYTES],
@@ -302,8 +347,9 @@ impl AppName {
         })
     }
 
-    /// The name as drawn: every forbidden display character and the whitespace at both ends as
-    /// `[U+XXXX]`, then `…` when the label was cut.
+    /// The name as drawn, in [`APP_NAME_QUOTES`]: every forbidden display character, the
+    /// whitespace at both ends and every quote character ([`is_quote_like`]) as `[U+XXXX]`; at most
+    /// [`APP_NAME_SHOWN_MAX`] characters; then `…` when the label or the drawing was cut.
     #[must_use]
     pub fn shown(&self) -> String {
         let text = self
@@ -317,17 +363,35 @@ impl AppName {
             .iter()
             .rposition(|character| !character.is_whitespace());
         let mut out = String::with_capacity(kept.len().saturating_mul(2));
+        out.push(APP_NAME_QUOTES.0);
+        let mut drawn = 0_usize;
+        let mut cut = self.cut;
         for (index, &character) in kept.iter().enumerate() {
             let inside = matches!((first, last), (Some(first), Some(last)) if (first..=last).contains(&index));
-            if is_forbidden_display_char(character) || !inside {
+            let escaped =
+                is_forbidden_display_char(character) || is_quote_like(character) || !inside;
+            // `[U+XXXX]` is 8 characters for every BMP character, 9–10 above it.
+            let width = match (escaped, u32::from(character)) {
+                (false, _) => 1,
+                (true, 0..=0xFFFF) => 8,
+                (true, 0x1_0000..=0xF_FFFF) => 9,
+                (true, _) => 10,
+            };
+            if drawn.saturating_add(width) > APP_NAME_SHOWN_MAX {
+                cut = true;
+                break;
+            }
+            drawn = drawn.saturating_add(width);
+            if escaped {
                 let _ = write!(out, "[U+{:04X}]", u32::from(character));
             } else {
                 out.push(character);
             }
         }
-        if self.cut {
+        if cut {
             out.push('…');
         }
+        out.push(APP_NAME_QUOTES.1);
         out
     }
 }
@@ -499,8 +563,8 @@ mod tests {
     use yw_core::lang::{Lang, has_hangul};
 
     use super::{
-        APP_NAME_BYTES, Accessibility, AppName, Band, DeviceFacts, PatchDate, Surface, Tier, bands,
-        text, with_overlay,
+        APP_NAME_BYTES, APP_NAME_SHOWN_MAX, Accessibility, AppName, Band, DeviceFacts, PatchDate,
+        Surface, Tier, bands, text, with_overlay,
     };
     use crate::screen::Tone;
     use crate::screen::model::Item;
@@ -572,7 +636,8 @@ mod tests {
     }
 
     /// Attacker text: the label is cut and every forbidden character (and the whitespace at both
-    /// ends) is escaped; names are listed up to three, then counted.
+    /// ends, and every quote character) is escaped, the name in quotes (2026-11-29 A5-1 review);
+    /// names are listed up to three, then counted.
     #[test]
     fn app_names_are_escaped_cut_and_counted() {
         let band = |count, labels: &[&str], lang| {
@@ -580,34 +645,91 @@ mod tests {
                 .text(lang)
                 .into_owned()
         };
-        assert_eq!(
-            band(1, &["Reader"], Lang::Ko),
-            "켜진 접근성 서비스: Reader. 이 앱은 화면을 읽고, 덮고, 대신 누를 수 있습니다"
-        );
+        let ko = |list: &str| {
+            format!(
+                "설치한 앱의 접근성 서비스가 켜져 있습니다: {list}. 이 앱은 화면을 읽고, 덮고, 대신 누를 수 있습니다"
+            )
+        };
+        let en = |list: &str| {
+            format!(
+                "An installed app's accessibility service is on: {list}. This app can read the screen, cover it and press buttons for you."
+            )
+        };
+        assert_eq!(band(1, &["Reader"], Lang::Ko), ko("\u{201C}Reader\u{201D}"));
         assert_eq!(
             band(1, &["Rea\u{202E}der\u{200B}\n"], Lang::En),
-            "Accessibility service on: Rea[U+202E]der[U+200B][U+000A]. This app can read the screen, cover it and press buttons for you."
+            en("\u{201C}Rea[U+202E]der[U+200B][U+000A]\u{201D}")
         );
         assert_eq!(
             band(1, &[" Wallet "], Lang::En),
-            "Accessibility service on: [U+0020]Wallet[U+0020]. This app can read the screen, cover it and press buttons for you."
+            en("\u{201C}[U+0020]Wallet[U+0020]\u{201D}")
         );
-        let long = "x".repeat(APP_NAME_BYTES + 5);
-        assert!(band(1, &[&long], Lang::En).contains(&format!("{}…", "x".repeat(APP_NAME_BYTES))));
+        // A label cannot close its quotes or pass as the wallet's words.
+        assert_eq!(
+            band(1, &["A\u{201D}, \u{201C}B"], Lang::En),
+            en("\u{201C}A[U+201D], [U+201C]B\u{201D}")
+        );
+        assert_eq!(band(1, &["없음"], Lang::Ko), ko("\u{201C}없음\u{201D}"));
+        assert_eq!(
+            band(1, &["say \"hi\""], Lang::En),
+            en("\u{201C}say [U+0022]hi[U+0022]\u{201D}")
+        );
+        // Cut at 48 bytes, marked; 48 or fewer are whole (a 40-letter label is not cut).
+        let long = "x".repeat(APP_NAME_BYTES + 1);
+        assert!(
+            band(1, &[&long], Lang::En)
+                .contains(&format!("\u{201C}{}…\u{201D}", "x".repeat(APP_NAME_BYTES)))
+        );
+        let forty = "x".repeat(40);
+        assert!(band(1, &[&forty], Lang::En).contains(&format!("\u{201C}{forty}\u{201D}")));
+        let exact = "x".repeat(APP_NAME_BYTES);
+        assert!(band(1, &[&exact], Lang::En).contains(&format!("\u{201C}{exact}\u{201D}")));
         // Cut at a character boundary: 16 Hangul syllables are 48 bytes; a 17th is cut.
         let hangul = "가".repeat(17);
-        assert!(band(1, &[&hangul], Lang::En).contains(&format!("{}…", "가".repeat(16))));
+        assert!(
+            band(1, &[&hangul], Lang::En)
+                .contains(&format!("\u{201C}{}…\u{201D}", "가".repeat(16)))
+        );
+        // The drawing is bounded: 48 forbidden characters would draw 384; 64 are drawn (eight
+        // whole escapes), then `…`.
+        let controls = "\u{7}".repeat(APP_NAME_BYTES);
+        let shown = AppName::from_label(&controls).unwrap().shown();
+        assert_eq!(shown, format!("\u{201C}{}…\u{201D}", "[U+0007]".repeat(8)));
+        assert_eq!(APP_NAME_SHOWN_MAX, 64);
+        let mixed = format!("{}\u{1F600}", "x".repeat(44));
+        assert_eq!(
+            AppName::from_label(&mixed).unwrap().shown(),
+            format!("\u{201C}{}\u{1F600}\u{201D}", "x".repeat(44)),
+            "an emoji is not forbidden"
+        );
+        let escaped_tail = format!("{}\u{200B}", "x".repeat(40));
+        assert_eq!(
+            AppName::from_label(&escaped_tail).unwrap().shown(),
+            format!("\u{201C}{}[U+200B]\u{201D}", "x".repeat(40))
+        );
+        // 48 bytes that would draw as 88: 24 letters and five whole escapes (64), then `…`; an
+        // escape that would pass the bound is not drawn in part.
+        let over = format!("{}{}", "x".repeat(24), "\u{200B}".repeat(8));
+        assert_eq!(over.len(), APP_NAME_BYTES);
+        assert_eq!(
+            AppName::from_label(&over).unwrap().shown(),
+            format!(
+                "\u{201C}{}{}…\u{201D}",
+                "x".repeat(24),
+                "[U+200B]".repeat(5)
+            )
+        );
         assert!(
             core::mem::size_of::<DeviceFacts>() <= 200,
             "the facts stay small"
         );
         assert_eq!(
             band(2, &["", "B"], Lang::Ko),
-            "켜진 접근성 서비스: 이름을 읽지 못한 앱, B. 이 앱은 화면을 읽고, 덮고, 대신 누를 수 있습니다"
+            ko("이름을 읽지 못한 앱, \u{201C}B\u{201D}")
         );
         assert_eq!(
             band(6, &["A", "B", "C", "D"], Lang::En),
-            "Accessibility service on: A, B, C and 3 more. This app can read the screen, cover it and press buttons for you."
+            en("\u{201C}A\u{201D}, \u{201C}B\u{201D}, \u{201C}C\u{201D} and 3 more")
         );
         // Counted services without labels sent are unnamed apps.
         assert!(band(2, &[], Lang::Ko).contains("이름을 읽지 못한 앱, 이름을 읽지 못한 앱"));

@@ -321,17 +321,25 @@ public final class JvmTests {
         check(Wire.a11yMembers(500, java.util.List.of()).equals("\"a11yn\":99,\"a11y\":[]"), "count capped");
         // Quotes, backslashes, controls and non-ASCII as \\u escapes; ASCII as it is.
         check(Wire.escapeLabel("a\"b\\c\n\u202e\u00e9").equals("a\\u0022b\\u005cc\\u000a\\u202e\\u00e9"), "escapes");
-        // A pair stays a pair; a lone surrogate becomes U+FFFD; 32 code points kept.
+        // A pair stays a pair; a lone surrogate becomes U+FFFD.
         check(Wire.escapeLabel("\ud83d\ude00").equals("\\ud83d\\ude00"), "pair");
         check(Wire.escapeLabel("x\ud83d").equals("x\\ufffd"), "lone high");
         check(Wire.escapeLabel("\ude00y").equals("\\ufffdy"), "lone low");
+        // 2026-11-29 A5-1 review: whole code points until the UTF-8 length passes 48 bytes (one past what Rust keeps, so
+        // Rust sees the cut and draws "\u2026"; yw-android interim::tests::a_label_rust_must_cut_arrives_longer has the same
+        // labels); before, 32 code points, so a 40-letter label lost 8 letters with no mark.
         String long40 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN";
-        check(Wire.escapeLabel(long40).equals(long40.substring(0, 32)), "cut");
+        check(Wire.escapeLabel(long40).equals(long40), "40 letters whole");
+        String x48 = "x".repeat(48);
+        check(Wire.escapeLabel(x48).equals(x48), "48 letters whole");
+        check(Wire.escapeLabel("x".repeat(60)).equals("x".repeat(49)), "one letter past 48 bytes");
+        check(Wire.escapeLabel("\uac00".repeat(20)).equals("\\uac00".repeat(17)), "17th syllable passes 48 bytes");
         StringBuilder pairs = new StringBuilder();
         for (int at = 0; at < 40; at++) {
             pairs.append("\ud83d\ude00");
         }
-        check(Wire.escapeLabel(pairs.toString()).length() == 32 * 12, "cut by code point");
+        check(Wire.escapeLabel(pairs.toString()).length() == 13 * 12, "13 pairs: 52 bytes");
+        check(Wire.escapeLabel("\u0007".repeat(60)).equals("\\u0007".repeat(49)), "controls: 49 bytes");
         check(Wire.escapeLabel(null).isEmpty(), "null");
     }
 

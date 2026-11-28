@@ -802,6 +802,66 @@ fn the_overlay_band_comes_once_and_equal_facts_change_nothing() {
     assert!(lab.shown().is_some());
 }
 
+/// 2026-11-29 A5-1 review (spec/15 §8.2): the overlay band stays until the window closes — facts
+/// that come after an obscured touch (as `a_facts` does on `onResume`) keep it, once, and lay
+/// nothing out again; the whole model of a resync still has it once. (A host that dropped the
+/// window's obscured mark on new facts failed this.)
+#[test]
+fn the_overlay_band_outlives_later_facts() {
+    let overlay = yw_engine::protection::Band::Overlay
+        .text(yw_core::lang::Lang::Ko)
+        .into_owned();
+    let models = |frames: &[String]| -> Vec<String> {
+        frames
+            .iter()
+            // A drawn model (not the empty one a display change draws first).
+            .filter(|frame| frame.contains(r#""t":"a_model""#) && !frame.contains(r#""top":[]"#))
+            .cloned()
+            .collect()
+    };
+    let mut lab = Lab::new();
+    let opened = lab.opened(20_000);
+    assert!(
+        models(&opened)
+            .iter()
+            .all(|model| !model.contains(&overlay)),
+        "no band before a touch"
+    );
+    let win = lab.win;
+    let point = lab.zone(Hit::Reject).unwrap();
+    lab.later(5);
+    let down = lab.now;
+    let frames = lab.touch_at(0, point, down, 1);
+    let drawn = models(&frames);
+    assert!(!drawn.is_empty(), "{frames:?}");
+    for model in &drawn {
+        assert_eq!(model.matches(&overlay).count(), 1, "{model}");
+    }
+    lab.later(40);
+    let _ = lab.touch_at(1, point, down, 1);
+    let banded = lab.map().rev;
+    for facts in [
+        r#""sdk":"x","patch":"","adb":true,"adbw":true,"a11yn":0,"a11y":[]"#,
+        r#""sdk":"y","patch":"2026-10-01","adb":false,"adbw":false,"a11yn":null,"a11y":[]"#,
+    ] {
+        lab.later(1);
+        let frames = lab.send(&format!(r#"{{"t":"a_facts","win":{win},{facts}}}"#));
+        assert!(
+            !kinds(&frames).contains(&"a_model".to_owned()),
+            "the band stays: {frames:?}"
+        );
+        assert_eq!(lab.map().rev, banded);
+    }
+    let resync = texts(&lab.host.resync());
+    let frames = lab.answer(resync);
+    let drawn = models(&frames);
+    assert!(!drawn.is_empty(), "{frames:?}");
+    for model in &drawn {
+        assert_eq!(model.matches(&overlay).count(), 1, "{model}");
+    }
+    assert!(lab.shown().is_some());
+}
+
 /// A lock closes the window (spec/04 §3.7: rejected), and the resync names the windows that may
 /// exist: the open one, then an asked one with its `a_open`, then none.
 #[test]
