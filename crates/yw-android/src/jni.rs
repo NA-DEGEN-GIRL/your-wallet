@@ -161,6 +161,9 @@ extern "C" fn call(jni: JniEnv, _class: JObject, input: JObject) -> JObject {
                         // folder (before, only on the status request: unreachable on the device).
                         #[cfg(yw_device_test)]
                         crate::devtest::fault_points();
+                        // 2026-11-29 A3-11: the engine's fault points of a send, spec/09 §2.6.
+                        #[cfg(yw_device_test)]
+                        crate::devtest::install_fault_hook();
                         // 2026-11-26 A3-2: the transport probe (its own thread), spec/09 §2.6.
                         #[cfg(yw_device_test)]
                         crate::devtest::http_probe();

@@ -302,6 +302,56 @@ fn a_render_answer_hands_back_the_edit_texts() {
     assert_eq!(kinds, [UiKind::OfModel, UiKind::OfModel]);
 }
 
+/// 2026-11-29 A3-11 (spec/15 §18 86): a text typed while the next model is on its way is taken (the
+/// model Java still shows), and the answer of that next model — whose text is older than what Java
+/// typed and kept at the focused slot — hands back the engine's text for that slot. Before, the
+/// edit of rev 1 was dropped and the field showed the model's older text: characters were lost.
+#[test]
+fn a_text_typed_during_a_redraw_is_not_lost() {
+    let mut host = book_host();
+    let _ = host.start();
+    let _ = send(
+        &mut host,
+        r#"{"t":"rendered","rev":1,"focus":null,"of":null}"#,
+    );
+    let label = field_slot(&host, EditField::BookLabel);
+    // A redraw is drawn (rev 2) before Java took it; Java types into rev 1 meanwhile.
+    host.wallet_mut().refresh();
+    host.drain();
+    let frames = texts(&host.take_frames());
+    assert!(
+        frames[0].starts_with(r#"{"t":"model","rev":2,"#),
+        "{frames:?}"
+    );
+    let _ = send(
+        &mut host,
+        &format!(r#"{{"t":"edit","rev":1,"slot":{label},"text":"0x"}}"#),
+    );
+    assert_eq!(host.wallet().form.text(EditField::BookLabel), Some("0x"));
+    // Java draws rev 2 (its model text is older), keeps "0x" at the focused slot and answers.
+    let frames = send(
+        &mut host,
+        &format!(r#"{{"t":"rendered","rev":2,"focus":{label},"of":1}}"#),
+    );
+    let label2 = field_slot(&host, EditField::BookLabel);
+    assert!(
+        frames.contains(&format!(
+            r#"{{"t":"field","rev":2,"slot":{label2},"text":"0x","seen":0}}"#
+        )),
+        "{frames:?}"
+    );
+    assert!(
+        frames.contains(&format!(r#"{{"t":"reveal","rev":2,"slot":{label2}}}"#)),
+        "{frames:?}"
+    );
+    // Rev 1 is no longer shown: its text is dropped.
+    let (outcome, _) = host
+        .on_wire_input(format!(r#"{{"t":"edit","rev":1,"slot":{label},"text":"old"}}"#).as_bytes())
+        .unwrap();
+    assert_eq!(outcome, InputOutcome::Stale);
+    assert_eq!(host.wallet().form.text(EditField::BookLabel), Some("0x"));
+}
+
 /// Every frame kind this host makes is read from its `t` member (the UI queue drops only what a
 /// later model replaces).
 #[test]

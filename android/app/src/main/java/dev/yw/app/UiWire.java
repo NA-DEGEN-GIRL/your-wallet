@@ -74,6 +74,14 @@ final class UiWire {
         return utf8("{\"t\":\"rendered\",\"rev\":" + rev + ",\"focus\":" + named + "}");
     }
 
+    /**
+     * The shape of a drawn plain edit (2026-11-29 A3-11, ScreenView class doc): its limit and whether it is a password
+     * edit; the focus moves to the edit drawn at the same slot on a redraw only when the shapes are equal.
+     */
+    static long editShape(long limit, boolean password) {
+        return Math.max(0, Math.min(limit, 1L << 40)) * 2 + (password ? 1 : 0);
+    }
+
     /** {@code {"t":"life","e":"front"|"back"|"screen_off"}}. */
     static byte[] life(String event) {
         return utf8("{\"t\":\"life\",\"e\":" + Json.quote(event) + "}");

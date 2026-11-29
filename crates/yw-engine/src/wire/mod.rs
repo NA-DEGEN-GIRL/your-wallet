@@ -29,6 +29,25 @@
 //! Before the review the Android shell kept the focused edit's typed text by its own rule (same
 //! slot, limit and model text), which could differ from the engine's.
 //!
+//! Typed text is never dropped (2026-11-29 A3-11, spec/15 §3.2, §18 86, 주인 위임
+//! 결정(2026-11-26)): a plain edit's text is resolved against the record of the model it was typed
+//! in — the one drawn last or one of the two before it — as long as the shell has not answered
+//! the render of a newer model (it cannot type into an older one after that), and a queued redraw
+//! does not drop it. It reaches the logic as the field that model drew at that slot, which is the
+//! field the person typed into. Before, an edit of any model but the one drawn last (or one that
+//! came while a redraw was queued) was dropped like a press, and the next field write showed the
+//! form state without it: a person typing while the screen was redrawn (an RPC answer, a tick)
+//! lost characters, as `input text` did on the emulator (spec/15 §17 'A5-1 부분'). Windows never
+//! drops an `EN_CHANGE` either (`App::edit_changed_in_borrow`). A press stays bound to the model
+//! drawn last. A render answered after a newer model was drawn is still no answer, but the field
+//! it names as focused is kept and given back by the next answer that names none, so the focus
+//! survives two redraws in a row. The shell gives the focus at once to the edit drawn at the same
+//! slot number with the same limit and kind, and keeps there the text it typed and sent when the
+//! new model draws another (the model was built before the engine took that text); the engine
+//! therefore hands back, after that render, the text of the plain edit drawn at that slot number
+//! even when it equals the model's, so the engine's form state decides what it shows — also when
+//! that slot holds another field now (spec/15 §18 86).
+//!
 //! A plain field whose text carries a secret ([`field_on_wire`]: the `WalletConnect` pairing link
 //! with its `symKey`, spec/15 §12.2) never goes on the wire: it is drawn like a credential (no
 //! text, takes no input), its text is wiped from the drawn record, and no field write names it,
@@ -399,12 +418,24 @@ pub struct WireState {
     /// The model before it (a render's answer names the focused edit in the model the shell
     /// showed before it drew the new one).
     pub(crate) previous: Option<Drawn>,
+    /// The model before that (2026-11-29 A3-11, spec/15 §3.2): the record a typed text or a focus
+    /// of the model the shell still shows is resolved against when two models were drawn before
+    /// the shell answered the first (module doc, "typed text is never dropped").
+    pub(crate) older: Option<Drawn>,
+    /// The highest revision whose render the shell answered (stale answers included): the shell
+    /// shows that model or a newer one, so a typed text of an older one cannot come any more
+    /// (2026-11-29 A3-11).
+    pub(crate) shown: u64,
+    /// The field that had the focus in a render answered after a newer model was drawn
+    /// (2026-11-29 A3-11): the next answer that names no focus gives it back.
+    pub(crate) focus_carry: Option<EditField>,
     /// The edits taken per slot of the drawn model since the shell last answered its render
     /// (2026-11-25 A2-6 review; module doc).
     pub(crate) seen: std::collections::BTreeMap<u32, u64>,
     /// The drawn model's render was answered and its edit texts are not handed back yet
-    /// ([`crate::wallet::Wallet::take_edit_sync`]), with the field that had the focus.
-    pub(crate) sync: Option<(u64, Option<EditField>)>,
+    /// ([`crate::wallet::Wallet::take_edit_sync`]), with the field that had the focus and
+    /// (2026-11-29 A3-11) the slot number the shell named it at, where the shell keeps the focus.
+    pub(crate) sync: Option<(u64, Option<EditField>, Option<u32>)>,
 }
 
 /// What the plain edits of the drawn model must show after the shell answered its render

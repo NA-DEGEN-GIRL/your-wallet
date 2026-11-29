@@ -941,6 +941,99 @@ fn the_engine_decides_what_the_edits_show() {
     );
 }
 
+/// Typed text is never dropped (2026-11-29 A3-11, `crate::wire` module doc, spec/15 §18 86):
+/// a text typed in the model the shell still shows reaches the field that model drew, even when
+/// one or two newer models were drawn or a redraw is queued; once the shell answered a newer
+/// render, an older model's text is stale. The next field write shows the text. Before, the
+/// text of any model but the last drawn was dropped and the field write showed the form without
+/// it (characters lost while the screen was redrawn, spec/15 §17 'A5-1 부분').
+#[test]
+fn typed_text_of_the_shown_model_is_never_dropped() {
+    let mut wallet = book_form_wallet();
+    let _ = wallet.draw(&Facts);
+    rendered(&mut wallet, 1, None);
+    let label = slot_of(&wallet, Act::Field(EditField::BookLabel));
+    // A redraw queued, then drawn twice before the shell answered: the text of model 1 counts.
+    wallet.refresh();
+    assert_eq!(
+        wallet.on_input(edit(1, label, "a"), &Facts),
+        InputOutcome::Done
+    );
+    let _ = take_all(&mut wallet);
+    let _ = wallet.draw(&Facts);
+    let _ = wallet.draw(&Facts);
+    assert_eq!(
+        wallet.on_input(edit(1, label, "ab"), &Facts),
+        InputOutcome::Done
+    );
+    assert_eq!(wallet.form.text(EditField::BookLabel), Some("ab"));
+    // Not a field write's count: those are the drawn model's.
+    assert_eq!(wallet.edits_seen(label), 0);
+    // A press of an older model is still dropped.
+    let pressable = (0..200)
+        .find(|slot| {
+            wallet
+                .drawn()
+                .and_then(|drawn| drawn.slot(*slot))
+                .is_some_and(|info| matches!(info.act, Act::Press(_)))
+        })
+        .unwrap_or_else(|| panic!("no press drawn"));
+    assert_eq!(
+        wallet.on_input(press(1, pressable), &Facts),
+        InputOutcome::Stale
+    );
+    // The shell answers model 2 (stale: 3 is drawn) and then 3: model 1's text is stale now,
+    // and model 3's field write shows what was typed.
+    assert_eq!(
+        wallet.on_input(
+            Input::Rendered {
+                rev: 2,
+                focus: Some((1, label))
+            },
+            &Facts
+        ),
+        InputOutcome::Stale
+    );
+    assert_eq!(
+        wallet.on_input(edit(1, label, "abc"), &Facts),
+        InputOutcome::Stale
+    );
+    assert_eq!(
+        wallet.on_input(edit(2, label, "abd"), &Facts),
+        InputOutcome::Done
+    );
+    rendered(&mut wallet, 3, None);
+    let sync = wallet.take_edit_sync().unwrap_or_else(|| panic!("no sync"));
+    let label3 = slot_of(&wallet, Act::Field(EditField::BookLabel));
+    assert!(
+        sync_fields(&sync).contains(&(label3, "abd".to_owned())),
+        "{sync:?}"
+    );
+    // The focus named by the stale answer survives: the answer of 3 named none.
+    assert_eq!(sync.focus, Some(label3));
+    // A model older than one answered: dropped, and its focus is not kept.
+    assert_eq!(
+        wallet.on_input(edit(2, label, "x"), &Facts),
+        InputOutcome::Stale
+    );
+    assert_eq!(wallet.form.text(EditField::BookLabel), Some("abd"));
+    // An edit at a slot that is no plain edit in its own model is refused, not resolved anew.
+    assert_eq!(
+        wallet.on_input(edit(3, pressable, "x"), &Facts),
+        InputOutcome::Refused
+    );
+    // The slot number the answer names the focus at is handed back even when the model draws the
+    // form's text (the shell may keep its own text there; the engine's decides).
+    let _ = wallet.draw(&Facts);
+    rendered(&mut wallet, 4, Some((3, label3)));
+    let sync = wallet.take_edit_sync().unwrap_or_else(|| panic!("no sync"));
+    assert_eq!(sync_fields(&sync), vec![(label3, "abd".to_owned())]);
+    let _ = wallet.draw(&Facts);
+    rendered(&mut wallet, 5, None);
+    let sync = wallet.take_edit_sync().unwrap_or_else(|| panic!("no sync"));
+    assert!(sync.fields.is_empty(), "{sync:?}");
+}
+
 /// The lifetime events keep the wallet's main-window mirror and come back to the shell; the
 /// main timer and a one-shot timer reach the logic; a copy answer is the shell's.
 #[test]

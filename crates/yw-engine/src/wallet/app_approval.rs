@@ -1669,6 +1669,9 @@ impl Wallet {
         };
         let prepared = flow.prepared().cloned().map(Box::new);
         let item = flow.item().clone();
+        // 2026-11-29 A3-11 (spec/09 §2.1, §2.6): the process ends here or right after the
+        // consume when a fault test names the point (debug or `-DeviceTest` builds only).
+        crate::workers::journal::fault_point("approval.before_consume");
         match self.evm.store.consume(request.id, request.digest, now) {
             Ok(approved) => {
                 logging::info(
@@ -1676,6 +1679,7 @@ impl Wallet {
                     "approval.consumed",
                     &[("net", Field::Net(item.network()))],
                 );
+                crate::workers::journal::fault_point("approval.after_consume");
                 // An EVM dApp request's answer and the grant it needs: the signature or hash goes
                 // to the site only while its grant still names the signing account (spec/05
                 // §4.5, 2026-11-13).

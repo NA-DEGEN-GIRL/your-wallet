@@ -29,7 +29,8 @@ impl Wallet {
         self.wire.rev = self.wire.rev.saturating_add(1);
         let drawn = Drawn::new(self.wire.rev, items);
         let bytes = drawn.encode(self.settings.language);
-        self.wire.previous = self.wire.drawn.replace(drawn);
+        self.wire.older =
+            core::mem::replace(&mut self.wire.previous, self.wire.drawn.replace(drawn));
         self.wire.seen.clear();
         self.wire.sync = None;
         bytes
@@ -37,10 +38,11 @@ impl Wallet {
 
     /// What the drawn model's plain edits must show, once after the shell answered its render
     /// (`crate::wire` module doc, 2026-11-25 A2-6 review): every drawn plain edit whose text in the
-    /// form state differs from its model text, and the slot the field that had the focus is drawn
+    /// form state differs from its model text (2026-11-29 A3-11: and the one at the slot number the
+    /// answer named the focus at, always), and the slot the field that had the focus is drawn
     /// at now. `None` when no render was answered since, or a newer model is drawn or queued.
     pub fn take_edit_sync(&mut self) -> Option<EditSync> {
-        let (rev, focus) = self.wire.sync.take()?;
+        let (rev, focus, kept) = self.wire.sync.take()?;
         let drawn = self.current_slot(rev)?;
         let mut fields = Vec::new();
         let mut focus_slot = None;
@@ -55,7 +57,9 @@ impl Wallet {
                 return;
             }
             let shown = self.form.text(field).unwrap_or("");
-            if shown != ctl.text {
+            // 2026-11-29 A3-11: also at the slot number where the shell kept the focus (and maybe
+            // its own text), even when equal (module doc).
+            if shown != ctl.text || kept == Some(at) {
                 fields.push((at, Zeroizing::new(shown.to_owned())));
             }
             if focus == Some(field)
@@ -132,7 +136,9 @@ impl Wallet {
                 }
             }
             Input::Edit { rev, slot, text } => {
-                let Some(field) = self.current_slot(rev).map(|drawn| {
+                // 2026-11-29 A3-11 (module doc): the model the text was typed in, while the shell
+                // may still show it; a queued redraw does not drop it. Before, `current_slot`.
+                let Some(field) = self.typed_in(rev).map(|drawn| {
                     drawn
                         .slot(slot)
                         .filter(|info| wire::takes_edit(info))
@@ -146,38 +152,53 @@ impl Wallet {
                 let Some(field) = field else {
                     return InputOutcome::Refused;
                 };
-                let seen = self.wire.seen.entry(slot).or_insert(0);
-                *seen = seen.saturating_add(1);
+                // A field write names the edits of the drawn model's slot only.
+                if self
+                    .wire
+                    .drawn
+                    .as_ref()
+                    .is_some_and(|drawn| drawn.rev() == rev)
+                {
+                    let seen = self.wire.seen.entry(slot).or_insert(0);
+                    *seen = seen.saturating_add(1);
+                }
                 self.on_cmd(Cmd::Edit { field, text });
                 InputOutcome::Done
             }
             Input::Rendered { rev, focus } => {
-                // The answer of the model just drawn: a newer one queued makes it no answer.
+                let kept = focus.map(|(_, slot)| slot);
+                // The focused edit, in the model the shell showed before it drew this one
+                // (2026-11-29 A3-11: also in the one before that).
+                let focus = focus
+                    .and_then(|(of, slot)| self.record(of)?.slot(slot))
+                    .and_then(|info| match info.act {
+                        Act::Field(field) => Some(field),
+                        Act::Press(_) | Act::Cred(_) => None,
+                    });
+                // An answer of a model older than one answered already says nothing new.
+                let fresh = rev >= self.wire.shown;
+                if fresh && self.record(rev).is_some() {
+                    self.wire.shown = rev;
+                }
+                // The answer of the model just drawn: a newer one queued makes it no answer
+                // (2026-11-29 A3-11: but its focus is kept for the next answer, module doc).
                 if self
                     .wire
                     .drawn
                     .as_ref()
                     .is_none_or(|drawn| drawn.rev() != rev)
                 {
+                    if fresh && focus.is_some() {
+                        self.wire.focus_carry = focus;
+                    }
                     return InputOutcome::Stale;
                 }
-                // The focused edit, in the model the shell showed before it drew this one.
-                let focus = focus
-                    .and_then(|(of, slot)| {
-                        [self.wire.drawn.as_ref(), self.wire.previous.as_ref()]
-                            .into_iter()
-                            .flatten()
-                            .find(|drawn| drawn.rev() == of)?
-                            .slot(slot)
-                    })
-                    .and_then(|info| match info.act {
-                        Act::Field(field) => Some(field),
-                        Act::Press(_) | Act::Cred(_) => None,
-                    });
+                let focus = focus.or(self.wire.focus_carry.take());
+                self.wire.focus_carry = None;
                 // The shell drew this model with its model texts and counts its edits from here
                 // (`crate::wire` module doc): so does the engine, and it hands the texts back.
                 self.wire.seen.clear();
-                self.wire.sync = Some((rev, focus));
+                self.wire.sync = Some((rev, focus, kept));
                 self.on_cmd(Cmd::Rendered { focus });
                 InputOutcome::Done
             }
@@ -207,6 +228,28 @@ impl Wallet {
             .drawn
             .as_ref()
             .filter(|drawn| drawn.rev() == rev && !queued)
+    }
+
+    /// The record of model `rev`: the one drawn last or one of the two before it (2026-11-29
+    /// A3-11).
+    fn record(&self, rev: u64) -> Option<&Drawn> {
+        [
+            self.wire.drawn.as_ref(),
+            self.wire.previous.as_ref(),
+            self.wire.older.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|drawn| drawn.rev() == rev)
+    }
+
+    /// The model a plain edit's text was typed in (2026-11-29 A3-11, module doc): its record,
+    /// unless the shell answered the render of a newer model since (then it no longer shows it).
+    fn typed_in(&self, rev: u64) -> Option<&Drawn> {
+        if rev < self.wire.shown {
+            return None;
+        }
+        self.record(rev)
     }
 
     /// `Input::Press`: the drawn control's press, if it takes one and its item is built the same

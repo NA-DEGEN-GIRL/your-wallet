@@ -111,6 +111,52 @@ fn the_device_test_is_cfg_gated() {
     }
 }
 
+/// 2026-11-29 A3-11 (spec/09 §2.1, §2.6): the engine's fault hook is installed only by the
+/// `-DeviceTest` build — in yw-android only `devtest.rs` calls `set_fault_hook` (its own module is
+/// cfg-gated, `the_device_test_is_cfg_gated`), and no other crate's `src` names it but yw-engine's
+/// `workers/journal.rs`, which defines it. So a release libyw and every Windows build have no hook.
+#[test]
+fn the_fault_hook_is_device_test_only() {
+    for (name, text) in sources() {
+        if code_lines(&text).any(|line| line.contains("set_fault_hook")) {
+            assert!(
+                matches!(name.as_str(), "devtest.rs" | "source_checks.rs"),
+                "{name} names set_fault_hook"
+            );
+        }
+    }
+    let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut named = Vec::new();
+    let mut stack: Vec<PathBuf> = std::fs::read_dir(&crates)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.file_name().is_some_and(|name| name != "yw-android"))
+        .map(|path| path.join("src"))
+        .filter(|path| path.is_dir())
+        .collect();
+    let mut read = 0_usize;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                read += 1;
+                let text = std::fs::read_to_string(&path).unwrap();
+                if code_lines(&text).any(|line| line.contains("set_fault_hook")) {
+                    named.push(path);
+                }
+            }
+        }
+    }
+    assert!(read > 100, "the other crates were read: {read}");
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(
+        named[0].ends_with("yw-engine/src/workers/journal.rs"),
+        "{named:?}"
+    );
+}
+
 /// spec/15 §5.2 (2026-11-25 A2-4b review): Java makes a device key only in the create request's
 /// handler `DeviceKeys.make`; its wrap and unwrap never call `create(` (no key is `KEY_MISSING`
 /// for both), and the I/O thread sends only a create frame there. 2026-11-26 A3-1b (D22): `make`

@@ -6,6 +6,9 @@
 //! 2026-11-25 A2 device run: also read by the start input once it started the shell (Java has not
 //! sent the status request since A2-6, so the test could not run on the device).
 //!
+//! 2026-11-29 A3-11: the engine's fault points ([`install_fault_hook`], installed by the start
+//! input): `point <name>` in the fault file ends the process at that point of a send.
+//!
 //! 2026-11-27 A3-4: the Argon2 memory probe ([`kdf_probe`], read by the start input) and the forced
 //! refusal between two runs ([`refuse_between`], read by the shell's step between them).
 //!
@@ -68,6 +71,59 @@ pub(crate) fn fault_points() {
         _ => {}
     }
 }
+
+/// The engine's fault points this build can end the process at (2026-11-29 A3-11, spec/09 §2.1,
+/// §2.6): the EVM send's kill points (the consume and the journal's signed write; the post itself
+/// is killed from outside while the mock holds its answer, `scripts/mock-chain.mjs` `hangsend`)
+/// and the other chains' journal and post points, by their `yw_engine::workers::journal::
+/// fault_point` names.
+const ENGINE_POINTS: [&str; 7] = [
+    "approval.before_consume",
+    "approval.after_consume",
+    "evm.after_journal_signed",
+    "evm.after_send_raw",
+    "sol.after_journal_pending",
+    "sol.after_send",
+    "btc.after_broadcasting",
+];
+
+/// Installs the engine's fault hook (2026-11-29 A3-11): [`engine_point`]. Compiled only with
+/// `--cfg yw_device_test`; the start input is its only caller.
+pub(crate) fn install_fault_hook() {
+    yw_engine::workers::journal::set_fault_hook(engine_point);
+}
+
+/// The engine's fault points on Android (2026-11-29 A3-11, the Android form of `YW_FAULT_POINT`,
+/// whose branch a `--release` libyw compiles out): when the fault file of [`fault_points`] holds
+/// exactly `point <name>` (optionally with one line end) and the engine reaches the point of that
+/// name (one of [`ENGINE_POINTS`]), one `devtest.fault` line names it and the process ends as a
+/// kill would (slots wiped, `_exit`, `crate::panic_hook::fatal_end`; no unwinding, so nothing after
+/// the point runs). Anything else does nothing.
+fn engine_point(name: &str) {
+    let Some(&point) = ENGINE_POINTS.iter().find(|point| **point == name) else {
+        return;
+    };
+    let Some(data) = crate::shell::data() else {
+        return;
+    };
+    let Ok(file) = std::fs::File::open(data.join(FAULT_FILE)) else {
+        return;
+    };
+    let mut named = Vec::new();
+    if std::io::Read::read_to_end(&mut std::io::Read::take(file, POINT_MAX), &mut named).is_err() {
+        return;
+    }
+    let named = named.strip_suffix(b"\n").unwrap_or(&named);
+    if named.strip_prefix(b"point ") != Some(point.as_bytes()) {
+        return;
+    }
+    logging::warn("devtest", "devtest.fault", &[("point", Field::Word(point))]);
+    logging::flush();
+    crate::panic_hook::fatal_end();
+}
+
+/// The longest fault file [`engine_point`] reads (`point ` and the longest name, with room).
+const POINT_MAX: u64 = 64;
 
 #[expect(
     clippy::panic,

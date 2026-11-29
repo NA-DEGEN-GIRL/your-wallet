@@ -718,7 +718,19 @@ export function createMock(options = {}) {
       const [root, network, ...rest] = parts;
       // 2026-11-28 A3-10: `/evm/<chain>/nosim` is the same chain without `eth_simulateV1` (-32601), so the app shows a High
       // request (E01, spec/03 §10.2) — the approval window's checkbox and 2 s hold on the emulator.
-      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && (rest.length === 0 || (rest.length === 1 && rest[0] === "nosim"))) {
+      // 2026-11-29 A3-11: `/evm/<chain>/hangsend` is the same chain whose `eth_sendRawTransaction` is taken (recorded,
+      // the nonce follows it, a receipt comes after the confirm time) but never answered: the connection is held until the
+      // client closes it (or 120 s). The app's post then times out (spec/03 §5.3: result unknown, tracked) after the mock saw
+      // exactly one request, and a kill "during the post" (spec/09 §2.6) ends the app while the request is in flight.
+      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && rest.length === 1 && rest[0] === "hangsend"
+        && request.method === "POST" && json?.method === "eth_sendRawTransaction" && !Array.isArray(json)) {
+        try { evm(state, Number(network), json.method, json.params ?? []); } catch { /* an invalid send is held the same */ }
+        const timer = setTimeout(() => response.destroy(), FAULT_SLOW_MS);
+        timer.unref();
+        response.on("close", () => clearTimeout(timer));
+        return;
+      }
+      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && (rest.length === 0 || (rest.length === 1 && ["nosim", "hangsend"].includes(rest[0])))) {
         rpc((method, params) => {
           if (rest[0] === "nosim" && method === "eth_simulateV1") throw unknownMethod();
           return evm(state, Number(network), method, params);

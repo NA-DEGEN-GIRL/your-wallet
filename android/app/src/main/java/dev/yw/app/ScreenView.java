@@ -53,6 +53,16 @@ import java.util.Map;
  * review this class kept the focused edit's typed text by a rule of its own (same slot, limit and model text), which
  * could differ from the engine's form state that a press reads. A check box or radio shows its drawn state until the
  * next model: a click sends the press and puts the box back.
+ *
+ * <p>The keyboard focus stays on a redraw (2026-11-29 A3-11, spec/15 §3.2, §18 86): when the edit that had the focus
+ * is drawn again at the same slot with the same limit and kind (and so very likely the same field), the new edit takes
+ * the focus at once, so keys typed before Rust's reveal arrives are not lost; Rust's reveal still decides (it moves the
+ * focus when the field is drawn elsewhere). When the old edit shows the text this class last sent for it and the new
+ * model draws another, the model was built before Rust took that text: the new edit keeps it (not sent again), so keys
+ * typed before Rust's field frame arrives go on from it; Rust always answers that render with a field frame for that
+ * slot (yw-engine wire module doc), which then applies by the rule above.
+ * Before, the focus was left to the reveal alone, and two redraws in a row (an RPC answer, a tick) lost it: keys typed
+ * then had nowhere to go (spec/15 §17 'A5-1 부분').
  */
 final class ScreenView {
     /** What a drawn control sends. */
@@ -79,8 +89,12 @@ final class ScreenView {
     private long rev = -1;
     /** Each drawn plain edit by slot. */
     private final Map<Long, EditText> edits = new HashMap<>();
+    /** Each drawn plain edit's limit and kind by slot (2026-11-29 A3-11: the focus kept on a redraw, class doc). */
+    private final Map<Long, Long> shapes = new HashMap<>();
     /** The edits sent per slot since the model was drawn (a field frame's {@code seen} is compared with it). */
     private final Map<Long, Long> sent = new HashMap<>();
+    /** The text sent last per slot since the model was drawn (2026-11-29 A3-11: the focused edit's kept text). */
+    private final Map<Long, String> sentText = new HashMap<>();
     private final Map<Long, View> controls = new HashMap<>();
     /** Each drawn credential edit by slot (2026-11-27 A3-3: its dots). */
     private final Map<Long, TextView> creds = new HashMap<>();
@@ -110,9 +124,15 @@ final class ScreenView {
                 focus = entry.getKey();
             }
         }
+        Long focusShape = shapes.get(focus);
+        EditText focused = edits.get(focus);
+        String typed = focused == null ? null : focused.getText().toString();
+        boolean ownText = typed != null && typed.equals(sentText.get(focus));
         rev = Json.number(model, "rev", -1);
         edits.clear();
+        shapes.clear();
         sent.clear();
+        sentText.clear();
         controls.clear();
         creds.clear();
         root.removeAllViews();
@@ -144,6 +164,16 @@ final class ScreenView {
                     cards.peek().addView(view, spaced());
                 }
             }
+        }
+        EditText again = edits.get(focus);
+        if (again != null && focusShape != null && focusShape.equals(shapes.get(focus)) && again.isEnabled()) {
+            if (ownText && !typed.equals(again.getText().toString())) {
+                write(again, typed);
+                // Still this class's own text: a second redraw built before Rust took it keeps it too.
+                sentText.put(focus, typed);
+            }
+            again.requestFocus();
+            again.setSelection(again.length());
         }
         return focus;
     }
@@ -182,11 +212,20 @@ final class ScreenView {
                     }
                 });
             } else if (view != null) {
+                // 2026-11-29 (A3-11): requestFocus alone tells each parent, the scroll view included, which of its own
+                // children holds the focus, and the scroll view brings it into view; the scroll after the layout covers
+                // a view that had the focus already. Before, scroll.requestChildFocus(view, view) named the edit as the
+                // scroll view's own child, which it is not: the focus chain broke and the focus was gone right after
+                // every reveal, so keys typed next went nowhere (spec/15 §17 'A5-1 부분', §18 86).
                 view.requestFocus();
                 if (view instanceof EditText) {
                     ((EditText) view).setSelection(((EditText) view).length());
                 }
-                scroll.requestChildFocus(view, view);
+                scroll.post(() -> {
+                    if (view.isAttachedToWindow()) {
+                        scroll.scrollToDescendant(view);
+                    }
+                });
             }
         }
     }
@@ -568,13 +607,18 @@ final class ScreenView {
 
                         @Override
                         public void afterTextChanged(Editable text) {
-                            if (!writing && drawnRev == rev && sink.edit(drawnRev, slot, text.toString())) {
+                            String now = text.toString();
+                            if (!writing && drawnRev == rev && sink.edit(drawnRev, slot, now)) {
                                 sent.put(slot, sent.getOrDefault(slot, 0L) + 1);
+                                sentText.put(slot, now);
                             }
                         }
                     });
                 }
                 edits.put(slot, edit);
+                if (!Boolean.TRUE.equals(Json.bool(ctl, "readonly"))) {
+                    shapes.put(slot, UiWire.editShape(limit, Boolean.TRUE.equals(Json.bool(ctl, "password"))));
+                }
                 view = edit;
                 break;
             }

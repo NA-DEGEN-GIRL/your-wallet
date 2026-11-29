@@ -435,6 +435,30 @@ test("faults for the transport tests", async () => {
   });
 });
 
+// 2026-11-29 A3-11: a held send is taken once (recorded, the nonce follows it) and never answered; the client gives up.
+test("a held send is recorded once and never answered", async () => {
+  await withServer(async ({ port, state }) => {
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_sendRawTransaction", params: [`0x${BESU}`] });
+    const outcome = await new Promise((resolve) => {
+      const request = httpsRequest({
+        host: BIND, port, servername: MOCK_HOST, ca: leaf.cert, method: "POST", path: "/evm/4/hangsend", agent: false,
+        headers: { host: `${MOCK_HOST}:${port}`, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      }, () => resolve("answered"));
+      request.on("error", () => resolve("closed"));
+      request.setTimeout(700, () => { request.destroy(); });
+      request.end(body);
+    });
+    assert.equal(outcome, "closed");
+    assert.deepEqual(state.sends.map(({ kind, network, id: sent }) => [kind, network, sent]),
+      [["evm", 4, "0x2e564c87eb4b40e7f469b2eec5aa5d18b0b46a24e8bf0919439cfb0e8fcae446"]]);
+    assert.equal(state.requests.filter((entry) => entry.path === "/evm/4/hangsend").length, 1);
+    // Every other method of the same path is answered.
+    assert.equal(await result(port, "/evm/4/hangsend", "eth_chainId"), "0x4");
+    assert.equal(await result(port, "/evm/4/hangsend", "eth_getTransactionCount", ["0xfe3b557e8fb62b89f4916b721be55ceb828dbd73", "pending"]), "0x334");
+    assert.equal(state.sends.length, 1);
+  });
+});
+
 test("requests never change another network's or another server's state", () => {
   const [first, second] = [createMock(), createMock()];
   first.state.sends.push(1);

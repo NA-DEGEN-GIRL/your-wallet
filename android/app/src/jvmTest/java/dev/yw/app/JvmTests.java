@@ -33,6 +33,7 @@ public final class JvmTests {
         run("the pinned model frame is read as Rust writes it", JvmTests::modelFrame);
         run("screen inputs are the bytes Rust decodes", JvmTests::screenInputs);
         run("a field frame applies only to the edits Rust has seen", JvmTests::fieldFrames);
+        run("the focus moves on a redraw only to an edit of the same shape", JvmTests::editShapes);
         run("QR modules are read from their hex", JvmTests::qrModules);
         run("secret window inputs are the bytes Rust decodes", JvmTests::secretInputs);
         run("the app keyboard types every printable ASCII unit", JvmTests::keyLayout);
@@ -1194,6 +1195,16 @@ public final class JvmTests {
         check(!UiWire.fieldApplies(frame, 3, 1), "another model");
         Object unseen = Json.parse(utf8("{\"t\":\"field\",\"rev\":2,\"slot\":3,\"text\":\"x\"}"));
         check(!UiWire.fieldApplies(unseen, 2, 0), "no seen member");
+    }
+
+    /** 2026-11-29 A3-11 (ScreenView class doc): an edit's shape is its limit and kind; any difference is another shape. */
+    private static void editShapes() {
+        check(UiWire.editShape(32, false) == UiWire.editShape(32, false), "same");
+        check(UiWire.editShape(32, false) != UiWire.editShape(32, true), "password");
+        check(UiWire.editShape(32, false) != UiWire.editShape(33, false), "limit");
+        check(UiWire.editShape(0, true) != UiWire.editShape(0, false), "no limit, kind");
+        check(UiWire.editShape(-5, false) == UiWire.editShape(0, false), "a negative limit is none");
+        check(UiWire.editShape(Long.MAX_VALUE, true) == UiWire.editShape(1L << 40, true), "capped, no overflow");
     }
 
     private static void screenInputs() {
