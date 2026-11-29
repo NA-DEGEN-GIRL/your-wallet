@@ -941,14 +941,15 @@ fn the_engine_decides_what_the_edits_show() {
     );
 }
 
-/// Typed text is never dropped (2026-11-29 A3-11, `crate::wire` module doc, spec/15 §18 86):
-/// a text typed in the model the shell still shows reaches the field that model drew, even when
-/// one or two newer models were drawn or a redraw is queued; once the shell answered a newer
-/// render, an older model's text is stale. The next field write shows the text. Before, the
-/// text of any model but the last drawn was dropped and the field write showed the form without
-/// it (characters lost while the screen was redrawn, spec/15 §17 'A5-1 부분').
+/// Typed text is kept across redraws (2026-11-29 A3-11, `crate::wire` module doc, spec/15 §18
+/// 86): a text typed in the model the shell still shows reaches the field that model drew, even
+/// when newer models were drawn or a redraw is queued; once the shell answered a newer render, an
+/// older model's text is stale. The next field write shows the text. Before, the text of any
+/// model but the last drawn was dropped and the field write showed the form without it
+/// (characters lost while the screen was redrawn, spec/15 §17 'A5-1 부분'). (2026-11-29 A3-11
+/// review: renamed from `…_is_never_dropped`; the bounds are the tests below.)
 #[test]
-fn typed_text_of_the_shown_model_is_never_dropped() {
+fn typed_text_of_the_shown_model_is_kept() {
     let mut wallet = book_form_wallet();
     let _ = wallet.draw(&Facts);
     rendered(&mut wallet, 1, None);
@@ -1032,6 +1033,108 @@ fn typed_text_of_the_shown_model_is_never_dropped() {
     rendered(&mut wallet, 5, None);
     let sync = wallet.take_edit_sync().unwrap_or_else(|| panic!("no sync"));
     assert!(sync.fields.is_empty(), "{sync:?}");
+}
+
+/// A lock that wipes the form state ends every model drawn before it (2026-11-29 A3-11 review,
+/// `crate::wire` module doc, spec/15 §18 86 (1)): a text typed in the screen from before the lock
+/// is stale — before the lock's model is drawn and after — so the wiped text does not come back
+/// and no field handler runs while locked. Before the review such an edit was `Done` and put
+/// the text back into the form state with the wallet locked.
+#[test]
+fn a_text_typed_before_a_lock_is_stale_after_it() {
+    use yw_engine::wallet::lock::LockReason;
+    let mut wallet = book_form_wallet();
+    let _ = wallet.draw(&Facts);
+    rendered(&mut wallet, 1, None);
+    let label = slot_of(&wallet, Act::Field(EditField::BookLabel));
+    assert_eq!(
+        wallet.on_input(edit(1, label, "before"), &Facts),
+        InputOutcome::Done
+    );
+    let vault_present = wallet.lock_steps(LockReason::Manual);
+    wallet.lock_after_wait(vault_present);
+    assert!(matches!(wallet.mode, AppMode::Locked));
+    assert_eq!(wallet.form.text(EditField::BookLabel), None);
+    // Not drawn yet: the model the shell still shows is the one from before the lock.
+    assert_eq!(
+        wallet.on_input(edit(1, label, "typed after lock"), &Facts),
+        InputOutcome::Stale
+    );
+    let _ = take_all(&mut wallet);
+    let _ = wallet.draw(&Facts);
+    assert_eq!(
+        wallet.on_input(edit(1, label, "typed after lock"), &Facts),
+        InputOutcome::Stale
+    );
+    assert_eq!(wallet.form.text(EditField::BookLabel), None);
+    assert!(matches!(wallet.screen, Screen::Locked));
+}
+
+/// The records reach as far back as the shell may still show (2026-11-29 A3-11 review,
+/// `crate::wire` module doc): a text typed in the answered model after many redraws is taken;
+/// beyond the bound it is stale (and the answer's field write shows the engine's text). A text of
+/// an older model for a field the drawn model no longer draws (another screen meanwhile) is stale
+/// too: it does not fill the form of a screen left meanwhile. Before the review only two models before
+/// the drawn one were kept and an older model's text was taken whatever the drawn model showed.
+#[test]
+fn the_records_cover_the_redraws_and_follow_the_drawn_fields() {
+    let mut wallet = book_form_wallet();
+    let _ = wallet.draw(&Facts);
+    rendered(&mut wallet, 1, None);
+    let label = slot_of(&wallet, Act::Field(EditField::BookLabel));
+    for _ in 0..5 {
+        let _ = wallet.draw(&Facts);
+    }
+    assert_eq!(
+        wallet.on_input(edit(1, label, "a"), &Facts),
+        InputOutcome::Done
+    );
+    assert_eq!(wallet.form.text(EditField::BookLabel), Some("a"));
+    // Thirty-two models before the drawn one are kept: rev 1 is the oldest now (drawn: 33).
+    for _ in 0..27 {
+        let _ = wallet.draw(&Facts);
+    }
+    assert_eq!(
+        wallet.on_input(edit(1, label, "ab"), &Facts),
+        InputOutcome::Done
+    );
+    let _ = wallet.draw(&Facts);
+    assert_eq!(
+        wallet.on_input(edit(1, label, "abc"), &Facts),
+        InputOutcome::Stale
+    );
+    assert_eq!(wallet.form.text(EditField::BookLabel), Some("ab"));
+    assert_eq!(
+        wallet.on_input(edit(2, label, "abd"), &Facts),
+        InputOutcome::Done
+    );
+    // The shell answers the drawn model (34) and one more is drawn: 34's text is taken while
+    // the drawn model draws the label.
+    rendered(&mut wallet, 34, None);
+    let _ = wallet.draw(&Facts);
+    let label = slot_of(&wallet, Act::Field(EditField::BookLabel));
+    assert_eq!(
+        wallet.on_input(edit(34, label, "abde"), &Facts),
+        InputOutcome::Done
+    );
+    // Another screen (a screen change, as a press makes it): the text of a model that drew the
+    // form is stale now.
+    wallet.screen = Screen::Settings(SettingsSection::Other);
+    let _ = wallet.draw(&Facts);
+    assert!(
+        wallet.drawn().is_some_and(|drawn| drawn
+            .slots_of(Act::Field(EditField::BookLabel))
+            .next()
+            .is_none()),
+        "the other screen draws no label"
+    );
+    for rev in [34, 35] {
+        assert_eq!(
+            wallet.on_input(edit(rev, label, "abdef"), &Facts),
+            InputOutcome::Stale
+        );
+    }
+    assert_eq!(wallet.form.text(EditField::BookLabel), Some("abde"));
 }
 
 /// The lifetime events keep the wallet's main-window mirror and come back to the shell; the

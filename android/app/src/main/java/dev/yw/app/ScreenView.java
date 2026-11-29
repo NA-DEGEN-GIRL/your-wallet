@@ -26,6 +26,7 @@ import android.widget.RadioButton;
 import android.widget.Space;
 import android.widget.TextView;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
@@ -58,9 +59,13 @@ import java.util.Map;
  * is drawn again at the same slot with the same limit and kind (and so very likely the same field), the new edit takes
  * the focus at once, so keys typed before Rust's reveal arrives are not lost; Rust's reveal still decides (it moves the
  * focus when the field is drawn elsewhere). When the old edit shows the text this class last sent for it and the new
- * model draws another, the model was built before Rust took that text: the new edit keeps it (not sent again), so keys
- * typed before Rust's field frame arrives go on from it; Rust always answers that render with a field frame for that
- * slot (yw-engine wire module doc), which then applies by the rule above.
+ * model draws a text that edit showed before (its model text or a text sent earlier; 2026-11-29 A3-11 review: before,
+ * any other text, {@link UiWire#keepsTyped}), the model was built before Rust took that text: the new edit keeps it
+ * (not sent again), so keys typed before Rust's field frame arrives go on from it; Rust always answers that render
+ * with a field frame for that slot (yw-engine wire module doc), which then applies by the rule above. Left (spec/15
+ * §18 86 (3)): a model text the edit showed before can also be a deliberate one (a field Rust emptied, another field
+ * of the same shape at that slot that starts empty); until Rust's field frame arrives the edit then shows the old text,
+ * and a key typed in that time sends the old text with it, which Rust takes as that field's text.
  * Before, the focus was left to the reveal alone, and two redraws in a row (an RPC answer, a tick) lost it: keys typed
  * then had nowhere to go (spec/15 §17 'A5-1 부분').
  */
@@ -93,8 +98,13 @@ final class ScreenView {
     private final Map<Long, Long> shapes = new HashMap<>();
     /** The edits sent per slot since the model was drawn (a field frame's {@code seen} is compared with it). */
     private final Map<Long, Long> sent = new HashMap<>();
-    /** The text sent last per slot since the model was drawn (2026-11-29 A3-11: the focused edit's kept text). */
-    private final Map<Long, String> sentText = new HashMap<>();
+    /**
+     * The texts each plain edit showed per slot since its model was drawn: its model text, then each text sent, the last
+     * being the one sent last (2026-11-29 A3-11: the focused edit's kept text; since the A3-11 review the whole list,
+     * {@link UiWire#keepsTyped}; before, the last sent text only). At most {@link UiWire#SHOWN_MAX} entries; past that
+     * the list is emptied and the edit keeps nothing on a redraw.
+     */
+    private final Map<Long, List<String>> shownTexts = new HashMap<>();
     private final Map<Long, View> controls = new HashMap<>();
     /** Each drawn credential edit by slot (2026-11-27 A3-3: its dots). */
     private final Map<Long, TextView> creds = new HashMap<>();
@@ -127,12 +137,12 @@ final class ScreenView {
         Long focusShape = shapes.get(focus);
         EditText focused = edits.get(focus);
         String typed = focused == null ? null : focused.getText().toString();
-        boolean ownText = typed != null && typed.equals(sentText.get(focus));
+        List<String> history = shownTexts.get(focus);
         rev = Json.number(model, "rev", -1);
         edits.clear();
         shapes.clear();
         sent.clear();
-        sentText.clear();
+        shownTexts.clear();
         controls.clear();
         creds.clear();
         root.removeAllViews();
@@ -167,10 +177,10 @@ final class ScreenView {
         }
         EditText again = edits.get(focus);
         if (again != null && focusShape != null && focusShape.equals(shapes.get(focus)) && again.isEnabled()) {
-            if (ownText && !typed.equals(again.getText().toString())) {
+            if (UiWire.keepsTyped(history, typed, again.getText().toString())) {
                 write(again, typed);
                 // Still this class's own text: a second redraw built before Rust took it keeps it too.
-                sentText.put(focus, typed);
+                shownTexts.put(focus, history);
             }
             again.requestFocus();
             again.setSelection(again.length());
@@ -610,7 +620,10 @@ final class ScreenView {
                             String now = text.toString();
                             if (!writing && drawnRev == rev && sink.edit(drawnRev, slot, now)) {
                                 sent.put(slot, sent.getOrDefault(slot, 0L) + 1);
-                                sentText.put(slot, now);
+                                List<String> shown = shownTexts.get(slot);
+                                if (shown != null) {
+                                    UiWire.noteShown(shown, now);
+                                }
                             }
                         }
                     });
@@ -618,6 +631,9 @@ final class ScreenView {
                 edits.put(slot, edit);
                 if (!Boolean.TRUE.equals(Json.bool(ctl, "readonly"))) {
                     shapes.put(slot, UiWire.editShape(limit, Boolean.TRUE.equals(Json.bool(ctl, "password"))));
+                    List<String> shown = new ArrayList<>();
+                    shown.add(edit.getText().toString());
+                    shownTexts.put(slot, shown);
                 }
                 view = edit;
                 break;

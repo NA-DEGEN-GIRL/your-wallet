@@ -2,6 +2,7 @@ package dev.yw.app;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * The screen half of the wire (spec/15 §3.2, §18 8; 2026-11-25 A2-6): the UI frames Rust hands out through
@@ -80,6 +81,43 @@ final class UiWire {
      */
     static long editShape(long limit, boolean password) {
         return Math.max(0, Math.min(limit, 1L << 40)) * 2 + (password ? 1 : 0);
+    }
+
+    /** The most texts {@link #noteShown} keeps for one edit (2026-11-29 A3-11 review, ScreenView class doc). */
+    static final int SHOWN_MAX = 256;
+
+    /**
+     * Notes a text an edit sent (2026-11-29 A3-11 review): appended to the texts the edit showed; past
+     * {@link #SHOWN_MAX} the list is emptied, so the edit keeps nothing on the next redraw (the model decides).
+     */
+    static void noteShown(List<String> shown, String text) {
+        if (shown.isEmpty()) {
+            return;
+        }
+        if (shown.size() >= SHOWN_MAX) {
+            shown.clear();
+            return;
+        }
+        shown.add(text);
+    }
+
+    /**
+     * Whether a redrawn focused edit keeps the text Java typed (2026-11-29 A3-11 review, ScreenView class doc): only
+     * when the edit still shows the text it sent last ({@code typed} is the last of {@code shown}, after at least one
+     * sent text) and the new model draws a text the edit showed before it (its model text or a text sent earlier) —
+     * the model was then built before Rust took Java's newer text. Any other model text (a field Rust cleared or set,
+     * another field at that slot) is drawn as it is and Rust's field frame decides. Before the review the edit kept its
+     * text whenever the model drew any other text.
+     */
+    static boolean keepsTyped(List<String> shown, String typed, String drawn) {
+        if (shown == null || typed == null || drawn == null || shown.size() < 2) {
+            return false;
+        }
+        int last = shown.size() - 1;
+        if (!typed.equals(shown.get(last)) || typed.equals(drawn)) {
+            return false;
+        }
+        return shown.subList(0, last).contains(drawn);
     }
 
     /** {@code {"t":"life","e":"front"|"back"|"screen_off"}}. */

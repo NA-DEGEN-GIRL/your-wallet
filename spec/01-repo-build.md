@@ -373,7 +373,8 @@ yw-win = { path = "crates/yw-win" }
 unsafe_code = "forbid"
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(curve25519_dalek_backend, values("serial"))'] }
+# 2026-11-29 [15] A3-11 검토: `yw_device_test`도(build-android.ps1 -DeviceTest만 건다) — yw-engine의 장애 훅이 그 빌드에만 컴파일된다([09] §2.1, [15] §18 86 (5)). 전에는 yw-android만 선언했다.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(curve25519_dalek_backend, values("serial"))', 'cfg(yw_device_test)'] }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

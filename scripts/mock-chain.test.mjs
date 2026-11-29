@@ -456,6 +456,24 @@ test("a held send is recorded once and never answered", async () => {
     assert.equal(await result(port, "/evm/4/hangsend", "eth_chainId"), "0x4");
     assert.equal(await result(port, "/evm/4/hangsend", "eth_getTransactionCount", ["0xfe3b557e8fb62b89f4916b721be55ceb828dbd73", "pending"]), "0x334");
     assert.equal(state.sends.length, 1);
+    // 2026-11-29 A3-11 review: a batch that holds a send is held too (recorded, never answered); before, it was answered.
+    const batch = JSON.stringify([
+      { jsonrpc: "2.0", id: 2, method: "eth_chainId", params: [] },
+      { jsonrpc: "2.0", id: 3, method: "eth_sendRawTransaction", params: [`0x${BESU}`] },
+    ]);
+    const batched = await new Promise((resolve) => {
+      const request = httpsRequest({
+        host: BIND, port, servername: MOCK_HOST, ca: leaf.cert, method: "POST", path: "/evm/4/hangsend", agent: false,
+        headers: { host: `${MOCK_HOST}:${port}`, "content-type": "application/json", "content-length": Buffer.byteLength(batch) },
+      }, () => resolve("answered"));
+      request.on("error", () => resolve("closed"));
+      request.setTimeout(700, () => { request.destroy(); });
+      request.end(batch);
+    });
+    assert.equal(batched, "closed");
+    // The same bytes again: taken as the send already known, not a second one.
+    assert.equal(state.sends.length, 1);
+    assert.equal(state.requests.filter((entry) => entry.path === "/evm/4/hangsend").length, 4);
   });
 });
 

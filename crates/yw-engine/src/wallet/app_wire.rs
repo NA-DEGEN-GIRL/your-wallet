@@ -29,8 +29,10 @@ impl Wallet {
         self.wire.rev = self.wire.rev.saturating_add(1);
         let drawn = Drawn::new(self.wire.rev, items);
         let bytes = drawn.encode(self.settings.language);
-        self.wire.older =
-            core::mem::replace(&mut self.wire.previous, self.wire.drawn.replace(drawn));
+        if let Some(before) = self.wire.drawn.replace(drawn) {
+            self.wire.records.push_back(before);
+        }
+        self.prune_records();
         self.wire.seen.clear();
         self.wire.sync = None;
         bytes
@@ -152,13 +154,25 @@ impl Wallet {
                 let Some(field) = field else {
                     return InputOutcome::Refused;
                 };
-                // A field write names the edits of the drawn model's slot only.
-                if self
+                let latest = self
                     .wire
                     .drawn
                     .as_ref()
-                    .is_some_and(|drawn| drawn.rev() == rev)
+                    .is_some_and(|drawn| drawn.rev() == rev);
+                // 2026-11-29 A3-11 review (module doc): a text of an older model only for a field
+                // the drawn model still draws as an edit that takes text; a screen change in
+                // between (a form reset, another screen) drops it.
+                if !latest
+                    && !self.wire.drawn.as_ref().is_some_and(|drawn| {
+                        drawn
+                            .slots_of(Act::Field(field))
+                            .any(|at| drawn.slot(at).is_some_and(wire::takes_edit))
+                    })
                 {
+                    return InputOutcome::Stale;
+                }
+                // A field write names the edits of the drawn model's slot only.
+                if latest {
                     let seen = self.wire.seen.entry(slot).or_insert(0);
                     *seen = seen.saturating_add(1);
                 }
@@ -179,6 +193,7 @@ impl Wallet {
                 let fresh = rev >= self.wire.shown;
                 if fresh && self.record(rev).is_some() {
                     self.wire.shown = rev;
+                    self.prune_records();
                 }
                 // The answer of the model just drawn: a newer one queued makes it no answer
                 // (2026-11-29 A3-11: but its focus is kept for the next answer, module doc).
@@ -230,26 +245,49 @@ impl Wallet {
             .filter(|drawn| drawn.rev() == rev && !queued)
     }
 
-    /// The record of model `rev`: the one drawn last or one of the two before it (2026-11-29
-    /// A3-11).
+    /// The record of model `rev`: the one drawn last or one kept before it (2026-11-29 A3-11;
+    /// since the A3-11 review any of [`crate::wire::WireState`]'s `records`, before the two before
+    /// it), never one drawn before the lock's cut.
     fn record(&self, rev: u64) -> Option<&Drawn> {
-        [
-            self.wire.drawn.as_ref(),
-            self.wire.previous.as_ref(),
-            self.wire.older.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|drawn| drawn.rev() == rev)
+        if rev < self.wire.cut {
+            return None;
+        }
+        self.wire
+            .drawn
+            .iter()
+            .chain(self.wire.records.iter().rev())
+            .find(|drawn| drawn.rev() == rev)
     }
 
     /// The model a plain edit's text was typed in (2026-11-29 A3-11, module doc): its record,
-    /// unless the shell answered the render of a newer model since (then it no longer shows it).
+    /// unless the shell answered the render of a newer model since (then it no longer shows it)
+    /// or a lock wiped the form state after it was drawn (2026-11-29 A3-11 review).
     fn typed_in(&self, rev: u64) -> Option<&Drawn> {
         if rev < self.wire.shown {
             return None;
         }
         self.record(rev)
+    }
+
+    /// Drops the records the shell can no longer show or type in (2026-11-29 A3-11 review,
+    /// `crate::wire` module doc): those older than the newest answered render or the lock's cut,
+    /// and the oldest beyond [`crate::wire::RECORDS`].
+    fn prune_records(&mut self) {
+        let floor = self.wire.shown.max(self.wire.cut);
+        self.wire.records.retain(|drawn| drawn.rev() >= floor);
+        while self.wire.records.len() > crate::wire::RECORDS {
+            let _ = self.wire.records.pop_front();
+        }
+    }
+
+    /// The lock wiped the form state (2026-11-29 A3-11 review, `crate::wire` module doc;
+    /// `Wallet::lock_after_wait`): no text typed in a model drawn so far is taken any more, and
+    /// the focus a stale answer named is forgotten. Presses keep their own rule (the model drawn
+    /// last, no redraw queued).
+    pub(crate) fn wire_cut(&mut self) {
+        self.wire.cut = self.wire.rev.saturating_add(1);
+        self.wire.focus_carry = None;
+        self.prune_records();
     }
 
     /// `Input::Press`: the drawn control's press, if it takes one and its item is built the same

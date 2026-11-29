@@ -29,24 +29,36 @@
 //! Before the review the Android shell kept the focused edit's typed text by its own rule (same
 //! slot, limit and model text), which could differ from the engine's.
 //!
-//! Typed text is never dropped (2026-11-29 A3-11, spec/15 §3.2, §18 86, 주인 위임
+//! Typed text is kept across redraws (2026-11-29 A3-11, spec/15 §3.2, §18 86, 주인 위임
 //! 결정(2026-11-26)): a plain edit's text is resolved against the record of the model it was typed
-//! in — the one drawn last or one of the two before it — as long as the shell has not answered
-//! the render of a newer model (it cannot type into an older one after that), and a queued redraw
+//! in — the one drawn last or one drawn before it — as long as the shell has not answered the
+//! render of a newer model (it cannot type into an older one after that), and a queued redraw
 //! does not drop it. It reaches the logic as the field that model drew at that slot, which is the
-//! field the person typed into. Before, an edit of any model but the one drawn last (or one that
+//! field the person typed into. The bounds (2026-11-29 A3-11 review; before, "never dropped", with
+//! two records before the drawn one and no lock or screen rule): the records are those of every
+//! model from the newest answered render on, at most [`RECORDS`] before the drawn one (a shell
+//! further behind loses those texts, and the render answer's field write then shows the engine's
+//! text, so the loss is visible, not hidden); a text typed in a model drawn before a lock that
+//! wiped the form state is dropped (`WireState::cut`: the lock's wipe stays a wipe and no field
+//! handler runs for it while locked); and a text typed in a model other than the one drawn last is
+//! taken only when the drawn model still draws that field as an edit that takes text (a screen
+//! change in between, e.g. a send form's cancel, drops it instead of filling the draft again).
+//! Before the A3-11 step, an edit of any model but the one drawn last (or one that
 //! came while a redraw was queued) was dropped like a press, and the next field write showed the
 //! form state without it: a person typing while the screen was redrawn (an RPC answer, a tick)
 //! lost characters, as `input text` did on the emulator (spec/15 §17 'A5-1 부분'). Windows never
-//! drops an `EN_CHANGE` either (`App::edit_changed_in_borrow`). A press stays bound to the model
+//! drops an `EN_CHANGE` either (`App::edit_changed_in_borrow`), and its lock and screen changes
+//! destroy the old edits, so it never sees a text typed in a screen from before them (hence the
+//! cut and the drawn-field rule above). A press stays bound to the model
 //! drawn last. A render answered after a newer model was drawn is still no answer, but the field
 //! it names as focused is kept and given back by the next answer that names none, so the focus
 //! survives two redraws in a row. The shell gives the focus at once to the edit drawn at the same
 //! slot number with the same limit and kind, and keeps there the text it typed and sent when the
-//! new model draws another (the model was built before the engine took that text); the engine
-//! therefore hands back, after that render, the text of the plain edit drawn at that slot number
-//! even when it equals the model's, so the engine's form state decides what it shows — also when
-//! that slot holds another field now (spec/15 §18 86).
+//! new model draws a text that edit showed before (2026-11-29 A3-11 review: before, any other
+//! text; the model was built before the engine took Java's text); the engine therefore hands back,
+//! after that render, the text of the plain edit drawn at that slot number even when it equals the
+//! model's, so the engine's form state decides what it shows — also when that slot holds another
+//! field now (spec/15 §18 86 (3), with the risk left until that field write arrives).
 //!
 //! A plain field whose text carries a secret ([`field_on_wire`]: the `WalletConnect` pairing link
 //! with its `symKey`, spec/15 §12.2) never goes on the wire: it is drawn like a credential (no
@@ -408,6 +420,11 @@ pub enum InputOutcome {
     },
 }
 
+/// The most models drawn before the one drawn last that [`WireState::records`] keeps while the
+/// shell has not answered their renders (2026-11-29 A3-11 review, module doc): a shell this far
+/// behind gets the texts typed in older models dropped (and a field write of the engine's text).
+pub(crate) const RECORDS: usize = 32;
+
 /// The engine's wire state: the revision counter and the model drawn last.
 #[derive(Debug, Default)]
 pub struct WireState {
@@ -415,17 +432,22 @@ pub struct WireState {
     pub(crate) rev: u64,
     /// That model.
     pub(crate) drawn: Option<Drawn>,
-    /// The model before it (a render's answer names the focused edit in the model the shell
-    /// showed before it drew the new one).
-    pub(crate) previous: Option<Drawn>,
-    /// The model before that (2026-11-29 A3-11, spec/15 §3.2): the record a typed text or a focus
-    /// of the model the shell still shows is resolved against when two models were drawn before
-    /// the shell answered the first (module doc, "typed text is never dropped").
-    pub(crate) older: Option<Drawn>,
+    /// The models drawn before it that the shell may still show, oldest first (a render's answer
+    /// names the focused edit in the model the shell showed before it drew the new one; a typed
+    /// text is resolved against the model it was typed in, module doc). 2026-11-29 A3-11 review:
+    /// every one from the newest answered render ([`Self::shown`]) and the lock's cut
+    /// ([`Self::cut`]) on, at most [`RECORDS`]; before the review exactly two (`previous`,
+    /// `older`), so a text typed while three models were drawn before the shell answered was
+    /// dropped.
+    pub(crate) records: std::collections::VecDeque<Drawn>,
     /// The highest revision whose render the shell answered (stale answers included): the shell
     /// shows that model or a newer one, so a typed text of an older one cannot come any more
     /// (2026-11-29 A3-11).
     pub(crate) shown: u64,
+    /// The first revision drawn after the last lock that wiped the form state (2026-11-29 A3-11
+    /// review, module doc): no text typed in a model drawn before it is taken, the drawn one
+    /// included, so a lock's wipe stays a wipe.
+    pub(crate) cut: u64,
     /// The field that had the focus in a render answered after a newer model was drawn
     /// (2026-11-29 A3-11): the next answer that names no focus gives it back.
     pub(crate) focus_carry: Option<EditField>,

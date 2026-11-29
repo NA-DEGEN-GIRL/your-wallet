@@ -1604,14 +1604,19 @@ impl Wallet {
         // texts are wiped now; a read later in this entry sees no field, as the screen's render
         // would make it). Where the screen stays (a running reset, or no vault and not `NoVault`),
         // its edits stay drawn and so does the form state.
+        // 2026-11-29 (A3-11 review, spec/15 §3.2, §18 86 (1)): with the form state, the Android
+        // wire's texts typed in a model drawn before (`wire_cut`): one still on its way would put
+        // the wiped text back and run its field handler while locked.
         if !self.reset.running {
             if vault_present {
                 self.form = FormState::default();
                 self.form_sync.clear();
+                self.wire_cut();
                 self.set_screen(Screen::Locked);
             } else if self.mode == AppMode::NoVault {
                 self.form = FormState::default();
                 self.form_sync.clear();
+                self.wire_cut();
                 self.set_screen(Screen::FirstRun);
             }
         }

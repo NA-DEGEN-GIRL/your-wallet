@@ -34,6 +34,7 @@ public final class JvmTests {
         run("screen inputs are the bytes Rust decodes", JvmTests::screenInputs);
         run("a field frame applies only to the edits Rust has seen", JvmTests::fieldFrames);
         run("the focus moves on a redraw only to an edit of the same shape", JvmTests::editShapes);
+        run("a redrawn edit keeps Java's text only over a text it showed before", JvmTests::keptTexts);
         run("QR modules are read from their hex", JvmTests::qrModules);
         run("secret window inputs are the bytes Rust decodes", JvmTests::secretInputs);
         run("the app keyboard types every printable ASCII unit", JvmTests::keyLayout);
@@ -1205,6 +1206,33 @@ public final class JvmTests {
         check(UiWire.editShape(0, true) != UiWire.editShape(0, false), "no limit, kind");
         check(UiWire.editShape(-5, false) == UiWire.editShape(0, false), "a negative limit is none");
         check(UiWire.editShape(Long.MAX_VALUE, true) == UiWire.editShape(1L << 40, true), "capped, no overflow");
+    }
+
+    /**
+     * 2026-11-29 A3-11 review (ScreenView class doc): a redrawn edit keeps Java's text only when the model draws a text
+     * the edit showed before and Java's text is the one it sent last; any other model text is drawn as it is.
+     */
+    private static void keptTexts() {
+        java.util.List<String> shown = new java.util.ArrayList<>(Arrays.asList("", "a", "ab"));
+        check(UiWire.keepsTyped(shown, "ab", ""), "the model text before any key");
+        check(UiWire.keepsTyped(shown, "ab", "a"), "a text sent earlier");
+        check(!UiWire.keepsTyped(shown, "ab", "ab"), "the same text: nothing to keep");
+        check(!UiWire.keepsTyped(shown, "ab", "0x12"), "another text: the model's");
+        check(!UiWire.keepsTyped(shown, "abc", "a"), "not the text sent last");
+        check(!UiWire.keepsTyped(Arrays.asList(""), "", "x"), "nothing sent");
+        check(!UiWire.keepsTyped(null, "ab", "a"), "no list");
+        // A deleted unit: the model still draws the longer text sent before it.
+        java.util.List<String> deleted = new java.util.ArrayList<>(Arrays.asList("", "a", "ab", "a"));
+        check(UiWire.keepsTyped(deleted, "a", "ab"), "a deletion is kept too");
+        java.util.List<String> full = new java.util.ArrayList<>(Arrays.asList("m"));
+        for (int i = 1; i < UiWire.SHOWN_MAX; i++) {
+            UiWire.noteShown(full, "t" + i);
+        }
+        check(full.size() == UiWire.SHOWN_MAX, "filled");
+        UiWire.noteShown(full, "over");
+        check(full.isEmpty(), "past the bound: emptied");
+        UiWire.noteShown(full, "next");
+        check(full.isEmpty() && !UiWire.keepsTyped(full, "next", "m"), "stays empty, keeps nothing");
     }
 
     private static void screenInputs() {

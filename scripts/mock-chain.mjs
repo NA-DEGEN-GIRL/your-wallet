@@ -722,9 +722,17 @@ export function createMock(options = {}) {
       // the nonce follows it, a receipt comes after the confirm time) but never answered: the connection is held until the
       // client closes it (or 120 s). The app's post then times out (spec/03 §5.3: result unknown, tracked) after the mock saw
       // exactly one request, and a kill "during the post" (spec/09 §2.6) ends the app while the request is in flight.
+      // 2026-11-29 A3-11 review: a batch that holds a send is held the same (each send in it recorded, nothing answered);
+      // before, a batch fell through to the normal handler and its send was answered at once, so a timeout run could pass
+      // with no timeout at all.
+      const held = Array.isArray(json)
+        ? json.filter((one) => one?.method === "eth_sendRawTransaction")
+        : (json?.method === "eth_sendRawTransaction" ? [json] : []);
       if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && rest.length === 1 && rest[0] === "hangsend"
-        && request.method === "POST" && json?.method === "eth_sendRawTransaction" && !Array.isArray(json)) {
-        try { evm(state, Number(network), json.method, json.params ?? []); } catch { /* an invalid send is held the same */ }
+        && request.method === "POST" && held.length > 0) {
+        for (const one of held) {
+          try { evm(state, Number(network), one.method, one.params ?? []); } catch { /* an invalid send is held the same */ }
+        }
         const timer = setTimeout(() => response.destroy(), FAULT_SLOW_MS);
         timer.unref();
         response.on("close", () => clearTimeout(timer));

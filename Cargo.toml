@@ -42,7 +42,9 @@ yw-win = { path = "crates/yw-win" }
 unsafe_code = "forbid"
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(curve25519_dalek_backend, values("serial"))'] }
+# 2026-11-29 A3-11 review: `yw_device_test` too (set only by build-android.ps1 -DeviceTest), so yw-engine's fault hook
+# is compiled only there (spec/09 §2.1, spec/15 §18 86 (5)); before, yw-android declared it alone.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(curve25519_dalek_backend, values("serial"))', 'cfg(yw_device_test)'] }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

@@ -155,6 +155,23 @@ fn the_fault_hook_is_device_test_only() {
         named[0].ends_with("yw-engine/src/workers/journal.rs"),
         "{named:?}"
     );
+    // 2026-11-29 A3-11 review: the hook, its setter and its call are compiled only with
+    // `--cfg yw_device_test` (before, always compiled and only never installed).
+    let journal = std::fs::read_to_string(&named[0])
+        .unwrap()
+        .replace("\r\n", "\n");
+    for gated in [
+        "#[cfg(yw_device_test)]\nstatic FAULT_HOOK:",
+        "#[cfg(yw_device_test)]\npub fn set_fault_hook(",
+        "    #[cfg(yw_device_test)]\n    if let Some(hook) = FAULT_HOOK.get() {",
+    ] {
+        assert!(journal.contains(gated), "not cfg-gated: {gated}");
+    }
+    assert_eq!(
+        journal.matches("FAULT_HOOK").count(),
+        3,
+        "one hook, set and read once"
+    );
 }
 
 /// spec/15 §5.2 (2026-11-25 A2-4b review): Java makes a device key only in the create request's

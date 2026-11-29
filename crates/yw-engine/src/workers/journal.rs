@@ -42,26 +42,32 @@ use crate::meta::{self, ActivityEntry, Meta};
 use crate::network::NetworkId;
 
 /// The shell's fault points (2026-11-29 A3-11, spec/09 §2.1, §2.6): installed only by the Android
-/// `-DeviceTest` debug build (`yw-android` `devtest`, `--cfg yw_device_test`; its libyw is built
-/// `--release`, so the `YW_FAULT_POINT` branch below is compiled out there). No other build
-/// installs one (yw-android source check `the_fault_hook_is_device_test_only`), so it is `None` on
-/// Windows and in every Android release.
+/// `-DeviceTest` debug build (`yw-android` `devtest`; its libyw is built `--release`, so the
+/// `YW_FAULT_POINT` branch below is compiled out there). Compiled only with `--cfg yw_device_test`
+/// (2026-11-29 A3-11 review: before, always compiled and never installed elsewhere), so Windows
+/// and every Android release have no hook at all; the yw-android source check
+/// `the_fault_hook_is_device_test_only` keeps the one caller in `devtest`.
+#[cfg(yw_device_test)]
 static FAULT_HOOK: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
 
 /// Installs the shell's fault points (2026-11-29 A3-11): the hook sees every [`fault_point`]
 /// name and ends the process when its test names that point. Once; a later call changes nothing.
+/// `--cfg yw_device_test` only (A3-11 review).
+#[cfg(yw_device_test)]
 pub fn set_fault_hook(hook: fn(&str)) {
     let _ = FAULT_HOOK.set(hook);
 }
 
 /// Debug builds only: aborts when `YW_FAULT_POINT` names this point (spec/09 §2.1, M4-8).
 /// (2026-11-17, spec/15 §11.4 S2 E3: the one environment read of yw-engine, spec/01 §5.1.)
-/// (2026-11-29 A3-11: first the shell's hook, [`set_fault_hook`], when one is installed.)
+/// (2026-11-29 A3-11: first the shell's hook, `set_fault_hook` (a `--cfg yw_device_test` build
+/// only), when one is installed.)
 #[expect(
     clippy::disallowed_methods,
     reason = "fault injection (spec/09 §2.1): reads YW_FAULT_POINT in debug builds only"
 )]
 pub fn fault_point(name: &str) {
+    #[cfg(yw_device_test)]
     if let Some(hook) = FAULT_HOOK.get() {
         hook(name);
     }
