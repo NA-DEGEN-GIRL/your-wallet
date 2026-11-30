@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { base58Decode, base58Encode, blake2b, hex, keccak256, onCurve, rlpDecode, rlpEncode, segwitScript } from "./lib/mock-crypto.mjs";
 import {
   ALL_HOSTS, APP_HOST, BIND, BTC, BTC_FUNDED, EVM_GENESIS, FIXED_HOSTS, GUEST, LEAF_HOSTS, MOCK_HOST, SOL_GENESIS, UNTRUSTED_HOST, WRONG_HOST, ZEC,
-  SPL_MINTS, TOKEN_PROGRAM, associatedTokenAddress, createMock, decodeBtc, decodeZec, fundingTx, listText, parseArguments, solBlockhash, solMessageFee, startMock,
+  SPL_MINTS, TOKEN_PROGRAM, associatedTokenAddress, createMock, decodeBtc, decodeZec, fundingTx, listText, parseArguments, solBlockhash, solMessageBlockhash, solMessageFee, startMock,
 } from "./mock-chain.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -261,9 +261,20 @@ test("Solana: identity, blockhash, simulation, send and status", async () => {
     const latest = await result(port, "/sol/devnet", "getLatestBlockhash", [{}]);
     assert.equal(base58Decode(latest.value.blockhash).length, 32);
     assert.deepEqual((await result(port, "/sol/devnet", "simulateTransaction", ["", { accounts: { addresses: [owner, "1".repeat(32)] } }])).value.accounts.map((entry) => entry !== null), [true, false]);
-    const raw = Buffer.concat([Buffer.from([1]), Buffer.alloc(64, 3), Buffer.from([1, 2, 3])]).toString("base64");
+    const raw = solTx(3, latest.value.blockhash);
     const signature = await result(port, "/sol/devnet", "sendTransaction", [raw, { encoding: "base64" }]);
     assert.deepEqual(base58Decode(signature), Buffer.alloc(64, 3));
+    // 2026-11-30 A3-12 review: the same bytes again are the same send, counted in `posts`; a transaction that does not parse,
+    // or names a blockhash this cluster never issued (another cluster's, made up), is refused as a node does.
+    assert.equal(await result(port, "/sol/devnet", "sendTransaction", [raw, { encoding: "base64" }]), signature);
+    assert.deepEqual(state.sends.map(({ posts }) => posts), [2]);
+    const garbage = Buffer.concat([Buffer.from([1]), Buffer.alloc(64, 4), Buffer.from([1, 2, 3])]).toString("base64");
+    assert.equal((await rpc(port, "/sol/devnet", "sendTransaction", [garbage, {}])).error.code, -32602);
+    const mainnet = (await result(port, "/sol/mainnet", "getLatestBlockhash", [{}])).value.blockhash;
+    for (const foreign of [mainnet, base58Encode(Buffer.alloc(32, 5))]) {
+      const refused = await rpc(port, "/sol/devnet", "sendTransaction", [solTx(5, foreign), { encoding: "base64" }]);
+      assert.deepEqual([refused.error.code, refused.error.data.err], [-32002, "BlockhashNotFound"]);
+    }
     const status = async () => (await result(port, "/sol/devnet", "getSignatureStatuses", [[signature, owner], {}])).value.map((entry) => entry?.confirmationStatus ?? null);
     assert.deepEqual(await status(), ["processed", null]);
     state.confirmMs = 0;
@@ -389,10 +400,18 @@ test("Solana: a blockhash expires after 150 heights; drop never lands; a held se
     const budget = base58Decode("ComputeBudget111111111111111111111111111111");
     const limit = Buffer.from([2, 0x58, 0x02, 0, 0]);
     const price = Buffer.from([3, 0xe8, 0x03, 0, 0, 0, 0, 0, 0]);
-    const message = Buffer.concat([Buffer.from([1, 0, 1, 2]), Buffer.alloc(32, 9), budget, base58Decode(latest.blockhash), Buffer.from([2, 1, 0, limit.length]), limit, Buffer.from([1, 0, price.length]), price]);
+    const current = (await result(port, "/sol/devnet", "getLatestBlockhash", [{}])).value.blockhash;
+    const messageWith = (blockhash) => Buffer.concat([Buffer.from([1, 0, 1, 2]), Buffer.alloc(32, 9), budget, base58Decode(blockhash), Buffer.from([2, 1, 0, limit.length]), limit, Buffer.from([1, 0, price.length]), price]);
+    const message = messageWith(current);
+    assert.equal(solMessageBlockhash(message), current);
     assert.equal(solMessageFee(message), 5_001);
     assert.equal((await result(port, "/sol/devnet", "getFeeForMessage", [message.toString("base64"), {}])).value, 5_001);
     assert.equal(solMessageFee(Buffer.from([1, 0])), null);
+    // 2026-11-30 A3-12 review: `null` for a message that does not parse or whose blockhash expired or was never issued
+    // (spec/07 §10: the wallet retries once with a new blockhash, then FeeQueryFailed); before, 5,000 and any blockhash.
+    for (const refused of [Buffer.from([1, 0]), messageWith(latest.blockhash), messageWith(base58Encode(Buffer.alloc(32, 6)))]) {
+      assert.equal((await result(port, "/sol/devnet", "getFeeForMessage", [refused.toString("base64"), {}])).value, null);
+    }
     // Held: recorded once, never answered; the other methods of the path are answered.
     const fresh = (await result(port, "/sol/devnet/hangsend", "getLatestBlockhash", [{}])).value.blockhash;
     const outcome = await new Promise((resolve) => {
@@ -568,9 +587,36 @@ test("a held send is recorded once and never answered", async () => {
       request.end(batch);
     });
     assert.equal(batched, "closed");
-    // The same bytes again: taken as the send already known, not a second one.
+    // The same bytes again: taken as the send already known, not a second one (counted in `posts`, 2026-11-30 A3-12 review).
     assert.equal(state.sends.length, 1);
+    assert.equal(state.sends[0].posts, 2);
     assert.equal(state.requests.filter((entry) => entry.path === "/evm/4/hangsend").length, 4);
+  });
+});
+
+// 2026-11-30 A3-12 review: `blackhole` holds a send like `hangsend` but never records it, so the chain never learns it.
+test("a blackholed send is held, never recorded and unknown to the chain", async () => {
+  await withServer(async ({ port, state }) => {
+    const held = (target, method, params) => new Promise((resolve) => {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+      const request = httpsRequest({
+        host: BIND, port, servername: MOCK_HOST, ca: leaf.cert, method: "POST", path: target, agent: false,
+        headers: { host: `${MOCK_HOST}:${port}`, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      }, () => resolve("answered"));
+      request.on("error", () => resolve("closed"));
+      request.setTimeout(700, () => { request.destroy(); });
+      request.end(body);
+    });
+    assert.equal(await held("/evm/4/blackhole", "eth_sendRawTransaction", [`0x${BESU}`]), "closed");
+    assert.equal(await result(port, "/evm/4/blackhole", "eth_getTransactionByHash", ["0x2e564c87eb4b40e7f469b2eec5aa5d18b0b46a24e8bf0919439cfb0e8fcae446"]), null);
+    assert.equal(await result(port, "/evm/4/blackhole", "eth_getTransactionCount", ["0xfe3b557e8fb62b89f4916b721be55ceb828dbd73", "pending"]), "0x0");
+    const blockhash = (await result(port, "/sol/devnet/blackhole", "getLatestBlockhash", [{}])).value.blockhash;
+    assert.equal(await held("/sol/devnet/blackhole", "sendTransaction", [solTx(9, blockhash), { encoding: "base64" }]), "closed");
+    assert.deepEqual((await result(port, "/sol/devnet/blackhole", "getSignatureStatuses", [[base58Encode(Buffer.alloc(64, 9))], {}])).value, [null]);
+    assert.equal(await held("/btc/testnet4/blackhole", "sendrawtransaction", ["00"]), "closed");
+    assert.ok(await result(port, "/btc/testnet4/blackhole", "getblockcount") > 0);
+    assert.deepEqual(state.sends, []);
+    assert.equal(state.requests.filter((entry) => entry.path.endsWith("/blackhole")).length, 8);
   });
 });
 

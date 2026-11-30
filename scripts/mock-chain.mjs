@@ -87,8 +87,11 @@ function freshState(options) {
 const bucket = (map, key, make) => { if (!map.has(key)) map.set(key, make()); return map.get(key); };
 const confirmed = (state, entry) => Date.now() - entry.at >= state.confirmMs;
 const elapsed = (state) => Math.floor((Date.now() - state.started) / 1_000);
+// 2026-11-30 A3-12 review: `posts` counts how often the same bytes reached the chain's send method (the first post and every
+// repeat the chain took as already known), so a lab row can tell a second signature apart from a repeat of the same bytes.
+// Before, a repeat was not counted anywhere but in the request log.
 function remember(state, kind, network, id, raw) {
-  const entry = { kind, network, id, raw, at: Date.now() };
+  const entry = { kind, network, id, raw, at: Date.now(), posts: 1 };
   state.sends.push(entry);
   return entry;
 }
@@ -185,7 +188,7 @@ function evm(state, chain, method, params) {
     }
     case "eth_sendRawTransaction": {
       const tx = decodeEvm(params[0], chain);
-      if (ledger.txs.has(tx.hash)) throw new RpcError(-32000, "already known");
+      if (ledger.txs.has(tx.hash)) { ledger.txs.get(tx.hash).entry.posts += 1; throw new RpcError(-32000, "already known"); }
       if (tx.nonce < count(tx.from, "latest")) throw new RpcError(-32000, "nonce too low");
       const rival = [...ledger.txs].find(([, other]) => other.tx.from === tx.from && other.tx.nonce === tx.nonce);
       if (rival) {
@@ -243,15 +246,19 @@ const tokenAccountData = (mint, owner) => Buffer.concat([
 export function solBlockhash(bytes) {
   const signatures = bytes[0];
   if (signatures === undefined || signatures >= 0x80) return null;
-  let at = 1 + 64 * signatures;
-  if (bytes[at] === undefined) return null;
-  if (bytes[at] & 0x80) at += 1;
+  return solMessageBlockhash(bytes.subarray(1 + 64 * signatures));
+}
+/** The recent blockhash of a legacy or v0 message (`null` when the bytes are not one). */
+export function solMessageBlockhash(message) {
+  let at = 0;
+  if (message[at] === undefined) return null;
+  if (message[at] & 0x80) at += 1;
   at += 3;
-  const keys = bytes[at];
+  const keys = message[at];
   if (keys === undefined || keys >= 0x80) return null;
   at += 1 + 32 * keys;
-  if (at + 32 > bytes.length) return null;
-  return base58Encode(bytes.subarray(at, at + 32));
+  if (at + 32 > message.length) return null;
+  return base58Encode(message.subarray(at, at + 32));
 }
 const COMPUTE_BUDGET = "ComputeBudget111111111111111111111111111111";
 /**
@@ -294,6 +301,8 @@ function solana(state, cluster, method, params, variant = "") {
   const slot = 300_000_000 + Math.floor(elapsed(state) * 2.5);
   const height = slot - 20_000_000;
   const context = (value) => ({ context: { apiVersion: "2.0.0", slot }, value });
+  // A blockhash this cluster's `getLatestBlockhash` issued and that has not expired.
+  const valid = (blockhash) => blockhash !== null && (ledger.hashes.get(blockhash) ?? -1) >= height;
   const tokenAccounts = () => {
     const map = new Map();
     for (const { mint, decimals } of SPL_MINTS[cluster]) {
@@ -327,8 +336,18 @@ function solana(state, cluster, method, params, variant = "") {
       ledger.hashes.set(blockhash, height + 150);
       return context({ blockhash, lastValidBlockHeight: height + 150 });
     }
-    case "isBlockhashValid": return context((ledger.hashes.get(params[0]) ?? -1) >= height);
-    case "getFeeForMessage": return context(solMessageFee(Buffer.from(String(params[0]), "base64")) ?? 5_000);
+    case "isBlockhashValid": return context(valid(params[0]));
+    // 2026-11-30 A3-12 review: `null` for a message that does not parse or whose blockhash this mock did not issue or that
+    // expired, as a node answers (the wallet's one retry with a new blockhash, then FeeQueryFailed, spec/07 §10). Before, an
+    // unparseable message got 5,000 and any blockhash was taken.
+    case "getFeeForMessage": {
+      const message = Buffer.from(String(params[0]), "base64");
+      const fee = solMessageFee(message);
+      return context(fee !== null && valid(solMessageBlockhash(message)) ? fee : null);
+    }
+    // The accounts are returned as they are before the transaction (a node returns them as after it): the app's own sends ask
+    // for none (only `err` and `unitsConsumed`, spec/07 §15.2), but a dApp simulation's balance changes (spec/07 §20.7) cannot
+    // be checked against this mock until it applies the transaction (2026-11-30 A3-12 review; spec/15 §17 'A3-12 부분').
     case "simulateTransaction": {
       const tokens = tokenAccounts();
       return context({ err: null, logs: [], unitsConsumed: 450, accounts: params[1]?.accounts ? params[1].accounts.addresses.map((address) => account(address, undefined, tokens)) : null, returnData: null });
@@ -340,10 +359,15 @@ function solana(state, cluster, method, params, variant = "") {
       if (bytes.length < 66 || bytes[0] < 1) throw new RpcError(-32602, "failed to deserialize transaction");
       const signature = base58Encode(bytes.subarray(1, 65));
       const blockhash = solBlockhash(bytes);
-      if (blockhash !== null && (ledger.hashes.get(blockhash) ?? height) < height) {
+      if (blockhash === null) throw new RpcError(-32602, "failed to deserialize transaction");
+      // 2026-11-30 A3-12 review: a blockhash this mock never issued on this cluster (another cluster's, made up) is refused
+      // like an expired one, as a node does; before, only an issued and expired one was refused and an unknown one landed.
+      if (!valid(blockhash)) {
         throw new RpcError(-32002, "Transaction simulation failed: Blockhash not found", { err: "BlockhashNotFound", logs: [] });
       }
-      if (!ledger.txs.has(signature)) ledger.txs.set(signature, { slot, dropped: variant === "drop", entry: remember(state, "sol", cluster, signature, params[0]) });
+      const known = ledger.txs.get(signature);
+      if (known) known.entry.posts += 1;
+      else ledger.txs.set(signature, { slot, dropped: variant === "drop", entry: remember(state, "sol", cluster, signature, params[0]) });
       return signature;
     }
     case "getSignatureStatuses": return context(params[0].map((signature) => {
@@ -466,7 +490,11 @@ function bitcoin(state, net) {
     const { tx, reason } = accept(raw);
     if (variant === "minfee" && reason === null) throw new RpcError(-26, "mempool min fee not met");
     if (reason === "missing-inputs") throw new RpcError(-25, "bad-txns-inputs-missingorspent");
-    if (reason !== null) throw new RpcError(-27, "txn-already-in-mempool");
+    if (reason !== null) {
+      const known = ledger.txs.get(tx.txid)?.entry;
+      if (known) known.posts += 1;
+      throw new RpcError(-27, "txn-already-in-mempool");
+    }
     for (const [id, other] of ledger.txs) {
       const conflict = other.entry !== null && other.tx.prevouts.some((a) => tx.prevouts.some((b) => a.txid === b.txid && a.vout === b.vout));
       if (!conflict) continue;
@@ -710,6 +738,8 @@ function rpcAnswer(call, request) {
   }
 }
 const FAULT_SLOW_MS = 120_000;
+// The paths whose send is held and never answered: `hangsend` records it, `blackhole` does not (2026-11-30 A3-12 review).
+const HELD_PATHS = ["hangsend", "blackhole"];
 /** Broken answers for the transport tests (A3-2): every body is fixed and nothing is read from the request. */
 function fault(response, kind, argument, headers = {}) {
   const body = Buffer.from('{"jsonrpc":"2.0","id":1,"result":"0x1"}');
@@ -831,6 +861,10 @@ export function createMock(options = {}) {
       // with no timeout at all.
       // 2026-11-29 A3-12: Solana's `sendTransaction` and Bitcoin Core's `sendrawtransaction` are held the same under
       // `/sol/<cluster>/hangsend` and `/btc/<network>/hangsend`.
+      // 2026-11-30 A3-12 review: `/<evm|sol|btc>/<network>/blackhole` holds a send the same but never records it, so the
+      // chain never knows the transaction (`eth_getTransactionByHash` null, no status, no mempool entry) and a timed-out send
+      // stays "unknown" (spec/03 §5.3) for the lab to see before and after a restart; `hangsend` records it, so its unknown
+      // result was resolved at the next tracking round.
       const chainOf = { evm: (method, params) => evm(state, Number(network), method, params), sol: (method, params) => solana(state, network, method, params),
         btc: (method, params) => bitcoinRpc(state, network, method, params) };
       const sendMethod = { evm: "eth_sendRawTransaction", sol: "sendTransaction", btc: "sendrawtransaction" }[root];
@@ -838,26 +872,28 @@ export function createMock(options = {}) {
         ? json.filter((one) => one?.method === sendMethod)
         : (json?.method === sendMethod ? [json] : []);
       const knownNetwork = root === "evm" ? /^[1-9]\d{0,9}$/u.test(network ?? "") : root === "sol" ? Object.hasOwn(SOL_GENESIS, network ?? "") : root === "btc" && Object.hasOwn(BTC, network ?? "");
-      if (knownNetwork && rest.length === 1 && rest[0] === "hangsend" && request.method === "POST" && held.length > 0) {
-        for (const one of held) {
-          try { chainOf[root](one.method, one.params ?? []); } catch { /* an invalid send is held the same */ }
+      if (knownNetwork && rest.length === 1 && HELD_PATHS.includes(rest[0]) && request.method === "POST" && held.length > 0) {
+        if (rest[0] === "hangsend") {
+          for (const one of held) {
+            try { chainOf[root](one.method, one.params ?? []); } catch { /* an invalid send is held the same */ }
+          }
         }
         const timer = setTimeout(() => response.destroy(), FAULT_SLOW_MS);
         timer.unref();
         response.on("close", () => clearTimeout(timer));
         return;
       }
-      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && (rest.length === 0 || (rest.length === 1 && ["nosim", "hangsend"].includes(rest[0])))) {
+      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && (rest.length === 0 || (rest.length === 1 && ["nosim", ...HELD_PATHS].includes(rest[0])))) {
         rpc((method, params) => {
           if (rest[0] === "nosim" && method === "eth_simulateV1") throw unknownMethod();
           return evm(state, Number(network), method, params);
         });
       }
-      else if (root === "sol" && Object.hasOwn(SOL_GENESIS, network ?? "") && (rest.length === 0 || (rest.length === 1 && ["drop", "hangsend"].includes(rest[0])))) {
+      else if (root === "sol" && Object.hasOwn(SOL_GENESIS, network ?? "") && (rest.length === 0 || (rest.length === 1 && ["drop", ...HELD_PATHS].includes(rest[0])))) {
         rpc((method, params) => solana(state, network, method, params, rest[0] ?? ""));
       } else if (root === "btc" && Object.hasOwn(BTC, network ?? "")) {
         if (rest[0] === "api" && rest[1] === "v2") btc(network, "blockbook", rest.slice(2));
-        else if (rest.length === 0 || (rest.length === 1 && ["minfee", "hangsend"].includes(rest[0]))) rpc((method, params) => bitcoinRpc(state, network, method, params, rest[0] ?? ""));
+        else if (rest.length === 0 || (rest.length === 1 && ["minfee", ...HELD_PATHS].includes(rest[0]))) rpc((method, params) => bitcoinRpc(state, network, method, params, rest[0] ?? ""));
         else send(404, "text/plain", "not found");
       } else if (root === "esplora" && Object.hasOwn(BTC, network ?? "")) btc(network, "esplora", rest);
       else if (root === "zec" && Object.hasOwn(ZEC, network ?? "")) {
