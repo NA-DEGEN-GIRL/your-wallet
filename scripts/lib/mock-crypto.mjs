@@ -208,3 +208,31 @@ export function segwitScript(address) {
   }
   return Buffer.from([version === 0 ? 0 : 0x50 + version, program.length, ...program]);
 }
+
+// --- Solana program-derived addresses (2026-11-29 A3-12: the SPL token accounts of the mock) ------------------------
+const ED_P = (1n << 255n) - 19n;
+const edPow = (base, exponent) => {
+  let result = 1n;
+  let value = ((base % ED_P) + ED_P) % ED_P;
+  for (let e = exponent; e > 0n; e >>= 1n) {
+    if (e & 1n) result = (result * value) % ED_P;
+    value = (value * value) % ED_P;
+  }
+  return result;
+};
+const ED_D = (((-121665n * edPow(121666n, ED_P - 2n)) % ED_P) + ED_P) % ED_P;
+/** `CompressedEdwardsY::decompress().is_some()` (curve25519-dalek, as Solana's `bytes_are_curve_point`): x² = (y²−1)/(d·y²+1) has a root. */
+export function onCurve(bytes) {
+  const y = BigInt(`0x${hex(Buffer.from(bytes).reverse())}`) & ((1n << 255n) - 1n);
+  const yy = (y * y) % ED_P;
+  const ratio = (((yy - 1n + ED_P) % ED_P) * edPow((ED_D * yy + 1n) % ED_P, ED_P - 2n)) % ED_P;
+  return ratio === 0n || edPow(ratio, (ED_P - 1n) / 2n) === 1n;
+}
+/** `find_program_address(seeds, program)`: the first bump from 255 down whose hash is off the curve. */
+export function findProgramAddress(seeds, program) {
+  for (let bump = 255; bump >= 0; bump -= 1) {
+    const hash = sha256(Buffer.concat([...seeds.map((seed) => Buffer.from(seed)), Buffer.from([bump]), Buffer.from(program), Buffer.from("ProgramDerivedAddress")]));
+    if (!onCurve(hash)) return [hash, bump];
+  }
+  throw new Error("no program address");
+}

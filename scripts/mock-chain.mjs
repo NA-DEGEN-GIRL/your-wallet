@@ -11,7 +11,8 @@ import path from "node:path";
 import { createSecureContext } from "node:tls";
 import { fileURLToPath } from "node:url";
 import {
-  base58CheckDecode, base58Decode, base58Encode, blake2b, hex, keccak256, recoverAddress, rlpDecode, rlpEncode, segwitScript, sha256, sha256d,
+  base58CheckDecode, base58Decode, base58Encode, blake2b, findProgramAddress, hex, keccak256, recoverAddress, rlpDecode, rlpEncode, segwitScript,
+  sha256, sha256d,
 } from "./lib/mock-crypto.mjs";
 
 export const BIND = "127.0.0.1";
@@ -212,13 +213,103 @@ function evm(state, chain, method, params) {
 }
 
 // --- Solana --------------------------------------------------------------------------------------------------------
-function solana(state, cluster, method, params) {
-  const ledger = bucket(state.sol, cluster, () => ({ txs: new Map(), funded: new Set() }));
+// 2026-11-29 A3-12: the allowlisted SPL mints (yw-core sol/template.rs; the test compares them) and, for every address whose
+// balance was asked, its associated token account of each mint (derived as yw-core sol/pda.rs) holding 25 tokens; any other
+// token account is missing, so a send to a new address creates the recipient's ATA. The blockhash is a new one at every
+// height and is valid for 150 heights (lastValidBlockHeight); a send whose message names a blockhash the mock issued and
+// that expired is refused ("Blockhash not found"), as a node does. Before, one fixed blockhash never expired and no token
+// account existed.
+// `/sol/<cluster>/drop`: the send is recorded and answered but never lands (no status), so its blockhash expires (about
+// 60 s) and the app proves the expiry. `/sol/<cluster>/hangsend`: the send is recorded and never answered (as EVM's).
+export const SPL_MINTS = {
+  mainnet: [{ mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", decimals: 6 }, { mint: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", decimals: 6 }],
+  devnet: [{ mint: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", decimals: 6 }],
+};
+export const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+export const ATA_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+const SPL_AMOUNT = 25_000_000n;
+const noneOption = () => Buffer.alloc(36);
+/** The associated token account of `owner` for `mint` (classic Token program). */
+export function associatedTokenAddress(owner, mint) {
+  return base58Encode(findProgramAddress([base58Decode(owner), base58Decode(TOKEN_PROGRAM), base58Decode(mint)], base58Decode(ATA_PROGRAM))[0]);
+}
+// The 82-byte mint layout: authority, supply, decimals, initialized, no freeze authority.
+const mintData = (decimals) => Buffer.concat([Buffer.from([1, 0, 0, 0]), sha256("mock mint authority"), le64(10n ** 15n), Buffer.from([decimals, 1]), noneOption()]);
+// The 165-byte token account layout: mint, owner, amount, no delegate, initialized, not native, nothing delegated, no close authority.
+const tokenAccountData = (mint, owner) => Buffer.concat([
+  base58Decode(mint), base58Decode(owner), le64(SPL_AMOUNT), noneOption(), Buffer.from([1]), Buffer.alloc(12), Buffer.alloc(8), noneOption(),
+]);
+/** The recent blockhash of a legacy or v0 transaction (`null` when the bytes are not one). */
+export function solBlockhash(bytes) {
+  const signatures = bytes[0];
+  if (signatures === undefined || signatures >= 0x80) return null;
+  let at = 1 + 64 * signatures;
+  if (bytes[at] === undefined) return null;
+  if (bytes[at] & 0x80) at += 1;
+  at += 3;
+  const keys = bytes[at];
+  if (keys === undefined || keys >= 0x80) return null;
+  at += 1 + 32 * keys;
+  if (at + 32 > bytes.length) return null;
+  return base58Encode(bytes.subarray(at, at + 32));
+}
+const COMPUTE_BUDGET = "ComputeBudget111111111111111111111111111111";
+/**
+ * The fee of a legacy or v0 message as a node computes it (2026-11-29 A3-12): 5,000 lamports per signature plus the
+ * priority fee ceil(unit limit × unit price / 10^6) of its ComputeBudget instructions (limit 200,000 per other instruction
+ * when none is set). Before, a fixed 5,000, which disagreed with the wallet's own fee by the priority fee, so a max send
+ * (where the wallet checks the two are equal, spec/07 §11) was blocked. `null` when the bytes are not a message.
+ */
+export function solMessageFee(message) {
+  let at = 0;
+  const byte = () => { if (at >= message.length) throw new Error("short"); return message[at++]; };
+  const compact = () => { const value = byte(); if (value >= 0x80) throw new Error("long"); return value; };
+  try {
+    if (message[0] & 0x80) at += 1;
+    const signatures = byte();
+    byte(); byte();
+    const keys = Array.from({ length: compact() }, () => { const key = base58Encode(message.subarray(at, at + 32)); at += 32; return key; });
+    at += 32;
+    if (at > message.length) return null;
+    let limit = null;
+    let price = 0n;
+    let others = 0;
+    for (let count = compact(), index = 0; index < count; index += 1) {
+      const program = keys[byte()];
+      const accounts = compact();
+      at += accounts;
+      const size = compact();
+      const data = message.subarray(at, at + size);
+      at += size;
+      if (program !== COMPUTE_BUDGET) others += 1;
+      else if (data[0] === 2 && data.length >= 5) limit = BigInt(data.readUInt32LE(1));
+      else if (data[0] === 3 && data.length >= 9) price = data.readBigUInt64LE(1);
+    }
+    const units = limit ?? BigInt(Math.min(1_400_000, 200_000 * others));
+    return 5_000 * signatures + Number((units * price + 999_999n) / 1_000_000n);
+  } catch { return null; }
+}
+function solana(state, cluster, method, params, variant = "") {
+  const ledger = bucket(state.sol, cluster, () => ({ txs: new Map(), funded: new Set(), hashes: new Map() }));
   const slot = 300_000_000 + Math.floor(elapsed(state) * 2.5);
   const height = slot - 20_000_000;
   const context = (value) => ({ context: { apiVersion: "2.0.0", slot }, value });
-  const account = (address) => (ledger.funded.has(address)
-    ? { data: ["", "base64"], executable: false, lamports: 5_000_000_000, owner: SYSTEM_PROGRAM, rentEpoch: 0, space: 0 } : null);
+  const tokenAccounts = () => {
+    const map = new Map();
+    for (const { mint, decimals } of SPL_MINTS[cluster]) {
+      map.set(mint, { lamports: 1_461_600, owner: TOKEN_PROGRAM, data: mintData(decimals) });
+      for (const owner of ledger.funded) map.set(associatedTokenAddress(owner, mint), { lamports: 2_039_280, owner: TOKEN_PROGRAM, data: tokenAccountData(mint, owner) });
+    }
+    return map;
+  };
+  const account = (address, config, tokens) => {
+    if (ledger.funded.has(address)) return { data: ["", "base64"], executable: false, lamports: 5_000_000_000, owner: SYSTEM_PROGRAM, rentEpoch: 0, space: 0 };
+    const token = tokens.get(address);
+    if (!token) return null;
+    const from = config?.dataSlice?.offset ?? 0;
+    const data = config?.dataSlice ? token.data.subarray(from, from + (config.dataSlice.length ?? 0)) : token.data;
+    return { data: [data.toString("base64"), "base64"], executable: false, lamports: token.lamports, owner: token.owner, rentEpoch: 0, space: token.data.length };
+  };
   switch (method) {
     case "getGenesisHash": return SOL_GENESIS[cluster];
     case "getHealth": return "ok";
@@ -227,26 +318,37 @@ function solana(state, cluster, method, params) {
     case "getEpochInfo": return { absoluteSlot: slot, blockHeight: height, epoch: 700, slotIndex: 1, slotsInEpoch: 432_000 };
     // An address whose balance was asked is the wallet's own and has coins; any other address is empty (a new account).
     case "getBalance": ledger.funded.add(params[0]); return context(5_000_000_000);
-    case "getAccountInfo": return context(account(params[0]));
-    case "getMultipleAccounts": return context(params[0].map(account));
+    case "getAccountInfo": return context(account(params[0], params[1], tokenAccounts()));
+    case "getMultipleAccounts": { const tokens = tokenAccounts(); return context(params[0].map((address) => account(address, params[1], tokens))); }
     case "getMinimumBalanceForRentExemption": return (128 + params[0]) * 6_960;
     case "getRecentPrioritizationFees": return [{ slot: slot - 1, prioritizationFee: 1_000 }, { slot, prioritizationFee: 1_000 }];
-    case "getLatestBlockhash": return context({ blockhash: base58Encode(sha256(`mock blockhash ${cluster}`)), lastValidBlockHeight: height + 150 });
-    case "isBlockhashValid": return context(true);
-    case "getFeeForMessage": return context(5_000);
-    case "simulateTransaction": return context({ err: null, logs: [], unitsConsumed: 450, accounts: params[1]?.accounts ? params[1].accounts.addresses.map(account) : null, returnData: null });
+    case "getLatestBlockhash": {
+      const blockhash = base58Encode(sha256(`mock blockhash ${cluster} ${height}`));
+      ledger.hashes.set(blockhash, height + 150);
+      return context({ blockhash, lastValidBlockHeight: height + 150 });
+    }
+    case "isBlockhashValid": return context((ledger.hashes.get(params[0]) ?? -1) >= height);
+    case "getFeeForMessage": return context(solMessageFee(Buffer.from(String(params[0]), "base64")) ?? 5_000);
+    case "simulateTransaction": {
+      const tokens = tokenAccounts();
+      return context({ err: null, logs: [], unitsConsumed: 450, accounts: params[1]?.accounts ? params[1].accounts.addresses.map((address) => account(address, undefined, tokens)) : null, returnData: null });
+    }
     case "getSignaturesForAddress": return [];
     case "getTransaction": return null;
     case "sendTransaction": {
       const bytes = Buffer.from(params[0], "base64");
       if (bytes.length < 66 || bytes[0] < 1) throw new RpcError(-32602, "failed to deserialize transaction");
       const signature = base58Encode(bytes.subarray(1, 65));
-      if (!ledger.txs.has(signature)) ledger.txs.set(signature, { slot, entry: remember(state, "sol", cluster, signature, params[0]) });
+      const blockhash = solBlockhash(bytes);
+      if (blockhash !== null && (ledger.hashes.get(blockhash) ?? height) < height) {
+        throw new RpcError(-32002, "Transaction simulation failed: Blockhash not found", { err: "BlockhashNotFound", logs: [] });
+      }
+      if (!ledger.txs.has(signature)) ledger.txs.set(signature, { slot, dropped: variant === "drop", entry: remember(state, "sol", cluster, signature, params[0]) });
       return signature;
     }
     case "getSignatureStatuses": return context(params[0].map((signature) => {
       const found = ledger.txs.get(signature);
-      if (!found) return null;
+      if (!found || found.dropped) return null;
       const done = confirmed(state, found.entry);
       return { slot: found.slot, confirmations: done ? null : 0, err: null, confirmationStatus: done ? "finalized" : "processed", status: { Ok: null } };
     }));
@@ -360,8 +462,9 @@ function bitcoin(state, net) {
     const total = tx.prevouts.reduce((sum, outpoint) => sum + (prevout(outpoint)?.value ?? 0n), 0n);
     return { tx, reason, fee: total - tx.outputs.reduce((sum, output) => sum + output.value, 0n) };
   };
-  const send = (raw) => {
+  const send = (raw, variant = "") => {
     const { tx, reason } = accept(raw);
+    if (variant === "minfee" && reason === null) throw new RpcError(-26, "mempool min fee not met");
     if (reason === "missing-inputs") throw new RpcError(-25, "bad-txns-inputs-missingorspent");
     if (reason !== null) throw new RpcError(-27, "txn-already-in-mempool");
     for (const [id, other] of ledger.txs) {
@@ -404,7 +507,7 @@ function bbAddress(chain, address, details) {
     ...(details === "txs" ? { page: 1, totalPages: 1, itemsOnPage: 50, transactions: txs.map((found) => bbTx(chain, found)) } : {}),
   };
 }
-function bitcoinRpc(state, net, method, params) {
+function bitcoinRpc(state, net, method, params, variant = "") {
   const chain = bitcoin(state, net);
   const tx = (txid) => {
     const found = chain.ledger.txs.get(txid);
@@ -424,9 +527,10 @@ function bitcoinRpc(state, net, method, params) {
     case "testmempoolaccept": {
       const { tx: decoded, reason, fee } = chain.accept(params[0][0]);
       const head = { txid: decoded.txid, wtxid: decoded.wtxid };
-      return [reason === null ? { ...head, allowed: true, vsize: decoded.vsize, fees: { base: amount(fee) } } : { ...head, allowed: false, "reject-reason": reason }];
+      const refused = reason ?? (variant === "minfee" ? "mempool min fee not met" : null);
+      return [refused === null ? { ...head, allowed: true, vsize: decoded.vsize, fees: { base: amount(fee) } } : { ...head, allowed: false, "reject-reason": refused }];
     }
-    case "sendrawtransaction": return chain.send(params[0]);
+    case "sendrawtransaction": return chain.send(params[0], variant);
     case "gettxout": {
       const found = chain.ledger.txs.get(params[0]);
       const output = found?.tx.outputs[params[1]];
@@ -725,13 +829,18 @@ export function createMock(options = {}) {
       // 2026-11-29 A3-11 review: a batch that holds a send is held the same (each send in it recorded, nothing answered);
       // before, a batch fell through to the normal handler and its send was answered at once, so a timeout run could pass
       // with no timeout at all.
-      const held = Array.isArray(json)
-        ? json.filter((one) => one?.method === "eth_sendRawTransaction")
-        : (json?.method === "eth_sendRawTransaction" ? [json] : []);
-      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && rest.length === 1 && rest[0] === "hangsend"
-        && request.method === "POST" && held.length > 0) {
+      // 2026-11-29 A3-12: Solana's `sendTransaction` and Bitcoin Core's `sendrawtransaction` are held the same under
+      // `/sol/<cluster>/hangsend` and `/btc/<network>/hangsend`.
+      const chainOf = { evm: (method, params) => evm(state, Number(network), method, params), sol: (method, params) => solana(state, network, method, params),
+        btc: (method, params) => bitcoinRpc(state, network, method, params) };
+      const sendMethod = { evm: "eth_sendRawTransaction", sol: "sendTransaction", btc: "sendrawtransaction" }[root];
+      const held = sendMethod === undefined ? [] : Array.isArray(json)
+        ? json.filter((one) => one?.method === sendMethod)
+        : (json?.method === sendMethod ? [json] : []);
+      const knownNetwork = root === "evm" ? /^[1-9]\d{0,9}$/u.test(network ?? "") : root === "sol" ? Object.hasOwn(SOL_GENESIS, network ?? "") : root === "btc" && Object.hasOwn(BTC, network ?? "");
+      if (knownNetwork && rest.length === 1 && rest[0] === "hangsend" && request.method === "POST" && held.length > 0) {
         for (const one of held) {
-          try { evm(state, Number(network), one.method, one.params ?? []); } catch { /* an invalid send is held the same */ }
+          try { chainOf[root](one.method, one.params ?? []); } catch { /* an invalid send is held the same */ }
         }
         const timer = setTimeout(() => response.destroy(), FAULT_SLOW_MS);
         timer.unref();
@@ -744,10 +853,12 @@ export function createMock(options = {}) {
           return evm(state, Number(network), method, params);
         });
       }
-      else if (root === "sol" && Object.hasOwn(SOL_GENESIS, network ?? "")) rpc((method, params) => solana(state, network, method, params));
-      else if (root === "btc" && Object.hasOwn(BTC, network ?? "")) {
+      else if (root === "sol" && Object.hasOwn(SOL_GENESIS, network ?? "") && (rest.length === 0 || (rest.length === 1 && ["drop", "hangsend"].includes(rest[0])))) {
+        rpc((method, params) => solana(state, network, method, params, rest[0] ?? ""));
+      } else if (root === "btc" && Object.hasOwn(BTC, network ?? "")) {
         if (rest[0] === "api" && rest[1] === "v2") btc(network, "blockbook", rest.slice(2));
-        else rpc((method, params) => bitcoinRpc(state, network, method, params));
+        else if (rest.length === 0 || (rest.length === 1 && ["minfee", "hangsend"].includes(rest[0]))) rpc((method, params) => bitcoinRpc(state, network, method, params, rest[0] ?? ""));
+        else send(404, "text/plain", "not found");
       } else if (root === "esplora" && Object.hasOwn(BTC, network ?? "")) btc(network, "esplora", rest);
       else if (root === "zec" && Object.hasOwn(ZEC, network ?? "")) {
         if (rest.join("/").startsWith("api/v2/utxo/")) {

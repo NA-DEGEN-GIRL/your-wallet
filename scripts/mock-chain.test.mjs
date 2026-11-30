@@ -9,10 +9,10 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { base58Decode, base58Encode, blake2b, hex, keccak256, rlpDecode, rlpEncode, segwitScript } from "./lib/mock-crypto.mjs";
+import { base58Decode, base58Encode, blake2b, hex, keccak256, onCurve, rlpDecode, rlpEncode, segwitScript } from "./lib/mock-crypto.mjs";
 import {
   ALL_HOSTS, APP_HOST, BIND, BTC, BTC_FUNDED, EVM_GENESIS, FIXED_HOSTS, GUEST, LEAF_HOSTS, MOCK_HOST, SOL_GENESIS, UNTRUSTED_HOST, WRONG_HOST, ZEC,
-  createMock, decodeBtc, decodeZec, fundingTx, listText, parseArguments, startMock,
+  SPL_MINTS, TOKEN_PROGRAM, associatedTokenAddress, createMock, decodeBtc, decodeZec, fundingTx, listText, parseArguments, solBlockhash, solMessageFee, startMock,
 } from "./mock-chain.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -331,6 +331,103 @@ test("Bitcoin: Core, Blockbook and Esplora agree; a send is recorded and spends 
       state.confirmMs = 600_000;
     }
   }, { confirmMs: 600_000 });
+});
+
+// 2026-11-29 A3-12: the allowlisted SPL mints and the wallet's own token accounts, derived as yw-core does.
+test("Solana: SPL mints and associated token accounts", async () => {
+  const template = await read("crates/yw-core/src/sol/template.rs");
+  for (const list of Object.values(SPL_MINTS)) for (const { mint } of list) assert.ok(template.includes(`// ${mint}`), mint);
+  // yw-core sol/pda.rs usdc_ata_of_the_abandon_account.
+  assert.equal(associatedTokenAddress("HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), "5N3f1tj9v1vc5TUZ8S7mCAnVmjVKrfnzXWhxLaxyZAgt");
+  assert.equal(associatedTokenAddress("Hh8QwFUA6MtVu1qAoq12ucvFHNwCcVTV7hpWjeY1Hztb", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), "8X8ts1CnpZmtqApE2rREA97xEJuSRcomPGVcMFdS2cgY");
+  assert.equal(onCurve(base58Decode(TOKEN_PROGRAM)), true);
+  assert.equal(onCurve(base58Decode("ComputeBudget111111111111111111111111111111")), false);
+  await withServer(async ({ port }) => {
+    const owner = "HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk";
+    const mint = SPL_MINTS.devnet[0].mint;
+    const ata = associatedTokenAddress(owner, mint);
+    const info = async (address) => (await result(port, "/sol/devnet", "getAccountInfo", [address, { encoding: "base64" }])).value;
+    assert.equal(await info(ata), null);
+    await result(port, "/sol/devnet", "getBalance", [owner]);
+    const mintAccount = await info(mint);
+    const mintBytes = Buffer.from(mintAccount.data[0], "base64");
+    assert.deepEqual([mintAccount.owner, mintBytes.length, mintBytes[44], mintBytes[45]], [TOKEN_PROGRAM, 82, 6, 1]);
+    const token = await info(ata);
+    const tokenBytes = Buffer.from(token.data[0], "base64");
+    assert.deepEqual([token.owner, tokenBytes.length, base58Encode(tokenBytes.subarray(0, 32)), base58Encode(tokenBytes.subarray(32, 64)), tokenBytes.readBigUInt64LE(64), tokenBytes[108]],
+      [TOKEN_PROGRAM, 165, mint, owner, 25_000_000n, 1]);
+    assert.equal((await result(port, "/sol/devnet", "getAccountInfo", [ata, { dataSlice: { offset: 0, length: 0 } }])).value.data[0], "");
+    // The recipient's account is missing: the send creates it. A mainnet mint is not a devnet account.
+    assert.equal(await info(associatedTokenAddress("Hh8QwFUA6MtVu1qAoq12ucvFHNwCcVTV7hpWjeY1Hztb", mint)), null);
+    assert.equal(await info(SPL_MINTS.mainnet[0].mint), null);
+    const many = (await result(port, "/sol/devnet", "getMultipleAccounts", [[owner, ata, mint, "1".repeat(32)], { encoding: "base64" }])).value;
+    assert.deepEqual(many.map((entry) => entry?.owner ?? null), ["1".repeat(32), TOKEN_PROGRAM, TOKEN_PROGRAM, null]);
+  });
+});
+
+// A legacy transaction (one signature) whose message names `blockhash`.
+const solTx = (seed, blockhash) => Buffer.concat([Buffer.from([1]), Buffer.alloc(64, seed), Buffer.from([1, 0, 1, 2]), Buffer.alloc(64, 7), base58Decode(blockhash), Buffer.from([0])]).toString("base64");
+
+test("Solana: a blockhash expires after 150 heights; drop never lands; a held send is never answered", async () => {
+  await withServer(async ({ port, state }) => {
+    const latest = (await result(port, "/sol/devnet", "getLatestBlockhash", [{}])).value;
+    assert.equal(latest.lastValidBlockHeight - (await result(port, "/sol/devnet", "getBlockHeight")), 150);
+    assert.equal(solBlockhash(Buffer.from(solTx(4, latest.blockhash), "base64")), latest.blockhash);
+    assert.equal((await result(port, "/sol/devnet", "isBlockhashValid", [latest.blockhash, {}])).value, true);
+    assert.equal((await result(port, "/sol/devnet", "isBlockhashValid", ["1".repeat(32), {}])).value, false);
+    // Dropped: answered and recorded, never a status.
+    const dropped = await result(port, "/sol/devnet/drop", "sendTransaction", [solTx(5, latest.blockhash), { encoding: "base64" }]);
+    state.confirmMs = 0;
+    assert.deepEqual((await result(port, "/sol/devnet", "getSignatureStatuses", [[dropped], {}])).value, [null]);
+    // Expired: 150 heights later (60 s of the mock's clock) the blockhash is no longer valid and a send naming it is refused.
+    state.started -= 61_000;
+    assert.equal((await result(port, "/sol/devnet", "isBlockhashValid", [latest.blockhash, {}])).value, false);
+    const late = await rpc(port, "/sol/devnet", "sendTransaction", [solTx(6, latest.blockhash), { encoding: "base64" }]);
+    assert.deepEqual([late.error.code, late.error.message], [-32002, "Transaction simulation failed: Blockhash not found"]);
+    assert.equal(state.sends.length, 1);
+    // The fee of a message: 5,000 per signature plus ceil(limit × price / 10^6) (the wallet's own formula, spec/07 §11).
+    const budget = base58Decode("ComputeBudget111111111111111111111111111111");
+    const limit = Buffer.from([2, 0x58, 0x02, 0, 0]);
+    const price = Buffer.from([3, 0xe8, 0x03, 0, 0, 0, 0, 0, 0]);
+    const message = Buffer.concat([Buffer.from([1, 0, 1, 2]), Buffer.alloc(32, 9), budget, base58Decode(latest.blockhash), Buffer.from([2, 1, 0, limit.length]), limit, Buffer.from([1, 0, price.length]), price]);
+    assert.equal(solMessageFee(message), 5_001);
+    assert.equal((await result(port, "/sol/devnet", "getFeeForMessage", [message.toString("base64"), {}])).value, 5_001);
+    assert.equal(solMessageFee(Buffer.from([1, 0])), null);
+    // Held: recorded once, never answered; the other methods of the path are answered.
+    const fresh = (await result(port, "/sol/devnet/hangsend", "getLatestBlockhash", [{}])).value.blockhash;
+    const outcome = await new Promise((resolve) => {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [solTx(8, fresh), { encoding: "base64" }] });
+      const request = httpsRequest({
+        host: BIND, port, servername: MOCK_HOST, ca: leaf.cert, method: "POST", path: "/sol/devnet/hangsend", agent: false,
+        headers: { host: `${MOCK_HOST}:${port}`, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      }, () => resolve("answered"));
+      request.on("error", () => resolve("closed"));
+      request.setTimeout(700, () => { request.destroy(); });
+      request.end(body);
+    });
+    assert.equal(outcome, "closed");
+    assert.deepEqual(state.sends.map(({ kind, id: sent }) => [kind, sent]), [["sol", dropped], ["sol", base58Encode(Buffer.alloc(64, 8))]]);
+    assert.equal((await ask(port, { target: "/sol/devnet/other", body: { jsonrpc: "2.0", id: 1, method: "getHealth", params: [] } })).status, 404);
+  });
+});
+
+// 2026-11-29 A3-12: `/btc/<network>/minfee` refuses every send for the mempool's minimum fee (nothing is recorded).
+test("Bitcoin: the minfee path refuses a send that the plain path takes", async () => {
+  await withServer(async ({ port, state }) => {
+    const address = BTC_FUNDED[1];
+    const { txid } = decodeBtc(fundingTx(address));
+    const raw = spend(txid, 999_000n, segwitScript(address));
+    const [checked] = await result(port, "/btc/testnet4/minfee", "testmempoolaccept", [[raw]]);
+    assert.deepEqual([checked.allowed, checked["reject-reason"]], [false, "mempool min fee not met"]);
+    const refused = await rpc(port, "/btc/testnet4/minfee", "sendrawtransaction", [raw]);
+    assert.deepEqual([refused.error.code, refused.error.message], [-26, "mempool min fee not met"]);
+    assert.equal(state.sends.length, 0);
+    assert.equal((await result(port, "/btc/testnet4/minfee", "getblockhash", [0])), BTC.testnet4.genesis);
+    assert.equal((await result(port, "/btc/testnet4", "testmempoolaccept", [[raw]]))[0].allowed, true);
+    assert.equal(await result(port, "/btc/testnet4", "sendrawtransaction", [raw]), decodeBtc(raw).txid);
+    assert.equal(state.sends.length, 1);
+    assert.equal((await ask(port, { target: "/btc/testnet4/other", body: { jsonrpc: "2.0", id: 1, method: "getblockcount", params: [] } })).status, 404);
+  });
 });
 
 test("Zcash: identity, upgrades, coins and the ZIP 244 txid of a send", async () => {
