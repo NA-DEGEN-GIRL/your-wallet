@@ -512,6 +512,8 @@ public final class JvmTests {
     /**
      * 2026-11-30 A3-13 (spec/15 §8.5): a report is the revision and scroll of the last draw, once; a scroll moved after
      * that draw is not reported before it is drawn; nothing is reported for revision 0 (nothing drawn, or hidden).
+     * 2026-12-01 (A3-13 review): the same draw is reported again after focus or resume came back, or a touch cleared the
+     * obscured state.
      */
     private static void drawnScroll() {
         DrawnScroll drawn = new DrawnScroll();
@@ -534,6 +536,19 @@ public final class JvmTests {
         check(drawn.drew(4, 400), "drawn again after the gate");
         long[] again = drawn.take();
         check(again != null && again[0] == 4 && again[1] == 400, "reported again after being hidden");
+        // 2026-12-01 A3-13 review: Rust refused that report (not in the foreground); focus comes back.
+        check(!drawn.drew(4, 400) && drawn.take() == null, "the same draw is not due by itself");
+        drawn.again();
+        check(drawn.drew(4, 400), "after again() the same draw is due");
+        long[] refocused = drawn.take();
+        check(refocused != null && refocused[0] == 4 && refocused[1] == 400, "the same draw reported again");
+        check(drawn.take() == null, "again, once");
+        check(!drawn.touched(0), "an unobscured touch after an unobscured one asks nothing");
+        check(!drawn.touched(DrawnScroll.OBSCURED_FLAGS & 0x2), "an obscured touch asks nothing");
+        check(!drawn.touched(0x1), "another obscured touch asks nothing");
+        check(drawn.touched(0x20), "an unobscured touch after an obscured one asks for the draw again");
+        check(drawn.drew(4, 400) && drawn.take()[1] == 400, "and the same draw is reported");
+        check(!drawn.touched(0), "only once");
     }
 
     /** 2026-11-25 A2-7 (spec/15 §9.2): the four text layers hold exactly printable ASCII; words and letters a-z. */

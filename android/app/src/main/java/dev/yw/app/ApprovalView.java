@@ -196,6 +196,22 @@ final class ApprovalView extends View {
         return model;
     }
 
+    /**
+     * The draw is reported again (2026-12-01 A3-13 review, {@link DrawnScroll#again}): called after the window's focus
+     * or resume came back was sent, so the next draw's report reaches Rust after it and counts what is on the screen.
+     */
+    void reportAgain() {
+        drawnScroll.again();
+        invalidate();
+    }
+
+    /** A touch with {@code flags} was sent: when it cleared the obscured state, the draw is reported again. */
+    void touched(int flags) {
+        if (drawnScroll.touched(flags)) {
+            invalidate();
+        }
+    }
+
     /** The revision on the screen now (0: none; touches name it). */
     long drawnRev() {
         return drawnScroll.rev();

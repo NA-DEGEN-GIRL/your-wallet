@@ -1090,6 +1090,11 @@ impl ApprovalTouch {
     /// Java drew revision `rev` scrolled to `scroll`: the regions whose every line was then
     /// wholly in the viewport, newly complete, go out as `Seen` (module doc). Nothing while the
     /// window is not in the foreground, its last touch was obscured, or `rev` is not the map's.
+    /// 2026-12-01 (A3-13 review): a refused report is kept nowhere, so nothing stale ever counts
+    /// later; Java reports the same draw again once the window's focus or resume came back, or a
+    /// touch cleared the obscured state (`DrawnScroll.again`, after that fact was sent). Before,
+    /// Java marked such a report as made and never sent it again, so lines drawn while the report
+    /// was refused stayed unseen.
     pub fn scrolled(&mut self, rev: u64, scroll: i32) -> Vec<ApprovalInput> {
         let mut out = Vec::new();
         let Some(map) = self.map.as_ref() else {

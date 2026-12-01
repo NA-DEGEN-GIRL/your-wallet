@@ -257,6 +257,9 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         super.onResume();
         resumed = true;
         send(ApprovalWire.life(win, "resume"));
+        if (view != null) {
+            view.reportAgain(); // 2026-12-01 A3-13 review: a draw refused before the resume reached Rust counts now
+        }
         factsChanged();
     }
 
@@ -271,6 +274,9 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         send(ApprovalWire.life(win, hasFocus ? "focus" : "blur"));
+        if (hasFocus && view != null) {
+            view.reportAgain(); // 2026-12-01 A3-13 review: as onResume
+        }
     }
 
     /** Every key goes to Rust as it is (no key approves, spec/15 §8.1); Back and the volume keys also do their usual. */
@@ -418,6 +424,7 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
                 hasWindowFocus())) {
             send(fact);
         }
+        view.touched(event.getFlags()); // 2026-12-01 A3-13 review: an unobscured touch after an obscured one
     }
 
     /**

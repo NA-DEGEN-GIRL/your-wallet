@@ -1233,6 +1233,42 @@ fn ticks_and_the_ai_paint() {
     assert!(!paint.foreground);
 }
 
+/// 2026-12-01 (A3-13 review, spec/15 §8.5): a report refused while the window is not in the
+/// foreground, or after an obscured touch, is kept nowhere and counts nothing later by itself;
+/// Java reports the same draw again after the focus, the resume or the unobscured touch was sent
+/// (`DrawnScroll.again`), and that report counts. The A3-12 sequence: the top drawn before the
+/// focus reached Rust, then a drag straight to the end.
+#[test]
+fn a_draw_refused_out_of_the_foreground_counts_when_reported_again() {
+    let seen = |bits| ApprovalSignal::Seen {
+        view_rev: VIEW_REV,
+        regions: RegionSet { base: 0, bits },
+    };
+    let mut touch = ready(false);
+    let _ = touch.life(Life::FocusLost);
+    assert_eq!(signals(&touch.scrolled(1, 0)), []);
+    assert_eq!(touch.scroll_note(), ScrollNote::NotForeground);
+    assert_eq!(
+        signals(&touch.life(Life::FocusGained)),
+        [ApprovalSignal::Activated]
+    );
+    // Java's report of the same draw after the focus was sent.
+    assert_eq!(signals(&touch.scrolled(1, 0)), [seen(0b1)]);
+    assert_eq!(touch.scroll_note(), ScrollNote::Taken);
+    assert_eq!(signals(&touch.scrolled(1, 600)), [seen(0b10)]);
+    // The same after an obscured touch: the unobscured touch clears it, the report again counts.
+    let mut touch = ready(false);
+    let obscured = Touch {
+        flags: FLAG_WINDOW_IS_OBSCURED,
+        ..finger(ACTION_DOWN, CONTENT, T)
+    };
+    assert_eq!(feed(&mut touch, &obscured), [OTHER]);
+    assert_eq!(signals(&touch.scrolled(1, 0)), []);
+    assert_eq!(touch.scroll_note(), ScrollNote::Obscured);
+    assert_eq!(feed(&mut touch, &up(CONTENT, T, T + 50)), []);
+    assert_eq!(signals(&touch.scrolled(1, 0)), [seen(0b1)]);
+}
+
 #[test]
 fn regions_are_seen_line_by_line_in_the_viewport() {
     let seen = |base, bits| ApprovalSignal::Seen {
