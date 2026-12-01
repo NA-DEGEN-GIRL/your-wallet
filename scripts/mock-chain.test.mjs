@@ -571,13 +571,58 @@ test("Zcash: identity, upgrades, coins and the ZIP 244 txid of a send", async ()
     const [change] = await result(port, "/zec/mainnet", "getaddressutxos", [{ addresses: [address] }]);
     assert.deepEqual([change.txid, change.outputIndex, change.satoshis, change.script], [txid, 0, 100_000_000, coin.script]);
     const deltas = await result(port, "/zec/mainnet", "getaddressdeltas", [{ addresses: [address], start: 1, end: 10_000_000 }]);
-    assert.deepEqual(deltas.map((row) => [row.txid, row.index, row.satoshis]), [[coin.txid, 0, coin.satoshis], [txid, 0, 100_000_000]]);
-    assert.deepEqual(await result(port, "/zec/mainnet", "getaddressdeltas", [{ addresses: [address], start: ZEC.mainnet.height - 10, end: 10_000_000 }]).then((rows) => rows.map((row) => row.txid)), [txid]);
+    // 2026-12-02 A3-13b review: and the send's spend of the funding coin as a negative row (before, no negative row).
+    assert.deepEqual(deltas.map((row) => [row.txid, row.index, row.satoshis]), [[coin.txid, 0, coin.satoshis], [txid, 0, 100_000_000], [txid, 0, -coin.satoshis]]);
+    assert.deepEqual(await result(port, "/zec/mainnet", "getaddressdeltas", [{ addresses: [address], start: ZEC.mainnet.height - 10, end: 10_000_000 }]).then((rows) => rows.map((row) => row.txid)), [txid, txid]);
     const second = hex(Buffer.concat([header, Buffer.from([1]), Buffer.concat([Buffer.from(txid, "hex").reverse(), Buffer.alloc(4)]), Buffer.from("0151ffffffff", "hex"), Buffer.from([1]), output, Buffer.from("000000", "hex")]));
     assert.equal(await result(port, "/zec/mainnet", "sendrawtransaction", [second]), decodeZec(second).txid);
     assert.equal((await rpc(port, "/zec/mainnet", "getrawtransaction", ["00".repeat(32), 1])).error.code, -5);
     for (const bad of ["", "00", raw.slice(0, -2), `${raw}00`]) assert.ok((await rpc(port, "/zec/mainnet", "sendrawtransaction", [bad])).error, bad.length);
     assert.equal(state.sends.length, 2);
+  }, { confirmMs: 600_000 });
+});
+
+// 2026-12-02 A3-13b review: the wallet's own sends carry a negative delta (so the received history skips them, spec/12 §4.1),
+// a change coin keeps its own output index on both indexes, and a mined height is fixed once and lies above every tip already
+// reported (an incremental window does not return it again).
+test("Zcash: own sends have a negative delta, change keeps its index, a mined height is fixed", async () => {
+  await withServer(async ({ port, state }) => {
+    const address = "t1UYsZVJkLPeMjxEtACvSxfWuNmddpWfxzs";   // secret 1 (spec/12 §6)
+    const [coin] = await result(port, "/zec/mainnet", "getaddressutxos", [{ addresses: [address] }]);
+    const header = Buffer.from("050000800a27a726d90a19770000000040e20100", "hex");
+    const out = (zats, script) => {
+      const value = Buffer.alloc(8);
+      value.writeBigUInt64LE(zats);
+      return Buffer.concat([value, Buffer.from([25]), Buffer.from(script, "hex")]);
+    };
+    const other = `76a914${"11".repeat(20)}88ac`;
+    const input = Buffer.concat([Buffer.from(coin.txid, "hex").reverse(), Buffer.alloc(4), Buffer.from("0151ffffffff", "hex")]);
+    const raw = hex(Buffer.concat([header, Buffer.from([1]), input, Buffer.from([2]), out(30_000_000n, other), out(169_990_000n, coin.script), Buffer.from("000000", "hex")]));
+    const before = (await result(port, "/zec/mainnet", "getblockchaininfo")).blocks;
+    const txid = await result(port, "/zec/mainnet", "sendrawtransaction", [raw]);
+    state.confirmMs = 0;
+    const [change] = await result(port, "/zec/mainnet", "getaddressutxos", [{ addresses: [address] }]);
+    assert.deepEqual([change.txid, change.outputIndex, change.satoshis], [txid, 1, 169_990_000]);
+    assert.ok(change.height > before, "mined above the tip reported before");
+    const book = JSON.parse((await ask(port, { method: "GET", target: `/zec/mainnet/api/v2/utxo/${address}` })).text);
+    assert.deepEqual(book.map((entry) => [entry.txid, entry.vout, entry.value]), [[txid, 1, "169990000"]]);
+    const deltas = await result(port, "/zec/mainnet", "getaddressdeltas", [{ addresses: [address], start: 1, end: 10_000_000 }]);
+    assert.deepEqual(deltas.filter((row) => row.txid === txid).map((row) => [row.index, row.satoshis]), [[1, 169_990_000], [0, -coin.satoshis]]);
+    // As the wallet's derive does: a txid with a negative delta is not incoming, so only the funding coin is a deposit.
+    const incoming = [...new Set(deltas.map((row) => row.txid))].filter((id) => deltas.every((row) => row.txid !== id || row.satoshis > 0));
+    assert.deepEqual(incoming, [coin.txid]);
+    // A send to oneself spending the change: one negative row for the change, one positive row for the output.
+    const self = hex(Buffer.concat([header, Buffer.from([1]), Buffer.concat([Buffer.from(txid, "hex").reverse(), Buffer.from([1, 0, 0, 0]), Buffer.from("0151ffffffff", "hex")]), Buffer.from([1]), out(169_980_000n, coin.script), Buffer.from("000000", "hex")]));
+    const selfId = await result(port, "/zec/mainnet", "sendrawtransaction", [self]);
+    const tip = (await result(port, "/zec/mainnet", "getblockchaininfo")).blocks;
+    const rows = await result(port, "/zec/mainnet", "getaddressdeltas", [{ addresses: [address], start: 1, end: tip }]);
+    assert.deepEqual(rows.filter((row) => row.txid === selfId).map((row) => [row.index, row.satoshis]), [[0, 169_980_000], [0, -169_990_000]]);
+    // Heights stay put: the same rows on a second read, nothing new after the tip, and the confirmations follow the tip.
+    assert.deepEqual(await result(port, "/zec/mainnet", "getaddressdeltas", [{ addresses: [address], start: 1, end: tip }]), rows);
+    assert.deepEqual(await result(port, "/zec/mainnet", "getaddressdeltas", [{ addresses: [address], start: tip + 1, end: 10_000_000 }]), []);
+    const status = await result(port, "/zec/mainnet", "getrawtransaction", [txid, 1]);
+    assert.equal(status.height, change.height);
+    assert.equal(status.confirmations, tip - change.height + 1);
   }, { confirmMs: 600_000 });
 });
 

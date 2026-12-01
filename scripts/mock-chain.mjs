@@ -733,54 +733,83 @@ export function decodeZec(raw) {
 // 2026-12-01 A3-13b: a mined output of a remembered transaction that pays the address (a send's change, a send to oneself) is
 // a coin of that address too, so a second send spends the first one's change (spec/15 §17 'A3-13 부분'). Before, only the
 // funding coin existed and a second send found nothing to spend.
-const zecHeight = (state, net) => ZEC[net].height + Math.floor(elapsed(state) / 25);
+// 2026-12-02 A3-13b review: a remembered transaction gets its block height once, when it is first seen confirmed, in a block
+// above every tip already reported, and the tip never falls below it; before, its outputs were reported at "tip - 1" on every
+// call, so its confirmations stayed at 1 and an incremental `getaddressdeltas` window (start = last tip + 1) returned it again
+// on every read.
+const zecTimeHeight = (state, net) => ZEC[net].height + Math.floor(elapsed(state) / 25);
+function zecLedger(state, net) {
+  const ledger = bucket(state.zec, net, () => ({ txs: new Map(), reported: 0, top: 0 }));
+  for (const found of ledger.txs.values()) {
+    if (found.height === null && confirmed(state, found.entry)) {
+      found.height = Math.max(zecTimeHeight(state, net), ledger.reported + 1);
+      ledger.top = Math.max(ledger.top, found.height);
+    }
+  }
+  return ledger;
+}
+/** The tip, remembered as reported (a transaction mined later goes in a block above it). */
+function zecTip(state, net, ledger) {
+  const tip = Math.max(zecTimeHeight(state, net), ledger.top);
+  ledger.reported = Math.max(ledger.reported, tip);
+  return tip;
+}
 const zecFunding = (net, address) => hex(sha256(`mock zcash ${net} ${address}`));
 function zecSpent(ledger, txid, index) {
   return [...ledger.txs.values()].some(({ tx }) => tx.prevouts.includes(`${txid}:${index}`));
 }
-function zcashUtxos(state, net, address) {
-  const ledger = bucket(state.zec, net, () => ({ txs: new Map() }));
+function zecScript(address) {
   const body = base58CheckDecode(address);
   if (body.length !== 22) throw new RpcError(-5, "Invalid address");
-  const script = `76a914${hex(body.subarray(2))}88ac`;
-  // Every address has one funding coin (the wallet has one address per account: no gap scan) until a remembered transaction spends it.
-  const txid = zecFunding(net, address);
-  const coins = zecSpent(ledger, txid, 0) ? [] : [{ address, txid, outputIndex: 0, script, satoshis: Number(ZEC_VALUE), height: ZEC[net].height - 1_000 }];
-  for (const { tx, entry } of ledger.txs.values()) {
-    if (!confirmed(state, entry)) continue;   // getaddressutxos lists mined outputs only
+  return `76a914${hex(body.subarray(2))}88ac`;
+}
+/** Every coin the address ever had, spent or not: its funding coin and the mined outputs of remembered transactions that pay it. */
+function zecOutputs(ledger, net, address, script) {
+  const outputs = [{ txid: zecFunding(net, address), index: 0, value: ZEC_VALUE, height: ZEC[net].height - 1_000 }];
+  for (const { tx, height } of ledger.txs.values()) {
+    if (height === null) continue;   // the indexes list mined outputs only
     tx.outputs.forEach((output, index) => {
-      if (output.script === script && !zecSpent(ledger, tx.txid, index)) {
-        coins.push({ address, txid: tx.txid, outputIndex: index, script, satoshis: Number(output.value), height: zecHeight(state, net) - 1 });
-      }
+      if (output.script === script) outputs.push({ txid: tx.txid, index, value: output.value, height });
     });
   }
-  return coins;
+  return outputs;
 }
-// The address's deposits as insight `getaddressdeltas` rows: its funding coin (2026-12-01 A3-13b: the received history has
-// one deposit to show; before, there were none) and every mined output of a remembered transaction that pays it.
+function zcashUtxos(state, net, address) {
+  const ledger = zecLedger(state, net);
+  const script = zecScript(address);
+  // Every address has one funding coin (the wallet has one address per account: no gap scan) until a remembered transaction spends it.
+  return zecOutputs(ledger, net, address, script)
+    .filter(({ txid, index }) => !zecSpent(ledger, txid, index))
+    .map(({ txid, index, value, height }) => ({ address, txid, outputIndex: index, script, satoshis: Number(value), height }));
+}
+// The address's history as insight `getaddressdeltas` rows: its funding coin (2026-12-01 A3-13b: the received history has
+// one deposit to show; before, there were none), every mined output of a remembered transaction that pays it and (2026-12-02
+// A3-13b review) a negative row for every input of a mined remembered transaction that spends one of its coins, as a real
+// insight node lists the spend; before, there was no negative row, so the wallet's own sends (their change, a send to
+// oneself) read as deposits (spec/12 §4.1: a transaction with a negative delta is never incoming).
 function zcashDeltas(state, net, query) {
-  const ledger = bucket(state.zec, net, () => ({ txs: new Map() }));
+  const ledger = zecLedger(state, net);
   const rows = [];
   for (const address of query?.addresses ?? []) {
-    const body = base58CheckDecode(address);
-    if (body.length !== 22) throw new RpcError(-5, "Invalid address");
-    const script = `76a914${hex(body.subarray(2))}88ac`;
-    rows.push({ address, txid: zecFunding(net, address), index: 0, satoshis: Number(ZEC_VALUE), height: ZEC[net].height - 1_000 });
-    for (const { tx, entry } of ledger.txs.values()) {
-      if (!confirmed(state, entry)) continue;
-      tx.outputs.forEach((output, index) => {
-        if (output.script === script) rows.push({ address, txid: tx.txid, index, satoshis: Number(output.value), height: zecHeight(state, net) - 1 });
+    const script = zecScript(address);
+    const outputs = zecOutputs(ledger, net, address, script);
+    for (const { txid, index, value, height } of outputs) rows.push({ address, txid, index, satoshis: Number(value), height });
+    for (const { tx, height } of ledger.txs.values()) {
+      if (height === null) continue;
+      tx.prevouts.forEach((prevout, index) => {
+        const coin = outputs.find((output) => `${output.txid}:${output.index}` === prevout);
+        if (coin) rows.push({ address, txid: tx.txid, index, satoshis: -Number(coin.value), height });
       });
     }
   }
   const start = Number(query?.start ?? 0);
   const end = Number(query?.end ?? Number.MAX_SAFE_INTEGER);
-  return rows.filter(({ height }) => height >= start && height <= end);
+  return rows.filter(({ height }) => height >= start && height <= end).sort((a, b) => a.height - b.height);
 }
 function zcash(state, net, method, params) {
   const info = ZEC[net];
-  const ledger = bucket(state.zec, net, () => ({ txs: new Map() }));
-  const height = zecHeight(state, net);
+  const ledger = zecLedger(state, net);
+  const height = zecTip(state, net, ledger);
   switch (method) {
     case "getblockhash": return params[0] === 0 ? info.genesis : hex(sha256(`mock zcash ${net} block ${params[0]}`));
     case "getblockchaininfo": return {
@@ -797,13 +826,13 @@ function zcash(state, net, method, params) {
     case "getrawtransaction": {
       const found = ledger.txs.get(params[0]);
       if (!found) throw new RpcError(-5, "No such mempool or main chain transaction");
-      return { txid: params[0], hex: found.raw, vin: [], vout: [], ...(confirmed(state, found.entry) ? { height, confirmations: 1 } : {}) };
+      return { txid: params[0], hex: found.raw, vin: [], vout: [], ...(found.height === null ? {} : { height: found.height, confirmations: height - found.height + 1 }) };
     }
     case "sendrawtransaction": {
       const tx = decodeZec(params[0]);
       if (ledger.txs.has(tx.txid)) throw new RpcError(-27, "transaction already in block chain");
       if ([...ledger.txs.values()].some((other) => other.tx.prevouts.some((prevout) => tx.prevouts.includes(prevout)))) throw new RpcError(-26, "txn-mempool-conflict");
-      ledger.txs.set(tx.txid, { raw: params[0], tx, entry: remember(state, "zec", net, tx.txid, params[0]) });
+      ledger.txs.set(tx.txid, { raw: params[0], tx, entry: remember(state, "zec", net, tx.txid, params[0]), height: null });
       return tx.txid;
     }
     default: throw unknownMethod();
@@ -1024,7 +1053,13 @@ export function createMock(options = {}) {
       } else if (root === "esplora" && Object.hasOwn(BTC, network ?? "")) btc(network, "esplora", rest);
       else if (root === "zec" && Object.hasOwn(ZEC, network ?? "")) {
         if (rest.join("/").startsWith("api/v2/utxo/")) {
-          try { send(200, "application/json", zcashUtxos(state, network, rest[3] ?? "").map((utxo) => ({ txid: utxo.txid, vout: 0, value: String(utxo.satoshis), height: utxo.height, confirmations: 1_000 }))); } catch { send(400, "application/json", { error: "invalid address" }); }
+          try {
+            // 2026-12-02 A3-13b review: `vout` is the coin's own output index (a change coin is at 1) and `confirmations` follow
+            // the tip; before, every coin was `vout: 0` with 1,000 confirmations, which named the wrong outpoint for a change coin.
+            const coins = zcashUtxos(state, network, rest[3] ?? "");
+            const tip = zecTip(state, network, zecLedger(state, network));
+            send(200, "application/json", coins.map((utxo) => ({ txid: utxo.txid, vout: utxo.outputIndex, value: String(utxo.satoshis), height: utxo.height, confirmations: tip - utxo.height + 1 })));
+          } catch { send(400, "application/json", { error: "invalid address" }); }
         } else rpc((method, params) => zcash(state, network, method, params));
       } else if (url.pathname === "/llm/v1/chat/completions" && request.method === "POST" && json !== undefined) send(200, "application/json", llmAnswer(json));
       else if (url.pathname === "/control/log" && request.method === "GET") send(200, "application/json", { requests: state.requests, sends: state.sends, refused: state.refused });
