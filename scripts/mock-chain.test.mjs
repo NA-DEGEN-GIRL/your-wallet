@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { base58Decode, base58Encode, blake2b, hex, keccak256, onCurve, rlpDecode, rlpEncode, segwitScript } from "./lib/mock-crypto.mjs";
 import {
   ALL_HOSTS, APP_HOST, BIND, BTC, BTC_FUNDED, EVM_GENESIS, FIXED_HOSTS, GUEST, LEAF_HOSTS, MOCK_HOST, SOL_GENESIS, UNTRUSTED_HOST, WRONG_HOST, ZEC,
-  SPL_MINTS, TOKEN_PROGRAM, associatedTokenAddress, createMock, decodeBtc, decodeZec, fundingTx, listText, parseArguments, solBlockhash, solMessageBlockhash, solMessageFee, startMock,
+  EVM_DEPOSIT_BLOCK, EVM_DEPOSIT_SENDER, SOL_T22_MINT, SPL_MINTS, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, associatedTokenAddress, solDepositSignature, createMock, decodeBtc, decodeZec, fundingTx, listText, parseArguments, solBlockhash, solMessageBlockhash, solMessageFee, startMock,
 } from "./mock-chain.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -344,6 +344,61 @@ test("Bitcoin: Core, Blockbook and Esplora agree; a send is recorded and spends 
   }, { confirmMs: 600_000 });
 });
 
+test("EVM: the lab's simextra adds an outgoing transfer to every simulation (2026-12-01 A3-13b)", async () => {
+  await withServer(async ({ port }) => {
+    const call = { from: `0x${"11".repeat(20)}`, to: `0x${"22".repeat(20)}`, value: "0x1", input: "0x" };
+    const logs = async () => (await result(port, "/evm/11155111", "eth_simulateV1", [{ blockStateCalls: [{ calls: [call] }] }, "latest"]))[0].calls[0].logs;
+    assert.equal((await logs()).length, 1);
+    assert.equal((await ask(port, { target: "/control/simextra", body: { on: "yes" } })).status, 404);
+    assert.equal((await ask(port, { target: "/control/simextra", body: { on: true } })).status, 200);
+    const changed = await logs();
+    assert.deepEqual([changed.length, changed[1].address, changed[1].topics[1], changed[1].logIndex], [2, `0x${"ab".repeat(20)}`, `0x${"11".repeat(20).padStart(64, "0")}`, "0x1"]);
+    await ask(port, { target: "/control/simextra", body: { on: false } });
+    assert.equal((await logs()).length, 1);
+  });
+});
+
+test("Solana: the lab holds the clock, so a blockhash stays valid (2026-12-01 A3-13b)", async () => {
+  await withServer(async ({ port, state }) => {
+    const freeze = async (on) => JSON.parse((await ask(port, { target: "/control/solfreeze", body: { on } })).text);
+    assert.equal((await ask(port, { target: "/control/solfreeze", body: { on: 1 } })).status, 404);
+    const { value: { blockhash } } = await result(port, "/sol/devnet", "getLatestBlockhash", [{ commitment: "confirmed" }]);
+    assert.deepEqual(await freeze(true), { held: true });
+    const held = await result(port, "/sol/devnet", "getBlockHeight");
+    state.started -= 120_000;   // two minutes pass while the clock is held
+    state.solHeldAt -= 120_000;
+    assert.equal(await result(port, "/sol/devnet", "getBlockHeight"), held);
+    assert.equal((await result(port, "/sol/devnet", "isBlockhashValid", [blockhash])).value, true);
+    assert.deepEqual(await freeze(false), { held: false });
+    assert.ok(Math.abs(await result(port, "/sol/devnet", "getBlockHeight") - held) <= 3);
+    state.started -= 120_000;   // and two more once released: the blockhash expires
+    assert.equal((await result(port, "/sol/devnet", "isBlockhashValid", [blockhash])).value, false);
+  });
+});
+
+test("Bitcoin: the lab adds a second funding coin on one network only (2026-12-01 A3-13b)", async () => {
+  await withServer(async ({ port }) => {
+    const address = BTC_FUNDED[1];
+    const utxos = async (net, owner) => JSON.parse((await ask(port, { host: "mempool.space", method: "GET", target: `${net === "mainnet" ? "" : "/testnet4"}/api/address/${owner}/utxo` })).text);
+    assert.equal((await utxos("testnet4", address)).length, 1);
+    for (const body of [{ network: "regtest", sats: 1 }, { network: "testnet4", sats: 0 }, { network: "testnet4" }]) assert.equal((await ask(port, { target: "/control/btcfund", body })).status, 404);
+    const { txids } = JSON.parse((await ask(port, { target: "/control/btcfund", body: { network: "testnet4", sats: 400_000 } })).text);
+    assert.equal(txids.length, 1);
+    const coins = await utxos("testnet4", address);
+    assert.deepEqual(coins.map((coin) => [coin.value, coin.status.confirmed]).sort(), [[1_000_000, true], [400_000, true]].sort());
+    assert.ok(coins.some((coin) => coin.txid === txids[0]));
+    assert.equal((await utxos("mainnet", BTC_FUNDED[0])).length, 1);
+    assert.equal(await result(port, "/btc/testnet4", "getrawtransaction", [txids[0], false]), fundingTx(address, 400_000n, " extra 1"));
+    // Another address of the wallet (a Taproot account's, BIP350 vector) gets a coin and its Esplora views.
+    const taproot = "tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c";
+    assert.equal((await ask(port, { target: "/control/btcfund", body: { network: "testnet4", sats: 300_000, address: "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu" } })).status, 404);
+    await ask(port, { target: "/control/btcfund", body: { network: "testnet4", sats: 300_000, address: taproot } });
+    assert.deepEqual((await utxos("testnet4", taproot)).map((coin) => coin.value), [300_000]);
+    const txs = JSON.parse((await ask(port, { host: "mempool.space", method: "GET", target: `/testnet4/api/address/${taproot}/txs` })).text);
+    assert.equal(txs[0].vout[0].scriptpubkey_address, taproot);
+  });
+});
+
 // 2026-11-29 A3-12: the allowlisted SPL mints and the wallet's own token accounts, derived as yw-core does.
 test("Solana: SPL mints and associated token accounts", async () => {
   const template = await read("crates/yw-core/src/sol/template.rs");
@@ -373,6 +428,37 @@ test("Solana: SPL mints and associated token accounts", async () => {
     assert.equal(await info(SPL_MINTS.mainnet[0].mint), null);
     const many = (await result(port, "/sol/devnet", "getMultipleAccounts", [[owner, ata, mint, "1".repeat(32)], { encoding: "base64" }])).value;
     assert.deepEqual(many.map((entry) => entry?.owner ?? null), ["1".repeat(32), TOKEN_PROGRAM, TOKEN_PROGRAM, null]);
+  });
+});
+
+test("deposits for the received history and a Token-2022 account (2026-12-01 A3-13b)", async () => {
+  await withServer(async ({ port }) => {
+    // EVM: a Transfer log of each listed token to the filter's recipient, only when the deposit block is in the range.
+    const owner = `0x${"00".repeat(12)}9858effd232b4033e47d90003d41ec34ecaeda94`;
+    const token = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238";
+    const filter = (from, to) => [{ fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}`, address: [token], topics: ["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef", null, owner] }];
+    const [log] = await result(port, "/evm/11155111", "eth_getLogs", filter(EVM_DEPOSIT_BLOCK - 10, EVM_DEPOSIT_BLOCK + 10));
+    assert.deepEqual([log.address, log.topics[1], log.topics[2], BigInt(log.data), Number(log.blockNumber), log.removed],
+      [token.toLowerCase(), `0x${EVM_DEPOSIT_SENDER.slice(2).padStart(64, "0")}`, owner, 1_500_000n, EVM_DEPOSIT_BLOCK, false]);
+    assert.deepEqual(await result(port, "/evm/11155111", "eth_getLogs", filter(EVM_DEPOSIT_BLOCK + 1, EVM_DEPOSIT_BLOCK + 10)), []);
+    assert.deepEqual(await result(port, "/evm/11155111", "eth_getLogs", [{ ...filter(0, 1e9)[0], topics: [] }]), []);
+    // Solana: one incoming 0.25 SOL for a funded address (its balance was asked), none for another.
+    const wallet = "HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk";
+    assert.deepEqual(await result(port, "/sol/devnet", "getSignaturesForAddress", [wallet, { limit: 20 }]), []);
+    await result(port, "/sol/devnet", "getBalance", [wallet]);
+    const [entry] = await result(port, "/sol/devnet", "getSignaturesForAddress", [wallet, { limit: 20 }]);
+    assert.equal(entry.signature, solDepositSignature("devnet", wallet));
+    assert.equal(base58Decode(entry.signature).length, 64);
+    const tx = await result(port, "/sol/devnet", "getTransaction", [entry.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0 }]);
+    const keys = tx.transaction.message.accountKeys;
+    assert.deepEqual([keys[1].pubkey, keys[1].signer, keys[0].signer, tx.meta.postBalances[1] - tx.meta.preBalances[1]], [wallet, false, true, 250_000_000]);
+    assert.equal(await result(port, "/sol/devnet", "getTransaction", ["1".repeat(64), {}]), null);
+    // Token-2022: a mint owned by the Token-2022 program on every cluster.
+    for (const cluster of ["mainnet", "devnet"]) {
+      const account = (await result(port, `/sol/${cluster}`, "getAccountInfo", [SOL_T22_MINT, { encoding: "base64" }])).value;
+      assert.deepEqual([account.owner, Buffer.from(account.data[0], "base64").length], [TOKEN_2022_PROGRAM, 82]);
+    }
+    assert.equal(base58Decode(SOL_T22_MINT).length, 32);
   });
 });
 
@@ -441,6 +527,8 @@ test("Bitcoin: the minfee path refuses a send that the plain path takes", async 
     const refused = await rpc(port, "/btc/testnet4/minfee", "sendrawtransaction", [raw]);
     assert.deepEqual([refused.error.code, refused.error.message], [-26, "mempool min fee not met"]);
     assert.equal(state.sends.length, 0);
+    // 2026-12-01 A3-13b: the refused bytes are kept once, apart from the sends.
+    assert.deepEqual(state.refused.map((entry) => [entry.kind, entry.network, entry.id, entry.raw]), [["btc", "testnet4", decodeBtc(raw).txid, raw]]);
     assert.equal((await result(port, "/btc/testnet4/minfee", "getblockhash", [0])), BTC.testnet4.genesis);
     assert.equal((await result(port, "/btc/testnet4", "testmempoolaccept", [[raw]]))[0].allowed, true);
     assert.equal(await result(port, "/btc/testnet4", "sendrawtransaction", [raw]), decodeBtc(raw).txid);
@@ -478,9 +566,18 @@ test("Zcash: identity, upgrades, coins and the ZIP 244 txid of a send", async ()
     assert.equal((await result(port, "/zec/mainnet", "getrawtransaction", [txid, 1])).height, undefined);
     state.confirmMs = 0;
     assert.ok((await result(port, "/zec/mainnet", "getrawtransaction", [txid, 1])).height > ZEC.mainnet.height - 1);
+    // 2026-12-01 A3-13b: the mined output to the same address is its coin now (a second send spends it), and the deltas list
+    // the funding coin and that output.
+    const [change] = await result(port, "/zec/mainnet", "getaddressutxos", [{ addresses: [address] }]);
+    assert.deepEqual([change.txid, change.outputIndex, change.satoshis, change.script], [txid, 0, 100_000_000, coin.script]);
+    const deltas = await result(port, "/zec/mainnet", "getaddressdeltas", [{ addresses: [address], start: 1, end: 10_000_000 }]);
+    assert.deepEqual(deltas.map((row) => [row.txid, row.index, row.satoshis]), [[coin.txid, 0, coin.satoshis], [txid, 0, 100_000_000]]);
+    assert.deepEqual(await result(port, "/zec/mainnet", "getaddressdeltas", [{ addresses: [address], start: ZEC.mainnet.height - 10, end: 10_000_000 }]).then((rows) => rows.map((row) => row.txid)), [txid]);
+    const second = hex(Buffer.concat([header, Buffer.from([1]), Buffer.concat([Buffer.from(txid, "hex").reverse(), Buffer.alloc(4)]), Buffer.from("0151ffffffff", "hex"), Buffer.from([1]), output, Buffer.from("000000", "hex")]));
+    assert.equal(await result(port, "/zec/mainnet", "sendrawtransaction", [second]), decodeZec(second).txid);
     assert.equal((await rpc(port, "/zec/mainnet", "getrawtransaction", ["00".repeat(32), 1])).error.code, -5);
     for (const bad of ["", "00", raw.slice(0, -2), `${raw}00`]) assert.ok((await rpc(port, "/zec/mainnet", "sendrawtransaction", [bad])).error, bad.length);
-    assert.equal(state.sends.length, 1);
+    assert.equal(state.sends.length, 2);
   }, { confirmMs: 600_000 });
 });
 
@@ -492,7 +589,9 @@ test("HyperCore, the LLM shape and the not yet mocked hosts", async () => {
       for (const token of meta.tokens) assert.match(token.tokenId, /^0x[0-9a-f]{32}$/u);
       assert.equal((await info({ type: "spotClearinghouseState", user: "0x" })).balances[0].total, "250.5");
       assert.equal((await info({ type: "clearinghouseState", user: "0x" })).withdrawable, "100.5");
-      assert.deepEqual(await info({ type: "userNonFundingLedgerUpdates" }), []);
+      const ledger = await info({ type: "userNonFundingLedgerUpdates", user: "0xAB" });
+      assert.deepEqual(ledger.map(({ delta }) => [delta.type, delta.usdc, delta.destination ?? null]), [["deposit", "25.0", null], ["internalTransfer", "3.5", "0xab"]]);
+      assert.deepEqual(await info({ type: "userNonFundingLedgerUpdates", user: "0xab", startTime: ledger[1].time + 1 }), []);
       assert.equal((await ask(port, { host, target: "/info", body: { type: "allMids" } })).status, 422);
       assert.deepEqual(JSON.parse((await ask(port, { host, target: "/exchange", body: { action: {}, nonce: 7 } })).text), { status: "ok", response: { type: "default" } });
     }

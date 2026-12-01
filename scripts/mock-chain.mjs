@@ -81,12 +81,19 @@ const unknownMethod = () => new RpcError(-32601, "the method does not exist");
 function freshState(options) {
   return {
     started: Date.now(), confirmMs: options.confirmMs ?? CONFIRM_MS, requests: [], sends: [],
-    evm: new Map(), sol: new Map(), btc: new Map(), zec: new Map(), hc: [],
+    evm: new Map(), sol: new Map(), btc: new Map(), zec: new Map(), hc: [], solHeldAt: null, solHeldMs: 0, refused: [], simExtra: false,
   };
 }
 const bucket = (map, key, make) => { if (!map.has(key)) map.set(key, make()); return map.get(key); };
 const confirmed = (state, entry) => Date.now() - entry.at >= state.confirmMs;
 const elapsed = (state) => Math.floor((Date.now() - state.started) / 1_000);
+// 2026-12-01 A3-13b: the lab can hold Solana's clock (`/control/solfreeze`): while held, the slot and the block height stand
+// still, so a blockhash stays valid across an app restart (spec/07 §10, the restart that re-sends the same signature); when
+// released the clock goes on from where it stood. Solana only; before, a blockhash always expired 60 s after it was issued.
+const solElapsed = (state) => {
+  const held = state.solHeldMs + (state.solHeldAt === null ? 0 : Date.now() - state.solHeldAt);
+  return Math.floor((Date.now() - state.started - held) / 1_000);
+};
 // 2026-11-30 A3-12 review: `posts` counts how often the same bytes reached the chain's send method (the first post and every
 // repeat the chain took as already known), so a lab row can tell a second signature apart from a repeat of the same bytes.
 // Before, a repeat was not counted anywhere but in the request log.
@@ -132,6 +139,26 @@ function simulatedLogs(call) {
   if (/^0x095ea7b3[0-9a-f]{128}$/u.test(input)) logs.push({ address: call.to, topics: [TOPIC_APPROVAL, pad(call.from), `0x${input.slice(10, 74)}`], data: `0x${input.slice(74)}` });
   return logs;
 }
+// 2026-12-01 A3-13b: one incoming token transfer per (chain, recipient, token) for the received history (spec/04 §2.6): an
+// `eth_getLogs` filter for `Transfer` to a recipient (topics[2]) from the listed tokens answers a 1.5-unit (6 decimals) log of
+// each listed token at block 19,999,900 when that block is in the range. The sender is a made-up address. Before, every
+// `eth_getLogs` answered [] and no deposit could be seen.
+export const EVM_DEPOSIT_BLOCK = 19_999_900;
+export const EVM_DEPOSIT_SENDER = `0x${"5e".repeat(20)}`;
+function evmDeposits(chain, filter) {
+  const recipient = filter?.topics?.[2];
+  if (filter?.topics?.[0] !== TOPIC_TRANSFER || typeof recipient !== "string") return [];
+  const tokens = Array.isArray(filter.address) ? filter.address : [filter.address];
+  const from = Number(filter.fromBlock ?? 0);
+  const to = Number(filter.toBlock ?? Number.MAX_SAFE_INTEGER);
+  if (EVM_DEPOSIT_BLOCK < from || EVM_DEPOSIT_BLOCK > to) return [];
+  return tokens.filter((token) => typeof token === "string").map((token, index) => ({
+    address: token.toLowerCase(), topics: [TOPIC_TRANSFER, pad(EVM_DEPOSIT_SENDER), recipient.toLowerCase()], data: `0x${word(1_500_000)}`,
+    blockNumber: quantity(EVM_DEPOSIT_BLOCK), blockHash: evmHash("block", chain, EVM_DEPOSIT_BLOCK),
+    transactionHash: evmHash("deposit", chain, recipient.toLowerCase(), token.toLowerCase()), transactionIndex: quantity(index), logIndex: quantity(index), removed: false,
+  }));
+}
+
 function evm(state, chain, method, params) {
   const ledger = bucket(state.evm, chain, () => ({ txs: new Map(), tokens: new Set() }));
   const height = 20_000_000 + Math.floor(elapsed(state) / 12);
@@ -152,7 +179,7 @@ function evm(state, chain, method, params) {
     case "eth_getTransactionCount": return quantity(count(params[0], params[1]));
     // An address that was asked a token question (eth_call) is a contract, any other address an EOA.
     case "eth_getCode": return ledger.tokens.has(String(params[0]).toLowerCase()) ? "0x6080" : "0x";
-    case "eth_getLogs": return [];
+    case "eth_getLogs": return evmDeposits(chain, params[0]);
     case "eth_call": {
       const result = evmCallResult(params[0]);
       if (result !== "0x") ledger.tokens.add(String(params[0].to).toLowerCase());
@@ -179,7 +206,10 @@ function evm(state, chain, method, params) {
       const call = params[0]?.blockStateCalls?.[0]?.calls?.[0];
       if (!call) throw new RpcError(-32602, "invalid params");
       const gasUsed = quantity(isContractCall(call) ? 50_000 : 21_000);
-      const logs = simulatedLogs(call).map((log, index) => ({ ...log, logIndex: quantity(index), removed: false }));
+      // 2026-12-01 A3-13b: while the lab has `/control/simextra` on, every simulation also shows an outgoing transfer of a
+      // made-up token, so a re-simulation (spec/03 §6.6, after 60 s) gets other content than the first one.
+      const extra = state.simExtra ? [{ address: `0x${"ab".repeat(20)}`, topics: [TOPIC_TRANSFER, pad(call.from ?? EVM_DEPOSIT_SENDER), pad(EVM_DEPOSIT_SENDER)], data: `0x${word(7_000_000)}` }] : [];
+      const logs = [...simulatedLogs(call), ...extra].map((log, index) => ({ ...log, logIndex: quantity(index), removed: false }));
       return [{
         number: quantity(height + 1), hash: blockHash(height + 1), parentHash: blockHash(height),
         timestamp: quantity(Math.floor(Date.now() / 1_000)), baseFeePerGas: quantity(baseFee), gasLimit: quantity(60_000_000), gasUsed,
@@ -229,6 +259,15 @@ export const SPL_MINTS = {
   devnet: [{ mint: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", decimals: 6 }],
 };
 export const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+// 2026-12-01 A3-13b: a Token-2022 mint on every cluster (a made-up address), so that a send to an address owned by Token-2022
+// shows the block RecipientIsTokenAccount (spec/07 §8) on the emulator; the wallet never sends Token-2022 tokens itself.
+export const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+export const SOL_T22_MINT = base58Encode(sha256("mock token-2022 mint"));
+// 2026-12-01 A3-13b: one incoming 0.25 SOL transfer per funded address for the received history (spec/07 §12.3), from a
+// made-up sender; before, `getSignaturesForAddress` answered [] and no deposit could be seen.
+const SOL_DEPOSIT_SENDER = base58Encode(sha256("mock sol deposit sender"));
+const SOL_DEPOSIT_SLOT = 299_000_000;
+export const solDepositSignature = (cluster, owner) => base58Encode(Buffer.concat([sha256(`mock sol deposit ${cluster} ${owner}`), sha256(`mock sol deposit 2 ${cluster} ${owner}`)]));
 export const ATA_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 const SPL_AMOUNT = 25_000_000n;
 const noneOption = () => Buffer.alloc(36);
@@ -298,7 +337,7 @@ export function solMessageFee(message) {
 }
 function solana(state, cluster, method, params, variant = "") {
   const ledger = bucket(state.sol, cluster, () => ({ txs: new Map(), funded: new Set(), hashes: new Map() }));
-  const slot = 300_000_000 + Math.floor(elapsed(state) * 2.5);
+  const slot = 300_000_000 + Math.floor(solElapsed(state) * 2.5);
   const height = slot - 20_000_000;
   const context = (value) => ({ context: { apiVersion: "2.0.0", slot }, value });
   // A blockhash this cluster's `getLatestBlockhash` issued and that has not expired.
@@ -309,6 +348,7 @@ function solana(state, cluster, method, params, variant = "") {
       map.set(mint, { lamports: 1_461_600, owner: TOKEN_PROGRAM, data: mintData(decimals) });
       for (const owner of ledger.funded) map.set(associatedTokenAddress(owner, mint), { lamports: 2_039_280, owner: TOKEN_PROGRAM, data: tokenAccountData(mint, owner) });
     }
+    map.set(SOL_T22_MINT, { lamports: 1_461_600, owner: TOKEN_2022_PROGRAM, data: mintData(6) });
     return map;
   };
   const account = (address, config, tokens) => {
@@ -352,8 +392,21 @@ function solana(state, cluster, method, params, variant = "") {
       const tokens = tokenAccounts();
       return context({ err: null, logs: [], unitsConsumed: 450, accounts: params[1]?.accounts ? params[1].accounts.addresses.map((address) => account(address, undefined, tokens)) : null, returnData: null });
     }
-    case "getSignaturesForAddress": return [];
-    case "getTransaction": return null;
+    case "getSignaturesForAddress": {
+      if (!ledger.funded.has(params[0])) return [];
+      const blockTime = Math.floor(state.started / 1_000) - 3_600;
+      return [{ signature: solDepositSignature(cluster, params[0]), slot: SOL_DEPOSIT_SLOT, err: null, memo: null, blockTime, confirmationStatus: "finalized" }];
+    }
+    case "getTransaction": {
+      const owner = [...ledger.funded].find((address) => solDepositSignature(cluster, address) === params[0]);
+      if (!owner) return null;
+      const key = (pubkey, signer, writable) => ({ pubkey, signer, writable, source: "transaction" });
+      return {
+        slot: SOL_DEPOSIT_SLOT, blockTime: Math.floor(state.started / 1_000) - 3_600, version: "legacy",
+        meta: { err: null, fee: 5_000, preBalances: [10_000_000_000, 4_750_000_000, 1], postBalances: [9_749_995_000, 5_000_000_000, 1], preTokenBalances: [], postTokenBalances: [], logMessages: [] },
+        transaction: { signatures: [params[0]], message: { accountKeys: [key(SOL_DEPOSIT_SENDER, true, true), key(owner, false, true), key(SYSTEM_PROGRAM, false, false)], instructions: [] } },
+      };
+    }
     case "sendTransaction": {
       const bytes = Buffer.from(params[0], "base64");
       if (bytes.length < 66 || bytes[0] < 1) throw new RpcError(-32602, "failed to deserialize transaction");
@@ -432,11 +485,13 @@ export function decodeBtc(raw) {
   };
 }
 /** The deterministic funding transaction of a funded address (a real, parseable transaction whose txid is its hash). */
-export function fundingTx(address) {
+// 2026-12-01 A3-13b: `salt` and `value` make further funding coins (the lab's `/control/btcfund`), so that a send after a public
+// rejection has another coin it could have used instead (spec/08 §12.1, the forced input); the first coin is unchanged.
+export function fundingTx(address, value = BTC_VALUE, salt = "") {
   const script = segwitScript(address);
   return hex(Buffer.concat([
-    le32(2), varint(1), sha256(`mock funding ${address}`), le32(0), varint(1), Buffer.from([0x51]), le32(0xffffffff),
-    varint(1), le64(BTC_VALUE), varint(script.length), script, le32(0),
+    le32(2), varint(1), sha256(`mock funding ${address}${salt}`), le32(0), varint(1), Buffer.from([0x51]), le32(0xffffffff),
+    varint(1), le64(value), varint(script.length), script, le32(0),
   ]));
 }
 const btcText = (sats) => { const text = sats.toString().padStart(9, "0"); return `${text.slice(0, -8)}.${text.slice(-8)}`; };
@@ -467,7 +522,7 @@ function bitcoin(state, net) {
   const scriptOf = (address) => hex(segwitScript(address));
   const ownOutputs = (address) => live().flatMap((found) => found.tx.outputs.map((output, vout) => ({ found, output, vout })))
     .filter(({ output }) => hex(output.script) === scriptOf(address));
-  const addressOf = (script) => BTC_FUNDED.find((address) => scriptOf(address) === script);
+  const addressOf = (script) => BTC_FUNDED.concat(ledger.extraAddresses ?? []).find((address) => scriptOf(address) === script);
   const prevout = ({ txid, vout }) => ledger.txs.get(txid)?.tx.outputs[vout];
   const touching = (address) => live().filter(({ tx }) => tx.outputs.some((output) => hex(output.script) === scriptOf(address))
     || tx.prevouts.some((outpoint) => { const output = prevout(outpoint); return output && hex(output.script) === scriptOf(address); }));
@@ -488,7 +543,12 @@ function bitcoin(state, net) {
   };
   const send = (raw, variant = "") => {
     const { tx, reason } = accept(raw);
-    if (variant === "minfee" && reason === null) throw new RpcError(-26, "mempool min fee not met");
+    // 2026-12-01 A3-13b: the refused bytes are kept apart from the sends (`refused` in `/control/log`), so the lab can check
+    // that the next send spends one of their inputs (spec/08 §12.1, a public rejection); the chain never learns them.
+    if (variant === "minfee" && reason === null) {
+      if (!state.refused.some((entry) => entry.id === tx.txid)) state.refused.push({ kind: "btc", network: net, id: tx.txid, raw, at: Date.now() });
+      throw new RpcError(-26, "mempool min fee not met");
+    }
     if (reason === "missing-inputs") throw new RpcError(-25, "bad-txns-inputs-missingorspent");
     if (reason !== null) {
       const known = ledger.txs.get(tx.txid)?.entry;
@@ -505,7 +565,18 @@ function bitcoin(state, net) {
     return tx.txid;
   };
   const utxos = (address) => ownOutputs(address).filter(({ found, vout }) => !spent(found.tx.txid, vout));
-  return { info, ledger, height, spent, heightOf, blockHash, blockTime, status, ownOutputs, addressOf, prevout, touching, checkAddress, accept, send, utxos };
+  // One more mined funding coin of `value` for each funded address of this network, or for `to` (an address of the wallet's
+  // other accounts, e.g. a Taproot one, read off its screen) (2026-12-01 A3-13b).
+  const fund = (value, to = null) => (to === null ? BTC_FUNDED.filter((funded) => funded.startsWith(net === "mainnet" ? "bc1" : "tb1")) : [to]).map((address) => {
+    if (!checkAddress(address)) throw new Error("address");
+    ledger.extra = (ledger.extra ?? 0) + 1;
+    if (!BTC_FUNDED.includes(address)) ledger.extraAddresses = [...new Set([...(ledger.extraAddresses ?? []), address])];
+    const raw = fundingTx(address, value, ` extra ${ledger.extra}`);
+    const tx = decodeBtc(raw);
+    ledger.txs.set(tx.txid, { raw, tx, entry: null, height: info.height - 100 });
+    return tx.txid;
+  });
+  return { info, ledger, height, spent, heightOf, blockHash, blockTime, status, ownOutputs, addressOf, prevout, touching, checkAddress, accept, send, utxos, fund };
 }
 function bbUtxos(chain, address) {
   return chain.utxos(address).map(({ found, output, vout }) => {
@@ -556,6 +627,9 @@ function bitcoinRpc(state, net, method, params, variant = "") {
       const { tx: decoded, reason, fee } = chain.accept(params[0][0]);
       const head = { txid: decoded.txid, wtxid: decoded.wtxid };
       const refused = reason ?? (variant === "minfee" ? "mempool min fee not met" : null);
+      if (reason === null && variant === "minfee" && !state.refused.some((entry) => entry.id === decoded.txid)) {
+        state.refused.push({ kind: "btc", network: net, id: decoded.txid, raw: params[0][0], at: Date.now() });
+      }
       return [refused === null ? { ...head, allowed: true, vsize: decoded.vsize, fees: { base: amount(fee) } } : { ...head, allowed: false, "reject-reason": refused }];
     }
     case "sendrawtransaction": return chain.send(params[0], variant);
@@ -638,9 +712,11 @@ export function decodeZec(raw) {
     read.take(read.compact());
     return { outpoint, sequence: read.take(4) };
   });
+  const parsed = [];
   const outputs = Array.from({ length: read.compact() }, () => {
     const value = read.take(8);
     const script = read.take(read.compact());
+    parsed.push({ value: value.readBigUInt64LE(0), script: hex(script) });
     return Buffer.concat([value, varint(script.length), script]);
   });
   if (hex(read.take(3)) !== "000000" || read.left() !== 0) throw new RpcError(-22, "TX decode failed");
@@ -652,21 +728,59 @@ export function decodeZec(raw) {
   const txid = blake2b(Buffer.concat([
     blake2b(header, 32, "ZTxIdHeadersHash"), transparent, blake2b("", 32, "ZTxIdSaplingHash"), blake2b("", 32, "ZTxIdOrchardHash"),
   ]), 32, Buffer.concat([Buffer.from("ZcashTxHash_"), header.subarray(8, 12)]));
-  return { txid: reversed(txid), prevouts: inputs.map(({ outpoint }) => `${reversed(outpoint.subarray(0, 32))}:${outpoint.readUInt32LE(32)}`) };
+  return { txid: reversed(txid), prevouts: inputs.map(({ outpoint }) => `${reversed(outpoint.subarray(0, 32))}:${outpoint.readUInt32LE(32)}`), outputs: parsed };
+}
+// 2026-12-01 A3-13b: a mined output of a remembered transaction that pays the address (a send's change, a send to oneself) is
+// a coin of that address too, so a second send spends the first one's change (spec/15 §17 'A3-13 부분'). Before, only the
+// funding coin existed and a second send found nothing to spend.
+const zecHeight = (state, net) => ZEC[net].height + Math.floor(elapsed(state) / 25);
+const zecFunding = (net, address) => hex(sha256(`mock zcash ${net} ${address}`));
+function zecSpent(ledger, txid, index) {
+  return [...ledger.txs.values()].some(({ tx }) => tx.prevouts.includes(`${txid}:${index}`));
 }
 function zcashUtxos(state, net, address) {
   const ledger = bucket(state.zec, net, () => ({ txs: new Map() }));
   const body = base58CheckDecode(address);
   if (body.length !== 22) throw new RpcError(-5, "Invalid address");
-  // Every address has one coin (the wallet has one address per account: no gap scan) until a remembered transaction spends it.
-  const txid = hex(sha256(`mock zcash ${net} ${address}`));
-  if ([...ledger.txs.values()].some(({ tx }) => tx.prevouts.includes(`${txid}:0`))) return [];
-  return [{ address, txid, outputIndex: 0, script: `76a914${hex(body.subarray(2))}88ac`, satoshis: Number(ZEC_VALUE), height: ZEC[net].height - 1_000 }];
+  const script = `76a914${hex(body.subarray(2))}88ac`;
+  // Every address has one funding coin (the wallet has one address per account: no gap scan) until a remembered transaction spends it.
+  const txid = zecFunding(net, address);
+  const coins = zecSpent(ledger, txid, 0) ? [] : [{ address, txid, outputIndex: 0, script, satoshis: Number(ZEC_VALUE), height: ZEC[net].height - 1_000 }];
+  for (const { tx, entry } of ledger.txs.values()) {
+    if (!confirmed(state, entry)) continue;   // getaddressutxos lists mined outputs only
+    tx.outputs.forEach((output, index) => {
+      if (output.script === script && !zecSpent(ledger, tx.txid, index)) {
+        coins.push({ address, txid: tx.txid, outputIndex: index, script, satoshis: Number(output.value), height: zecHeight(state, net) - 1 });
+      }
+    });
+  }
+  return coins;
+}
+// The address's deposits as insight `getaddressdeltas` rows: its funding coin (2026-12-01 A3-13b: the received history has
+// one deposit to show; before, there were none) and every mined output of a remembered transaction that pays it.
+function zcashDeltas(state, net, query) {
+  const ledger = bucket(state.zec, net, () => ({ txs: new Map() }));
+  const rows = [];
+  for (const address of query?.addresses ?? []) {
+    const body = base58CheckDecode(address);
+    if (body.length !== 22) throw new RpcError(-5, "Invalid address");
+    const script = `76a914${hex(body.subarray(2))}88ac`;
+    rows.push({ address, txid: zecFunding(net, address), index: 0, satoshis: Number(ZEC_VALUE), height: ZEC[net].height - 1_000 });
+    for (const { tx, entry } of ledger.txs.values()) {
+      if (!confirmed(state, entry)) continue;
+      tx.outputs.forEach((output, index) => {
+        if (output.script === script) rows.push({ address, txid: tx.txid, index, satoshis: Number(output.value), height: zecHeight(state, net) - 1 });
+      });
+    }
+  }
+  const start = Number(query?.start ?? 0);
+  const end = Number(query?.end ?? Number.MAX_SAFE_INTEGER);
+  return rows.filter(({ height }) => height >= start && height <= end);
 }
 function zcash(state, net, method, params) {
   const info = ZEC[net];
   const ledger = bucket(state.zec, net, () => ({ txs: new Map() }));
-  const height = info.height + Math.floor(elapsed(state) / 25);
+  const height = zecHeight(state, net);
   switch (method) {
     case "getblockhash": return params[0] === 0 ? info.genesis : hex(sha256(`mock zcash ${net} block ${params[0]}`));
     case "getblockchaininfo": return {
@@ -674,7 +788,7 @@ function zcash(state, net, method, params) {
       upgrades: Object.fromEntries(ZEC_BRANCHES.map((branch, index) => [branch, { name: `NU${index}`, activationheight: info.upgrades[index], status: "active" }])),
     };
     case "getaddressutxos": return params[0].addresses.flatMap((address) => zcashUtxos(state, net, address));
-    case "getaddressdeltas": return [];
+    case "getaddressdeltas": return zcashDeltas(state, net, params[0]);
     case "getrawmempool": return [...ledger.txs.values()].filter(({ entry }) => !confirmed(state, entry)).map(({ tx }) => tx.txid);
     case "gettxout": {
       const spent = [...ledger.txs.values()].some(({ tx }) => tx.prevouts.includes(`${params[0]}:${params[1]}`));
@@ -701,12 +815,24 @@ const HC_TOKENS = [
   { name: "USDC", szDecimals: 8, weiDecimals: 8, index: 0, tokenId: "0x6d1e7cde53ba9467b783cb7c530ce054", isCanonical: true, evmContract: null, fullName: null },
   { name: "HYPE", szDecimals: 2, weiDecimals: 8, index: 150, tokenId: "0x0d01dc56dcaaca66ad901c959b4011ec", isCanonical: false, evmContract: { address: `0x${"00".repeat(20)}`, evm_extra_wei_decimals: 10 }, fullName: "Hyperliquid" },
 ];
-function hypercoreInfo(body) {
+// 2026-12-01 A3-13b: two incoming entries for the received history (spec/04 §2.6, spec/11): a bridge deposit of 25 USDC and a
+// `usdSend` of 3.5 USDC from a made-up address, at fixed times an hour and half an hour before the mock started; before, the
+// ledger was empty.
+const HC_SENDER = `0x${"7c".repeat(20)}`;
+function hypercoreLedger(body, started) {
+  const user = typeof body.user === "string" ? body.user.toLowerCase() : "";
+  const entries = [
+    { time: started - 3_600_000, hash: evmHash("hc deposit", user), delta: { type: "deposit", usdc: "25.0" } },
+    { time: started - 1_800_000, hash: evmHash("hc send", user), delta: { type: "internalTransfer", usdc: "3.5", user: HC_SENDER, destination: user, fee: "0.0" } },
+  ];
+  return entries.filter(({ time }) => time >= Number(body.startTime ?? 0));
+}
+function hypercoreInfo(body, started = Date.now()) {
   switch (body.type) {
     case "spotMeta": return { tokens: HC_TOKENS, universe: [] };
     case "spotClearinghouseState": return { balances: [{ coin: "USDC", token: 0, hold: "0.0", total: "250.5", entryNtl: "0.0" }, { coin: "HYPE", token: 150, hold: "0.0", total: "12.25", entryNtl: "0.0" }] };
     case "clearinghouseState": return { assetPositions: [], marginSummary: { accountValue: "100.5", totalMarginUsed: "0.0", totalNtlPos: "0.0", totalRawUsd: "100.5" }, withdrawable: "100.5", time: Date.now() };
-    case "userNonFundingLedgerUpdates": return [];
+    case "userNonFundingLedgerUpdates": return hypercoreLedger(body, started);
     default: return null;
   }
 }
@@ -838,7 +964,7 @@ export function createMock(options = {}) {
       if (parts[0] === "fault") { fault(response, parts[1], parts[2], request.headers); return; }
       if (host.startsWith("api.hyperliquid")) {
         if (request.method !== "POST" || json === undefined) { send(422, "text/plain", "bad request"); return; }
-        if (url.pathname === "/info") { const answer = hypercoreInfo(json); if (answer === null) send(422, "text/plain", "unknown type"); else send(200, "application/json", answer); return; }
+        if (url.pathname === "/info") { const answer = hypercoreInfo(json, state.started); if (answer === null) send(422, "text/plain", "unknown type"); else send(200, "application/json", answer); return; }
         if (url.pathname === "/exchange") { state.hc.push(json); remember(state, "hc", host, json.nonce, body.toString("utf8")); send(200, "application/json", { status: "ok", response: { type: "default" } }); return; }
         send(404, "text/plain", "not found"); return;
       }
@@ -901,8 +1027,18 @@ export function createMock(options = {}) {
           try { send(200, "application/json", zcashUtxos(state, network, rest[3] ?? "").map((utxo) => ({ txid: utxo.txid, vout: 0, value: String(utxo.satoshis), height: utxo.height, confirmations: 1_000 }))); } catch { send(400, "application/json", { error: "invalid address" }); }
         } else rpc((method, params) => zcash(state, network, method, params));
       } else if (url.pathname === "/llm/v1/chat/completions" && request.method === "POST" && json !== undefined) send(200, "application/json", llmAnswer(json));
-      else if (url.pathname === "/control/log" && request.method === "GET") send(200, "application/json", { requests: state.requests, sends: state.sends });
+      else if (url.pathname === "/control/log" && request.method === "GET") send(200, "application/json", { requests: state.requests, sends: state.sends, refused: state.refused });
       else if (url.pathname === "/control/confirm" && request.method === "POST" && Number.isSafeInteger(json?.ms) && json.ms >= 0) { state.confirmMs = json.ms; send(200, "application/json", { ok: true }); }
+      else if (url.pathname === "/control/simextra" && request.method === "POST" && typeof json?.on === "boolean") { state.simExtra = json.on; send(200, "application/json", { on: state.simExtra }); }
+      else if (url.pathname === "/control/solfreeze" && request.method === "POST" && typeof json?.on === "boolean") {
+        if (json.on && state.solHeldAt === null) state.solHeldAt = Date.now();
+        if (!json.on && state.solHeldAt !== null) { state.solHeldMs += Date.now() - state.solHeldAt; state.solHeldAt = null; }
+        send(200, "application/json", { held: state.solHeldAt !== null });
+      }
+      else if (url.pathname === "/control/btcfund" && request.method === "POST" && Object.hasOwn(BTC, json?.network ?? "") && Number.isSafeInteger(json?.sats) && json.sats > 0
+        && (json.address === undefined || (typeof json.address === "string" && bitcoin(state, json.network).checkAddress(json.address)))) {
+        send(200, "application/json", { txids: bitcoin(state, json.network).fund(BigInt(json.sats), json.address ?? null) });
+      }
       else if (url.pathname === "/") send(200, "text/plain", "mock");
       else send(404, "text/plain", "not found");
     };
