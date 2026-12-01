@@ -965,6 +965,46 @@ fn the_countdown_keeps_the_revision() {
     assert_eq!(lab.map().rev, rev);
 }
 
+/// 2026-11-30 (A3-13, spec/15 §8.5, §17 'A3-12 부분'): a new view replacing the one on the screen
+/// starts at the top — an empty model goes before it even when every width is known, so Java's
+/// scroll is 0 when the regions seen start over — while the countdown's bar does not. Before, the
+/// new view kept the scroll and a person at the end read `끝까지 내려 보세요` with the regions not
+/// seen again above.
+#[test]
+fn a_new_view_starts_at_the_top() {
+    let mut lab = Lab::new();
+    // A window tall enough for every zone (Java's scroll is not the host's to know: the empty
+    // model is what puts it at the top).
+    let _ = lab.opened(20_000);
+    // `원본 데이터` opened and closed again: the engine makes a new view each time; the second
+    // is the first view again, every width of which is known.
+    let _ = lab.tap(Hit::Raw);
+    let drawn = lab.map();
+    let frames = lab.tap(Hit::Raw);
+    assert!(
+        frames.iter().all(|frame| chars_of(frame).is_none()),
+        "no width was asked: {frames:?}"
+    );
+    let models: Vec<&String> = frames
+        .iter()
+        .filter(|frame| frame.starts_with(r#"{"t":"a_model","#))
+        .collect();
+    assert_eq!(models.len(), 2, "{frames:?}");
+    assert!(models[0].contains(r#""content":0,"#) && models[0].contains(r#""items":[]"#));
+    let map = lab.map();
+    assert!(map.view_rev > drawn.view_rev && map.rev == drawn.rev + 2);
+    assert!(models[0].contains(&format!(r#""rev":{},"#, drawn.rev + 1)));
+    assert!(models[1].contains(&format!(r#""rev":{},"#, map.rev)));
+    // The bar's countdown of the same view: no empty model.
+    for _ in 0..30 {
+        let frames = lab.tick();
+        assert!(
+            frames.iter().all(|frame| !frame.contains(r#""items":[]"#)),
+            "{frames:?}"
+        );
+    }
+}
+
 /// The engine's Wallet-only scenarios (`yw-engine/tests/approval_flow.rs`) through this host give
 /// the deferred schedule's outcomes: an open answered; an open and a lock in one entry make no
 /// window (the open answered `Failed` after the batch); a lock closes the shown window.

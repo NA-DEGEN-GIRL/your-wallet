@@ -51,6 +51,7 @@ public final class JvmTests {
         run("the bands get smaller only in a window lower than they are", JvmTests::bandFit);
         run("the app is in the background only with no Activity started", JvmTests::startedCount);
         run("the main screen shows only after the check of its own front", JvmTests::frontGate);
+        run("an approval scroll report names only what a draw put on the screen", JvmTests::drawnScroll);
         run("approval window facts are the bytes Rust decodes", JvmTests::approvalFacts);
         run("a long batch of samples is split in order, none lost", JvmTests::approvalTouchSplit);
         run("the pinned approval model is read and positioned as Rust lays it out", JvmTests::approvalModel);
@@ -506,6 +507,33 @@ public final class JvmTests {
         check(!gate.shown(1) && gate.hidden(), "still the earlier one");
         check(gate.shown(2) && !gate.hidden(), "its own front");
         check(gate.shown(1), "an old one later changes nothing");
+    }
+
+    /**
+     * 2026-11-30 A3-13 (spec/15 §8.5): a report is the revision and scroll of the last draw, once; a scroll moved after
+     * that draw is not reported before it is drawn; nothing is reported for revision 0 (nothing drawn, or hidden).
+     */
+    private static void drawnScroll() {
+        DrawnScroll drawn = new DrawnScroll();
+        check(drawn.take() == null && drawn.rev() == 0, "nothing before a draw");
+        check(!drawn.drew(0, 0) || drawn.take() == null, "revision 0 is never reported");
+        check(drawn.drew(3, 0), "a first draw is due");
+        long[] first = drawn.take();
+        check(first != null && first[0] == 3 && first[1] == 0, "the first draw");
+        check(drawn.take() == null, "once");
+        check(!drawn.drew(3, 0), "the same draw again is not due");
+        check(drawn.drew(3, 400), "a scrolled draw is due");
+        // A touch moves the live scroll to 900 after this draw; the report still names 400, what was drawn.
+        long[] second = drawn.take();
+        check(second != null && second[0] == 3 && second[1] == 400, "the drawn scroll, not a later one");
+        check(drawn.drew(4, 400) && drawn.rev() == 4, "a new revision at the same scroll is due");
+        check(drawn.take()[0] == 4, "the new revision");
+        drawn.hidden();
+        check(drawn.rev() == 0, "hidden: revision 0");
+        check(drawn.drew(0, 400) && drawn.take() == null, "hidden is never reported");
+        check(drawn.drew(4, 400), "drawn again after the gate");
+        long[] again = drawn.take();
+        check(again != null && again[0] == 4 && again[1] == 400, "reported again after being hidden");
     }
 
     /** 2026-11-25 A2-7 (spec/15 §9.2): the four text layers hold exactly printable ASCII; words and letters a-z. */

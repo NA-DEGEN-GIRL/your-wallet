@@ -605,7 +605,11 @@ impl ApprovalHost {
                 Plan::Map(map) => self
                     .open
                     .as_mut()
-                    .map(|open| open.touch.set_map(map))
+                    .map(|open| {
+                        let inputs = open.touch.set_map(map);
+                        seen_log("approval.map", &open.touch, 0, -1);
+                        inputs
+                    })
                     .unwrap_or_default(),
             },
             Step::Fact(Fact::Ready {
@@ -692,7 +696,11 @@ impl ApprovalHost {
                     Fact::Key { key, .. } => open.touch.key(key, now_up),
                     Fact::Life { life, .. } => open.touch.life(life),
                     Fact::Tick { stamp, .. } => open.touch.tick(stamp, now_up),
-                    Fact::Scroll { rev, y, .. } => open.touch.scrolled(rev, y),
+                    Fact::Scroll { rev, y, .. } => {
+                        let inputs = open.touch.scrolled(rev, y);
+                        seen_log("approval.scroll", &open.touch, inputs.len(), y);
+                        inputs
+                    }
                     Fact::Back { .. } => open.touch.back(),
                     Fact::Ready { .. } | Fact::Gone { .. } => Vec::new(),
                 }
@@ -884,7 +892,31 @@ impl ApprovalHost {
             regions: laid.content.regions.clone(),
         };
         let blank = open.sent.as_ref().is_none_or(|sent| sent.blank);
-        let new_map = blank || open.map.as_ref() != Some(&map);
+        // 2026-11-30 (A3-13, spec/15 §8.5, §17 'A3-12 부분'): a new view replacing one on the
+        // screen starts at the top of its content, as its regions seen start over (판마다
+        // 처음부터): an empty model goes first, which puts Java's scroll at the top, as it already
+        // did whenever the new view needed widths. Before, a new view whose widths were all known
+        // kept the scroll: a person at the end of the content saw `끝까지 내려 보세요` while the
+        // regions not yet seen again were above (A3-12: four windows expired so).
+        let restart = open
+            .sent
+            .as_ref()
+            .is_some_and(|sent| !sent.blank && sent.view_rev != paint.view_rev);
+        if restart {
+            open.rev = open.rev.saturating_add(1);
+            let empty = Value::Array(Vec::new());
+            frames.push(model_frame(&ModelParts {
+                win: open.win,
+                rev: open.rev,
+                fonts: &open.fonts,
+                top: &empty,
+                viewport: Rect::new(0, 0, width, 0),
+                content_height: 0,
+                items: &empty,
+                bar: &empty,
+            }));
+        }
+        let new_map = blank || restart || open.map.as_ref() != Some(&map);
         if new_map {
             open.rev = open.rev.saturating_add(1);
             map.rev = open.rev;
@@ -984,6 +1016,40 @@ const fn failed(shown: ShownId) -> Cmd {
         outcome: OpenOutcome::Failed(ErrorCode::App009),
         wide: false,
     }
+}
+
+/// The seen state of the window's map at debug level (2026-11-30 A3-13, spec/15 §8.5, §17
+/// 'A3-12 부분'): its revisions, the lines and regions seen, the largest scroll and what the
+/// last scroll report did (with its scroll `y`; -1 for a new map), so a region the user saw but
+/// the map did not count can be found.
+/// Counts and words only.
+fn seen_log(event: &'static str, touch: &ApprovalTouch, signals: usize, y: i32) {
+    let num = |value: usize| logging::Field::Num(u64::try_from(value).unwrap_or(u64::MAX));
+    let note = ("note", logging::Field::Word(touch.scroll_note().word()));
+    let Some(counts) = touch.seen_counts() else {
+        logging::log(logging::LogLevel::Debug, "approval", event, &[note]);
+        return;
+    };
+    logging::log(
+        logging::LogLevel::Debug,
+        "approval",
+        event,
+        &[
+            ("rev", logging::Field::Num(counts.rev)),
+            ("view_rev", logging::Field::Num(counts.view_rev)),
+            ("lines", num(counts.lines)),
+            ("lines_seen", num(counts.lines_seen)),
+            ("regions", num(counts.regions)),
+            ("regions_sent", num(counts.regions_sent)),
+            (
+                "max_scroll",
+                logging::Field::Int(i64::from(counts.max_scroll)),
+            ),
+            note,
+            ("signals", num(signals)),
+            ("y", logging::Field::Int(i64::from(y))),
+        ],
+    );
 }
 
 #[cfg(test)]

@@ -457,6 +457,65 @@ pub struct ApprovalTouch {
     seen: Vec<Vec<bool>>,
     /// Per region: already sent as seen.
     reported: Vec<bool>,
+    /// What the last scroll report did (the debug log line, [`Self::seen_counts`]).
+    scroll_note: ScrollNote,
+}
+
+/// What a scroll report did (2026-11-30 A3-13, spec/15 §8.5: the debug log line `approval.scroll`
+/// that finds a region the user saw but the map did not count).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollNote {
+    /// No report yet.
+    None,
+    /// No map is kept (none yet, or the last one was refused).
+    NoMap,
+    /// The report names another revision than the map's.
+    OtherRev,
+    /// Its scroll is outside the map's range.
+    OutOfRange,
+    /// The window was not resumed and focused.
+    NotForeground,
+    /// The last touch was obscured.
+    Obscured,
+    /// It counted.
+    Taken,
+}
+
+impl ScrollNote {
+    /// The log word.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::NoMap => "no_map",
+            Self::OtherRev => "other_rev",
+            Self::OutOfRange => "out_of_range",
+            Self::NotForeground => "not_foreground",
+            Self::Obscured => "obscured",
+            Self::Taken => "taken",
+        }
+    }
+}
+
+/// The seen state of the map kept (the debug log lines `approval.map` and `approval.scroll`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeenCounts {
+    /// The map's revision.
+    pub rev: u64,
+    /// Its view revision.
+    pub view_rev: u64,
+    /// Line rects of all its regions.
+    pub lines: usize,
+    /// Of them, seen.
+    pub lines_seen: usize,
+    /// Its critical regions.
+    pub regions: usize,
+    /// Of them, sent as seen.
+    pub regions_sent: usize,
+    /// Its greatest scroll.
+    pub max_scroll: i32,
+    /// What the last scroll report did.
+    pub note: ScrollNote,
 }
 
 impl ApprovalTouch {
@@ -479,7 +538,34 @@ impl ApprovalTouch {
             obscured: false,
             seen: Vec::new(),
             reported: Vec::new(),
+            scroll_note: ScrollNote::None,
         }
+    }
+
+    /// The seen state of the map kept, `None` while none is (2026-11-30 A3-13: the debug log).
+    #[must_use]
+    pub fn seen_counts(&self) -> Option<SeenCounts> {
+        let map = self.map.as_ref()?;
+        Some(SeenCounts {
+            rev: map.rev,
+            view_rev: map.view_rev,
+            lines: self.seen.iter().map(Vec::len).sum(),
+            lines_seen: self
+                .seen
+                .iter()
+                .map(|region| region.iter().filter(|mark| **mark).count())
+                .sum(),
+            regions: self.reported.len(),
+            regions_sent: self.reported.iter().filter(|sent| **sent).count(),
+            max_scroll: map.max_scroll(),
+            note: self.scroll_note,
+        })
+    }
+
+    /// What the last scroll report did.
+    #[must_use]
+    pub const fn scroll_note(&self) -> ScrollNote {
+        self.scroll_note
     }
 
     /// The window.
@@ -1007,13 +1093,22 @@ impl ApprovalTouch {
     pub fn scrolled(&mut self, rev: u64, scroll: i32) -> Vec<ApprovalInput> {
         let mut out = Vec::new();
         let Some(map) = self.map.as_ref() else {
+            self.scroll_note = ScrollNote::NoMap;
             return out;
         };
-        if map.rev != rev
-            || !(0..=map.max_scroll()).contains(&scroll)
-            || !self.foreground()
-            || self.obscured
-        {
+        let note = if map.rev != rev {
+            ScrollNote::OtherRev
+        } else if !(0..=map.max_scroll()).contains(&scroll) {
+            ScrollNote::OutOfRange
+        } else if !self.foreground() {
+            ScrollNote::NotForeground
+        } else if self.obscured {
+            ScrollNote::Obscured
+        } else {
+            ScrollNote::Taken
+        };
+        self.scroll_note = note;
+        if note != ScrollNote::Taken {
             return out;
         }
         let top = scroll;

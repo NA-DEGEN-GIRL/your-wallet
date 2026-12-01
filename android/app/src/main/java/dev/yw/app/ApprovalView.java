@@ -28,7 +28,7 @@ import java.util.Map;
  * <p>Each code point is drawn alone at the position the model gives it, with the role's paint whose advances this view
  * reported ({@link #advance}), so a line is as wide as Rust laid it out. The revision {@link #drawnRev} is the one last
  * drawn (0 before any, and while no model is held: no map Rust holds has revision 0), and touches carry it; after every
- * draw whose revision or scroll changed, {@code a_scroll} reports what is on the screen.
+ * draw whose revision or scroll changed, {@code a_scroll} reports what that draw put on the screen ({@link DrawnScroll}).
  */
 final class ApprovalView extends View {
     /** What the view tells its window. */
@@ -69,9 +69,8 @@ final class ApprovalView extends View {
     /** The main screen's gate (2026-11-28 A3-10 review, {@link #setShown}). */
     private boolean shown = true;
     private int scroll;
-    private long drawnRev;
-    private long reportedRev = -1;
-    private int reportedScroll = -1;
+    /** The revision and scroll of the last draw, reported once each (2026-11-30 A3-13, {@link DrawnScroll}). */
+    private final DrawnScroll drawnScroll = new DrawnScroll();
     private boolean dragging;
     private boolean inViewport;
     private float downY;
@@ -186,7 +185,7 @@ final class ApprovalView extends View {
         }
         shown = on;
         if (!on) {
-            drawnRev = 0;
+            drawnScroll.hidden();
             scroller.forceFinished(true);
         }
         invalidate();
@@ -199,7 +198,7 @@ final class ApprovalView extends View {
 
     /** The revision on the screen now (0: none; touches name it). */
     long drawnRev() {
-        return drawnRev;
+        return drawnScroll.rev();
     }
 
     /** The content's scroll now (touches carry it). */
@@ -218,7 +217,6 @@ final class ApprovalView extends View {
         Integer bg = ApprovalModel.color("bg");
         canvas.drawColor(bg == null ? 0xffffffff : bg);
         ApprovalModel drawn = shown ? model : null;
-        drawnRev = drawn == null ? 0 : drawn.rev;
         if (drawn != null) {
             draw(canvas, drawn, drawn.top, 0, 0, Integer.MIN_VALUE, Integer.MAX_VALUE);
             int[] view = drawn.view;
@@ -229,20 +227,17 @@ final class ApprovalView extends View {
             canvas.restore();
             draw(canvas, drawn, drawn.bar, 0, 0, Integer.MIN_VALUE, Integer.MAX_VALUE);
         }
-        if (drawnRev != reportedRev || scroll != reportedScroll) {
+        // 2026-11-30 A3-13: the scroll this draw used, not the field when the report runs (a touch may move it first).
+        if (drawnScroll.drew(drawn == null ? 0 : drawn.rev, scroll)) {
             removeCallbacks(report);
             post(report);
         }
     }
 
     private void report() {
-        if (drawnRev == reportedRev && scroll == reportedScroll) {
-            return;
-        }
-        reportedRev = drawnRev;
-        reportedScroll = scroll;
-        if (drawnRev > 0) {
-            sink.scrolled(drawnRev, scroll);
+        long[] due = drawnScroll.take();
+        if (due != null) {
+            sink.scrolled(due[0], (int) due[1]);
         }
     }
 

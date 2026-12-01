@@ -2048,12 +2048,14 @@ impl Wallet {
             // never sends it.
             ApprovalSignal::Seen { view_rev, regions } => {
                 let now = self.clock.now_ms();
-                if self
+                let current = self.evm.approval.as_ref().map(ApprovalFlow::view_rev);
+                let completed = self
                     .evm
                     .approval
                     .as_mut()
-                    .is_some_and(|flow| flow.mark_seen(view_rev, regions, now))
-                {
+                    .is_some_and(|flow| flow.mark_seen(view_rev, regions, now));
+                seen_log(view_rev, current, completed);
+                if completed {
                     self.emit(Effect::Approval(ApprovalEffect::RepaintBar { shown }));
                 }
             }
@@ -2675,4 +2677,30 @@ fn site_fee_warning(lang: Lang, site: &SiteRequest) -> Vec<yw_core::approval::Wa
         }
         _ => Vec::new(),
     }
+}
+
+/// Which `ApprovalSignal::Seen` counted, at debug level (2026-11-30 A3-13, spec/15 §8.5, §17
+/// 'A3-12 부분'): the report's view revision, the flow's and a word; the Android shell's
+/// `approval.scroll` line says what it saw. Windows never sends the signal.
+fn seen_log(view_rev: u64, current: Option<u64>, completed: bool) {
+    let result = if completed {
+        "completed"
+    } else if current == Some(view_rev) {
+        "marked"
+    } else {
+        "other_view"
+    };
+    crate::logging::log(
+        crate::logging::LogLevel::Debug,
+        "approval",
+        "approval.seen",
+        &[
+            ("view_rev", crate::logging::Field::Num(view_rev)),
+            (
+                "current",
+                crate::logging::Field::Num(current.unwrap_or(u64::MAX)),
+            ),
+            ("result", crate::logging::Field::Word(result)),
+        ],
+    );
 }
