@@ -547,7 +547,8 @@ mod tests {
     const SHORT: Duration = Duration::from_millis(50);
     /// (2026-12-03 A3-13d, spec/15 §18 91 (6)) The deadline of a request the test's own stand-in
     /// takes before it times out: 2 s, not 100–200 ms, so that a loaded gate cannot let the
-    /// deadline pass before the stand-in took the frame (the race of §18 90 (6)).
+    /// deadline pass before the stand-in took the frame (the race of §18 90 (6)). One constant for
+    /// every such test (2026-12-03 A3-13d review), so that none is shortened alone.
     const TAKEN_DEADLINE: Duration = Duration::from_secs(2);
 
     /// A Java stand-in: answers every request with `answer(op, body)`.
@@ -646,13 +647,13 @@ mod tests {
         );
     }
 
-    /// (2026-12-02 A3-13c review) The request's deadline is `TAKEN` (2 s), not `SHORT`, and the
+    /// (2026-12-02 A3-13c review) The request's deadline is `TAKEN_DEADLINE` (2 s; 2026-12-03 A3-13d
+    /// review: the module constant, before a local `TAKEN` of the same value), not `SHORT`, and the
     /// stand-in answers only after the request returned: before, a 50 ms deadline could pass
     /// before the stand-in thread took the frame under load (the request then left the queue and
     /// `take` found nothing), which failed the gate once (exit 23) with no fault in the broker.
     #[test]
     fn a_taken_request_that_times_out_drops_its_answer() {
-        const TAKEN: Duration = Duration::from_secs(2);
         let broker = Arc::new(IoBroker::new());
         let (timed_out, wait_for_it) = std::sync::mpsc::channel::<()>();
         let java = std::thread::spawn({
@@ -665,7 +666,9 @@ mod tests {
             }
         });
         assert_eq!(
-            broker.request(Op::Unwrap, 1, &[0; 60], TAKEN).map(|_| ()),
+            broker
+                .request(Op::Unwrap, 1, &[0; 60], TAKEN_DEADLINE)
+                .map(|_| ()),
             Err(IoError::Timeout)
         );
         timed_out.send(()).unwrap();
