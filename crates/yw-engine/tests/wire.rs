@@ -629,6 +629,54 @@ fn a_changed_item_is_not_pressed() {
     assert_eq!(wallet.screen, Screen::CreateIntro);
 }
 
+/// A button in the same item as a plain edit is pressed after the person typed in that edit
+/// (2026-12-02 A3-13c, spec/15 §3.2): the typed text is the edit's, not a change of the item.
+/// Before, the press check compared the edit's text too, so S16's `조회` (in one row with the
+/// contract address) answered `Changed` after every edit and did nothing (seen on the emulator:
+/// no lookup, no message). Another change of the same item still stops the press.
+#[test]
+fn a_button_beside_a_typed_edit_is_pressed() {
+    let ready = || {
+        let mut wallet = first_run_wallet();
+        wallet.mode = AppMode::Unlocked {
+            alt_passphrase: false,
+        };
+        wallet.screen = Screen::TokenAdd;
+        let _ = wallet.draw(&Facts);
+        let field = slot_of(&wallet, Act::Field(EditField::EvmTokenAddress));
+        let _ = wallet.on_input(
+            edit(1, field, "0x1111111111111111111111111111111111111111"),
+            &Facts,
+        );
+        let effects = take_all(&mut wallet);
+        assert!(
+            !effects.contains(&Effect::Render),
+            "an edit queues no redraw"
+        );
+        assert_eq!(wallet.drawn().map(Drawn::rev), Some(1));
+        wallet
+    };
+    let mut wallet = ready();
+    let lookup = slot_of(&wallet, Act::Press(Press::Evm(EvmPress::TokenLookup)));
+    assert_eq!(
+        wallet.on_input(press(1, lookup), &Facts),
+        InputOutcome::Done
+    );
+    assert_eq!(
+        wallet.evm.token.address,
+        "0x1111111111111111111111111111111111111111"
+    );
+    assert!(wallet.evm.token.message.is_some(), "the lookup answered");
+    // Anything else of the item changed: still not pressed.
+    let mut wallet = ready();
+    wallet.settings.language = Lang::En;
+    assert_eq!(
+        wallet.on_input(press(1, lookup), &Facts),
+        InputOutcome::Changed
+    );
+    assert!(wallet.evm.token.message.is_none());
+}
+
 /// A disabled control is never pressed (the leftover band turns the first-run buttons off).
 #[test]
 fn a_disabled_control_is_refused() {

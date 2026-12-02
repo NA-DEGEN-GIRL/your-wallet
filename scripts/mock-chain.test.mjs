@@ -230,6 +230,21 @@ test("EVM: identity, fees, simulation, send, receipt and replacement", async () 
     // 2026-11-28 A3-10: the same chain without simulation; any other path below a chain is not served.
     assert.equal((await rpc(port, "/evm/1/nosim", "eth_simulateV1", [{ blockStateCalls: [{ calls: [{ from: me, to, value: "0x5", input: "0x" }] }] }, "latest"])).error.code, -32601);
     assert.equal(await result(port, "/evm/1/nosim", "eth_chainId"), "0x1");
+    // 2026-12-02 A3-13c: the same chain with another block 0 (the lab's re-pin row); block 1 and the chainId unchanged.
+    const regenesis = await result(port, "/evm/31337/regenesis", "eth_getBlockByNumber", ["0x0", false]);
+    const pinned = await result(port, "/evm/31337", "eth_getBlockByNumber", ["0x0", false]);
+    assert.match(regenesis.hash, /^0x[0-9a-f]{64}$/u);
+    assert.notEqual(regenesis.hash, pinned.hash);
+    assert.equal(await result(port, "/evm/31337/regenesis", "eth_chainId"), await result(port, "/evm/31337", "eth_chainId"));
+    assert.equal((await result(port, "/evm/31337/regenesis", "eth_getBlockByNumber", ["0x1", false])).hash,
+      (await result(port, "/evm/31337", "eth_getBlockByNumber", ["0x1", false])).hash);
+    // `/control/regenesis`: the plain path of a chain with no fixed genesis answers the other block 0; a built-in one does not.
+    assert.equal((await ask(port, { target: "/control/regenesis", body: { on: 1 } })).status, 404);
+    assert.equal((await ask(port, { target: "/control/regenesis", body: { on: true } })).status, 200);
+    assert.equal((await result(port, "/evm/31337", "eth_getBlockByNumber", ["0x0", false])).hash, regenesis.hash);
+    assert.match((await result(port, "/evm/1", "eth_getBlockByNumber", ["0x0", false])).hash, new RegExp(`^0x${EVM_GENESIS.get(1)}$`, "u"));
+    await ask(port, { target: "/control/regenesis", body: { on: false } });
+    assert.equal((await result(port, "/evm/31337", "eth_getBlockByNumber", ["0x0", false])).hash, pinned.hash);
     assert.equal((await ask(port, { target: "/evm/1/other", body: {} })).status, 404);
     // Besu's published type 2 vector (chain 4, nonce 819): recorded, answered with its hash and never sent anywhere.
     assert.equal((await rpc(port, "/evm/1", "eth_sendRawTransaction", [`0x${BESU}`])).error.code, -32000);

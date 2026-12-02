@@ -81,7 +81,7 @@ const unknownMethod = () => new RpcError(-32601, "the method does not exist");
 function freshState(options) {
   return {
     started: Date.now(), confirmMs: options.confirmMs ?? CONFIRM_MS, requests: [], sends: [],
-    evm: new Map(), sol: new Map(), btc: new Map(), zec: new Map(), hc: [], solHeldAt: null, solHeldMs: 0, refused: [], simExtra: false,
+    evm: new Map(), sol: new Map(), btc: new Map(), zec: new Map(), hc: [], solHeldAt: null, solHeldMs: 0, refused: [], simExtra: false, regenesis: false,
   };
 }
 const bucket = (map, key, make) => { if (!map.has(key)) map.set(key, make()); return map.get(key); };
@@ -159,11 +159,16 @@ function evmDeposits(chain, filter) {
   }));
 }
 
-function evm(state, chain, method, params) {
+function evm(state, chain, method, params, variant = "") {
   const ledger = bucket(state.evm, chain, () => ({ txs: new Map(), tokens: new Set() }));
   const height = 20_000_000 + Math.floor(elapsed(state) / 12);
   const baseFee = 10n ** 9n;
-  const blockHash = (at) => (at === 0 ? `0x${EVM_GENESIS.get(chain) ?? evmHash("genesis", chain).slice(2)}` : evmHash("block", chain, at));
+  // 2026-12-02 A3-13c: `/evm/<chain>/regenesis` is the same chain whose block 0 has another hash (a restarted chain, or an
+  // RPC pointing elsewhere with the same chainId): saving such an RPC for a pinned chain is refused (E-CHN-008). While the
+  // lab has `/control/regenesis` on, every chain the mock has no fixed genesis for (a user chain) answers so on its plain
+  // path too (a chain that restarted under its pinned RPC), so the app asks for the re-pin (spec/03 §1, T-CHAIN-REPIN).
+  const genesis = variant === "regenesis" || (state.regenesis && !EVM_GENESIS.has(chain)) ? evmHash("regenesis", chain) : `0x${EVM_GENESIS.get(chain) ?? evmHash("genesis", chain).slice(2)}`;
+  const blockHash = (at) => (at === 0 ? genesis : evmHash("block", chain, at));
   const heightOf = (entry) => height - Math.floor((Date.now() - entry.at - state.confirmMs) / 12_000);
   // The nonce of a sender: the highest of its remembered transactions plus one ("latest": confirmed ones only).
   const count = (address, tag) => [...ledger.txs.values()].reduce((next, { tx, entry }) => (
@@ -1038,10 +1043,10 @@ export function createMock(options = {}) {
         response.on("close", () => clearTimeout(timer));
         return;
       }
-      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && (rest.length === 0 || (rest.length === 1 && ["nosim", ...HELD_PATHS].includes(rest[0])))) {
+      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && (rest.length === 0 || (rest.length === 1 && ["nosim", "regenesis", ...HELD_PATHS].includes(rest[0])))) {
         rpc((method, params) => {
           if (rest[0] === "nosim" && method === "eth_simulateV1") throw unknownMethod();
-          return evm(state, Number(network), method, params);
+          return evm(state, Number(network), method, params, rest[0] === "regenesis" ? "regenesis" : "");
         });
       }
       else if (root === "sol" && Object.hasOwn(SOL_GENESIS, network ?? "") && (rest.length === 0 || (rest.length === 1 && ["drop", ...HELD_PATHS].includes(rest[0])))) {
@@ -1064,6 +1069,7 @@ export function createMock(options = {}) {
       } else if (url.pathname === "/llm/v1/chat/completions" && request.method === "POST" && json !== undefined) send(200, "application/json", llmAnswer(json));
       else if (url.pathname === "/control/log" && request.method === "GET") send(200, "application/json", { requests: state.requests, sends: state.sends, refused: state.refused });
       else if (url.pathname === "/control/confirm" && request.method === "POST" && Number.isSafeInteger(json?.ms) && json.ms >= 0) { state.confirmMs = json.ms; send(200, "application/json", { ok: true }); }
+      else if (url.pathname === "/control/regenesis" && request.method === "POST" && typeof json?.on === "boolean") { state.regenesis = json.on; send(200, "application/json", { on: state.regenesis }); }
       else if (url.pathname === "/control/simextra" && request.method === "POST" && typeof json?.on === "boolean") { state.simExtra = json.on; send(200, "application/json", { on: state.simExtra }); }
       else if (url.pathname === "/control/solfreeze" && request.method === "POST" && typeof json?.on === "boolean") {
         if (json.on && state.solHeldAt === null) state.solHeldAt = Date.now();

@@ -162,6 +162,39 @@ fn scrub_item(item: &mut Item, depth: u32) {
     }
 }
 
+/// The text of every writable plain edit of `item` cleared (2026-12-02 A3-13c): the press check
+/// (`super::item_unchanged`) compares an item without what the person typed.
+pub(crate) fn blank_typed(item: &mut Item) {
+    blank_typed_item(item, BADGED_DEPTH);
+}
+
+fn blank_typed_item(item: &mut Item, depth: u32) {
+    let blank = |ctl: &mut Ctl| {
+        if matches!(ctl.act, Act::Field(_))
+            && matches!(
+                ctl.kind,
+                CtlKind::Edit {
+                    readonly: false,
+                    ..
+                }
+            )
+        {
+            ctl.text.zeroize();
+        }
+    };
+    match item {
+        Item::CopyLine { value, actions } => {
+            blank(value);
+            actions.iter_mut().for_each(blank);
+        }
+        Item::Menu(ctls) | Item::Row(ctls) | Item::LabeledRow(_, ctls) | Item::Toolbar(_, ctls) => {
+            ctls.iter_mut().for_each(blank);
+        }
+        Item::Badged(_, inner) if depth > 0 => blank_typed_item(inner, depth - 1),
+        _ => {}
+    }
+}
+
 fn item_ctls(item: &Item, index: usize, visit: &mut dyn FnMut(usize, &Ctl), depth: u32) {
     match item {
         Item::CopyLine { value, actions } => {

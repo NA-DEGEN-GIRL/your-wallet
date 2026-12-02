@@ -534,9 +534,19 @@ pub(crate) fn takes_cred(slot: &SlotInfo) -> bool {
 
 /// The item a slot's control is in, rebuilt now, is the one drawn (see the module doc); `now`
 /// is wiped of what never goes on the wire first, as the drawn record was ([`model::scrub`]).
+/// (2026-12-02 A3-13c, spec/15 §3.2) The text of a writable plain edit is left out of the
+/// comparison on both sides: it is what the person typed into the edit Java shows (an edit
+/// queues no redraw), not a change of the item. Before, a button in one item with an edit — S16's
+/// `조회` beside the contract address — answered `Changed` after every edit and did nothing.
 pub(crate) fn item_unchanged(drawn: &Drawn, slot: &SlotInfo, now: &mut [Item]) -> bool {
     model::scrub(now);
-    drawn.items().get(slot.item) == now.get(slot.item)
+    let (Some(was), Some(is)) = (drawn.items().get(slot.item), now.get_mut(slot.item)) else {
+        return false;
+    };
+    let mut was = was.clone();
+    model::blank_typed(&mut was);
+    model::blank_typed(is);
+    was == *is
 }
 
 #[cfg(test)]
