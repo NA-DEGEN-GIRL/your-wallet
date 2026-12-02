@@ -545,6 +545,10 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(5);
     const SHORT: Duration = Duration::from_millis(50);
+    /// (2026-12-03 A3-13d, spec/15 §18 91 (6)) The deadline of a request the test's own stand-in
+    /// takes before it times out: 2 s, not 100–200 ms, so that a loaded gate cannot let the
+    /// deadline pass before the stand-in took the frame (the race of §18 90 (6)).
+    const TAKEN_DEADLINE: Duration = Duration::from_secs(2);
 
     /// A Java stand-in: answers every request with `answer(op, body)`.
     fn serve(
@@ -830,7 +834,7 @@ mod tests {
         let broker = Arc::new(IoBroker::new());
         let requester = std::thread::spawn({
             let broker = Arc::clone(&broker);
-            move || broker.request_http(b"slow", 4_096, Duration::from_millis(100))
+            move || broker.request_http(b"slow", 4_096, TAKEN_DEADLINE)
         });
         let frame = broker.take(LONG).unwrap();
         let (_, _, id, _) = parse_frame(&frame).unwrap();
@@ -890,7 +894,7 @@ mod tests {
         broker.undelivered(&frame);
         let keystore = std::thread::spawn({
             let broker = Arc::clone(&broker);
-            move || broker.request(Op::Memory, 0, &[], Duration::from_millis(200))
+            move || broker.request(Op::Memory, 0, &[], LONG)
         });
         let taken = broker.take(LONG).unwrap();
         broker.undelivered(&taken);

@@ -55,6 +55,10 @@ $LabAvds = [ordered]@{
     sp36 = @("system-images;android-36;google_apis;x86_64", "pixel_6")
     sp35fold = @("system-images;android-35;google_apis;x86_64", "pixel_fold")
     sp35small = @("system-images;android-35;google_apis;x86_64", "small_phone")
+    # 2026-12-02 A3-13d(주인 결정(2026-12-02), spec/15 §18 91): 주인의 폰(Galaxy Z Fold8, One UI 9 = Android 17)에 맞춘 시험 대상.
+    # sp37 = 바깥 화면 꼴의 폰, sp37fold = 접히는 기기(안쪽 화면). 이미지 rev 7은 에뮬레이터 37.2.11 이상이 필요하다.
+    sp37 = @("system-images;android-37.0;google_apis;x86_64", "pixel_6")
+    sp37fold = @("system-images;android-37.0;google_apis;x86_64", "pixel_fold")
 }
 
 # --- 환경: 이 프로세스와 그 자식에만 -----------------------------------------------------------------------------

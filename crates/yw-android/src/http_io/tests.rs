@@ -389,6 +389,10 @@ fn java_failures_and_broken_answers_map_to_fixed_errors() {
 
 /// The total deadline is Rust's: a request Java holds past it fails with `Timeout`, Java gets a
 /// cancel, and the late answer changes nothing.
+/// (2026-12-03 A3-13d, spec/15 §18 91 (6)) The total is 2 003 ms, not 83 ms: under the gate's
+/// load the stand-in thread once did not take the frame within 83 ms, so the request left the
+/// queue untaken and the stand-in's `take` found nothing (exit 23, the same race as the
+/// `io_request` test of §18 90 (6)); the call is now also held to have waited the whole deadline.
 #[test]
 fn the_deadline_cancels_and_drops_the_late_answer() {
     let broker = Arc::new(IoBroker::new());
@@ -396,8 +400,9 @@ fn the_deadline_cancels_and_drops_the_late_answer() {
         resolve_ms: 1,
         connect_ms: 1,
         send_ms: 1,
-        receive_ms: 80,
+        receive_ms: 2_000,
     };
+    let deadline = Duration::from_millis(short.total_ms());
     let java = std::thread::spawn({
         let broker = Arc::clone(&broker);
         move || {
@@ -418,7 +423,9 @@ fn the_deadline_cancels_and_drops_the_late_answer() {
             .map(|_| ()),
         Err(HttpError::Timeout)
     );
-    assert!(started.elapsed() < Duration::from_secs(2));
+    let waited = started.elapsed();
+    assert!(waited >= deadline, "{waited:?}");
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
     assert!(!java.join().unwrap(), "the late answer was not taken");
     assert_eq!((broker.waiting(), broker.http_held()), (0, 0));
     assert!(format!("{io:?}").starts_with("HttpIo"));
