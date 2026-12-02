@@ -15,7 +15,9 @@ import android.widget.TextView;
  * A hostile test app's picture-in-picture window for the emulator only (spec/15 §8.2, spec/09 §2.6; 2026-12-03 A3-13e):
  * an ordinary app window in the pinned stack that the system does not hide for the wallet (it is not an overlay window,
  * so {@code setHideOverlayWindows} leaves it on the screen) and that lies over a part of the wallet's approval window.
- * A touch on the approval window beside it carries {@code FLAG_WINDOW_IS_PARTIALLY_OBSCURED}.
+ * Measured on API 37 (2026-12-03 A3-13e): a touch on the approval window beside it carries no obscured flag
+ * ({@code flags=0x0}, against {@code 0x2}, {@code FLAG_WINDOW_IS_PARTIALLY_OBSCURED}, for an overlay window), so the
+ * approval window's obscured path does not see it (spec/15 §8.2 2026-12-03 note, §18 93).
  *
  * <p>Started with {@code am start -n dev.yw.lab.cover/.Pip}: it enters picture-in-picture at once and logs under the tag
  * YwLab. Started again with {@code --ez off true} it finishes (or {@code am force-stop dev.yw.lab.cover}). Never in the
