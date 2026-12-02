@@ -642,22 +642,29 @@ mod tests {
         );
     }
 
+    /// (2026-12-02 A3-13c review) The request's deadline is `TAKEN` (2 s), not `SHORT`, and the
+    /// stand-in answers only after the request returned: before, a 50 ms deadline could pass
+    /// before the stand-in thread took the frame under load (the request then left the queue and
+    /// `take` found nothing), which failed the gate once (exit 23) with no fault in the broker.
     #[test]
     fn a_taken_request_that_times_out_drops_its_answer() {
+        const TAKEN: Duration = Duration::from_secs(2);
         let broker = Arc::new(IoBroker::new());
+        let (timed_out, wait_for_it) = std::sync::mpsc::channel::<()>();
         let java = std::thread::spawn({
             let broker = Arc::clone(&broker);
             move || {
                 let frame = broker.take(LONG).unwrap();
                 let (_, _, id, _) = parse_frame(&frame).unwrap();
-                std::thread::sleep(Duration::from_millis(200));
+                wait_for_it.recv_timeout(LONG).unwrap();
                 broker.complete(id, status::OK, Zeroizing::new(vec![7; 32]))
             }
         });
         assert_eq!(
-            broker.request(Op::Unwrap, 1, &[0; 60], SHORT).map(|_| ()),
+            broker.request(Op::Unwrap, 1, &[0; 60], TAKEN).map(|_| ()),
             Err(IoError::Timeout)
         );
+        timed_out.send(()).unwrap();
         assert!(!java.join().unwrap(), "the late answer was not taken");
         assert_eq!(broker.waiting(), 0);
     }

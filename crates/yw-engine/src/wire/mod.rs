@@ -12,7 +12,12 @@
 //! - a press is taken only when the item that holds the control is still built the same from the
 //!   wallet's state now ([`InputOutcome::Changed`] otherwise, with a redraw): the row a press names
 //!   by its position (`Row`) is the row the person saw — the stable key of spec/15 §18 40 (3) is
-//!   the drawn row's content, not a new key per list;
+//!   the drawn row's content, not a new key per list. One part is left out on both sides
+//!   (2026-12-02 A3-13c, spec/15 §3.2): the text of a writable plain edit (`Act::Field`, not
+//!   read-only), blanked by `model::blank_typed`, since it is what the person typed (an edit
+//!   queues no redraw); a read-only edit's text, a credential slot, labels, enabled state, limits
+//!   and checks are still compared. Before, every edit's text was, so a button in one item with
+//!   an edit answered `Changed` after every edit;
 //! - a disabled control, a press on an edit, an edit of a button, a read-only edit and a
 //!   credential edit are refused ([`InputOutcome::Refused`]): a credential never comes this way
 //!   (the app keyboard's `secretKey`, spec/15 §9.2).

@@ -260,3 +260,105 @@ fn the_wire_has_no_approval_decoder() {
         }
     }
 }
+
+/// The press check leaves out only the text of a writable plain edit (2026-12-02 A3-13c review,
+/// spec/15 §3.2): a read-only edit's text, an edit's enabled state and limit, and the button's own
+/// label and state are still compared, also inside a `badged` item.
+#[test]
+fn only_a_writable_edits_text_is_left_out_of_the_press_check() {
+    struct Parts {
+        typed: &'static str,
+        shown: &'static str,
+        edit_on: bool,
+        limit: u32,
+        label: &'static str,
+        button_on: bool,
+    }
+    const DRAWN: Parts = Parts {
+        typed: "",
+        shown: "0x1111",
+        edit_on: true,
+        limit: 64,
+        label: "lookup",
+        button_on: true,
+    };
+    let row = |parts: &Parts| {
+        Item::Row(vec![
+            Ctl::edit(
+                EditField::EvmTokenAddress,
+                parts.typed,
+                300,
+                false,
+                parts.limit,
+            )
+            .enabled(parts.edit_on),
+            Ctl::edit(EditField::BookAddress, parts.shown, 300, false, 64).readonly(),
+            Ctl::edit(CredField::LlmKey, "", 100, true, 256),
+            Ctl::button(EvmPress::TokenLookup, parts.label).enabled(parts.button_on),
+        ])
+    };
+    let items = |parts: &Parts| {
+        vec![
+            Item::Title("t".to_owned()),
+            row(parts),
+            Item::Badged(
+                crate::badge::Badge::evm(1, "Ethereum"),
+                Box::new(row(parts)),
+            ),
+        ]
+    };
+    let drawn = Drawn::new(1, items(&DRAWN));
+    for (at, button) in [(1_usize, 3_u32), (2, 7)] {
+        let Some(slot) = drawn.slot(button) else {
+            panic!("slot {button}");
+        };
+        assert_eq!(slot.item, at);
+        assert_eq!(
+            slot.act,
+            Act::Press(Press::Evm(EvmPress::TokenLookup)),
+            "{button}"
+        );
+        let unchanged = |parts: &Parts| super::item_unchanged(&drawn, slot, &mut items(parts));
+        assert!(unchanged(&DRAWN), "{at}");
+        assert!(
+            unchanged(&Parts {
+                typed: "0x2222",
+                ..DRAWN
+            }),
+            "{at}: typed text"
+        );
+        for (what, parts) in [
+            (
+                "read-only text",
+                Parts {
+                    shown: "0x3333",
+                    ..DRAWN
+                },
+            ),
+            (
+                "edit enabled",
+                Parts {
+                    edit_on: false,
+                    ..DRAWN
+                },
+            ),
+            ("edit limit", Parts { limit: 42, ..DRAWN }),
+            (
+                "label",
+                Parts {
+                    label: "other",
+                    ..DRAWN
+                },
+            ),
+            (
+                "button enabled",
+                Parts {
+                    button_on: false,
+                    ..DRAWN
+                },
+            ),
+        ] {
+            assert!(!unchanged(&parts), "{at}: {what}");
+        }
+    }
+}
