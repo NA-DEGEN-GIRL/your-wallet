@@ -5,5 +5,15 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <application android:label="Lab Cover" android:allowBackup="false">
         <receiver android:name="dev.yw.lab.cover.Cover" android:exported="true" />
+        <!-- 2026-12-03 A3-13e: a picture-in-picture window (not an overlay, so not hidden for the wallet). -->
+        <activity
+            android:name="dev.yw.lab.cover.Pip"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:taskAffinity="dev.yw.lab.cover.pip"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation" />
     </application>
 </manifest>
