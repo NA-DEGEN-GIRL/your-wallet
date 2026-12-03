@@ -266,8 +266,13 @@ impl Lab {
         self.later(100);
         let ready = self.ready_input(shown, height);
         let frames = self.send(&ready);
-        let frames = self.answer(frames);
+        let mut frames = self.answer(frames);
         let win = self.win;
+        // 2026-12-03 A3-13f (spec/15 §8.2): facts that do not parse are watched, so the window is
+        // covered until its listener's first `on` (as Java's on API 35+).
+        self.later(5);
+        let shown_whole = self.send(&format!(r#"{{"t":"a_present","win":{win},"e":"on"}}"#));
+        frames.extend(self.answer(shown_whole));
         self.later(10);
         let _ = self.send(&format!(r#"{{"t":"a_life","win":{win},"e":"resume"}}"#));
         self.later(1);
@@ -821,11 +826,13 @@ fn the_overlay_band_outlives_later_facts() {
     };
     let mut lab = Lab::new();
     let opened = lab.opened(20_000);
+    // 2026-12-03 A3-13f: the first models carry the band until the listener's `on` (the window
+    // was not shown whole yet); the last one, after it, has none.
     assert!(
         models(&opened)
-            .iter()
-            .all(|model| !model.contains(&overlay)),
-        "no band before a touch"
+            .last()
+            .is_some_and(|model| !model.contains(&overlay)),
+        "no band before a touch once shown whole"
     );
     let win = lab.win;
     let point = lab.zone(Hit::Reject).unwrap();
@@ -1234,7 +1241,13 @@ fn the_width_budget_counts_what_is_on_the_way() {
         font: 1_000,
         mono: 26,
     };
-    let mut open = OpenWin::new(ShownId(1), 1, metrics, Vec::new());
+    let mut open = OpenWin::new(
+        ShownId(1),
+        1,
+        metrics,
+        Vec::new(),
+        crate::presentation::Presentation::Unwatched,
+    );
     let many =
         |from: u32| -> BTreeSet<char> { (from..from + 3_000).filter_map(char::from_u32).collect() };
     let asked = |open: &OpenWin| -> usize { open.asks.iter().map(|ask| ask.chars.len()).sum() };
@@ -1333,4 +1346,257 @@ fn a_ready_under_a_later_secret_window_or_the_background_waits_again() {
     lab.later(1_000);
     let frames = lab.send(r#"{"t":"life","e":"front"}"#);
     assert!(kinds(&frames).contains(&"a_open".to_owned()), "{frames:?}");
+}
+
+/// The approval window's trusted-presentation report (2026-12-03 A3-13f, spec/15 §8.2, §18 93).
+fn present(lab: &mut Lab, word: &str) -> Vec<String> {
+    let win = lab.win;
+    lab.later(5);
+    let frames = lab.send(&format!(r#"{{"t":"a_present","win":{win},"e":"{word}"}}"#));
+    lab.answer(frames)
+}
+
+/// A press on `승인` held 2.7 s (long enough for High risk), then released.
+fn hold_approve(lab: &mut Lab) -> Vec<String> {
+    let point = lab.zone(Hit::Approve).unwrap();
+    lab.later(5);
+    let down = lab.now;
+    let _ = lab.touch_at(0, point, down, 0);
+    while lab.now < down + 2_700 {
+        let _ = lab.tick();
+    }
+    lab.later(40);
+    lab.touch_at(1, point, down, 0)
+}
+
+/// Seen and past the 1 s: the window arms (a checkbox ticked first when it has one).
+fn see_and_wait(lab: &mut Lab) {
+    if lab.zone(Hit::Ack).is_some() {
+        let _ = lab.tap(Hit::Ack);
+    }
+    let _ = lab.scroll(0);
+    for _ in 0..25 {
+        let _ = lab.tick();
+    }
+}
+
+fn overlay_text() -> String {
+    yw_engine::protection::Band::Overlay
+        .text(yw_core::lang::Lang::Ko)
+        .into_owned()
+}
+
+/// A drawn model (not the empty one a display change draws first).
+fn drawn_models(frames: &[String]) -> Vec<String> {
+    frames
+        .iter()
+        .filter(|frame| frame.contains(r#""t":"a_model""#) && !frame.contains(r#""top":[]"#))
+        .cloned()
+        .collect()
+}
+
+/// 2026-12-03 A3-13f (spec/15 §8.2, §18 93): a window the listener reports not shown whole (a
+/// picture-in-picture window over a part of it) is covered — the overlay band, out of the
+/// foreground: no arm, no approve (a 2.7 s hold on `승인`), no reject tap, no region seen; shown
+/// whole again, the band goes and the regions and the arm start again; then a clean press
+/// approves once.
+#[test]
+fn a_window_not_shown_whole_never_approves_and_arms_again_when_shown() {
+    let overlay = overlay_text();
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let jobs = lab.key_jobs();
+    see_and_wait(&mut lab);
+    assert!(
+        lab.host.approval().armed_since().is_some(),
+        "armed while shown whole"
+    );
+    let rev = lab.map().rev;
+    let frames = present(&mut lab, "off");
+    let drawn = drawn_models(&frames);
+    assert!(
+        !drawn.is_empty()
+            && drawn
+                .iter()
+                .all(|model| model.matches(&overlay).count() == 1),
+        "{frames:?}"
+    );
+    assert!(lab.map().rev > rev, "laid out again with the band");
+    assert_eq!(lab.host.approval().armed_since(), None, "not armed");
+    // Covered: a scroll report, the 1 s and more, a long hold and a reject tap do nothing.
+    see_and_wait(&mut lab);
+    for _ in 0..20 {
+        let _ = lab.tick();
+    }
+    assert_eq!(
+        lab.host.approval().armed_since(),
+        None,
+        "never armed covered"
+    );
+    let _ = hold_approve(&mut lab);
+    assert!(
+        lab.shown().is_some() && lab.key_jobs() == jobs,
+        "no approval"
+    );
+    let _ = lab.tap(Hit::Reject);
+    assert!(lab.shown().is_some(), "no reject tap either");
+    // The same report again changes nothing.
+    let covered = lab.map().rev;
+    let frames = present(&mut lab, "off");
+    assert!(drawn_models(&frames).is_empty(), "{frames:?}");
+    assert_eq!(lab.map().rev, covered);
+    // Shown whole again: the band goes, and nothing is seen or armed until seen again.
+    let frames = present(&mut lab, "on");
+    let drawn = drawn_models(&frames);
+    assert!(
+        !drawn.is_empty() && drawn.iter().all(|model| !model.contains(&overlay)),
+        "{frames:?}"
+    );
+    assert!(lab.map().rev > covered);
+    for _ in 0..30 {
+        let _ = lab.tick();
+    }
+    assert_eq!(
+        lab.host.approval().armed_since(),
+        None,
+        "the regions seen start again"
+    );
+    see_and_wait(&mut lab);
+    assert!(lab.host.approval().armed_since().is_some(), "armed again");
+    let frames = hold_approve(&mut lab);
+    assert_eq!(lab.shown(), None, "approved: {frames:?}");
+    assert_eq!(lab.key_jobs(), jobs + 1, "signed once");
+}
+
+/// 2026-12-03 A3-13f: before the listener's first `on` the window is covered from the start (a
+/// picture-in-picture window open before it); the `on` lets it arm as usual.
+#[test]
+fn a_window_is_covered_until_its_first_on() {
+    let overlay = overlay_text();
+    let mut lab = Lab::new();
+    let _ = lab.ask();
+    let shown = lab.shown().unwrap();
+    lab.later(100);
+    let ready = lab.ready_input(shown, 20_000);
+    let frames = lab.send(&ready);
+    let frames = lab.answer(frames);
+    let drawn = drawn_models(&frames);
+    assert!(
+        !drawn.is_empty()
+            && drawn
+                .iter()
+                .all(|model| model.matches(&overlay).count() == 1),
+        "{frames:?}"
+    );
+    let win = lab.win;
+    for life in ["resume", "focus"] {
+        lab.later(5);
+        let _ = lab.send(&format!(r#"{{"t":"a_life","win":{win},"e":"{life}"}}"#));
+    }
+    let jobs = lab.key_jobs();
+    see_and_wait(&mut lab);
+    for _ in 0..20 {
+        let _ = lab.tick();
+    }
+    assert_eq!(lab.host.approval().armed_since(), None, "never reported");
+    let _ = hold_approve(&mut lab);
+    assert!(lab.shown().is_some() && lab.key_jobs() == jobs);
+    let _ = present(&mut lab, "on");
+    see_and_wait(&mut lab);
+    assert!(
+        lab.host.approval().armed_since().is_some(),
+        "armed once shown"
+    );
+    let _ = hold_approve(&mut lab);
+    assert_eq!(lab.shown(), None);
+    assert_eq!(lab.key_jobs(), jobs + 1);
+}
+
+/// 2026-12-03 A3-13f: a listener that could not be registered covers the window for good (a later
+/// `on` does not show it); Back still rejects. A report of a window the host does not hold closes
+/// that window and changes nothing.
+#[test]
+fn a_register_failure_covers_for_good_and_a_stale_report_closes_its_window() {
+    let overlay = overlay_text();
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let jobs = lab.key_jobs();
+    let win = lab.win;
+    let rev = lab.map().rev;
+    lab.later(5);
+    let frames = lab.send(&format!(
+        r#"{{"t":"a_present","win":{},"e":"on"}}"#,
+        win + 1
+    ));
+    assert!(
+        frames.contains(&format!(r#"{{"t":"a_close_win","win":{}}}"#, win + 1)),
+        "{frames:?}"
+    );
+    assert_eq!(lab.map().rev, rev);
+    let frames = present(&mut lab, "fail");
+    assert!(
+        drawn_models(&frames)
+            .iter()
+            .all(|model| model.matches(&overlay).count() == 1),
+        "{frames:?}"
+    );
+    let failed = lab.map().rev;
+    assert!(failed > rev);
+    let frames = present(&mut lab, "on");
+    assert!(drawn_models(&frames).is_empty(), "{frames:?}");
+    assert_eq!(lab.map().rev, failed);
+    see_and_wait(&mut lab);
+    assert_eq!(lab.host.approval().armed_since(), None);
+    let _ = hold_approve(&mut lab);
+    assert!(lab.shown().is_some() && lab.key_jobs() == jobs);
+    lab.later(5);
+    let _ = lab.send(&format!(r#"{{"t":"a_back","win":{win}}}"#));
+    assert_eq!(lab.shown(), None, "Back rejects");
+    assert_eq!(lab.key_jobs(), jobs);
+}
+
+/// 2026-12-03 A3-13f: below API 35 nothing changes (no listener, no band, the foreground as
+/// before); from API 35 the window starts covered.
+#[test]
+fn below_api_35_a_window_is_not_watched() {
+    use super::OpenWin;
+    use crate::approval_input::Life;
+    use crate::approval_wire::Metrics;
+    use crate::presentation::Presentation;
+    use yw_engine::protection::Band;
+
+    let metrics = Metrics {
+        width: 1_080,
+        height: 2_200,
+        density: 2_625,
+        font: 1_000,
+        mono: 26,
+    };
+    let activated = |open: &mut OpenWin| {
+        let mut inputs = open.touch.life(Life::Resumed);
+        inputs.extend(open.touch.life(Life::FocusGained));
+        format!("{inputs:?}").contains("Activated")
+    };
+    let mut below = OpenWin::new(
+        ShownId(1),
+        1,
+        metrics,
+        vec![Band::TestBuild],
+        Presentation::Unwatched,
+    );
+    assert_eq!(below.bands, [Band::TestBuild]);
+    assert!(activated(&mut below));
+    assert!(below.touch.foreground());
+    let mut watched = OpenWin::new(
+        ShownId(2),
+        2,
+        metrics,
+        vec![Band::TestBuild],
+        Presentation::Waiting,
+    );
+    assert_eq!(watched.bands, [Band::TestBuild, Band::Overlay]);
+    assert!(!activated(&mut watched));
+    assert!(!watched.touch.foreground());
+    let shown = watched.touch.presentation(true);
+    assert!(format!("{shown:?}").contains("Activated"), "{shown:?}");
 }

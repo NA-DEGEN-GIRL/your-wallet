@@ -56,6 +56,11 @@ import java.util.List;
  * field ({@link Obscured}: the views get ACTION_CANCEL, Rust gets {@code s_obscured}, cuts any hold and shows the overlay
  * band). The ready's facts carry the accessibility services that are on; the window watches the settings behind them
  * and sends {@code s_facts} when one changes and when it gets the focus again ({@link DeviceFacts.Watch}).
+ *
+ * <p>2026-12-03 A3-13f (spec/15 §8.2, §18 93): from API 35 a secure window registers a trusted-presentation listener
+ * right after its ready ({@link PresentationWatch}) and sends {@code s_present} when it changes; Rust shows the overlay
+ * band until the first {@code on}, while another window (a picture-in-picture window over the keyboard) covers a part of
+ * it, and for good after {@code fail}, and ends a held button when it is covered. Typing is not blocked.
  */
 public final class SecretActivity extends Activity implements SecretWindows.Win {
     /** The intent extra: the secret session's serial. */
@@ -108,6 +113,8 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
     /** The facts members sent last (2026-11-28 A5-1): sent again only when they changed. */
     private String sentFacts;
     private final DeviceFacts.Watch watch = new DeviceFacts.Watch(this::factsChanged);
+    /** 2026-12-03 A3-13f (spec/15 §8.2, §18 93): whether the window is shown whole (API 35+). */
+    private final PresentationWatch presentation = new PresentationWatch();
     private LinearLayout candidates;
     private KeyPad keypad;
     private Object model;
@@ -249,7 +256,16 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         if (!secure) {
             closedByRust = true;
             finish();
+            return;
         }
+        // 2026-12-03 A3-13f (spec/15 §8.2): from API 35 Rust shows the overlay band until this listener first says
+        // the window is shown whole, again while it is not (a picture-in-picture window over the keyboard), and for
+        // good when it cannot be registered ("fail").
+        presentation.start(this, word -> {
+            if (readySent && !closedByRust) {
+                Screen.send(SecretWire.present(win, word));
+            }
+        });
     }
 
     @Override
@@ -313,6 +329,7 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
     @Override
     protected void onDestroy() {
         watch.stop(this);
+        presentation.stop();
         wipeAll();
         Screen.secretDestroyed(this);
         if (!closedByRust && serial >= 0) {
@@ -337,6 +354,7 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
     @Override
     public void closeFromRust() {
         closedByRust = true;
+        presentation.stop();
         wipeAll();
         finish();
         // 2026-11-28 A3-10 review: no window is started from this one any more (Screen, StartFrom).

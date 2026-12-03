@@ -60,6 +60,7 @@ use yw_engine::wallet::Wallet;
 use yw_engine::wallet::secret_session::SecretAction;
 use yw_json::{Number, Object, Value};
 
+use crate::presentation::{Presentation, Report};
 use crate::secret_keys::{self, KeyEvent, Step};
 use crate::secret_wire::{self, SecretInput};
 use crate::ui_host::ANDROID_FLAGS;
@@ -149,6 +150,16 @@ struct OpenWin {
     bands: Vec<Band>,
     /// A touch of the window was obscured (the overlay band stays; 2026-11-28 A5-1).
     obscured: bool,
+    /// Whether the window is shown whole (2026-12-03 A3-13f, `crate::presentation`).
+    presentation: Presentation,
+}
+
+impl OpenWin {
+    /// Whether the overlay band shows: an obscured touch came, or the window is not shown whole
+    /// (2026-12-03 A3-13f; before, the obscured touch alone).
+    const fn overlay(&self) -> bool {
+        self.obscured || self.presentation.covered()
+    }
 }
 
 /// What the screen host does after the secret host took an input or an effect: the answers to
@@ -212,6 +223,7 @@ struct AndroidDisplayHost<'a> {
     verdict: Verdict,
     slot: &'a mut Option<OpenWin>,
     bands: Vec<Band>,
+    presentation: Presentation,
 }
 
 impl DisplayHost for AndroidDisplayHost<'_> {
@@ -240,8 +252,12 @@ impl DisplayHost for AndroidDisplayHost<'_> {
             serial,
             win: window,
             form,
-            bands: core::mem::take(&mut self.bands),
+            bands: with_overlay(
+                core::mem::take(&mut self.bands),
+                self.presentation.covered(),
+            ),
             obscured: false,
+            presentation: self.presentation,
         });
     }
 }
@@ -369,16 +385,21 @@ impl SecretHost {
                 win,
                 secure,
                 facts,
-            } => self.on_ready(
-                wallet,
-                serial,
-                win,
-                secure,
-                bands(facts),
-                now_ms,
-                frames,
-                reply,
-            ),
+            } => {
+                // 2026-12-03 A3-13f (spec/15 §8.2): from API 35 (or facts that did not parse)
+                // the overlay band until the listener's first `on`.
+                let presentation = Presentation::at_open(facts.as_ref());
+                self.on_ready(
+                    wallet,
+                    serial,
+                    win,
+                    secure,
+                    (bands(facts), presentation),
+                    now_ms,
+                    frames,
+                    reply,
+                );
+            }
             SecretInput::Button { win, control, edge } => {
                 self.steps(
                     win,
@@ -399,7 +420,7 @@ impl SecretHost {
             // them; an obscured touch — the hold ends and the overlay band shows.
             SecretInput::Facts { win, facts } => {
                 if let Some(open) = self.open.as_mut().filter(|open| open.win == win) {
-                    let fresh = with_overlay(bands(facts), open.obscured);
+                    let fresh = with_overlay(bands(facts), open.overlay());
                     if fresh != open.bands {
                         open.bands = fresh;
                         frames.push(model(open, now_ms));
@@ -419,6 +440,31 @@ impl SecretHost {
                 }
                 self.steps(win, secret_keys::obscured_steps(), now_ms, frames, reply);
             }
+            // 2026-12-03 A3-13f (spec/15 §8.2, §18 93): the trusted-presentation listener. Not
+            // shown whole: the overlay band, and a held button (W08's hold, a `보기`) ends as on
+            // an obscured touch; typing is not blocked (a key the user sees is not covered).
+            // Shown whole again: the band goes (unless an obscured touch came).
+            SecretInput::Present { win, report } => {
+                if report == Report::Fail {
+                    logging::warn("secret", "secret.presentation=failed", &[]);
+                }
+                let mut covered_now = false;
+                if let Some(open) = self.open.as_mut().filter(|open| open.win == win)
+                    && open.presentation.report(report)
+                {
+                    covered_now = open.presentation.covered();
+                    logging::info(
+                        "secret",
+                        "secret.presented",
+                        &[("on", Field::Word(if covered_now { "no" } else { "yes" }))],
+                    );
+                    open.bands = with_overlay(core::mem::take(&mut open.bands), open.overlay());
+                    frames.push(model(open, now_ms));
+                }
+                if covered_now {
+                    self.steps(win, secret_keys::obscured_steps(), now_ms, frames, reply);
+                }
+            }
         }
     }
 
@@ -432,7 +478,7 @@ impl SecretHost {
         serial: u64,
         win: u32,
         secure: bool,
-        bands: Vec<Band>,
+        (bands, presentation): (Vec<Band>, Presentation),
         now_ms: u64,
         frames: &mut Vec<Vec<u8>>,
         reply: &mut Reply,
@@ -466,7 +512,7 @@ impl SecretHost {
         } else {
             Verdict::Refused
         };
-        let outcome = self.decide(wallet, asked, verdict, bands, now_ms);
+        let outcome = self.decide(wallet, asked, verdict, (bands, presentation), now_ms);
         match outcome {
             OpenOutcome::Shown { .. } => {
                 if let Some(open) = self.open.as_ref() {
@@ -487,7 +533,7 @@ impl SecretHost {
         wallet: &mut Wallet,
         asked: Asked,
         verdict: Verdict,
-        bands: Vec<Band>,
+        (bands, presentation): (Vec<Band>, Presentation),
         now_ms: u64,
     ) -> OpenOutcome {
         if let Shape::Display(note) = asked.shape {
@@ -495,6 +541,7 @@ impl SecretHost {
                 verdict,
                 slot: &mut self.open,
                 bands,
+                presentation,
             };
             return wallet.open_display_window(
                 &mut host,
@@ -513,8 +560,9 @@ impl SecretHost {
                     serial: asked.serial,
                     win,
                     form,
-                    bands,
+                    bands: with_overlay(bands, presentation.covered()),
                     obscured: false,
+                    presentation,
                 });
                 OpenOutcome::Shown {
                     capture_excluded: true,
@@ -539,7 +587,13 @@ impl SecretHost {
     ) {
         if let Some(asked) = self.asked.filter(|asked| asked.serial == serial) {
             self.asked = None;
-            let outcome = self.decide(wallet, asked, Verdict::Refused, Vec::new(), 0);
+            let outcome = self.decide(
+                wallet,
+                asked,
+                Verdict::Refused,
+                (Vec::new(), Presentation::Failed),
+                0,
+            );
             reply.opened.push((serial, outcome));
             frames.push(secret_wire::close_frame(serial));
             return;
@@ -620,7 +674,13 @@ impl SecretHost {
                 "secret.open_timeout",
                 &[("window", Field::Word(asked.kind.id()))],
             );
-            let outcome = self.decide(wallet, asked, Verdict::Failed, Vec::new(), now_ms);
+            let outcome = self.decide(
+                wallet,
+                asked,
+                Verdict::Failed,
+                (Vec::new(), Presentation::Failed),
+                now_ms,
+            );
             reply.opened.push((asked.serial, outcome));
             frames.push(secret_wire::close_frame(asked.serial));
         }

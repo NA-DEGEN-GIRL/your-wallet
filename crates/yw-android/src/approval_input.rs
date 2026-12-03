@@ -436,6 +436,10 @@ struct Press {
 /// The input map of one approval window (module doc). Its outputs go, in order, to the wallet as
 /// `Cmd::Approval`.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the window: resumed, focused, shown whole, last touch obscured"
+)]
 pub struct ApprovalTouch {
     shown: ShownId,
     map: Option<HitMap>,
@@ -443,6 +447,9 @@ pub struct ApprovalTouch {
     top_rev: Option<u64>,
     resumed: bool,
     focused: bool,
+    /// The window is shown whole (2026-12-03 A3-13f, spec/15 §8.2: the host's
+    /// `crate::presentation`; true unless it says otherwise).
+    presented: bool,
     press: Option<Press>,
     /// The event time of the most recent press of any kind.
     last_press_ms: Option<u64>,
@@ -528,6 +535,7 @@ impl ApprovalTouch {
             top_rev: None,
             resumed: false,
             focused: false,
+            presented: true,
             press: None,
             last_press_ms: None,
             last_touch_ms: 0,
@@ -574,10 +582,11 @@ impl ApprovalTouch {
         self.shown
     }
 
-    /// Whether the window is resumed and has the focus (the gate's foreground).
+    /// Whether the window is resumed, has the focus and is shown whole (the gate's foreground;
+    /// 2026-12-03 A3-13f, spec/15 §8.2: and shown whole — before, resumed and focused only).
     #[must_use]
     pub const fn foreground(&self) -> bool {
-        self.resumed && self.focused
+        self.resumed && self.focused && self.presented
     }
 
     /// The one `ApprovalInput` literal of this crate (module doc).
@@ -1050,14 +1059,30 @@ impl ApprovalTouch {
             Life::FocusGained => self.focused = true,
             Life::FocusLost => self.focused = false,
         }
+        self.foreground_change(&mut out, before);
+        out
+    }
+
+    /// Whether the window is shown whole (2026-12-03 A3-13f, spec/15 §8.2, §18 93: the host's
+    /// trusted-presentation state): a covered window is out of the foreground as a paused one is —
+    /// `ForegroundLost` and a broken press; shown again in front is `Activated`, so the arm delay
+    /// starts again.
+    pub fn presentation(&mut self, presented: bool) -> Vec<ApprovalInput> {
+        let mut out = Vec::new();
+        let before = self.foreground();
+        self.presented = presented;
+        self.foreground_change(&mut out, before);
+        out
+    }
+
+    fn foreground_change(&mut self, out: &mut Vec<ApprovalInput>, before: bool) {
         let after = self.foreground();
         if before && !after {
-            self.break_press(&mut out);
-            self.event(&mut out, InteractionEvent::ForegroundLost);
+            self.break_press(out);
+            self.event(out, InteractionEvent::ForegroundLost);
         } else if !before && after {
-            self.signal(&mut out, ApprovalSignal::Activated);
+            self.signal(out, ApprovalSignal::Activated);
         }
-        out
     }
 
     /// The system Back (`OnBackPressedCallback`): the close box.

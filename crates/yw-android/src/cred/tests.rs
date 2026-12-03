@@ -280,6 +280,10 @@ fn a_tap_opens_the_window_and_keys_fill_the_buffer() {
 /// come after keep it (no new model when the bands are the same); another window's facts and
 /// obscured touches change nothing.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one window's band through its obscured touches, facts and listener reports"
+)]
 fn an_obscured_touch_and_later_facts_keep_the_overlay_band() {
     use yw_engine::protection::Band;
     let overlay = Band::Overlay.text(Lang::Ko).into_owned();
@@ -294,10 +298,18 @@ fn an_obscured_touch_and_later_facts_keep_the_overlay_band() {
     let mut host = host(RpcTemplate::Alchemy, &store);
     let _ = host.start();
     let frames = open(&mut host, CredField::AlchemyKey, 1);
+    // 2026-12-03 A3-13f (spec/15 §8.2): facts that do not parse are watched — the band until the
+    // listener's first `on`, which takes it away.
     assert!(
         models(&frames)
             .iter()
-            .all(|model| !model.contains(&overlay)),
+            .all(|model| model.matches(&overlay).count() == 1),
+        "{frames:?}"
+    );
+    let (_, frames) = input(&mut host, r#"{"t":"s_present","win":1,"e":"on"}"#);
+    let drawn = models(&frames);
+    assert!(
+        !drawn.is_empty() && drawn.iter().all(|model| !model.contains(&overlay)),
         "{frames:?}"
     );
     typed(&mut host, 1, "abc");
@@ -307,7 +319,34 @@ fn an_obscured_touch_and_later_facts_keep_the_overlay_band() {
         r#"{"t":"s_btn","win":1,"b":"reveal","i":0,"e":"down"}"#,
     );
     assert_eq!(host.secret_fill(field).unwrap().as_slice(), units("abc"));
-    // Another window's obscured touch and facts: nothing.
+    // Not shown whole: the band, and the reveal ends; shown whole again, the band goes.
+    let (_, frames) = input(&mut host, r#"{"t":"s_present","win":1,"e":"off"}"#);
+    assert!(
+        models(&frames)
+            .iter()
+            .all(|model| model.matches(&overlay).count() == 1),
+        "{frames:?}"
+    );
+    assert_eq!(
+        host.secret_fill(field).unwrap().as_slice(),
+        vec![0x25CF_u16; 3].as_slice(),
+        "the reveal ended when covered"
+    );
+    let (_, frames) = input(&mut host, r#"{"t":"s_present","win":1,"e":"on"}"#);
+    assert!(
+        models(&frames)
+            .iter()
+            .all(|model| !model.contains(&overlay)),
+        "{frames:?}"
+    );
+    let _ = input(
+        &mut host,
+        r#"{"t":"s_btn","win":1,"b":"reveal","i":0,"e":"down"}"#,
+    );
+    assert_eq!(host.secret_fill(field).unwrap().as_slice(), units("abc"));
+    // Another window's obscured touch, facts and listener: nothing.
+    let (_, frames) = input(&mut host, r#"{"t":"s_present","win":2,"e":"off"}"#);
+    assert!(models(&frames).is_empty(), "{frames:?}");
     for other in [
         r#"{"t":"s_obscured","win":2}"#,
         r#"{"t":"s_facts","win":2,"sdk":"x","patch":"","adb":true,"adbw":true,"a11yn":0,"a11y":[]}"#,
@@ -338,6 +377,16 @@ fn an_obscured_touch_and_later_facts_keep_the_overlay_band() {
     );
     assert!(models(&frames).is_empty(), "{frames:?}");
     assert_eq!(host.cred().open_win(), Some(1));
+    // Covered and shown whole again after an obscured touch: the band stays, once.
+    for word in ["off", "on"] {
+        let (_, frames) = input(
+            &mut host,
+            &format!(r#"{{"t":"s_present","win":1,"e":"{word}"}}"#),
+        );
+        for model in models(&frames) {
+            assert_eq!(model.matches(&overlay).count(), 1, "{word}: {model}");
+        }
+    }
     // The window drawn again (a resync) still has it once.
     let drawn = models(&texts(&host.resync()));
     assert!(!drawn.is_empty());

@@ -83,6 +83,14 @@ final class SecretWire {
         return utf8("{\"t\":\"s_obscured\",\"win\":" + win + "}");
     }
 
+    /**
+     * {@code {"t":"s_present","win":W,"e":"on"|"off"|"fail"}} (2026-12-03 A3-13f, spec/15 §8.2): the window's
+     * trusted-presentation listener ({@link Presentation}).
+     */
+    static byte[] present(int win, String word) {
+        return utf8("{\"t\":\"s_present\",\"win\":" + win + ",\"e\":\"" + word + "\"}");
+    }
+
     /** {@code {"t":"s_gone","serial":S,"win":W}}. */
     static byte[] gone(long serial, int win) {
         return utf8("{\"t\":\"s_gone\",\"serial\":" + serial + ",\"win\":" + win + "}");

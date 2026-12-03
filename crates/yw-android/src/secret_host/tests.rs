@@ -573,6 +573,66 @@ fn facts_again_and_an_obscured_touch_re_band_the_window() {
     assert!(host.secret().open_window().is_some());
 }
 
+/// 2026-12-03 A3-13f (spec/15 §8.2, §18 93): from API 35 a secret window carries the overlay band
+/// until its trusted-presentation listener first reports it shown whole; not shown whole again
+/// (a picture-in-picture window over its keyboard), the band comes back and a held `보기` ends, but
+/// typing goes on; a register failure keeps the band for good; another window's report changes
+/// nothing.
+#[test]
+fn a_secret_window_not_shown_whole_carries_the_overlay_band() {
+    use yw_engine::protection::Band;
+    let overlay = Band::Overlay.text(Lang::Ko).into_owned();
+    let mut host = host();
+    let _ = press(&mut host, Press::Core(CorePress::FirstCreate));
+    let serial = opened(&press(&mut host, Press::Core(CorePress::CreateNext)));
+    let frames = send(
+        &mut host,
+        &format!(
+            r#"{{"t":"s_ready","serial":{serial},"win":1,"secure":true,"sdk":37,"patch":"2026-10-01","adb":true,"adbw":false,"a11yn":0,"a11y":[]}}"#
+        ),
+    );
+    assert_eq!(
+        last_model(&frames).matches(&overlay).count(),
+        1,
+        "covered until the first on"
+    );
+    let frames = send(&mut host, r#"{"t":"s_present","win":1,"e":"on"}"#);
+    assert!(!last_model(&frames).contains(&overlay), "{frames:?}");
+    let frames = send(&mut host, r#"{"t":"s_present","win":1,"e":"on"}"#);
+    assert!(frames.is_empty(), "the same again: {frames:?}");
+    let frames = send(&mut host, r#"{"t":"s_present","win":7,"e":"off"}"#);
+    assert!(frames.is_empty(), "another window: {frames:?}");
+    let _ = typed(&mut host, 1, 0, "correct horse 1x");
+    let _ = button(&mut host, 1, "reveal", 0, "down");
+    assert!(
+        fill(&host, 1, FillItem::Field(0))
+            .unwrap()
+            .starts_with("correct")
+    );
+    let frames = send(&mut host, r#"{"t":"s_present","win":1,"e":"off"}"#);
+    assert_eq!(last_model(&frames).matches(&overlay).count(), 1);
+    assert!(
+        !fill(&host, 1, FillItem::Field(0)).unwrap().contains('h'),
+        "the reveal ended"
+    );
+    // Typing is not blocked.
+    let _ = typed(&mut host, 1, 0, "y");
+    let _ = button(&mut host, 1, "reveal", 0, "down");
+    assert!(
+        fill(&host, 1, FillItem::Field(0))
+            .unwrap()
+            .starts_with("correct horse 1xy")
+    );
+    let _ = button(&mut host, 1, "reveal", 0, "up");
+    let frames = send(&mut host, r#"{"t":"s_present","win":1,"e":"on"}"#);
+    assert!(!last_model(&frames).contains(&overlay), "{frames:?}");
+    let frames = send(&mut host, r#"{"t":"s_present","win":1,"e":"fail"}"#);
+    assert_eq!(last_model(&frames).matches(&overlay).count(), 1);
+    let frames = send(&mut host, r#"{"t":"s_present","win":1,"e":"on"}"#);
+    assert!(frames.is_empty(), "covered for good: {frames:?}");
+    assert!(host.secret().open_window().is_some());
+}
+
 /// 2026-11-26 A2 final review (spec/15 §9.1, §17): the restore flow W01 → W05 → W06 with the
 /// public phrase and passphrase. A down and an up on W05's checkbox toggle it although the down
 /// and a resync redraw the window in between; an out does not; checked, `다음` opens W06, which

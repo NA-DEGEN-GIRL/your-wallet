@@ -613,7 +613,8 @@ impl UiHost {
             | SecretInput::Focus { win, .. }
             | SecretInput::Back { win }
             | SecretInput::Facts { win, .. }
-            | SecretInput::Obscured { win } => self.cred.open_win() == Some(win),
+            | SecretInput::Obscured { win }
+            | SecretInput::Present { win, .. } => self.cred.open_win() == Some(win),
         }
     }
 

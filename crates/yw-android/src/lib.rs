@@ -59,6 +59,9 @@
 //! two-phase open, the layout in Rust from Java's measured widths, the model and bar frames, the
 //! map's revisions, the one place that sends the input map's outputs to the wallet) and
 //! [`approval_wire`] (its facts and frames); `clock::uptime_ms` is the handling time.
+//!
+//! 2026-12-03 A3-13f (spec/15 §8.2, §18 93): [`presentation`], whether an approval or secret window
+//! is shown whole (API 35+ trusted-presentation listener; a covered window counts as obscured).
 
 pub mod approval_host;
 pub mod approval_input;
@@ -74,6 +77,7 @@ pub mod io_request;
 pub mod jni_table;
 pub mod kdf_gate;
 pub mod log_file;
+pub mod presentation;
 pub mod sealed_files;
 pub mod secret_host;
 pub mod secret_keys;

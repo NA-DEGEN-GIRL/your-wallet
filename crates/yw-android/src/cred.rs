@@ -59,6 +59,7 @@ use yw_engine::secure_field::{Charset, SecretField};
 use yw_engine::wire::Drawn;
 use yw_json::{Number, Object, Value};
 
+use crate::presentation::{Presentation, Report};
 use crate::secret_host::{FillItem, handle, parse_handle};
 use crate::secret_keys::{Control, Edge, KeyEvent, KeyTarget};
 use crate::secret_wire::{self, SecretInput};
@@ -96,6 +97,8 @@ struct OpenWin {
     bands: Vec<Band>,
     /// A touch of the window was obscured (the overlay band stays; 2026-11-28 A5-1).
     obscured: bool,
+    /// Whether the window is shown whole (2026-12-03 A3-13f, `crate::presentation`).
+    presentation: Presentation,
     /// The field's `보기` is held.
     revealing: bool,
     /// The window has the focus (a reveal ends when it loses it).
@@ -321,6 +324,10 @@ impl CredHost {
     /// One input of a credential window (`crate::secret_wire`, routed here by its serial or its
     /// window): `true` when the field's text changed (the shell then sends the main screen's dot
     /// count).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per secret-window input kind (2026-12-03 A3-13f: and the listener's)"
+    )]
     pub fn take_input(
         &mut self,
         input: SecretInput,
@@ -350,13 +357,17 @@ impl CredHost {
                     frames.push(secret_wire::close_frame(serial));
                     return false;
                 }
+                // 2026-12-03 A3-13f (spec/15 §8.2): from API 35 (or facts that did not parse) the
+                // overlay band until the listener's first `on`.
+                let presentation = Presentation::at_open(facts.as_ref());
                 self.open = Some(OpenWin {
                     serial,
                     field: asked.field,
                     win,
                     lang: asked.lang,
-                    bands: bands(facts),
+                    bands: with_overlay(bands(facts), presentation.covered()),
                     obscured: false,
+                    presentation,
                     revealing: false,
                     focused: true,
                 });
@@ -403,7 +414,8 @@ impl CredHost {
             // them; an obscured touch — a held `보기` ends and the overlay band shows.
             SecretInput::Facts { win, facts } => {
                 if let Some(open) = self.open.as_mut().filter(|open| open.win == win) {
-                    let fresh = with_overlay(bands(facts), open.obscured);
+                    let fresh =
+                        with_overlay(bands(facts), open.obscured || open.presentation.covered());
                     if fresh != open.bands {
                         open.bands = fresh;
                         self.push_model(frames);
@@ -423,6 +435,32 @@ impl CredHost {
                 }
                 false
             }
+            // 2026-12-03 A3-13f (spec/15 §8.2, §18 93): the trusted-presentation listener — not
+            // shown whole, the overlay band and a held `보기` ends; shown whole again, the band
+            // goes (unless an obscured touch came).
+            SecretInput::Present { win, report } => {
+                self.present(win, report, frames);
+                false
+            }
+        }
+    }
+
+    /// The window's trusted-presentation report (2026-12-03 A3-13f, spec/15 §8.2): covered, the
+    /// overlay band and a held `보기` ends; shown whole again, the band goes unless an obscured
+    /// touch came; `fail` covers it for good.
+    fn present(&mut self, win: u32, report: Report, frames: &mut Vec<Vec<u8>>) {
+        if report == Report::Fail {
+            logging::warn("secret", "cred.presentation=failed", &[]);
+        }
+        if let Some(open) = self.open.as_mut().filter(|open| open.win == win)
+            && open.presentation.report(report)
+        {
+            let covered = open.presentation.covered();
+            if covered {
+                open.revealing = false;
+            }
+            open.bands = with_overlay(core::mem::take(&mut open.bands), open.obscured || covered);
+            self.push_model(frames);
         }
     }
 

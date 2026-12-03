@@ -81,6 +81,14 @@ final class ApprovalWire {
                 + ",\"dens\":" + dens + ",\"font\":" + font + ",\"mono\":" + mono + "," + factsMembers + "}");
     }
 
+    /**
+     * {@code {"t":"a_present","win":W,"e":"on"|"off"|"fail"}} (2026-12-03 A3-13f, spec/15 §8.2): the window's
+     * trusted-presentation listener ({@link Presentation}).
+     */
+    static byte[] present(int win, String word) {
+        return utf8("{\"t\":\"a_present\",\"win\":" + win + ",\"e\":\"" + word + "\"}");
+    }
+
     /** {@code {"t":"a_metrics","win":W,"w":PX,"h":PX,"dens":D,"font":F,"mono":M}}. */
     static byte[] metrics(int win, int w, int h, int dens, int font, int mono) {
         return utf8("{\"t\":\"a_metrics\",\"win\":" + win + ",\"w\":" + w + ",\"h\":" + h + ",\"dens\":" + dens

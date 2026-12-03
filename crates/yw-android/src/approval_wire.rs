@@ -38,6 +38,9 @@
 //! - `{"t":"a_scroll","win":W,"rev":R,"y":Y}`: revision `R` is drawn scrolled to `Y` (after every
 //!   model and every scroll);
 //! - `{"t":"a_back","win":W}`: the system Back;
+//! - `{"t":"a_present","win":W,"e":"on"|"off"|"fail"}` (2026-12-03 A3-13f, spec/15 §8.2, §18 93):
+//!   the window's trusted-presentation listener (API 35+) says it is shown whole, no longer is, or
+//!   could not be registered (`crate::presentation`);
 //! - `{"t":"a_gone","shown":S,"win":W}`: the window is destroyed.
 //!
 //! Frames: `{"t":"a_open","shown":S}` (start the approval window for `S`),
@@ -55,6 +58,7 @@ use yw_json::{Number, Object, Value};
 
 use crate::approval_host::layout::{Fonts, Ink, Item, Role};
 use crate::approval_input::{Key, Life, MAX_SAMPLES, Rect, Sample, Stamp, Touch};
+use crate::presentation::Report;
 
 /// The longest fact read.
 pub const FACT_MAX: usize = 16 * 1_024;
@@ -173,6 +177,13 @@ pub enum Fact {
         /// The facts (`None`: the worst case).
         facts: Option<DeviceFacts>,
     },
+    /// The window's trusted-presentation listener reported (2026-12-03 A3-13f).
+    Present {
+        /// The instance.
+        win: u32,
+        /// What it said.
+        report: Report,
+    },
 }
 
 impl Fact {
@@ -190,7 +201,8 @@ impl Fact {
             | Self::Scroll { win, .. }
             | Self::Back { win }
             | Self::Gone { win, .. }
-            | Self::Facts { win, .. } => *win,
+            | Self::Facts { win, .. }
+            | Self::Present { win, .. } => *win,
         }
     }
 
@@ -364,6 +376,10 @@ pub fn decode(bytes: &[u8]) -> Option<Fact> {
             win: win_of(object)?,
             rev: u64_of(object, "rev")?,
             y: i32_of(object, "y").filter(|y| *y >= 0)?,
+        }),
+        "a_present" if members == 3 => Some(Fact::Present {
+            win: win_of(object)?,
+            report: Report::of_word(object.get("e")?.as_str()?)?,
         }),
         "a_back" if members == 2 => Some(Fact::Back {
             win: win_of(object)?,

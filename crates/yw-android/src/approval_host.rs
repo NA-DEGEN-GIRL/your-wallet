@@ -60,6 +60,16 @@
 //! and regions seen reset, the arm delay restarts) and the old drawing is replaced by an empty
 //! one until the new layout is drawn.
 //!
+//! **Shown whole** (2026-12-03 A3-13f, spec/15 §8.2, §18 93). A window opened with facts of API
+//! 35 or later (or facts that did not parse) is covered until Java's trusted-presentation listener
+//! first reports it shown whole (`a_present` `on`); `off` covers it again and `fail` (the listener
+//! could not be registered) for good (`crate::presentation`). While covered it carries the
+//! overlay band and is out of the input map's foreground — as a paused window: `ForegroundLost`,
+//! no arm, no approve, no region seen, and no tap acts — and shown again in front it is
+//! `Activated`, so the arm delay runs again. Each change of it is a band change, so a display
+//! change. Another app's picture-in-picture window, which is neither hidden nor reported by an
+//! obscured flag, is seen this way.
+//!
 //! Platform-neutral (no `unsafe`): the gate's Windows build tests it (`tests`).
 #![forbid(unsafe_code)]
 
@@ -71,7 +81,7 @@ use yw_engine::approval::flow::{ApprovalEffect, OpenOutcome, ShownId};
 use yw_engine::cmd::Cmd;
 use yw_engine::errors::ErrorCode;
 use yw_engine::explain::panel::body_lines;
-use yw_engine::logging;
+use yw_engine::logging::{self, Field};
 use yw_engine::protection::{Band, Surface, with_overlay};
 use yw_engine::wallet::Wallet;
 use yw_json::Value;
@@ -82,6 +92,7 @@ use crate::approval_wire::{
     items_value, keep_frame, model_frame, open_frame,
 };
 use crate::device;
+use crate::presentation::{Presentation, Report};
 use layout::{AiLines, Fonts, Item, Missing, Role};
 
 /// How long an open waits for Java's ready answer before it fails (E-APP-009).
@@ -136,6 +147,8 @@ struct OpenWin {
     bands: Vec<Band>,
     /// A touch of this window came with an obscured flag (the overlay band stays, A5-1).
     obscured: bool,
+    /// Whether the window is shown whole (2026-12-03 A3-13f, `crate::presentation`).
+    presentation: Presentation,
     touch: ApprovalTouch,
     fonts: Fonts,
     asks: Vec<Ask>,
@@ -163,14 +176,24 @@ struct OpenWin {
 }
 
 impl OpenWin {
-    fn new(shown: ShownId, win: u32, metrics: Metrics, bands: Vec<Band>) -> Self {
+    fn new(
+        shown: ShownId,
+        win: u32,
+        metrics: Metrics,
+        bands: Vec<Band>,
+        presentation: Presentation,
+    ) -> Self {
+        let mut touch = ApprovalTouch::new(shown);
+        // Not yet resumed or focused: no input comes of it.
+        let _ = touch.presentation(!presentation.covered());
         Self {
             shown,
             win,
             metrics,
-            bands,
+            bands: with_overlay(bands, presentation.covered()),
             obscured: false,
-            touch: ApprovalTouch::new(shown),
+            presentation,
+            touch,
             fonts: Fonts::new(),
             asks: Vec::new(),
             next_req: 0,
@@ -215,6 +238,12 @@ impl OpenWin {
         self.dirty = true;
         self.blank_due = true;
         true
+    }
+
+    /// Whether the overlay band shows: an obscured touch came, or the window is not shown whole
+    /// (2026-12-03 A3-13f; before, the obscured touch alone).
+    const fn overlay(&self) -> bool {
+        self.obscured || self.presentation.covered()
     }
 
     fn columns(&self) -> u16 {
@@ -684,11 +713,37 @@ impl ApprovalHost {
                                 Surface::Approval,
                                 wallet.clock.now_unix_ms(),
                             ),
-                            open.obscured,
+                            open.overlay(),
                         );
                         if open.rebanded(bands) {
                             let columns = open.columns();
                             open.touch.metrics(columns)
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                    // 2026-12-03 A3-13f (spec/15 §8.2, §18 93): the trusted-presentation
+                    // listener. Covered is out of the foreground (no arm, no approve, no region
+                    // seen) with the overlay band; shown again, the band goes — both a display
+                    // change — and `Activated` comes once it is in front, so the arm delay runs.
+                    Fact::Present { report, .. } => {
+                        if report == Report::Fail {
+                            logging::warn("approval", "approval.presentation=failed", &[]);
+                        }
+                        if open.presentation.report(report) {
+                            let covered = open.presentation.covered();
+                            logging::info(
+                                "approval",
+                                "approval.presented",
+                                &[("on", Field::Word(if covered { "no" } else { "yes" }))],
+                            );
+                            let mut inputs = open.touch.presentation(!covered);
+                            let bands = with_overlay(open.bands.clone(), open.overlay());
+                            if open.rebanded(bands) {
+                                let columns = open.columns();
+                                inputs.extend(open.touch.metrics(columns));
+                            }
+                            inputs
                         } else {
                             Vec::new()
                         }
@@ -742,13 +797,16 @@ impl ApprovalHost {
             self.pending = Some(asked);
             return None;
         }
+        // 2026-12-03 A3-13f (spec/15 §8.2): from API 35 (or facts that did not parse) covered
+        // until the listener's first `on` — the overlay band from the start.
+        let presentation = Presentation::at_open(facts.as_ref());
         let bands = device::bands_with(facts, Surface::Approval, wallet.clock.now_unix_ms());
         // The wide layout of Windows (at least 640 DIP; spec/04 §3.3): what the hex rows follow
         // until the columns come, which they do right after this answer.
         let wide = i64::from(metrics.width).saturating_mul(1_000)
             / i64::from(metrics.density.max(1))
             >= 640;
-        self.open = Some(OpenWin::new(asked, win, metrics, bands));
+        self.open = Some(OpenWin::new(asked, win, metrics, bands, presentation));
         Some(Cmd::ApprovalOpened {
             shown: asked,
             outcome: OpenOutcome::Shown {

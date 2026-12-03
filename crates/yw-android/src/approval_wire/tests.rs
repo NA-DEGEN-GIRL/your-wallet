@@ -10,6 +10,7 @@ use super::{
 };
 use crate::approval_host::layout::{Fonts, Ink, Item, Role};
 use crate::approval_input::{Key, Life, Rect, Sample, Stamp, Touch, raw};
+use crate::presentation::Report;
 
 const METRICS: Metrics = Metrics {
     width: 1_080,
@@ -156,6 +157,19 @@ fn the_java_facts() {
         decode(br#"{"t":"a_gone","shown":3,"win":2}"#),
         Some(Fact::Gone { shown: 3, win: 2 })
     );
+    // 2026-12-03 A3-13f (spec/15 §8.2, §18 93): the trusted-presentation listener's reports.
+    for (word, report) in [
+        ("on", Report::On),
+        ("off", Report::Off),
+        ("fail", Report::Fail),
+    ] {
+        let input = format!(r#"{{"t":"a_present","win":2,"e":"{word}"}}"#);
+        assert_eq!(
+            decode(input.as_bytes()),
+            Some(Fact::Present { win: 2, report })
+        );
+        assert!(!decode(input.as_bytes()).is_some_and(|fact| fact.is_user_input()));
+    }
     // Only a touch, a key and Back are the user's own.
     assert!(decode(br#"{"t":"a_back","win":2}"#).is_some_and(|fact| fact.is_user_input()));
     assert!(
@@ -195,6 +209,11 @@ fn everything_else_is_refused() {
         br#"{"t":"a_scroll","win":2,"rev":4,"y":-1}"#,
         br#"{"t":"a_back","win":2,"x":1}"#,
         br#"{"t":"a_gone","win":2}"#,
+        br#"{"t":"a_present","win":2,"e":"yes"}"#,
+        br#"{"t":"a_present","win":2,"e":true}"#,
+        br#"{"t":"a_present","win":2}"#,
+        br#"{"t":"a_present","win":2,"e":"on","x":1}"#,
+        br#"{"t":"a_present","win":0,"e":"on"}"#,
         br#"{"t":"a_approve","win":2}"#,
         br#"{"t":"s_back","win":2}"#,
         br#" {"t":"a_back","win":2}"#,

@@ -63,7 +63,7 @@ dependencies {
 def jvmPureSources = ['ProcessRule.java', 'Wire.java', 'IoFrame.java', 'Json.java', 'UiWire.java', 'SecretWire.java',
         'KeyLayout.java', 'KeyTracker.java', 'HeldButtons.java', 'BandFit.java', 'SecretWindows.java', 'FrontGate.java',
         'HttpFrame.java', 'TimeZones.java', 'ApprovalWire.java', 'ApprovalModel.java', 'StartFrom.java',
-        'A11yList.java', 'Obscured.java', 'DrawnScroll.java']
+        'A11yList.java', 'Obscured.java', 'DrawnScroll.java', 'Presentation.java']
 def jvmTestClasses = layout.buildDirectory.dir('jvmTest/classes')
 def jvmTestCompile = tasks.register('jvmTestCompile', JavaCompile) {
     source = files(jvmPureSources.collect { "src/main/java/dev/yw/app/$it" }) + fileTree('src/jvmTest/java')

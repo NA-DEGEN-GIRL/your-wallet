@@ -53,6 +53,12 @@ import android.widget.FrameLayout;
  * its flags (Rust makes it an unarmed press, cuts a hold and shows the overlay band). The facts of the ready carry the
  * accessibility services that are on; the window watches the settings behind them and sends {@code a_facts} when one
  * changes and when it resumes ({@link DeviceFacts.Watch}), so the bands follow a service that starts while it is open.
+ *
+ * <p>2026-12-03 A3-13f (spec/15 §8.2, §18 93): from API 35 the window also registers a trusted-presentation listener
+ * right after its ready ({@link PresentationWatch}: alpha 1, every pixel drawn, 500 ms stable) and sends
+ * {@code a_present} when it changes. Rust keeps a window of API 35+ covered — the overlay band, out of the foreground,
+ * so nothing arms or approves — until the first {@code on}, again after an {@code off} (another app's picture-in-picture
+ * window over a part of it, which no obscured flag reports), and for good after {@code fail}.
  */
 public final class ApprovalActivity extends Activity implements SecretWindows.Win {
     /** The intent extra: the approval window's ShownId. */
@@ -91,6 +97,8 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
     /** The facts members sent last (2026-11-28 A5-1): sent again only when they changed. */
     private String sentFacts;
     private final DeviceFacts.Watch watch = new DeviceFacts.Watch(this::factsChanged);
+    /** 2026-12-03 A3-13f (spec/15 §8.2, §18 93): whether the window is shown whole (API 35+). */
+    private final PresentationWatch presentation = new PresentationWatch();
 
     @Override
     protected void onCreate(Bundle state) {
@@ -220,6 +228,9 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
             if (hasWindowFocus()) {
                 send(ApprovalWire.life(win, "focus"));
             }
+            // 2026-12-03 A3-13f (spec/15 §8.2): from API 35 Rust keeps the window covered until this listener
+            // first says it is shown whole; a listener that cannot be registered says "fail" (covered for good).
+            presentation.start(this, word -> send(ApprovalWire.present(win, word)));
             ticking = true;
             Choreographer.getInstance().postFrameCallbackDelayed(tick, ApprovalWire.TICK_MS);
             return;
@@ -329,6 +340,7 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
     @Override
     protected void onDestroy() {
         watch.stop(this);
+        presentation.stop();
         ticking = false;
         Choreographer.getInstance().removeFrameCallback(tick);
         main.removeCallbacks(mainTick);
@@ -357,6 +369,7 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
     @Override
     public void closeFromRust() {
         closedByRust = true;
+        presentation.stop();
         ticking = false;
         Choreographer.getInstance().removeFrameCallback(tick);
         finish();

@@ -63,6 +63,8 @@ public final class JvmTests {
         run("accessibility labels are cut, escaped and kept valid", JvmTests::a11yLabels);
         run("the enabled services that count, and their names", JvmTests::a11yList);
         run("an obscured touch cancels its gesture once", JvmTests::obscuredRule);
+        run("a window's presentation words change only on a change, never after a failure or a stop",
+                JvmTests::presentationRule);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);
@@ -300,6 +302,13 @@ public final class JvmTests {
                                 + "\"adbw\":false,\"a11yn\":2,\"a11y\":[\"Rea\\u202eder\",\"\"]}"),
                 "facts again");
         check(Arrays.equals(SecretWire.obscured(2), utf8("{\"t\":\"s_obscured\",\"win\":2}")), "obscured");
+        // 2026-12-03 A3-13f: the trusted-presentation listener (secret_wire::tests::the_java_inputs).
+        check(Arrays.equals(SecretWire.present(2, Presentation.ON), utf8("{\"t\":\"s_present\",\"win\":2,\"e\":\"on\"}")),
+                "present on");
+        check(Arrays.equals(SecretWire.present(2, Presentation.OFF), utf8("{\"t\":\"s_present\",\"win\":2,\"e\":\"off\"}")),
+                "present off");
+        check(Arrays.equals(SecretWire.present(2, Presentation.FAIL),
+                utf8("{\"t\":\"s_present\",\"win\":2,\"e\":\"fail\"}")), "present fail");
         check(Arrays.equals(
                         SecretWire.button(2, "reveal", 1, "down"),
                         utf8("{\"t\":\"s_btn\",\"win\":2,\"b\":\"reveal\",\"i\":1,\"e\":\"down\"}")),
@@ -387,6 +396,31 @@ public final class JvmTests {
         check(rule.step(up, 0) == Obscured.Step.DROP, "its up dropped");
         check(rule.step(Obscured.ACTION_DOWN, 0) == Obscured.Step.PASS, "next gesture clean");
         check(rule.step(up, 0x4) == Obscured.Step.PASS, "other flags pass");
+    }
+
+    /**
+     * 2026-12-03 A3-13f (spec/15 §8.2, §18 93): Presentation, the trusted-presentation listener's words. Never reported
+     * sends nothing (Rust keeps an API 35+ window covered until "on"); each change once; a failure once and nothing
+     * after it; nothing after the window stopped it (a callback already posted when it closed).
+     */
+    private static void presentationRule() {
+        check(Presentation.SDK == 35 && Presentation.MIN_ALPHA == 1f && Presentation.MIN_FRACTION == 1f
+                && Presentation.STABLE_MS == 500, "thresholds");
+        Presentation shown = new Presentation();
+        check("off".equals(shown.reported(false)), "covered first");
+        check(shown.reported(false) == null, "the same again");
+        check("on".equals(shown.reported(true)), "shown");
+        check(shown.reported(true) == null, "the same again");
+        check("off".equals(shown.reported(false)), "covered again");
+        check("fail".equals(shown.failed()), "failed");
+        check(shown.failed() == null && shown.reported(true) == null, "nothing after a failure");
+        Presentation first = new Presentation();
+        check("on".equals(first.reported(true)), "first on");
+        first.stop();
+        check(first.reported(false) == null && first.failed() == null, "nothing after a stop");
+        Presentation never = new Presentation();
+        never.stop();
+        check(never.reported(true) == null, "a late callback of a closed window");
     }
 
     /** A secret window as the registry sees it (no Activity). */
@@ -1321,6 +1355,12 @@ public final class JvmTests {
                 "facts again");
         check(text(ApprovalWire.metrics(2, 1080, 2200, 2625, 1000, 26))
                 .equals("{\"t\":\"a_metrics\",\"win\":2,\"w\":1080,\"h\":2200,\"dens\":2625,\"font\":1000,\"mono\":26}"), "metrics");
+        // 2026-12-03 A3-13f (approval_wire::tests::the_java_facts).
+        check(text(ApprovalWire.present(2, Presentation.ON)).equals("{\"t\":\"a_present\",\"win\":2,\"e\":\"on\"}"), "on");
+        check(text(ApprovalWire.present(2, Presentation.OFF)).equals("{\"t\":\"a_present\",\"win\":2,\"e\":\"off\"}"),
+                "off");
+        check(text(ApprovalWire.present(2, Presentation.FAIL)).equals("{\"t\":\"a_present\",\"win\":2,\"e\":\"fail\"}"),
+                "fail");
         check(text(ApprovalWire.widths(2, 1, 40, new int[] {10, 0, 22}))
                 .equals("{\"t\":\"a_widths\",\"win\":2,\"req\":1,\"h\":40,\"w\":[10,0,22]}"), "widths");
         check(text(ApprovalWire.widths(2, 3, 40, new int[0])).equals("{\"t\":\"a_widths\",\"win\":2,\"req\":3,\"h\":40,\"w\":[]}"),

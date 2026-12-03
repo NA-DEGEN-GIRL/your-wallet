@@ -21,6 +21,10 @@
 //!   with `FLAG_WINDOW_IS_OBSCURED` or `FLAG_WINDOW_IS_PARTIALLY_OBSCURED`; Java dropped it (the
 //!   window's views got `ACTION_CANCEL` instead and nothing more of that gesture). The host cuts
 //!   any hold and shows the overlay band.
+//! - `{"t":"s_present","win":W,"e":"on"|"off"|"fail"}` (2026-12-03 A3-13f, spec/15 §8.2, §18 93):
+//!   window `W`'s trusted-presentation listener (API 35+) says it is shown whole, no longer is, or
+//!   could not be registered (`crate::presentation`); while not shown whole the window carries the
+//!   overlay band.
 //! - `{"t":"s_btn","win":W,"b":"<word>","i":N,"e":"down"|"up"|"out"}`: a button, a field's
 //!   `보기` (`reveal`, `i` its field) or a field box (`field`, `i` its index) of window `W`
 //!   (`crate::secret_keys::control`).
@@ -45,6 +49,7 @@
 use yw_engine::protection::DeviceFacts;
 use yw_json::{Number, Object, Value};
 
+use crate::presentation::Report;
 use crate::secret_keys::{Control, Edge, WIN_MAX, control};
 
 /// The longest secret-window input read (2026-11-28 A5-1: 2 KiB, for the accessibility labels of a
@@ -108,6 +113,13 @@ pub enum SecretInput {
         /// The window.
         win: u32,
     },
+    /// The window's trusted-presentation listener reported (2026-12-03 A3-13f).
+    Present {
+        /// The window.
+        win: u32,
+        /// What it said.
+        report: Report,
+    },
 }
 
 /// Whether `bytes` say they are a secret-window input (they begin with `{"t":"s_`), whether or
@@ -158,6 +170,10 @@ pub fn decode(bytes: &[u8]) -> Option<SecretInput> {
         }),
         "s_obscured" if members == 2 => Some(SecretInput::Obscured {
             win: win_of(object)?,
+        }),
+        "s_present" if members == 3 => Some(SecretInput::Present {
+            win: win_of(object)?,
+            report: Report::of_word(object.get("e")?.as_str()?)?,
         }),
         "s_btn" if members == 5 => {
             let index = usize::try_from(object.get("i")?.as_number()?.as_u64()?).ok()?;
@@ -251,6 +267,7 @@ mod tests {
     use super::{
         SecretInput, close_frame, close_win_frame, decode, is_secret_input, keep_frame, open_frame,
     };
+    use crate::presentation::Report;
     use crate::secret_keys::{Control, Edge};
 
     /// The bytes Java's `SecretWire` builds (pinned by `JvmTests.secretInputs`).
@@ -316,6 +333,17 @@ mod tests {
             decode(br#"{"t":"s_obscured","win":2}"#),
             Some(SecretInput::Obscured { win: 2 })
         );
+        // 2026-12-03 A3-13f (spec/15 §8.2, §18 93): the trusted-presentation listener.
+        for (word, report) in [
+            ("on", Report::On),
+            ("off", Report::Off),
+            ("fail", Report::Fail),
+        ] {
+            let input = format!(r#"{{"t":"s_present","win":2,"e":"{word}"}}"#);
+            let decoded = decode(input.as_bytes());
+            assert_eq!(decoded, Some(SecretInput::Present { win: 2, report }));
+            assert!(!decoded.is_some_and(|input| super::is_user_input(&input)));
+        }
         // The list out of shape, or unreadable (null), is unknown: never none.
         for a11y in [
             r#""a11yn":null,"a11y":[]"#,
@@ -386,6 +414,10 @@ mod tests {
             br#"{"t":"s_focus","win":2}"#,
             br#"{"t":"s_obscured","win":2,"x":1}"#,
             br#"{"t":"s_obscured","win":0}"#,
+            br#"{"t":"s_present","win":2,"e":"yes"}"#,
+            br#"{"t":"s_present","win":2}"#,
+            br#"{"t":"s_present","win":2,"e":"on","x":1}"#,
+            br#"{"t":"s_present","win":0,"e":"off"}"#,
             br#"{"t":"s_facts","win":2,"sdk":36,"patch":"","adb":false,"adbw":false}"#,
             br#"{"t":"s_back","win":2,"win":3}"#,
             br#"{"t":"s_gone","win":2}"#,

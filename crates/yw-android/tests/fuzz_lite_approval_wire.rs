@@ -109,7 +109,8 @@ fn runs() -> u32 {
         .unwrap_or(1_000_000)
 }
 
-const SEEDS: [&str; 11] = [
+const SEEDS: [&str; 12] = [
+    r#"{"t":"a_present","win":2,"e":"off"}"#,
     r#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"2026-10-01","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
     r#"{"t":"a_metrics","win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26}"#,
     r#"{"t":"a_widths","win":2,"req":1,"h":40,"w":[10,0,22,4096]}"#,
@@ -154,7 +155,8 @@ fn check(fact: &Fact) {
         | Fact::Tick { .. }
         | Fact::Back { .. }
         | Fact::Gone { .. }
-        | Fact::Facts { .. } => {}
+        | Fact::Facts { .. }
+        | Fact::Present { .. } => {}
     }
 }
 
@@ -489,6 +491,11 @@ fn fuzz_lite_android_approval_host() {
                     format!(r#"{{"t":"a_gone","shown":{},"win":{target}}}"#, shown.0)
                 }
             }
+            // 2026-12-03 A3-13f: the trusted-presentation listener's reports.
+            11 if mutator.chance(40) => format!(
+                r#"{{"t":"a_present","win":{target},"e":"{}"}}"#,
+                ["on", "on", "off", "fail"][mutator.below(4)]
+            ),
             _ => r#"{"t":"tick"}"#.to_owned(),
         };
         match host.on_wire_input(input.as_bytes()) {
