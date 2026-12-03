@@ -66,8 +66,9 @@
 //! could not be registered) for good (`crate::presentation`). While covered it carries the
 //! overlay band and is out of the input map's foreground — as a paused window: `ForegroundLost`,
 //! no arm, no approve, no region seen, and no tap acts — and shown again in front it is
-//! `Activated`, so the arm delay runs again. Each change of it is a band change, so a display
-//! change. Another app's picture-in-picture window, which is neither hidden nor reported by an
+//! `Activated`, so the arm delay runs again. Each change of it is a display change, whether or
+//! not the bands change (2026-12-03 A3-13f review: before, only through the band, so after an
+//! obscured touch, whose band stays, none). Another app's picture-in-picture window, which is neither hidden nor reported by an
 //! obscured flag, is seen this way.
 //!
 //! Platform-neutral (no `unsafe`): the gate's Windows build tests it (`tests`).
@@ -233,11 +234,35 @@ impl OpenWin {
         if bands == self.bands {
             return false;
         }
+        self.relaid(bands);
+        true
+    }
+
+    /// `bands` and a display change whether or not they differ (2026-12-03 A3-13f review, spec/15
+    /// §8.2, §18 93: each change of the window's shown-whole state is one; before, only one that
+    /// changed the bands was, so after an obscured touch, whose band stays, an `off` and `on`
+    /// kept the regions seen and the checkbox) — the layout is made again from an empty drawing
+    /// (the caller sends the flow `Metrics`).
+    fn relaid(&mut self, bands: Vec<Band>) {
         self.bands = bands;
         self.laid = None;
         self.dirty = true;
         self.blank_due = true;
-        true
+    }
+
+    /// The window's shown-whole state changed (2026-12-03 A3-13f, spec/15 §8.2): logged and laid
+    /// out again whatever the bands (A3-13f review); whether it is covered now (the caller moves
+    /// the input map in or out of its foreground and sends the flow `Metrics`).
+    fn presented_changed(&mut self) -> bool {
+        let covered = self.presentation.covered();
+        logging::info(
+            "approval",
+            "approval.presented",
+            &[("on", Field::Word(if covered { "no" } else { "yes" }))],
+        );
+        let bands = with_overlay(self.bands.clone(), self.overlay());
+        self.relaid(bands);
+        covered
     }
 
     /// Whether the overlay band shows: an obscured touch came, or the window is not shown whole
@@ -726,31 +751,45 @@ impl ApprovalHost {
                     // listener. Covered is out of the foreground (no arm, no approve, no region
                     // seen) with the overlay band; shown again, the band goes — both a display
                     // change — and `Activated` comes once it is in front, so the arm delay runs.
+                    // 2026-12-03 A3-13f review: a display change even when the bands stay (an
+                    // obscured touch's band): before, it was one only through `rebanded`. An `on`
+                    // after an `off` only starts to settle (`crate::presentation`, `SETTLE_MS`):
+                    // the window stays covered and the tick shows it once it stood.
                     Fact::Present { report, .. } => {
                         if report == Report::Fail {
                             logging::warn("approval", "approval.presentation=failed", &[]);
                         }
-                        if open.presentation.report(report) {
-                            let covered = open.presentation.covered();
-                            logging::info(
-                                "approval",
-                                "approval.presented",
-                                &[("on", Field::Word(if covered { "no" } else { "yes" }))],
-                            );
+                        let was_settling = open.presentation.settling();
+                        if open.presentation.report_settling(report, now_up) {
+                            let covered = open.presented_changed();
                             let mut inputs = open.touch.presentation(!covered);
-                            let bands = with_overlay(open.bands.clone(), open.overlay());
-                            if open.rebanded(bands) {
-                                let columns = open.columns();
-                                inputs.extend(open.touch.metrics(columns));
-                            }
+                            let columns = open.columns();
+                            inputs.extend(open.touch.metrics(columns));
                             inputs
                         } else {
+                            if open.presentation.settling() && !was_settling {
+                                logging::info(
+                                    "approval",
+                                    "approval.presented",
+                                    &[("on", Field::Word("settling"))],
+                                );
+                            }
                             Vec::new()
                         }
                     }
                     Fact::Key { key, .. } => open.touch.key(key, now_up),
                     Fact::Life { life, .. } => open.touch.life(life),
-                    Fact::Tick { stamp, .. } => open.touch.tick(stamp, now_up),
+                    Fact::Tick { stamp, .. } => {
+                        let mut inputs = Vec::new();
+                        if open.presentation.settle(now_up) {
+                            let covered = open.presented_changed();
+                            inputs.extend(open.touch.presentation(!covered));
+                            let columns = open.columns();
+                            inputs.extend(open.touch.metrics(columns));
+                        }
+                        inputs.extend(open.touch.tick(stamp, now_up));
+                        inputs
+                    }
                     Fact::Scroll { rev, y, .. } => {
                         let inputs = open.touch.scrolled(rev, y);
                         seen_log("approval.scroll", &open.touch, inputs.len(), y);

@@ -15,5 +15,16 @@
             android:supportsPictureInPicture="true"
             android:taskAffinity="dev.yw.lab.cover.pip"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation" />
+        <!-- 2026-12-03 A3-13f review: the same window with a translucent theme. -->
+        <activity
+            android:name="dev.yw.lab.cover.PipClear"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:taskAffinity="dev.yw.lab.cover.pipclear"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation" />
     </application>
 </manifest>

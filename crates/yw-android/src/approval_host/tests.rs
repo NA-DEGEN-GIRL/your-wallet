@@ -1369,6 +1369,32 @@ fn hold_approve(lab: &mut Lab) -> Vec<String> {
     lab.touch_at(1, point, down, 0)
 }
 
+/// Ticks until an `on` after an `off` settled (2026-12-03 A3-13f review, `SETTLE_MS`): the frames
+/// of the ticks that showed the window; before them the same map, every model drawn (the
+/// countdown's) still with the overlay band, and no arm.
+fn settle(lab: &mut Lab) -> Vec<String> {
+    let overlay = overlay_text();
+    let rev = lab.map().rev;
+    let from = lab.now;
+    while lab.now < from + crate::presentation::SETTLE_MS - 50 {
+        let frames = lab.tick();
+        assert!(
+            drawn_models(&frames)
+                .iter()
+                .all(|model| model.contains(&overlay)),
+            "{frames:?}"
+        );
+        assert_eq!(lab.map().rev, rev, "not shown before the settle");
+        assert_eq!(lab.host.approval().armed_since(), None);
+    }
+    let mut frames = Vec::new();
+    for _ in 0..3 {
+        frames.extend(lab.tick());
+    }
+    assert!(lab.map().rev > rev, "shown after the settle");
+    frames
+}
+
 /// Seen and past the 1 s: the window arms (a checkbox ticked first when it has one).
 fn see_and_wait(lab: &mut Lab) {
     if lab.zone(Hit::Ack).is_some() {
@@ -1445,8 +1471,17 @@ fn a_window_not_shown_whole_never_approves_and_arms_again_when_shown() {
     let frames = present(&mut lab, "off");
     assert!(drawn_models(&frames).is_empty(), "{frames:?}");
     assert_eq!(lab.map().rev, covered);
-    // Shown whole again: the band goes, and nothing is seen or armed until seen again.
+    // Shown whole again: the `on` settles first (2026-12-03 A3-13f review: still covered, nothing
+    // drawn again); then the band goes, and nothing is seen or armed until seen again.
     let frames = present(&mut lab, "on");
+    assert!(
+        drawn_models(&frames)
+            .iter()
+            .all(|model| model.contains(&overlay)),
+        "settling: {frames:?}"
+    );
+    assert_eq!(lab.map().rev, covered);
+    let frames = settle(&mut lab);
     let drawn = drawn_models(&frames);
     assert!(
         !drawn.is_empty() && drawn.iter().all(|model| !model.contains(&overlay)),
@@ -1466,6 +1501,122 @@ fn a_window_not_shown_whole_never_approves_and_arms_again_when_shown() {
     let frames = hold_approve(&mut lab);
     assert_eq!(lab.shown(), None, "approved: {frames:?}");
     assert_eq!(lab.key_jobs(), jobs + 1, "signed once");
+}
+
+/// 2026-12-03 A3-13f review (spec/15 §8.2, §18 93): after an obscured touch the overlay band
+/// stays, so a later `off` and `on` change no band — each is still a display change: a new map,
+/// no arm, and the regions must be seen again before the window arms. (Before, both kept the map,
+/// the regions seen and the checkbox, and the window armed 1 s after the `on`.)
+#[test]
+fn off_and_on_after_an_obscured_touch_are_display_changes() {
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let jobs = lab.key_jobs();
+    // An obscured tap on `거부` (it does not reject) brings the band.
+    let point = lab.zone(Hit::Reject).unwrap();
+    lab.later(5);
+    let down = lab.now;
+    let _ = lab.touch_at(0, point, down, 1);
+    lab.later(40);
+    let _ = lab.touch_at(1, point, down, 1);
+    assert!(lab.shown().is_some());
+    // A clean touch on the content's first pixel row, then seen and past the 1 s: armed.
+    let viewport = lab.map().viewport;
+    let corner = (viewport.left + 1, viewport.top + 1);
+    lab.later(5);
+    let down = lab.now;
+    let _ = lab.touch_at(0, corner, down, 0);
+    lab.later(40);
+    let _ = lab.touch_at(1, corner, down, 0);
+    see_and_wait(&mut lab);
+    assert!(lab.host.approval().armed_since().is_some(), "armed");
+    let armed_rev = lab.map().rev;
+    let _ = present(&mut lab, "off");
+    for _ in 0..10 {
+        let _ = lab.tick();
+    }
+    let covered_rev = lab.map().rev;
+    assert!(covered_rev > armed_rev, "off: laid out again");
+    assert_eq!(lab.host.approval().armed_since(), None, "off: not armed");
+    let _ = present(&mut lab, "on");
+    let _ = settle(&mut lab);
+    assert!(lab.map().rev > covered_rev, "on: laid out again");
+    for _ in 0..40 {
+        let _ = lab.tick();
+    }
+    assert_eq!(
+        lab.host.approval().armed_since(),
+        None,
+        "not armed until the regions are seen again"
+    );
+    let _ = hold_approve(&mut lab);
+    assert!(
+        lab.shown().is_some() && lab.key_jobs() == jobs,
+        "no approval"
+    );
+    see_and_wait(&mut lab);
+    assert!(lab.host.approval().armed_since().is_some(), "armed again");
+    let frames = hold_approve(&mut lab);
+    assert_eq!(lab.shown(), None, "approved: {frames:?}");
+    assert_eq!(lab.key_jobs(), jobs + 1, "signed once");
+}
+
+/// 2026-12-03 A3-13f review (spec/15 §8.2, §18 93): the measured picture-in-picture entry on API
+/// 37 — `off` at the launch, then `on` for up to 1.9 s while the system's enter overlay lies over
+/// the window, then `off` — never shows the window: the `on` only settles, so nothing is drawn
+/// again, no region is seen, nothing arms and a long hold on `승인` does nothing.
+#[test]
+fn a_short_on_after_an_off_never_shows_the_window() {
+    let mut lab = Lab::new();
+    let _ = lab.opened(20_000);
+    let jobs = lab.key_jobs();
+    see_and_wait(&mut lab);
+    assert!(lab.host.approval().armed_since().is_some(), "armed");
+    let _ = present(&mut lab, "off");
+    for _ in 0..10 {
+        let _ = lab.tick();
+    }
+    let covered = lab.map().rev;
+    let overlay = overlay_text();
+    let frames = present(&mut lab, "on");
+    assert!(
+        drawn_models(&frames)
+            .iter()
+            .all(|model| model.contains(&overlay)),
+        "{frames:?}"
+    );
+    let on_at = lab.now;
+    let _ = lab.scroll(0);
+    let _ = hold_approve(&mut lab);
+    assert!(
+        lab.shown().is_some() && lab.key_jobs() == jobs,
+        "no approval"
+    );
+    while lab.now < on_at + 1_900 {
+        let _ = lab.tick();
+    }
+    assert_eq!(lab.map().rev, covered, "never shown");
+    assert_eq!(lab.host.approval().armed_since(), None);
+    let frames = present(&mut lab, "off");
+    assert!(
+        drawn_models(&frames)
+            .iter()
+            .all(|model| model.contains(&overlay)),
+        "{frames:?}"
+    );
+    for _ in 0..80 {
+        let _ = lab.tick();
+    }
+    assert_eq!(lab.map().rev, covered, "an off ends the settle");
+    assert_eq!(lab.host.approval().armed_since(), None);
+    // Gone for good: settles, then the regions and the arm, then one approval.
+    let _ = present(&mut lab, "on");
+    let _ = settle(&mut lab);
+    see_and_wait(&mut lab);
+    assert!(lab.host.approval().armed_since().is_some(), "armed again");
+    let _ = hold_approve(&mut lab);
+    assert_eq!(lab.shown(), None);
+    assert_eq!(lab.key_jobs(), jobs + 1);
 }
 
 /// 2026-12-03 A3-13f: before the listener's first `on` the window is covered from the start (a
