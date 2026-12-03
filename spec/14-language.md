@@ -1610,6 +1610,7 @@
 | APP_NO_NAME | 이름을 읽지 못한 앱 | an app whose name could not be read |
 | APP_MORE | {0} 외 {1}개 | {0} and {1} more |
 | BAND_OVERLAY | 다른 앱이 화면 위에 있습니다. 가려진 동안의 누름은 받지 않습니다 | Another app is on top of the screen. Touches while it covers this window are ignored. |
+| BAND_COVERED | 다른 앱의 창이 이 창을 덮고 있을 수 있습니다. 덮인 자리의 누름은 이 창에 오지 않고 그 앱이 받을 수 있으니, 그 창을 닫고 입력하세요 | Another app's window may be covering this window. Taps on the covered part do not reach this window and may go to that app, so close it before you type. |
 <!-- catalogue: yw_engine::received::btc::text -->
 
 | 이름 | 한국어 | English |

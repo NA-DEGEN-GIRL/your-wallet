@@ -26,7 +26,15 @@
 //!   a service (the service makes it itself).
 //! - [`Band::Overlay`] (2026-11-28 A5-1, spec/15 §8.2): `다른 앱이 화면 위에 있습니다`, which the
 //!   shell's window host adds once a touch of that window came with an obscured flag
-//!   ([`with_overlay`]); never from the facts.
+//!   ([`with_overlay`]); never from the facts. (2026-12-03 A3-13f: and the approval window's host
+//!   while the window is not shown whole — its taps are ignored then too.)
+//! - [`Band::Covered`] (2026-12-03 android-a3 phase review, spec/15 §8.2): a secret or credential
+//!   window that the trusted-presentation listener does not report shown whole ([`with_cover`]).
+//!   Its typing is not blocked — the keys beside the covering window are taken, so the overlay
+//!   band's `가려진 동안의 누름은 받지 않습니다` would be false there — and a tap on the covered part
+//!   never reaches it (the covering window or the system takes it; measured on API 37 with a
+//!   transparent picture-in-picture window, under which the keys showed through dimmed). Before,
+//!   that window showed [`Band::Overlay`].
 //!
 //! No facts yet (`None`) reads as the worst case: the weak-device band, and the debugging and the
 //! generic accessibility band where they apply.
@@ -80,6 +88,10 @@ pub mod text {
         /// A5-1).
         BAND_OVERLAY = "다른 앱이 화면 위에 있습니다. 가려진 동안의 누름은 받지 않습니다"
             / "Another app is on top of the screen. Touches while it covers this window are ignored.";
+        /// A secret or credential window not shown whole (spec/15 §8.2; 2026-12-03 android-a3
+        /// phase review): the taps on the covered part do not reach the window.
+        BAND_COVERED = "다른 앱의 창이 이 창을 덮고 있을 수 있습니다. 덮인 자리의 누름은 이 창에 오지 않고 그 앱이 받을 수 있으니, 그 창을 닫고 입력하세요"
+            / "Another app's window may be covering this window. Taps on the covered part do not reach this window and may go to that app, so close it before you type.";
     }
 }
 
@@ -494,6 +506,9 @@ pub enum Band {
     /// A touch of this window came with an obscured flag (added by the window host, never from
     /// the facts; 2026-11-28 A5-1).
     Overlay,
+    /// A secret or credential window not shown whole (added by the window host, never from the
+    /// facts; 2026-12-03 android-a3 phase review).
+    Covered,
 }
 
 impl Band {
@@ -507,6 +522,7 @@ impl Band {
             Self::Debugging => Cow::Borrowed(text::BAND_DEBUGGING.get(lang)),
             Self::Accessibility(services) => Cow::Owned(services.text(lang)),
             Self::Overlay => Cow::Borrowed(text::BAND_OVERLAY.get(lang)),
+            Self::Covered => Cow::Borrowed(text::BAND_COVERED.get(lang)),
         }
     }
 
@@ -524,6 +540,19 @@ pub fn with_overlay(mut bands: Vec<Band>, obscured: bool) -> Vec<Band> {
     bands.retain(|band| *band != Band::Overlay);
     if obscured {
         bands.push(Band::Overlay);
+    }
+    bands
+}
+
+/// `bands` with [`Band::Overlay`] once when `obscured` and then [`Band::Covered`] once when
+/// `covered`, at the end: the bands of a secret or credential window (2026-12-03 android-a3 phase
+/// review, spec/15 §8.2; before, such a window showed [`Band::Overlay`] for either).
+#[must_use]
+pub fn with_cover(bands: Vec<Band>, obscured: bool, covered: bool) -> Vec<Band> {
+    let mut bands = with_overlay(bands, obscured);
+    bands.retain(|band| *band != Band::Covered);
+    if covered {
+        bands.push(Band::Covered);
     }
     bands
 }
@@ -564,7 +593,7 @@ mod tests {
 
     use super::{
         APP_NAME_BYTES, APP_NAME_SHOWN_MAX, Accessibility, AppName, Band, DeviceFacts, PatchDate,
-        Surface, Tier, bands, text, with_overlay,
+        Surface, Tier, bands, text, with_cover, with_overlay,
     };
     use crate::screen::Tone;
     use crate::screen::model::Item;
@@ -759,6 +788,34 @@ mod tests {
                 .text(Lang::Ko)
                 .starts_with("다른 앱이 화면 위에 있습니다")
         );
+    }
+
+    /// 2026-12-03 android-a3 phase review (spec/15 §8.2): a secret window's bands — the overlay
+    /// band for an obscured touch, the cover band while it is not shown whole, each once, in that
+    /// order at the end.
+    #[test]
+    fn the_cover_band_goes_after_the_overlay_band_once() {
+        let base = vec![Band::TestBuild, Band::Debugging];
+        assert_eq!(with_cover(base.clone(), false, false), base);
+        let covered = with_cover(base.clone(), false, true);
+        assert_eq!(covered, [Band::TestBuild, Band::Debugging, Band::Covered]);
+        assert_eq!(with_cover(covered.clone(), false, true), covered);
+        let both = with_cover(covered.clone(), true, true);
+        assert_eq!(
+            both,
+            [
+                Band::TestBuild,
+                Band::Debugging,
+                Band::Overlay,
+                Band::Covered
+            ]
+        );
+        assert_eq!(
+            with_cover(both.clone(), true, false),
+            [Band::TestBuild, Band::Debugging, Band::Overlay]
+        );
+        assert_eq!(with_cover(both, false, false), base);
+        assert!(!Band::Covered.text(Lang::Ko).contains("받지 않습니다"));
     }
 
     #[test]
@@ -984,6 +1041,7 @@ mod tests {
             Band::Accessibility(Accessibility::Unknown),
             Band::Accessibility(services(1, &["Reader"])),
             Band::Overlay,
+            Band::Covered,
         ] {
             for lang in [Lang::Ko, Lang::En] {
                 assert_eq!(
@@ -1009,6 +1067,11 @@ mod tests {
             "다른 앱이 화면 위에 있습니다. 가려진 동안의 누름은 받지 않습니다",
             "spec/15 §8.2"
         );
-        assert_eq!(text::ALL.len(), 12);
+        assert_eq!(
+            Band::Covered.text(Lang::Ko),
+            "다른 앱의 창이 이 창을 덮고 있을 수 있습니다. 덮인 자리의 누름은 이 창에 오지 않고 그 앱이 받을 수 있으니, 그 창을 닫고 입력하세요",
+            "spec/15 §8.2"
+        );
+        assert_eq!(text::ALL.len(), 13);
     }
 }

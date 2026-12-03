@@ -5,6 +5,7 @@ import android.app.PictureInPictureParams;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -12,6 +13,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.util.Rational;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.ViewTreeObserver;
 import android.widget.TextView;
 
@@ -35,6 +37,11 @@ import android.widget.TextView;
  * from drawing that long after it entered picture-in-picture (an {@code OnPreDrawListener} that says no), the way a
  * hostile app keeps the system's enter overlay up; {@link PipClear} is the same window with a translucent theme (opaque
  * pixels in a window the system does not take as opaque).
+ *
+ * <p>2026-12-03 android-a3 phase review (spec/15 §8.2): started with {@code --ez clear true} its content and window
+ * background are transparent (no text, alpha 0; with {@link PipClear} a window whose pixels show what lies under it), and
+ * every touch that reaches its window is logged ({@code pip touch x y}) — whether the keys of a secret window under it
+ * show through and whose taps they are.
  */
 public class Pip extends Activity {
     private static final String TAG = "YwLab";
@@ -55,6 +62,18 @@ public class Pip extends Activity {
         view.setTextSize(18);
         view.setGravity(Gravity.CENTER);
         view.setBackgroundColor(Color.rgb(0, 0, 160));
+        if (getIntent().getBooleanExtra("clear", false)) {
+            view.setText("");
+            view.setBackgroundColor(Color.TRANSPARENT);
+            getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            Log.i(TAG, "pip clear");
+        }
+        view.setOnTouchListener((touched, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                Log.i(TAG, "pip touch " + (int) event.getRawX() + " " + (int) event.getRawY());
+            }
+            return false;
+        });
         setContentView(view);
         int hold = getIntent().getIntExtra("hold", 0);
         if (hold > 0) {

@@ -28,6 +28,13 @@
 //! (the app's icon on a grey card, which the listener does not count as covering) lies over the
 //! window's lower part, then `off` once the app's own window is drawn. Before, that `on` was taken
 //! at once. The first `on` of a window (from [`Presentation::Waiting`]) is still taken at once.
+//! (2026-12-03 android-a3 phase review, spec/15 §8.2, §2.4: kept on purpose. A picture-in-picture
+//! enter that overlaps the listener's registration can make that false `on` the window's first
+//! report — the listener need not report an initial `off` — and the window then arms 1 s later
+//! while the system's grey enter card lies over its lower part, until the `off` that follows; the
+//! same kind of exposure as the slow-first-frame residual (owner checklist AND-O3). Settling the
+//! first `on` too would show the overlay band and drop the scrolling for 3 s more on every
+//! approval window on API 35+, a band that is always there.)
 //!
 //! Platform-neutral (no `unsafe`): the Windows gate tests it.
 #![forbid(unsafe_code)]

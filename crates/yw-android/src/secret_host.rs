@@ -49,7 +49,7 @@ use yw_core::secret::Zeroizing;
 use yw_engine::approval::flow::OpenOutcome;
 use yw_engine::errors::ErrorCode;
 use yw_engine::logging::{self, Field};
-use yw_engine::protection::{Band, with_overlay};
+use yw_engine::protection::{Band, with_cover};
 use yw_engine::screen::facts::PlatformFlags;
 use yw_engine::secret::form::{FormAction, SecretForm, WORD_CANDIDATES_MAX, WordMark};
 use yw_engine::secret::input::SecretButton;
@@ -155,10 +155,18 @@ struct OpenWin {
 }
 
 impl OpenWin {
-    /// Whether the overlay band shows: an obscured touch came, or the window is not shown whole
-    /// (2026-12-03 A3-13f; before, the obscured touch alone).
-    const fn overlay(&self) -> bool {
-        self.obscured || self.presentation.covered()
+    /// `bands` with the overlay band when an obscured touch came and the cover band while the
+    /// window is not shown whole (2026-12-03 android-a3 phase review, spec/15 §8.2: typing is not
+    /// blocked then, so the overlay band's "touches are ignored" would be false; 2026-12-03
+    /// A3-13f: before, the overlay band for either).
+    fn with_bands(&self, bands: Vec<Band>) -> Vec<Band> {
+        with_cover(bands, self.obscured, self.presentation.covered())
+    }
+
+    /// Its own bands again after its obscured or shown-whole state changed.
+    fn reband(&mut self) {
+        let bands = core::mem::take(&mut self.bands);
+        self.bands = self.with_bands(bands);
     }
 }
 
@@ -252,8 +260,9 @@ impl DisplayHost for AndroidDisplayHost<'_> {
             serial,
             win: window,
             form,
-            bands: with_overlay(
+            bands: with_cover(
                 core::mem::take(&mut self.bands),
+                false,
                 self.presentation.covered(),
             ),
             obscured: false,
@@ -420,7 +429,7 @@ impl SecretHost {
             // them; an obscured touch — the hold ends and the overlay band shows.
             SecretInput::Facts { win, facts } => {
                 if let Some(open) = self.open.as_mut().filter(|open| open.win == win) {
-                    let fresh = with_overlay(bands(facts), open.overlay());
+                    let fresh = open.with_bands(bands(facts));
                     if fresh != open.bands {
                         open.bands = fresh;
                         frames.push(model(open, now_ms));
@@ -434,16 +443,19 @@ impl SecretHost {
                     .filter(|open| open.win == win && !open.obscured)
                 {
                     open.obscured = true;
-                    open.bands = with_overlay(core::mem::take(&mut open.bands), true);
+                    open.reband();
                     logging::info("secret", "secret.obscured", &[]);
                     frames.push(model(open, now_ms));
                 }
                 self.steps(win, secret_keys::obscured_steps(), now_ms, frames, reply);
             }
             // 2026-12-03 A3-13f (spec/15 §8.2, §18 93): the trusted-presentation listener. Not
-            // shown whole: the overlay band, and a held button (W08's hold, a `보기`) ends as on
-            // an obscured touch; typing is not blocked (a key the user sees is not covered).
-            // Shown whole again: the band goes (unless an obscured touch came).
+            // shown whole: the cover band (2026-12-03 android-a3 phase review: its own text — a
+            // tap on the covered part never reaches this window; before, the overlay band), and a held
+            // button (W08's hold, a `보기`) ends as on an obscured touch; typing is not blocked
+            // (blocking it would not stop the covering window or the system taking the taps on its
+            // part).
+            // Shown whole again: the cover band goes.
             SecretInput::Present { win, report } => {
                 if report == Report::Fail {
                     logging::warn("secret", "secret.presentation=failed", &[]);
@@ -458,7 +470,7 @@ impl SecretHost {
                         "secret.presented",
                         &[("on", Field::Word(if covered_now { "no" } else { "yes" }))],
                     );
-                    open.bands = with_overlay(core::mem::take(&mut open.bands), open.overlay());
+                    open.reband();
                     frames.push(model(open, now_ms));
                 }
                 if covered_now {
@@ -560,7 +572,7 @@ impl SecretHost {
                     serial: asked.serial,
                     win,
                     form,
-                    bands: with_overlay(bands, presentation.covered()),
+                    bands: with_cover(bands, false, presentation.covered()),
                     obscured: false,
                     presentation,
                 });

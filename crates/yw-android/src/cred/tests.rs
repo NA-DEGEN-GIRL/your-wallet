@@ -278,7 +278,8 @@ fn a_tap_opens_the_window_and_keys_fill_the_buffer() {
 /// 2026-11-29 A5-1 review (spec/15 §8.2, §8.3): through the screen host's routing, an obscured
 /// touch of the credential window ends a held `보기` and brings the overlay band once; facts that
 /// come after keep it (no new model when the bands are the same); another window's facts and
-/// obscured touches change nothing.
+/// obscured touches change nothing. 2026-12-03 A3-13f and its android-a3 phase review: the listener's
+/// reports bring the cover band (not the overlay band) while the window is not shown whole.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -287,6 +288,9 @@ fn a_tap_opens_the_window_and_keys_fill_the_buffer() {
 fn an_obscured_touch_and_later_facts_keep_the_overlay_band() {
     use yw_engine::protection::Band;
     let overlay = Band::Overlay.text(Lang::Ko).into_owned();
+    // 2026-12-03 android-a3 phase review (spec/15 §8.2): not shown whole, the cover band; before,
+    // the overlay band.
+    let covered = Band::Covered.text(Lang::Ko).into_owned();
     let models = |frames: &[String]| -> Vec<String> {
         frames
             .iter()
@@ -303,13 +307,13 @@ fn an_obscured_touch_and_later_facts_keep_the_overlay_band() {
     assert!(
         models(&frames)
             .iter()
-            .all(|model| model.matches(&overlay).count() == 1),
+            .all(|model| model.matches(&covered).count() == 1),
         "{frames:?}"
     );
     let (_, frames) = input(&mut host, r#"{"t":"s_present","win":1,"e":"on"}"#);
     let drawn = models(&frames);
     assert!(
-        !drawn.is_empty() && drawn.iter().all(|model| !model.contains(&overlay)),
+        !drawn.is_empty() && drawn.iter().all(|model| !model.contains(&covered)),
         "{frames:?}"
     );
     typed(&mut host, 1, "abc");
@@ -324,7 +328,7 @@ fn an_obscured_touch_and_later_facts_keep_the_overlay_band() {
     assert!(
         models(&frames)
             .iter()
-            .all(|model| model.matches(&overlay).count() == 1),
+            .all(|model| model.matches(&covered).count() == 1),
         "{frames:?}"
     );
     assert_eq!(
@@ -336,7 +340,7 @@ fn an_obscured_touch_and_later_facts_keep_the_overlay_band() {
     assert!(
         models(&frames)
             .iter()
-            .all(|model| !model.contains(&overlay)),
+            .all(|model| !model.contains(&covered)),
         "{frames:?}"
     );
     let _ = input(
@@ -377,14 +381,18 @@ fn an_obscured_touch_and_later_facts_keep_the_overlay_band() {
     );
     assert!(models(&frames).is_empty(), "{frames:?}");
     assert_eq!(host.cred().open_win(), Some(1));
-    // Covered and shown whole again after an obscured touch: the band stays, once.
-    for word in ["off", "on"] {
+    // Covered and shown whole again after an obscured touch: the overlay band stays, once, and
+    // the cover band comes and goes.
+    for (word, cover) in [("off", 1), ("on", 0)] {
         let (_, frames) = input(
             &mut host,
             &format!(r#"{{"t":"s_present","win":1,"e":"{word}"}}"#),
         );
-        for model in models(&frames) {
+        let drawn = models(&frames);
+        assert!(!drawn.is_empty(), "{word}");
+        for model in drawn {
             assert_eq!(model.matches(&overlay).count(), 1, "{word}: {model}");
+            assert_eq!(model.matches(&covered).count(), cover, "{word}: {model}");
         }
     }
     // The window drawn again (a resync) still has it once.

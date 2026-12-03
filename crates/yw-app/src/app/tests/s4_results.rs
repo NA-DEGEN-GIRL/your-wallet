@@ -3622,7 +3622,8 @@ fn the_display_secret_moves_only_in_the_composition(files: &[Src]) {
     // the open window and nothing else. 2026-12-03 A3-13f (spec/15 §8.2, §18 93): and the
     // window's presentation state from its ready (`crate::presentation`, plain data: whether the
     // window is shown whole), which the open window keeps and which adds the overlay band while
-    // it is covered; before, the three fields only.
+    // it is covered (the cover band since the 2026-12-03 android-a3 phase review); before, the
+    // three fields only.
     let android = src_of(&all, "yw-android/src/secret_host.rs");
     assert!(
         squeeze(&android.code).contains(
@@ -3661,11 +3662,13 @@ fn the_display_secret_moves_only_in_the_composition(files: &[Src]) {
     // 2026-11-28 A5-1 (spec/15 §8.2): the open window also starts with no obscured touch seen
     // (`obscured: false`, the overlay band's flag); before, the four fields only. 2026-12-03
     // A3-13f (spec/15 §8.2): and with its presentation state, the overlay band added while it is
-    // not shown whole; before, the bands as given and five fields.
+    // not shown whole; before, the bands as given and five fields. 2026-12-03 android-a3 phase
+    // review (spec/15 §8.2): the cover band instead (`with_cover`, no obscured touch yet); before,
+    // `with_overlay`.
     assert_eq!(
         body_of("fill_and_show"),
         [
-            "{*self.slot=Some(OpenWin{serial,win:window,form,bands:with_overlay(core::mem::take(&mutself.bands),self.presentation.covered(),),obscured:false,presentation:self.presentation,});}"
+            "{*self.slot=Some(OpenWin{serial,win:window,form,bands:with_cover(core::mem::take(&mutself.bands),false,self.presentation.covered(),),obscured:false,presentation:self.presentation,});}"
         ],
         "AndroidDisplayHost::fill_and_show"
     );

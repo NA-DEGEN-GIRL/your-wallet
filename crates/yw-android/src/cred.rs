@@ -51,7 +51,7 @@ use yw_core::lang::Lang;
 use yw_core::secret::Zeroizing;
 use yw_engine::form::{CredField, CredSource};
 use yw_engine::logging;
-use yw_engine::protection::{Band, DeviceFacts, with_overlay};
+use yw_engine::protection::{Band, DeviceFacts, with_cover};
 use yw_engine::screen::model::{Act, CtlKind};
 use yw_engine::secret::input::SecretButton;
 use yw_engine::secret::text;
@@ -358,14 +358,15 @@ impl CredHost {
                     return false;
                 }
                 // 2026-12-03 A3-13f (spec/15 §8.2): from API 35 (or facts that did not parse) the
-                // overlay band until the listener's first `on`.
+                // cover band until the listener's first `on` (2026-12-03 android-a3 phase review: the
+                // cover band; before, the overlay band).
                 let presentation = Presentation::at_open(facts.as_ref());
                 self.open = Some(OpenWin {
                     serial,
                     field: asked.field,
                     win,
                     lang: asked.lang,
-                    bands: with_overlay(bands(facts), presentation.covered()),
+                    bands: with_cover(bands(facts), false, presentation.covered()),
                     obscured: false,
                     presentation,
                     revealing: false,
@@ -415,7 +416,7 @@ impl CredHost {
             SecretInput::Facts { win, facts } => {
                 if let Some(open) = self.open.as_mut().filter(|open| open.win == win) {
                     let fresh =
-                        with_overlay(bands(facts), open.obscured || open.presentation.covered());
+                        with_cover(bands(facts), open.obscured, open.presentation.covered());
                     if fresh != open.bands {
                         open.bands = fresh;
                         self.push_model(frames);
@@ -428,7 +429,11 @@ impl CredHost {
                     open.revealing = false;
                     if !open.obscured {
                         open.obscured = true;
-                        open.bands = with_overlay(core::mem::take(&mut open.bands), true);
+                        open.bands = with_cover(
+                            core::mem::take(&mut open.bands),
+                            true,
+                            open.presentation.covered(),
+                        );
                         logging::info("secret", "cred.obscured", &[]);
                     }
                     self.push_model(frames);
@@ -436,8 +441,8 @@ impl CredHost {
                 false
             }
             // 2026-12-03 A3-13f (spec/15 §8.2, §18 93): the trusted-presentation listener — not
-            // shown whole, the overlay band and a held `보기` ends; shown whole again, the band
-            // goes (unless an obscured touch came).
+            // shown whole, the cover band (2026-12-03 android-a3 phase review; before, the overlay
+            // band) and a held `보기` ends; shown whole again, the cover band goes.
             SecretInput::Present { win, report } => {
                 self.present(win, report, frames);
                 false
@@ -446,8 +451,9 @@ impl CredHost {
     }
 
     /// The window's trusted-presentation report (2026-12-03 A3-13f, spec/15 §8.2): covered, the
-    /// overlay band and a held `보기` ends; shown whole again, the band goes unless an obscured
-    /// touch came; `fail` covers it for good.
+    /// cover band (2026-12-03 android-a3 phase review: typing is not blocked, so not the overlay
+    /// band's "touches are ignored"; before, the overlay band) and a held `보기` ends; shown whole
+    /// again, the cover band goes; `fail` covers it for good.
     fn present(&mut self, win: u32, report: Report, frames: &mut Vec<Vec<u8>>) {
         if report == Report::Fail {
             logging::warn("secret", "cred.presentation=failed", &[]);
@@ -459,7 +465,7 @@ impl CredHost {
             if covered {
                 open.revealing = false;
             }
-            open.bands = with_overlay(core::mem::take(&mut open.bands), open.obscured || covered);
+            open.bands = with_cover(core::mem::take(&mut open.bands), open.obscured, covered);
             self.push_model(frames);
         }
     }
