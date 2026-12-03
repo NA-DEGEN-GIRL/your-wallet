@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
+use super::bio::{self, BioDek, BioError, BioKey, BootFacts};
 use super::format::{
     self, Bip39Record, BtcKeyRecord, HwKeyEntry, MAX_RAW_KEYS, Payload, RawKeyRecord, SealMaterial,
     SolKeyRecord,
@@ -221,6 +222,10 @@ pub struct Vault {
     alt_passphrase: bool,
     /// An unfinished DEK rotation (spec/02 §4.4).
     rotation: Rotation,
+    /// The session was opened with the password (create, import, unlock, recovery), not with a
+    /// DEK from `bio.ywb` ([`Vault::unlock_with_dek`]): only such a session may refresh the
+    /// last-full-password record (spec/02 §5.6, 2026-12-04 A5-3).
+    password_session: bool,
 }
 
 impl fmt::Debug for Vault {
@@ -640,6 +645,7 @@ impl Vault {
             passphrase_target: None,
             alt_passphrase: false,
             rotation: Rotation::Idle,
+            password_session: false,
         })
     }
 
@@ -831,9 +837,20 @@ impl Vault {
     /// spec/02 §4.5 steps 1–9 on `bytes`: KEK, DEK unwrap and payload authentication.
     fn open_bytes(&self, bytes: Vec<u8>, password: &VaultPassword) -> Result<Opened, VaultError> {
         let (header, dek) = format::unwrap_dek(&bytes, password, &self.kdf)?;
+        self.open_payload(bytes, header.vault_id, dek)
+    }
+
+    /// spec/02 §4.5 step 9, the part the password and the `bio.ywb` paths share: payload
+    /// authentication with `dek` and the status it unlocks to (2026-12-04 A5-3).
+    fn open_payload(
+        &self,
+        bytes: Vec<u8>,
+        vault_id: [u8; 16],
+        dek: Zeroizing<[u8; 32]>,
+    ) -> Result<Opened, VaultError> {
         let payload = format::decrypt_payload(&bytes, &dek, &self.kdf)?;
         let (next, target) = status_after_unlock(&payload);
-        Ok((bytes, header.vault_id, dek, next, target))
+        Ok((bytes, vault_id, dek, next, target))
     }
 
     /// Opens the session on an opened file. A DEK rotation that a crash or a failed write left
@@ -1130,6 +1147,8 @@ impl Vault {
         self.alt_passphrase = false;
         self.sidecar_generations.set([Known::Unknown; 2]);
         self.rotation = Rotation::Idle;
+        // Every caller opens with the password; `unlock_with_dek` clears it right after.
+        self.password_session = true;
         Ok(())
     }
 
@@ -1338,6 +1357,151 @@ impl Vault {
         }
     }
 
+    /// Opens `bio.ywb` (`sealed`, the inner bytes) with the platform's unwrapped `key` for the
+    /// `vault.ywv` on disk at `now` (spec/02 §5.6, spec/15 §6.2–§6.3; 2026-12-04 A5-3). `Locked`
+    /// only; no KDF. The DEK it gives is not proven yet: only [`Vault::unlock_with_dek`]'s
+    /// payload open proves it.
+    ///
+    /// # Errors
+    ///
+    /// [`BioError::Vault`] with `InvalidState` outside `Locked`, the vault file's structure error
+    /// (`Malformed`, `UnsupportedVersion`, `UnsupportedParams`, as the password path gives it
+    /// before any KDF) or `Storage`; [`BioError::Damaged`], [`BioError::Stale`] (another key
+    /// section: a password change, another vault), [`BioError::Refused`] (the key or the record
+    /// does not open) and [`BioError::PasswordDue`] (reboot, 72 hours, clock back).
+    pub fn open_bio(
+        &self,
+        key: &BioKey,
+        sealed: &[u8],
+        now: BootFacts,
+    ) -> Result<BioDek, BioError> {
+        if self.status != VaultStatus::Locked {
+            return Err(VaultError::InvalidState.into());
+        }
+        let bytes = self.load_main()?;
+        format::decode_header(&bytes, &self.kdf)?;
+        let section = bio::key_section_hash(&bytes)?;
+        bio::open(key, sealed, &section, now)
+    }
+
+    /// Unlocks with a DEK from [`Vault::open_bio`] (spec/02 §4.5, §7.2; 2026-12-04 A5-3): the
+    /// password path minus the KEK — the same structure checks, the same payload open (which
+    /// alone proves the DEK), the same status, and the same rotation resume and `.prev` rewrite of
+    /// an unfinished DEK rotation (they need no password). `Locked` only. The session can refresh
+    /// no last-full-password record ([`Vault::refresh_bio`]).
+    ///
+    /// # Errors
+    ///
+    /// `InvalidState` outside `Locked`; `Malformed`/`UnsupportedVersion`/`UnsupportedParams`;
+    /// `UnlockFailed` when `vault.ywv`'s key section is not the one `dek` was opened for or the
+    /// payload does not open with it (never `PayloadCorrupt`: an unproven DEK cannot tell a
+    /// damaged payload from a wrong key, so the state stays `Locked` and the password path
+    /// decides); `UnsupportedPayload`; `OutOfMemory`; `Storage`. On failure the slot is wiped.
+    pub fn unlock_with_dek(&mut self, dek: BioDek, slot: Slot) -> Result<VaultStatus, VaultError> {
+        if self.status != VaultStatus::Locked {
+            wipe_and_drop(slot);
+            return Err(VaultError::InvalidState);
+        }
+        let opened = self.load_main().and_then(|bytes| {
+            let header = format::decode_header(&bytes, &self.kdf)?;
+            let section = bio::key_section_hash(&bytes)?;
+            if !bool::from(section.as_slice().ct_eq(dek.section().as_slice())) {
+                return Err(VaultError::UnlockFailed);
+            }
+            let key = Zeroizing::new(*dek.dek());
+            self.open_payload(bytes, header.vault_id, key)
+                .map_err(|error| match error {
+                    VaultError::PayloadCorrupt => VaultError::UnlockFailed,
+                    other => other,
+                })
+        });
+        drop(dek);
+        match opened {
+            Ok(opened) => {
+                let status = self.finish_open(slot, opened);
+                self.password_session = false;
+                status
+            }
+            Err(error) => {
+                wipe_and_drop(slot);
+                Err(error)
+            }
+        }
+    }
+
+    /// A new `bio.ywb` (inner bytes) sealing this session's DEK with `key` for the current
+    /// `vault.ywv`, with the last-full-password record `at` (spec/02 §5.6; 2026-12-04 A5-3).
+    /// `wrapped` is the platform's wrap of `key`. Turning fingerprint unlock on asks for the
+    /// password again: it is checked here (Argon2 once), so a `bio.ywb` session cannot make one.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidState` outside `BackupPending`/`Unlocked`, `UnlockFailed` for a wrong password,
+    /// `OutOfMemory`, `RandomnessUnavailable`.
+    pub fn seal_bio(
+        &self,
+        password: &VaultPassword,
+        key: &BioKey,
+        wrapped: &[u8; bio::WRAPPED_KEY_LEN],
+        at: BootFacts,
+    ) -> Result<Vec<u8>, VaultError> {
+        self.seal_bio_with(&mut OsRandom, password, key, wrapped, at)
+    }
+
+    pub(crate) fn seal_bio_with(
+        &self,
+        rng: &mut impl RandomSource,
+        password: &VaultPassword,
+        key: &BioKey,
+        wrapped: &[u8; bio::WRAPPED_KEY_LEN],
+        at: BootFacts,
+    ) -> Result<Vec<u8>, VaultError> {
+        self.require_public()?;
+        self.verify_password(password)?;
+        let section = bio::key_section_hash(self.current_bytes()?)?;
+        bio::seal_with(
+            rng,
+            key,
+            wrapped,
+            &section,
+            slot_dek(self.slot.as_ref())?,
+            at,
+        )
+    }
+
+    /// `sealed` with its last-full-password record set to `at`, for a session opened with the
+    /// password (spec/02 §5.6, spec/15 §6.3; 2026-12-04 A5-3). The file must be for the current
+    /// key section and its record must open under this DEK.
+    ///
+    /// # Errors
+    ///
+    /// [`BioError::Vault`] with `InvalidState` without a session or in one opened by
+    /// [`Vault::unlock_with_dek`], or `RandomnessUnavailable`; [`BioError::Damaged`],
+    /// [`BioError::Stale`], [`BioError::Refused`].
+    pub fn refresh_bio(&self, sealed: &[u8], at: BootFacts) -> Result<Vec<u8>, BioError> {
+        self.refresh_bio_with(&mut OsRandom, sealed, at)
+    }
+
+    pub(crate) fn refresh_bio_with(
+        &self,
+        rng: &mut impl RandomSource,
+        sealed: &[u8],
+        at: BootFacts,
+    ) -> Result<Vec<u8>, BioError> {
+        if !self.password_session || self.slot.is_none() {
+            return Err(VaultError::InvalidState.into());
+        }
+        let section = bio::key_section_hash(self.current_bytes()?)?;
+        bio::refresh_with(rng, sealed, &section, slot_dek(self.slot.as_ref())?, at)
+    }
+
+    /// Whether the open session was opened with the password (not by [`Vault::unlock_with_dek`]);
+    /// `false` without a session.
+    #[must_use]
+    pub const fn password_session(&self) -> bool {
+        self.password_session && self.slot.is_some()
+    }
+
     /// Which mnemonic the passphrase screen asks for (`PassphraseRequired`/`PassphraseMismatch`
     /// only; `None` otherwise).
     #[must_use]
@@ -1467,6 +1631,7 @@ impl Vault {
         self.alt_passphrase = false;
         self.sidecar_generations.set([Known::Unknown; 2]);
         self.rotation = Rotation::Idle;
+        self.password_session = false;
         if matches!(
             self.status,
             VaultStatus::PassphraseRequired

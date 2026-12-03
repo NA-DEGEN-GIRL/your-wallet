@@ -1,6 +1,8 @@
 //! The device-key envelope `YWK2` of the Android files (spec/15 §5.2, spec/02 §5.5; 2026-11-25
 //! A2-4b): a per-write envelope around the bytes of `vault.ywv`, `meta.ywm`, `journal.ywj` and
-//! `apikeys.ks`, whose inner formats stay byte for byte as they are (spec/02 §4–§5).
+//! `apikeys.ks`, whose inner formats stay byte for byte as they are (spec/02 §4–§5), and since
+//! 2026-12-04 (A5-3) `bio.ywb` (kind 5, [`super::bio`]; its inner bytes are sealed by Rust with the
+//! bio key, so this envelope is its second layer).
 //!
 //! Each [`seal`] draws a fresh 32-byte file key and a 24-byte nonce from the OS CSPRNG, seals the
 //! bytes with XChaCha20-Poly1305 under that key (AAD = the kind's string ‖ the whole header), and
@@ -71,11 +73,19 @@ pub enum SealKind {
     Journal,
     /// `apikeys.ks` (spec/15 §5.1).
     ApiKeys,
+    /// `bio.ywb`, the fingerprint-unlock file (spec/02 §5.6, spec/15 §6.2; 2026-12-04 A5-3).
+    Bio,
 }
 
 impl SealKind {
     /// Every kind.
-    pub const ALL: [Self; 4] = [Self::Vault, Self::Meta, Self::Journal, Self::ApiKeys];
+    pub const ALL: [Self; 5] = [
+        Self::Vault,
+        Self::Meta,
+        Self::Journal,
+        Self::ApiKeys,
+        Self::Bio,
+    ];
 
     /// The header's kind number.
     #[must_use]
@@ -85,6 +95,7 @@ impl SealKind {
             Self::Meta => 2,
             Self::Journal => 3,
             Self::ApiKeys => 4,
+            Self::Bio => 5,
         }
     }
 
@@ -96,6 +107,7 @@ impl SealKind {
             Self::Meta => b"meta",
             Self::Journal => b"journal",
             Self::ApiKeys => b"apikeys",
+            Self::Bio => b"bio",
         }
     }
 }
@@ -410,7 +422,7 @@ mod tests {
     #[test]
     fn kinds_are_numbered_and_named() {
         let numbers: Vec<u8> = SealKind::ALL.iter().map(|kind| kind.number()).collect();
-        assert_eq!(numbers, [1, 2, 3, 4]);
+        assert_eq!(numbers, [1, 2, 3, 4, 5]);
         let names: Vec<&[u8]> = SealKind::ALL.iter().map(|kind| kind.aad()).collect();
         assert_eq!(
             names,
@@ -418,7 +430,8 @@ mod tests {
                 &b"vault"[..],
                 &b"meta"[..],
                 &b"journal"[..],
-                &b"apikeys"[..]
+                &b"apikeys"[..],
+                &b"bio"[..]
             ]
         );
         assert_eq!(HEADER_LEN, 92);

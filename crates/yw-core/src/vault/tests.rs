@@ -4885,3 +4885,12 @@ fn prev_recovery_calls_its_hook_only_between_two_derivations() {
         assert_eq!((seen, kdf_calls() - calls), (0, 1), "{missing}");
     }
 }
+
+// ---------------------------------------------------------------- bio.ywb (spec/02 §5.6, A5-3)
+
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "test files index fixed offsets"
+)]
+mod bio_unlock;

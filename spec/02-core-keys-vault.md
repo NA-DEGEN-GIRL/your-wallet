@@ -388,7 +388,8 @@ payload_ct  = XChaCha20-Poly1305(key = DEK, nonce = payload_nonce, pt = payload 
   - 커밋은 사이드카가 둘 다 있으면 8회, meta만 있으면 6회(`vault_generation_seen`은 변경마다 4 오른다; 옮겨 둔 사본의 교체는 커밋이 아니다), Argon2 외 비용은 XChaCha20(meta ≤ 8 MiB, journal ≤ 16 MiB)과 원자적 커밋 몇 번이다. YubiKey record(tag 5)는 공개 데이터라 payload와 함께 다시 암호화될 뿐 카드 I/O·PIN과 무관하다. API 키는 DPAPI라 무관하다.
 - **결과:** V1이 반영된 뒤에는 비밀번호 변경이 **성공**이다(이전 비밀번호는 이미 `vault.ywv`를 열지 못하므로 "실패"라고 알리면 틀린 안내가 된다). 1–4가 다 반영되면 `Ok(PasswordChange::Complete)`. V1 뒤의 어느 단계(2–4)가 실패하면 `Ok(PasswordChange::PrevNotRefreshed)`: 새 비밀번호·새 DEK가 유효하지만 `vault.ywv.prev`가 아직 이전 비밀번호 파일이거나 meta·journal이 아직 이전 DEK다. 그 파일들에는 바꾸기 전 내용만 있다. `Rewrap` 자체가 실패하면(실패 보고 뒤 다시 읽은 본 파일이 방금 쓴 바이트가 아니면) 오류이고 이전 비밀번호가 그대로 유효하다. UI는 두 `Ok` 모두 "새 비밀번호가 적용됨"으로 알린다([04] §2.13).
 - **확인할 수 없는 `Rewrap`(2026-11-13 검토):** V1 쓰기가 실패를 보고했고 본 파일을 다시 읽는 것도 실패하면 반영 여부를 모른다. 이때는 `Ok(PasswordChange::Unconfirmed)`이고 세션을 **잠근다**(`lock`: 슬롯 소거, `Locked`). 어느 DEK로도 추측해 봉인하지 않기 위해서다 — 이전 DEK로 봉인한 사이드카는 변경이 반영됐다면 이전 비밀번호와 이전 사본으로 읽히고(규칙 위반), 새 DEK로 봉인한 것은 반영되지 않았다면 열리지 않는다. 다음 잠금 해제가 디스크를 다시 읽는다: 새 비밀번호로 열리면 변경이 반영된 것이고 그 잠금 해제가 회전을 마친다. 아니면 이전 비밀번호가 유효하다. UI는 지갑을 잠그고 "새 비밀번호로 먼저, 안 열리면 예전 비밀번호로"를 알린다([04] §2.13).
-- **이어 하기(중단 뒤):** payload에 `PrevDek`이 있으면 잠금 해제(`unlock`·`recover_from_prev`, passphrase 입력 전 포함) 직후 2–4를 이어 한다. 비밀번호가 필요 없다(KDF 없음). 2는 `vault.ywv.prev`가 지금 DEK로 열리고 같은 `PrevDek`을 담을 때 건너뛴다. 실패해도 잠금 해제는 성공이고 회전은 남는다. 회전이 남은 동안: (i) `open_sidecar`·`open_sidecar_prev`는 지금 DEK로 열리지 않는 파일을 `PrevDek`으로 한 번 더 연다. (ii) `save_sidecar`는 먼저 이어 하기를 시도한다. 2가 아직 반영되지 않았으면(`vault.ywv.prev`가 이전 비밀번호 파일일 수 있음) 그 오류로 저장을 거부한다 — 새 DEK로 봉인한 사이드카가 이전 비밀번호 vault와 짝지어지지 않게. 2가 끝난 뒤의 실패(예: 다른 사이드카 손상)는 저장을 막지 않는다. (iii) 다른 vault 쓰기(`PayloadRewrite`)는 `PrevDek`을 그대로 옮기며, 반영되면 2와 같은 효과다. V3와 V4 사이에 중단되면 `PrevDek`은 `vault.ywv.prev`에만 남고(새 비밀번호 파일), 다음 잠금 해제가 한 번 더 다시 써서 지운다.
+- **이어 하기(중단 뒤):** payload에 `PrevDek`이 있으면 잠금 해제(`unlock`·`recover_from_prev`, passphrase 입력 전 포함) 직후 2–4를 이어 한다. 비밀번호가 필요 없다(KDF 없음). 2는 `vault.ywv.prev`가 지금 DEK로 열리고 같은 `PrevDek`을 담을 때 건너뛴다. 실패해도 잠금 해제는 성공이고 회전은 남는다. 회전이 남은 동안: (i) `open_sidecar`·`open_sidecar_prev`는 지금 DEK로 열리지 않는 파일을 `PrevDek`으로 한 번 더 연다. (ii) `save_sidecar`는 먼저 이어 하기를 시도한다. 2가 아직 반영되지 않았으면(`vault.ywv.prev`가 이전 비밀번호 파일일 수 있음) 그 오류로 저장을 거부한다 — 새 DEK로 봉인한 사이드카가 이전 비밀번호 vault와 짝지어지지 않게. 2가 끝난 뒤의 실패(예: 다른 사이드카 손상)는 저장을 막지 않는다. (iii) 다른 vault 쓰기(`PayloadRewrite`)는 `PrevDek`을 그대로 옮기며, 반영되면 2와 같은 효과다. V3와 V4 사이에 중단되면 `PrevDek`은 `vault.ywv.prev`에만 남고(새 비밀번호 파일), 다음 잠금 해제가 한 번 더 다시 써서 지운다. (2026-12-04 A5-3, [15] §6.2) 지문 잠금 해제의 `unlock_with_dek`(§4.5, §5.6)도 같은 `finish_open`으로 같은 이어 하기를 한다 — 2–4의 어느 단계도 비밀번호를 쓰지 않으므로 그 길에서 비밀번호를 받을 단계가 지금은 없다. 앞으로 비밀번호가 필요한 단계를 더하는 변경은 그 단계를 `unlock_with_dek`에서 하지 않고 '비밀번호 필요'로 끝내야 한다(그 경우 지갑은 잠금 해제되지 않은 채 비밀번호 화면으로 간다).
+- **`bio.ywb`와 `Rewrap`(2026-12-04 A5-3, [15] §6.3):** 비밀번호 변경의 1(`Rewrap`) 전에 Android 셸이 `bio.ywb`와 그 Keystore 키를 지운다(초기화도 같다, [15] §6.3) — 그 파일은 이전 DEK를 담고, 이전 DEK는 바꾸기 전 사본을 연다. 코어는 파일을 지우지 않는다(파일 이름을 모른다). 지우기가 빠져도 `bio.ywb`는 `header[0..130]`의 SHA-256에 묶여 있으므로(§5.6) `Rewrap`이 반영된 뒤의 `vault.ywv`로는 `Stale`이고 DEK를 내지 않는다 — 지우기가 막는 것은 파일 사본과 이전 사본의 짝이다.
 - **잠금 길의 저장(2026-11-23, [15] §18 26·32 — 주인 결정(2026-11-23): (가) 확인):** 키 작업자의 `Lock`은 그보다 앞서 큐에 든 마지막 `SaveMeta`를 소거 전에 쓴다([04] §5.3). 그 저장의 `save_sidecar`도 먼저 `continue_rotation`을 부르므로, 회전이 남아 있으면 잠금 직전에 2–4를 마치고 그만큼 소거가 늦어진다. 회전을 마치는 쪽이 이전 비밀번호로 열리는 파일에 새 DEK를 남기지 않으므로 그대로 둔다(코드 그대로).
 - **회전 중 `.prev` 복구:** V2 전이면 `vault.ywv.prev`는 이전 비밀번호로만 열리고 그 vault는 손대지 않은 이전 DEK 사이드카와 맞는다. V2 뒤면 새 비밀번호로 열리고 `PrevDek`이 있어 복구 뒤 회전이 끝난다.
 - **남는 한계:** 바꾸기 전에 만든 사본(사용자 백업, Windows 파일 기록·섀도 복사본·클라우드 동기화, `vault.ywv.corrupt-*`, V2 전의 `vault.ywv.prev`)은 지갑이 지우거나 다시 쓸 수 없다. 그 사본은 이전 비밀번호로 계속 열리고 그 시점의 내용(니모닉·개인키 포함)을 모두 드러낸다 — 회전으로 바뀌지 않는다. 회전이 막는 것은 **바꾼 뒤에 더하거나 고친 내용**(새로 만들거나 가져온 니모닉·키, meta·journal의 새 내용)이다. 이전 비밀번호가 약했다면 그런 사본은 나중에라도 오프라인 추측(Argon2 비용만큼)으로 풀릴 수 있다. 그래서 이전 비밀번호와 사본이 함께 샜을 수 있으면 사본을 지우고 자산을 새로 만든 별도 지갑(새 복구 단어)으로 옮기는 것이 대처다. yw-app은 이것을 비밀번호 변경 창(W04)·설정 → 보안 → 비밀번호(`T_PASSWORD_OLD_COPIES`)·변경 완료 문구에 적고, `docs/recovery-guide.ko.md`가 대처를 안내한다. 2026-11-13 전 버전에서 바꾼 비밀번호는 DEK를 바꾸지 않았으므로 지금 한 번 더 바꿔야 그 뒤의 내용이 보호된다(`T_PASSWORD_OLD_COPIES`).
@@ -413,6 +414,7 @@ payload_ct  = XChaCha20-Poly1305(key = DEK, nonce = payload_nonce, pt = payload 
 | 10 | 인증된 평문 디코드(§4.6) | `UnsupportedPayload` |
 
 - 9와 10을 나누는 이유: 인증에 성공한 평문은 DEK를 가진 앱(이 앱의 어떤 버전)이 쓴 것이다. 그런 평문이 디코드되지 않으면 손상이 아니라 **이 빌드가 모르는 형식**(새 버전이 더한 tag 등)이다. `UnsupportedPayload`는 상태를 `Locked`로 두고 `.prev` 복구를 제안하지 않으며(`Corrupt`가 아님), `recover_from_prev`도 본 파일이 `UnsupportedPayload`면 거부한다 — `.prev`로 되돌리면 새 버전이 추가한 record가 사라지기 때문이다. UI는 E-VLT-014 "새 버전 앱이 저장한 지갑입니다. 앱을 업데이트하세요"를 보인다([04] §7).
+- **DEK 경로(2026-12-04 A5-3, `unlock_with_dek`, §5.6):** 1–7은 같은 코드(`decode_header`)와 같은 오류다. 8 대신 `vault.ywv`의 `header[0..130]` SHA-256이 `bio.ywb`를 연 구간과 같은지 본다(다르면 `UnlockFailed`; KDF 없음). 9·10은 비밀번호 경로와 같은 함수(`open_payload`)이고, 9의 AEAD가 DEK의 **유일한 증명**이다. 다만 9의 실패는 `PayloadCorrupt`가 아니라 `UnlockFailed`이고 상태는 `Locked`로 남는다: 비밀번호 경로의 8은 KEK로 DEK를 증명한 뒤라 9의 실패가 손상이지만, 증명되지 않은 DEK로는 손상과 틀린 키를 가를 수 없다. 그 판단(`Corrupt`와 `.prev` 복구 제안)은 비밀번호 경로가 한다. 10(`UnsupportedPayload`)은 같다.
 - 파라미터는 "이상"이 아니라 **정확히 일치**해야 한다. 더 약한·더 강한 값 모두 거부한다.
 - 테스트 빌드에서만 `pub(crate)` 내부 함수가 `&KdfParams`를 받는다. `#[cfg(test)] const KDF_TEST: KdfParams = KdfParams { m_kib: 64, t: 1, p: 1 }`. 공개 API는 항상 `KDF_V3`로 인코드·디코드하므로 `KDF_TEST` 파일은 제품에서 `UnsupportedParams`다(아카이브 데모 `vault_v2.rs`의 축소 파라미터 패턴).
 
@@ -610,18 +612,43 @@ Android판은 `vault.ywv`·`meta.ywm`·`journal.ywj`·`apikeys.ks`를 디스크�
 |---:|---:|---|
 | 0 | 4 | `"YWK2"` |
 | 4 | 1 | 판, 1 |
-| 5 | 1 | 종류 번호: `vault` 1, `meta` 2, `journal` 3, `apikeys` 4 |
+| 5 | 1 | 종류 번호: `vault` 1, `meta` 2, `journal` 3, `apikeys` 4, `bio` 5(2026-12-04 A5-3, §5.6) |
 | 6 | 2 | 감싼 키 길이, 60 |
 | 8 | 60 | 감싼 32바이트 파일 키: Keystore AES-256-GCM `iv(12) ‖ ct(32) ‖ tag(16)`, AAD = 종류 문자열 |
 | 68 | 24 | XChaCha20-Poly1305 nonce (CSPRNG) |
 | 92 | n + 16 | XChaCha20-Poly1305(파일 키, nonce, 안쪽 바이트, AAD = 종류 문자열 ‖ 바이트 0..92) |
 
-- 종류 문자열은 ASCII `vault`·`meta`·`journal`·`apikeys`이고 두 층의 AAD 앞부분이다. 파일 키와 nonce는 쓰기마다 OS CSPRNG에서 새로 뽑고(§1.1, 실패하면 쓰지 않음), 파일 키는 감싼 직후·푼 직후 지운다.
+- 종류 문자열은 ASCII `vault`·`meta`·`journal`·`apikeys`·`bio`(2026-12-04 A5-3)이고 두 층의 AAD 앞부분이다. 파일 키와 nonce는 쓰기마다 OS CSPRNG에서 새로 뽑고(§1.1, 실패하면 쓰지 않음), 파일 키는 감싼 직후·푼 직후 지운다.
 - 모르는 머리(마법·판·다른 종류 번호·길이)나 XChaCha 태그 실패는 "손상"(`EnvelopeError::Damaged`)이다. 기기 키가 감싸거나 풀지 못한 것(키 없음, 쓸 수 없는 키, GCM 태그 거부, 잠긴 기기, 답 없음)은 "기기 오류"(`EnvelopeError::Device(code)`)이며 손상으로 보지 않는다. 머리를 먼저 보므로 손상된 머리에는 기기 키를 부르지 않는다.
 - 저장 계층에서(yw-android `sealed_files`, [15] §5.2): 손상된 봉투는 빈 바이트로 읽힌다 — 어떤 안쪽 형식도 빈 파일을 받지 않으므로(§4.5 헤더 디코드, §5.2 구조 위반 = `SidecarCorrupt`) 이 문서의 손상 처리(§6.3, E-VLT-006)가 그대로 걸린다. 봉투가 없는 안쪽 파일(평문 vault 등)도 손상된 봉투다: 안쪽 바이트로 읽히지 않는다. 기기 오류는 저장 오류 `StorageError::Io(0x7977_00ss)`(ss = Java의 상태, [15] §3.2)이고 격리·`.prev` 선택으로 가지 않는다.
 - 기기 키 만들기(2026-11-25 A2-4b 검토, [15] §5.2): 감싸기도 풀기도 키를 만들지 않는다(없으면 둘 다 "키 없음" `0x7977_0001`). 저장 계층의 쓰기가 "키 없음"을 받고 그 폴더에 봉인 이름의 파일(`vault.ywv`·`meta.ywm`·`journal.ywj`·`apikeys.ks`, 그 뒤에 `.`가 붙은 이름 포함)이 하나도 없을 때만 키를 만들고 다시 감싼다. 봉인 파일이 있으면 그 쓰기는 "키 없음"으로 실패하고 아무것도 쓰지 않는다 — 잃은 키를 새 키가 조용히 대신하지 않는다. (2026-11-26 A3-1b, [15] §5.2·§18 71·80, 주인 위임 결정(2026-11-26)) Keystore 별칭은 `yw.device.v1`, `v2`, …이다: 새 키는 언제나 새 번호이고 있는 별칭에 덮어쓰지 않으며, 감싸기는 가장 새 별칭, 풀기는 있는 별칭을 새것부터 모두 해 본다(감싼 키에 별칭 번호는 없고 GCM 태그가 맞는 키를 가린다 — 이 절의 형식은 그대로다). 그래서 쓰기가 "쓸 수 없는 키"(`0x7977_0002`, 예: 무효가 된 키)를 받아도 그 폴더에 봉인 파일이 없으면 새 키를 만든다 — 옛 별칭은 남아 옛 파일을 잃지 않는다(전에는 "키 없음"만 키를 만들어, 무효가 된 키 뒤에는 이 설치에서 지갑을 다시 만들 수 없었다). 봉인 파일이 있으면 두 경우 모두 실패하고 아무것도 쓰지 않는다.
 - 잔여(2026-11-25 A2-4b 검토, [15] §5.2): 감싼 키 자리(바이트 8–67)의 손상은 Keystore GCM이 거부하므로 기기 오류("암호 거부" `0x7977_0003`)이지 손상이 아니다 — 그 파일은 §6.3의 손상 처리(격리, `.prev`)로 가지 않는다. 이 절의 시험(`header_and_payload_changes_are_damage_wrapped_key_changes_are_device_errors`)의 가짜 기기 키도 자기가 만들지 않은 감싼 키를 거부한다.
 - 시험 벡터(yw-core `vault::envelope::tests::vector`; 2026-11-25 Node `chacha20-poly1305`와 손으로 쓴 HChaCha20으로 따로 계산해 같음): 파일 키 `00 01 … 1f`, nonce `20 21 … 37`, 종류 `meta`, 감싼 키는 시험용 가짜(바이트 0–11 `0x11`, 12–43 = 파일 키 XOR `0x5a` XOR 2, 44–59 `0x11`), 안쪽 바이트 `"yw"` → 머리 `59 57 4b 32 01 02 3c 00 ‖ 감싼 키 ‖ nonce`, 뒤 18바이트 `642e4c214f75473637a98cb97ae6862d15f5`.
+
+### 5.6 Android 지문 잠금 해제 파일 `bio.ywb` (`yw_core::vault::bio`, 2026-12-04 A5-3)
+
+[15] §6.2·§18 72(D23)의 형식이다. Windows판은 쓰지도 읽지도 않는다. Keystore 키 `yw.bio.v1`(사용마다 강한 생체 인증)이 켤 때마다 새로 뽑은 무작위 32바이트 **bio 키**를 감싸고, Rust가 그 bio 키로 DEK를 봉인한다 — Java를 지나는 비밀은 bio 키뿐이고 DEK는 지나지 않는다([15] §3.2). 디스크의 `bio.ywb`는 이 안쪽 바이트를 §5.5의 `YWK2` 봉투(종류 5 `bio`)로 한 번 더 감싼 것이다.
+
+| 오프셋 | 길이 | 필드 (정수는 little-endian) |
+|---:|---:|---|
+| 0 | 4 | `"YWB2"` (`YWB1`은 쓰인 적 없는 전의 안, [15] §6.2) |
+| 4 | 1 | 판, 1 |
+| 5 | 1 | 종류, 1(잠금 해제) |
+| 6 | 2 | 감싼 키 길이, 60 |
+| 8 | 60 | 감싼 bio 키: Keystore AES-256-GCM `iv(12) ‖ ct(32) ‖ tag(16)`(플랫폼의 바이트) |
+| 68 | 32 | 만든 때의 `vault.ywv` `header[0..130]`(키 구간, §4.1)의 SHA-256 |
+| 100 | 24 | DEK nonce (CSPRNG) |
+| 124 | 48 | XChaCha20-Poly1305(bio 키, DEK nonce, DEK, AAD = `"your-wallet/v3/bio-dek"` ‖ 바이트 0..124) |
+| 172 | 24 | 기록 nonce (CSPRNG) |
+| 196 | 32 | XChaCha20-Poly1305(기록 키, 기록 nonce, 부팅 횟수 u64 ‖ 부팅 뒤 경과 ms u64, AAD = `"your-wallet/v3/bio-record"` ‖ 바이트 0..172) |
+
+- 길이는 정확히 228바이트다. 기록 키 = HKDF-SHA256(salt 없음, IKM = DEK, info = `"your-wallet/v3/bio-record"`). 두 AAD는 판·종류·감싼 키·구간 해시를 모두 덮는다 — 계획(D23)의 "AAD = 판·종류·`header[0..130]` SHA-256"보다 넓다.
+- **마지막 비밀번호 기록**(마지막으로 비밀번호를 확인한 때, [15] §6.3): 부팅 횟수와 부팅 뒤 경과 시간(Android `Settings.Global.BOOT_COUNT`, `SystemClock.elapsedRealtime`; 벽시계를 따르지 않음). 지금의 값과 비교해 부팅 횟수가 다르면 `Reboot`, 경과가 기록보다 작으면(시계가 되돌아감) `Backwards`, 차이가 72시간(259,200,000 ms) **이상**이면 `Expired` — 셋 모두 '비밀번호 필요'(`BioError::PasswordDue`)이고 파일은 남는다(비밀번호 잠금 해제가 기록을 새로 쓴다). 기록 키가 DEK에서 나오므로 기록을 쓰거나 늘리는 것은 DEK를 가진 쪽뿐이고, 코어는 그것을 **비밀번호로 연 세션**에만 허락한다(아래 `refresh_bio`) — 지문으로 연 세션은 72시간과 재부팅 규칙을 옮기지 못한다. 기록 부분만 다른 파일의 것으로 바꿔 끼우면 AAD(바이트 0..172)가 맞지 않는다.
+- **여는 순서**(`Vault::open_bio(key, 안쪽 바이트, 지금)`, `Locked`에서만, KDF 없음): `vault.ywv`를 읽어 §4.5 1–7(같은 오류) → 길이·마법·판·종류·감싼 키 길이(다르면 `Damaged`) → 저장된 구간 해시 = 지금 파일의 해시(다르면 `Stale`; 키를 쓰기 전) → bio 키로 DEK를 연다(AAD의 해시는 지금 파일의 것; 실패 `Refused`) → 그 DEK의 기록 키로 기록을 연다(실패 `Refused`) → 기록의 나이(위). 결과 `BioDek`(DEK와 구간 해시, `Zeroizing`, `Debug`는 `BioDek(..)`, `Clone` 없음, crate 밖에서 만들거나 읽을 수 없음)은 증명되지 않은 DEK다 — `unlock_with_dek`(§4.5 DEK 경로)의 payload AEAD만 그것을 증명한다. `Damaged`·`Stale`·`Refused`(`BioError::drops_file`)는 그 파일이 쓸모없다는 뜻이고, 셸은 파일과 키를 지우고 비밀번호를 받는다([15] §6.2). `unlock_with_dek`가 `UnlockFailed`이면 파일이 다른 DEK를 담은 것이라 같다.
+- **만들기**(`Vault::seal_bio(password, key, wrapped, at)`, `BackupPending`·`Unlocked`): 켤 때 비밀번호를 다시 받아 확인하고(§9의 `verify_password`, Argon2 1회 — 지문 세션은 파일을 만들 수 없다) 지금 `vault.ywv`의 구간과 슬롯의 DEK로 새 nonce 둘을 뽑아 봉인한 뒤, 만든 바이트를 다시 열어 같은 DEK·기록인지 자체 검사한다(§4.4의 쓰기 규칙). bio 키는 `BioKey::generate`(OS CSPRNG, 고착 검사)가 만들고, 플랫폼 감싸기 요청에 실을 때만 `expose`로 읽는다(`Debug`는 `BioKey(..)`, drop 때 지움).
+- **기록 새로 쓰기**(`Vault::refresh_bio(안쪽 바이트, 지금)`): 비밀번호로 연 세션(만들기·가져오기·`unlock`·`recover_from_prev`; `password_session()`)에서만. 파일이 지금 구간의 것이고 그 기록이 세션의 DEK로 열려야 하며(그래서 바이트 0..172도 그 DEK를 가진 쪽이 쓴 것이다), 바이트 0..172는 그대로 두고 새 기록 nonce로 기록만 다시 봉인한다. 지문으로 연 세션·잠긴 상태는 `InvalidState`.
+- **지우기:** 코어는 파일을 쓰지도 지우지도 않는다(안쪽 바이트만 만들고 연다). 비밀번호 변경의 `Rewrap` 전과 초기화 전에 셸이 지운다(§4.4, [15] §6.3); 빠져도 `Rewrap` 뒤에는 `Stale`이다. `PayloadRewrite`(백업 확인·키 추가 등)는 구간을 바꾸지 않으므로 파일은 계속 맞는다.
+- 시험 벡터(`vault::bio::tests::vector`; 2026-12-04 Node `chacha20-poly1305`, 손으로 쓴 HChaCha20(draft-irtf-cfrg-xchacha §2.2.1로 확인), `hkdfSync`로 따로 계산해 같음): bio 키 `00 01 … 1f`, 감싼 키 `77`×60, 구간 해시 `a0 a1 … bf`, DEK `40 41 … 5f`, DEK nonce `20 21 … 37`, 기록 nonce `60 61 … 77`, 기록 (7, 123456789) → 머리 `59 57 42 32 01 01 3c 00`, 봉인한 DEK(바이트 124..172) `5d180f883f7252cc70f71af6040a4f9e6d04836f8bc650e2b93806725364b45de5fbb9fb593f584d4bd23aa903e64d97`, 봉인한 기록(196..228) `9a8cfcebebf1151636aa3f9becc4c2b6f21f6568568270247bdc9de1f64ea90d`, 파일 SHA-256 `2557a1b5facd3b4732facd3022930626a3b2591306db019ee5e118060b48d6d4`.
 
 ## 6. 파일 쓰기와 손상 처리
 
@@ -714,6 +741,8 @@ yw-app이 yw-win 파일 함수로 구현한다(출처: 데모 원자적 쓰기, 
 | `Locked` | `unlock` | 성공 | `Bip39` 없음(키 전용) → `Unlocked { alt: false }`; `passphrase_used = 1` → `PassphraseRequired`; 아니면 주 니모닉 `backup = 0`이고 그것이 vault의 유일한 record(만든 지갑) → `BackupPending`, 그 밖 → `Unlocked { alt: false }`(2026-11-10: 키 전용·YubiKey vault가 나중에 만든 첫 니모닉은 그 키만 백업 확인을 기다린다, §8.6) |
 | `Locked` | `unlock` | 실패 | `Locked` (`UnlockFailed` 등) |
 | `Locked` | `unlock` | `PayloadCorrupt`(§6.3) | `Corrupt { prev_available }` (본 파일은 그대로, `.prev` 복구 제안) |
+| `Locked` | `unlock_with_dek`(2026-12-04 A5-3, §4.5 DEK 경로·§5.6) | 성공 | `unlock`과 같은 규칙(같은 이어 하기 포함), 다만 비밀번호로 연 세션이 아님(`refresh_bio` 불가) |
+| `Locked` | `unlock_with_dek` | 실패(구간 불일치·payload가 열리지 않음은 `UnlockFailed`) | `Locked` (`Corrupt`로 가지 않음; `Corrupt`·`MainMissing`·`.prev` 복구는 비밀번호로만) |
 | `PassphraseRequired` | `enter_passphrase` | 확인값 일치 | `Unlocked { alt: false }` |
 | `PassphraseRequired` | `enter_passphrase` | 확인값 불일치 | `PassphraseMismatch` |
 | `PassphraseMismatch` | `retry_passphrase` | — | `PassphraseRequired`(입력값 소거) |
@@ -728,7 +757,7 @@ yw-app이 yw-win 파일 함수로 구현한다(출처: 데모 원자적 쓰기, 
 - `lock`: 슬롯 전체를 `zeroize`하고 슬롯을 해제(yw-win이 VirtualUnlock·VirtualFree)하며, 백업 challenge와 보관 중인 vault 바이트를 버린다. 진행 중 승인·비밀 창 취소는 [04](04-app-ui.md) §5.3·[05](05-browser.md) §4.4.
 - `Vault`의 `Drop`은 `lock`을 부른다(작업자 종료, `Load`로 교체될 때 등). 슬롯 소거 계약: `Vault`는 슬롯을 놓기 전에 언제나 전체를 0으로 쓴다(`lock`, 슬롯을 받은 작업의 실패, 새 세션이 이전 슬롯을 대체할 때, `Vault` drop). `LockedSlot` 구현은 자체 drop에서 지우지 않아도 된다(yw-app `LockedBox`는 그래도 지운다).
 - 잠금 계기(D12, yw-app이 `lock()` 호출): 유휴 10분(설정 1–60분), `WM_WTSSESSION_CHANGE`/`WTS_SESSION_LOCK`, `WM_POWERBROADCAST`/`PBT_APMSUSPEND`(최대 절전 이미지에 DEK가 남지 않게 절전 전에 소거), 수동 잠금, 앱 종료. 코어에는 타이머가 없다.
-- `Vault`는 `Send`이며 `Sync`가 아니다. yw-app은 코어 작업 스레드 하나에서만 호출하고, Argon2가 드는 호출(`create_wallet`, `import_mnemonic`, `unlock`, `reveal_*`, `change_password`, `remove_evm_raw_key`, `recover_from_prev`)을 UI 스레드에서 실행하지 않는다. `lock` 요청은 큐 맨 앞에 넣는다. (2026-11-23, [15] §18 26, 주인 결정(2026-11-23): (가) 저장 후 잠금) 작업자는 그 `lock` 전에, 그보다 앞서 큐에 든 meta 저장(`SaveMeta`)만 먼저 쓰고 나머지는 전처럼 취소한다([04] §5.3 2단계); 전에는 그 저장도 취소했다. (2026-11-23 F22 검토) 그런 저장이 여럿이면 마지막 하나(가장 새 문서 전체)만 쓰고 앞의 것은 취소한다; 그 쓰기는 중단된 DEK 회전(§4.4)의 나머지를 먼저 마칠 수 있다.
+- `Vault`는 `Send`이며 `Sync`가 아니다. yw-app은 코어 작업 스레드 하나에서만 호출하고, Argon2가 드는 호출(`create_wallet`, `import_mnemonic`, `unlock`, `reveal_*`, `change_password`, `remove_evm_raw_key`, `recover_from_prev`, 2026-12-04부터 `seal_bio`; `open_bio`·`unlock_with_dek`·`refresh_bio`는 KDF가 없다)을 UI 스레드에서 실행하지 않는다. `lock` 요청은 큐 맨 앞에 넣는다. (2026-11-23, [15] §18 26, 주인 결정(2026-11-23): (가) 저장 후 잠금) 작업자는 그 `lock` 전에, 그보다 앞서 큐에 든 meta 저장(`SaveMeta`)만 먼저 쓰고 나머지는 전처럼 취소한다([04] §5.3 2단계); 전에는 그 저장도 취소했다. (2026-11-23 F22 검토) 그런 저장이 여럿이면 마지막 하나(가장 새 문서 전체)만 쓰고 앞의 것은 취소한다; 그 쓰기는 중단된 DEK 회전(§4.4)의 나머지를 먼저 마칠 수 있다.
 
 ### 7.3 메모리 규칙 (D10)
 
@@ -991,6 +1020,13 @@ impl Vault {
     pub fn recover_from_prev(&mut self, password: Pw, slot: Slot, now_unix: u64,
                              between: BetweenRuns) -> R<VaultStatus>; // Corrupt·MainMissing·Locked(§6.3); between: Locked에서 두 유도 사이(2026-11-27 A3-4)
 
+    // Android 지문 잠금 해제 (2026-12-04 A5-3, §4.5 DEK 경로·§5.6; vault::bio::{BioKey, BioDek, BootFacts, BioError, PasswordDue})
+    pub fn open_bio(&self, key: &BioKey, sealed: &[u8], now: BootFacts) -> Result<BioDek, BioError>; // Locked만, KDF 없음
+    pub fn unlock_with_dek(&mut self, dek: BioDek, slot: Slot) -> R<VaultStatus>;                      // Locked만, 실패면 슬롯 소거
+    pub fn seal_bio(&self, password: Pw, key: &BioKey, wrapped: &[u8; 60], at: BootFacts) -> R<Vec<u8>>; // BackupPending·Unlocked, Argon2 1회
+    pub fn refresh_bio(&self, sealed: &[u8], at: BootFacts) -> Result<Vec<u8>, BioError>;            // 비밀번호로 연 세션만
+    pub fn password_session(&self) -> bool;
+
     pub fn backup_challenge(&mut self) -> R<BackupChallenge>;
     pub fn confirm_backup(&mut self, id: ChallengeId, words: [&str; 4]) -> R<()>;
 
@@ -1162,6 +1198,7 @@ payload_nonce 707172…87   record_id 909192…9f   generation 1, backup_state 0
 - 회전 충돌 안전(`dek_rotation_survives_a_crash_after_every_commit`): 커밋 k(0–8)번째 뒤 중단(이후 커밋 실패 → 재시작)과, 그 커밋이 반영된 뒤 실패를 보고하는 경우 모두. 세 지갑으로: 사이드카 둘, BIP39 passphrase(잠금 해제가 `PassphraseRequired`에서 멈추고 그 전에 회전이 끝나 있다), journal 없는 meta만(커밋 6회). 매 지점에서 이전 비밀번호가 여는 vault 파일은 이전 DEK만 풀고 바꾸기 전 payload만 담으며, 이전 DEK가 여는 사이드카는 바꾸기 전 평문만 담는다. k = 0이면 이전 비밀번호로 그대로 열린다. k ≥ 1이면 이전 비밀번호 `UnlockFailed`, 새 비밀번호로 잠금 해제되고 그 잠금 해제가 회전을 마친다(위 조건 전부, raw key·meta·journal과 각 `.prev` 내용 보존). `Rewrap`만 반영된 상태의 사이드카 저장은 쓰기가 계속 실패하는 동안 거부되고 파일은 그대로이며, 쓰기가 되면 저장이 회전을 먼저 마친다(`sidecar_save_finishes_the_rotation_and_never_runs_ahead_of_vault_prev`). 회전 중 본 파일 손상: k = 1이면 `.prev`는 이전 비밀번호로만 복구되고 이전 DEK 사이드카가 그대로 맞으며, k ≥ 2이면 새 비밀번호로 복구되고 회전이 끝난다(`prev_recovery_inside_the_rotation_window`). 열리지 않는 사이드카(`SidecarCorrupt`·`SidecarVaultMismatch`)는 커밋 0회로 거부(`change_password_refuses_while_a_sidecar_does_not_open`). 열리지만 `readable`이 거부하는 사이드카는 `SidecarUnsupported`·커밋 0회·파일 그대로, 읽히는 `.prev` 유지(`change_password_refuses_a_sidecar_the_caller_cannot_read`; yw-app `password_change_refuses_a_newer_format_sidecar`는 실제 meta·journal 해석으로). `Rewrap` 쓰기 실패 + 다시 읽기 실패 → `Unconfirmed`·`Locked`·저장 거부, 반영됐으면 새 비밀번호만 열고 회전이 끝나며, 아니면 이전 비밀번호로 그대로(`rewrap_with_an_unknown_outcome_locks_the_session`). 옮겨 둔 사본(`*.corrupt-*`, 본 파일 없는 `.prev`)은 새 DEK로 같은 generation·평문이 되고 손상 사본은 그대로, 사본 쓰기 실패는 `PrevNotRefreshed`이며 다음 잠금 해제가 마치고, 되돌린 사본이 열린다(`set_aside_sidecar_copies_follow_the_rotation`; yw-app `set_aside_meta_still_restores_after_a_password_change`는 실제 파일 이름으로). V2 뒤 중단 + journal 본 파일 손상: 잠금 해제는 meta만 옮기고 `PrevDek`을 남기며, `open_sidecar_prev`가 이전 DEK `.prev`를 열고, `.prev` 되돌리기 뒤의 저장이 회전을 마친다(`a_sidecar_damaged_inside_the_rotation_window`). 끝나지 않은 회전 뒤의 두 번째 변경은 앞 회전을 먼저 마친다(`second_change_finishes_the_unfinished_rotation_first`). `PrevDek` 코덱 규칙(`prev_dek_block_codec`). `Rewrap` 뒤 두 번째 커밋 실패 → `Ok(PrevNotRefreshed)`, 이후 이전 비밀번호 `UnlockFailed`·새 비밀번호로 잠금 해제(yw-app `tests/vault_edge_cases.rs`).
 - 새 버전 payload: 인증되는 payload에 모르는 tag 8 record(tag 5 `HwKey`·tag 6 `ZecKey`는 이미 아는 tag, tag 7은 `PrevDek` 블록) → `unlock`은 `UnsupportedPayload`, 상태 `Locked`(`Corrupt` 아님), `recover_from_prev`도 `UnsupportedPayload`이고 격리·복원 없음; payload 바이트 변조(AEAD 실패)는 여전히 `PayloadCorrupt` → `Corrupt { prev_available }` → 복구 시 `quarantined_at`.
 - 자체 검사: 인코더가 손상된 바이트를 만들도록 주입하면 커밋 0회.
+- `bio.ywb`(2026-12-04 A5-3, §5.6; `vault::bio::tests`, `vault::tests::bio_unlock`): §5.6 벡터와 고정 필드(마법 `YWB1`·판 0·2 포함 = `Damaged`), 파일의 모든 비트 반전(머리 `Damaged`, 구간 해시 `Stale`, 나머지 `Refused` — DEK는 결코 나오지 않음), 다른 bio 키·다른 구간, 기록의 나이(재부팅·72시간 경계·시계 역행), 다른 키로 봉인한 기록과 다른 파일에서 옮긴 기록의 거부. Vault 수준: 상태마다(복구 단어, BIP39 passphrase, 백업 전 새 지갑, 키 전용) DEK 경로가 비밀번호 경로와 같은 상태·DEK·디스크 payload·커밋 수에 닿고 KDF 호출 0회. `Locked` 밖·`NoVault`·`Corrupt`는 거부(슬롯 소거). 헤더 구조 변조는 같은 오류, 키 구간 변조는 `Stale`, payload 변조는 `UnlockFailed`이고 `Locked`. 구간이 맞는 파일의 틀린 DEK는 payload가 거부(쓰기 없음). 비밀번호 변경 뒤 옛 파일 `Stale`, 그 전에 꺼낸 DEK는 `UnlockFailed`. 지문 세션의 `refresh_bio`는 `InvalidState`. 회전: `dek_rotation_survives_a_crash_after_every_commit`의 모든 중단 지점에서 그 세션이 만든 `bio.ywb`로 연 쪽이 새(또는 k = 0이면 이전) 비밀번호로 연 쪽과 같다(`rotation_cases_match_the_password_path`), DEK 잠금 해제가 하는 이어 하기의 모든 쓰기 뒤 중단에도 파일이 계속 열리고 다음 잠금 해제가 회전을 마친다(`kill_points_in_the_resume_of_a_dek_unlock`). fuzz-lite `fuzz_lite_bio_file`([09] §2.4).
 
 ### 11.7 사이드카·저장소
 
