@@ -8,14 +8,15 @@ use std::sync::{Arc, Mutex};
 
 use super::super::bio::{self, BioDek, BioError, BioKey, BootFacts, PasswordDue};
 use super::{
-    Files, MemInner, MemStorage, NEW_PASSWORD, OTHER_PASSWORD, PASSWORD, ROTATION_COMMITS,
-    ROTATION_PASSPHRASE, any_sidecar, assert_old_key_opens_nothing, assert_rotated,
-    assert_wallet_contents_with, created, held_dek, imported, kdf_calls, new_slot,
+    Files, KDF_TEST, MemInner, MemStorage, NEW_PASSWORD, OTHER_PASSWORD, PASSWORD,
+    ROTATION_COMMITS, ROTATION_PASSPHRASE, any_sidecar, assert_old_key_opens_nothing,
+    assert_rotated, assert_wallet_contents_with, created, held_dek, imported, kdf_calls, new_slot,
     payload_encodings, pw, reload, rotation_wallet, rotation_wallet_with, sidecar_text, slot,
 };
 use crate::entropy::ScriptedRandom;
 use crate::error::{StorageError, VaultError};
 use crate::password::Bip39Passphrase;
+use crate::vault::format::{self, SealMaterial};
 use crate::vault::{EvmKeySource, FileKind, PasswordChange, Vault, VaultStatus};
 
 const WRAPPED: [u8; bio::WRAPPED_KEY_LEN] = [0x77; bio::WRAPPED_KEY_LEN];
@@ -348,28 +349,59 @@ fn an_old_header_is_refused() {
 }
 
 /// The 72-hour and reboot rules cannot be moved by the DEK path: a `bio.ywb` session refreshes no
-/// record, a password session does, and a file the session's DEK did not write is refused.
+/// record, a password session does — once, with the facts of its password check — and a file the
+/// session's DEK did not write is refused. (2026-12-04 A5-3 review: before, a password session
+/// refreshed as often as it liked, and this test refreshed to a time after its password check.)
 #[test]
-fn only_a_password_session_refreshes_the_record() {
+fn only_a_password_check_refreshes_the_record_once() {
     let (storage, mut vault) = imported(None);
     let sealed = seal(&vault, PASSWORD);
-    let later = BootFacts {
-        boot_count: NOW.boot_count,
-        elapsed_ms: NOW.elapsed_ms + bio::PASSWORD_MAX_AGE_MS - 1,
-    };
-    let refreshed = vault.refresh_bio(&sealed, later).unwrap();
-    assert_eq!(&refreshed[..172], &sealed[..172]);
-    vault.lock();
+    // The import was a password check: one refresh, with its facts (here `NOW`), then none.
+    let again = vault.refresh_bio(&sealed, NOW).unwrap();
+    assert_eq!(&again[..172], &sealed[..172]);
     assert_eq!(
-        vault.refresh_bio(&sealed, later).err(),
+        vault.refresh_bio(&sealed, NOW).err(),
         Some(BioError::Vault(VaultError::InvalidState))
     );
+    vault.lock();
+    assert_eq!(
+        vault.refresh_bio(&sealed, NOW).err(),
+        Some(BioError::Vault(VaultError::InvalidState))
+    );
+    // A fingerprint session: no refresh at all.
     let dek = open(&vault, &sealed);
     vault.unlock_with_dek(dek, new_slot()).unwrap();
     assert!(!vault.password_session());
     assert_eq!(
-        vault.refresh_bio(&sealed, later).err(),
+        vault.refresh_bio(&sealed, NOW).err(),
         Some(BioError::Vault(VaultError::InvalidState))
+    );
+    vault.lock();
+    // A later password unlock, checked at `checked`: its one refresh carries `checked`.
+    let checked = BootFacts {
+        boot_count: NOW.boot_count,
+        elapsed_ms: NOW.elapsed_ms + 50 * 60 * 60 * 1000,
+    };
+    assert!(vault.unlock(&pw(PASSWORD), new_slot()).is_ok());
+    assert!(vault.password_session());
+    // Another wallet's file (another DEK, another key section) never refreshes, and a refused
+    // refresh (nothing written) leaves the one refresh.
+    let (_, other) = imported(None);
+    let foreign = seal(&other, PASSWORD);
+    assert_eq!(
+        vault.refresh_bio(&foreign, checked).err(),
+        Some(BioError::Stale)
+    );
+    let refreshed = vault.refresh_bio(&sealed, checked).unwrap();
+    assert_eq!(&refreshed[..172], &sealed[..172]);
+    let later = BootFacts {
+        boot_count: NOW.boot_count,
+        elapsed_ms: checked.elapsed_ms + 1,
+    };
+    assert_eq!(
+        vault.refresh_bio(&refreshed, later).err(),
+        Some(BioError::Vault(VaultError::InvalidState)),
+        "no second refresh in the same session"
     );
     vault.lock();
     let expired = BootFacts {
@@ -381,17 +413,108 @@ fn only_a_password_session_refreshes_the_record() {
         Some(BioError::PasswordDue(PasswordDue::Expired))
     );
     assert!(vault.open_bio(&key(), &refreshed, expired).is_ok());
-    // A password unlock opens a password session again.
-    assert!(vault.unlock(&pw(PASSWORD), new_slot()).is_ok());
-    assert!(vault.password_session());
-    // Another wallet's file (another DEK, another key section) never refreshes.
-    let (_, other) = imported(None);
-    let foreign = seal(&other, PASSWORD);
+    let past_checked = BootFacts {
+        boot_count: NOW.boot_count,
+        elapsed_ms: checked.elapsed_ms + bio::PASSWORD_MAX_AGE_MS,
+    };
     assert_eq!(
-        vault.refresh_bio(&foreign, later).err(),
-        Some(BioError::Stale)
+        vault.open_bio(&key(), &refreshed, past_checked).err(),
+        Some(BioError::PasswordDue(PasswordDue::Expired))
     );
     drop(storage);
+}
+
+/// A `BioDek` taken out before a lock does not unlock after it, also when the lock came while
+/// the vault was already `Locked` (a late fingerprint result after screen off, 2026-12-04 A5-3
+/// review): `InvalidState`, the slot wiped, nothing written, the file kept; a new open works.
+#[test]
+fn a_dek_from_before_a_lock_does_not_unlock() {
+    let (storage, mut vault) = imported(None);
+    let sealed = seal(&vault, PASSWORD);
+    vault.lock();
+    let early = open(&vault, &sealed);
+    vault.lock();
+    let commits = storage.commits();
+    let file = storage.main(FileKind::Vault);
+    let (slot, wiped) = slot();
+    assert_eq!(
+        vault.unlock_with_dek(early, slot),
+        Err(VaultError::InvalidState)
+    );
+    assert!(wiped.load(Ordering::SeqCst));
+    assert_eq!(vault.status(), VaultStatus::Locked);
+    assert_eq!(storage.commits(), commits);
+    assert_eq!(storage.main(FileKind::Vault), file);
+    let fresh = open(&vault, &sealed);
+    assert!(vault.unlock_with_dek(fresh, new_slot()).is_ok());
+    // A password unlock and lock in between too.
+    vault.lock();
+    let early = open(&vault, &sealed);
+    assert!(vault.unlock(&pw(PASSWORD), new_slot()).is_ok());
+    vault.lock();
+    assert_eq!(
+        vault.unlock_with_dek(early, new_slot()),
+        Err(VaultError::InvalidState)
+    );
+}
+
+/// The key-section check of the DEK path on its own (spec/02 §4.5 DEK path, step 8's place;
+/// 2026-12-04 A5-3 review): a `vault.ywv` whose DEK and payload are the same but whose key
+/// section is not (the same DEK re-wrapped under another password and salt, as a password
+/// change without rotation of an older build or a crafted re-wrap would leave) opens the payload
+/// with that DEK, so only the section compare refuses a `BioDek` opened for the old section.
+#[test]
+fn a_rewrapped_section_with_the_same_dek_is_refused() {
+    let (storage, vault) = imported(None);
+    let sealed = seal(&vault, PASSWORD);
+    let dek = held_dek(&vault);
+    let vault_id = vault.vault_id().unwrap();
+    drop(vault);
+    let current = storage.main(FileKind::Vault).unwrap();
+    let header = format::decode_header(&current, &KDF_TEST).unwrap();
+    let payload = format::decrypt_payload(&current, &dek, &KDF_TEST).unwrap();
+    let other = pw(OTHER_PASSWORD);
+    let rewrapped = format::seal_create_with(
+        &SealMaterial {
+            password: &other,
+            vault_id,
+            dek: &dek,
+            kdf_salt: [0x5a; 16],
+            wrap_nonce: [0x5b; 24],
+            payload_nonce: [0x5c; 24],
+            generation: header.generation + 1,
+            payload: &payload,
+        },
+        &KDF_TEST,
+    )
+    .unwrap();
+    assert_ne!(
+        bio::key_section_hash(&rewrapped).unwrap(),
+        bio::key_section_hash(&current).unwrap()
+    );
+    // The payload of the re-wrapped file opens with the same DEK: no other check tells them
+    // apart.
+    assert!(format::decrypt_payload(&rewrapped, &dek, &KDF_TEST).is_ok());
+    let mut locked = reload(&storage);
+    let early = open(&locked, &sealed);
+    storage.set_main(FileKind::Vault, Some(rewrapped.clone()));
+    let commits = storage.commits();
+    let calls = kdf_calls();
+    let (slot, wiped) = slot();
+    assert_eq!(
+        locked.unlock_with_dek(early, slot),
+        Err(VaultError::UnlockFailed)
+    );
+    assert!(wiped.load(Ordering::SeqCst));
+    assert_eq!(locked.status(), VaultStatus::Locked);
+    assert_eq!(kdf_calls(), calls);
+    assert_eq!(storage.commits(), commits);
+    assert_eq!(storage.main(FileKind::Vault), Some(rewrapped));
+    // Against the new file the old `bio.ywb` is stale before any key is used.
+    assert_eq!(
+        locked.open_bio(&key(), &sealed, NOW).err(),
+        Some(BioError::Stale)
+    );
 }
 
 /// A password change that a kill stopped after its `Rewrap`: the DEK path (a `bio.ywb` the new

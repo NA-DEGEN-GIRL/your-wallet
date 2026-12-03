@@ -35,6 +35,34 @@ pub const KEY_BLOCK_END: usize = 82;
 pub const KEY_SECTION_END: usize = 130;
 /// KDF identifier: Argon2id v0x13.
 pub const KDF_ID_ARGON2ID_V13: u16 = 1;
+
+/// The `pub` [`Vault`] calls that derive the KEK with Argon2id (they reach
+/// `format::derive_kek`), for yw-engine's source check that each holds the platform's memory
+/// leave (spec/15 §5.3; `every_argon2_call_holds_the_platform_leave` wants every name in its own
+/// table). Pinned to `session.rs` by the test `argon2_fns_are_every_pub_call_that_derives`
+/// (2026-12-04 A5-3 review: before, the engine's table was kept by hand only).
+#[doc(hidden)]
+pub const ARGON2_FNS: [&str; 19] = [
+    "add_mnemonic",
+    "change_password",
+    "create_wallet",
+    "create_with_hardware",
+    "create_with_key",
+    "generate_mnemonic",
+    "import_mnemonic",
+    "recover_from_prev",
+    "remove_evm_raw_key",
+    "remove_hardware_key",
+    "remove_imported_key",
+    "remove_mnemonic",
+    "reveal_evm_private_key",
+    "reveal_evm_shared_wif",
+    "reveal_imported_key",
+    "reveal_mnemonic",
+    "reveal_mnemonic_of",
+    "seal_bio",
+    "unlock",
+];
 /// Production Argon2id parameters (256 MiB, t = 3, p = 4). Files must match exactly.
 pub const KDF_V3: KdfParams = KdfParams {
     m_kib: 262_144,

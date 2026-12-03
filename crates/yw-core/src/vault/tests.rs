@@ -4894,3 +4894,112 @@ fn prev_recovery_calls_its_hook_only_between_two_derivations() {
     reason = "test files index fixed offsets"
 )]
 mod bio_unlock;
+
+// ------------------------------------------- Argon2-bound calls (yw-engine's leave, spec/15 §5.3)
+
+/// The fns of `session.rs` (methods of every `impl` and free fns): name, whether it is a `pub`
+/// method of `impl Vault`, and its text up to the next fn (comment lines left out).
+fn session_fns() -> Vec<(String, bool, String)> {
+    let source = include_str!("session.rs");
+    let mut fns: Vec<(String, bool, String)> = Vec::new();
+    let mut in_vault = false;
+    for line in source.lines() {
+        if line.starts_with("impl") {
+            in_vault = line.starts_with("impl Vault {");
+        }
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        let mut rest = trimmed;
+        let mut public = false;
+        for prefix in ["pub(crate) ", "pub(super) ", "pub ", "const "] {
+            if let Some(tail) = rest.strip_prefix(prefix) {
+                public |= prefix == "pub ";
+                rest = tail;
+            }
+        }
+        if let Some(tail) = rest.strip_prefix("fn ") {
+            let name: String = tail
+                .chars()
+                .take_while(|unit| unit.is_ascii_alphanumeric() || *unit == '_')
+                .collect();
+            fns.push((name, public && in_vault && indent == 4, String::new()));
+            continue;
+        }
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        if let Some(last) = fns.last_mut() {
+            last.2.push_str(line);
+            last.2.push('\n');
+        }
+    }
+    fns
+}
+
+/// Whether `body` calls `name(` (not as the tail of a longer name).
+fn calls(body: &str, name: &str) -> bool {
+    let needle = format!("{name}(");
+    body.match_indices(&needle).any(|(at, _)| {
+        !body[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|unit| unit.is_ascii_alphanumeric() || unit == '_')
+    })
+}
+
+/// 2026-12-04 (A5-3 review, spec/15 §5.3, spec/02 §10.3): [`super::ARGON2_FNS`] is exactly the
+/// `pub` methods of `Vault` that reach the KEK derivation (`format::derive_kek`, through
+/// `unwrap_dek` or `seal_create_with`), followed through every fn of `session.rs` by name, so a
+/// new Argon2-bound call cannot miss yw-engine's leave (`every_argon2_call_holds_the_platform_leave`
+/// wants each name of the list in its own table).
+#[test]
+fn argon2_fns_are_every_pub_call_that_derives() {
+    let fns = session_fns();
+    assert!(fns.len() > 80, "the scan found the fns ({})", fns.len());
+    let mut reaches: Vec<bool> = fns
+        .iter()
+        .map(|(_, _, body)| {
+            ["derive_kek", "unwrap_dek", "seal_create_with"]
+                .iter()
+                .any(|kdf| calls(body, kdf))
+        })
+        .collect();
+    loop {
+        let next: Vec<bool> = fns
+            .iter()
+            .zip(&reaches)
+            .map(|((name, _, body), &done)| {
+                done || fns
+                    .iter()
+                    .zip(&reaches)
+                    .any(|((other, _, _), &other_reaches)| {
+                        other_reaches && other != name && calls(body, other)
+                    })
+            })
+            .collect();
+        if next == reaches {
+            break;
+        }
+        reaches = next;
+    }
+    let mut found: Vec<&str> = fns
+        .iter()
+        .zip(&reaches)
+        .filter(|((_, public, _), reaches)| *public && **reaches)
+        .map(|((name, _, _), _)| name.as_str())
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    let mut listed = super::ARGON2_FNS.to_vec();
+    listed.sort_unstable();
+    assert_eq!(found, listed);
+    // Its negative self-test: a pub fn that calls one of them is found.
+    assert!(calls(
+        "        self.verify_password(password)?;\n",
+        "verify_password"
+    ));
+    assert!(!calls(
+        "        self.verify_password_twice(x)?;\n",
+        "verify_password"
+    ));
+}

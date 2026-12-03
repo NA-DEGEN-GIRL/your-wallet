@@ -4,8 +4,11 @@
 //! The platform's Keystore key `yw.bio.v1` (per-use, strong-biometric only) wraps a fresh random
 //! 32-byte **bio key** ([`BioKey`]); Rust seals the DEK with that bio key, so the DEK never passes
 //! through Java (spec/15 §3.2). The file also carries the last-full-password record
-//! ([`BootFacts`]: boot count and time since boot), sealed under a key derived from the DEK, so
-//! only a holder of the DEK — a session that checked the password — can write or extend it.
+//! ([`BootFacts`]: boot identity and time since boot), in the clear but authenticated under a
+//! key derived from the DEK, so only a holder of the DEK — a session that checked the password —
+//! can write or extend it, while the shell can read it before a fingerprint to skip a prompt
+//! that would only end in "password needed" ([`password_due_hint`]; 2026-12-04 A5-3 review:
+//! before, the record was sealed and readable only after the touch).
 //!
 //! Layout (integers little-endian, `FILE_LEN` = 228 bytes; the file on disk sits inside a
 //! `YWK2` envelope of kind [`super::envelope::SealKind::Bio`]):
@@ -21,7 +24,8 @@
 //! | 100 | 24 | DEK nonce |
 //! | 124 | 48 | XChaCha20-Poly1305(bio key, DEK nonce, DEK, AAD = `"your-wallet/v3/bio-dek"` ‖ bytes 0..124) |
 //! | 172 | 24 | record nonce |
-//! | 196 | 32 | XChaCha20-Poly1305(record key, record nonce, boot count u64 ‖ elapsed ms u64, AAD = `"your-wallet/v3/bio-record"` ‖ bytes 0..172) |
+//! | 196 | 16 | record: boot identity u64 ‖ elapsed ms u64 (in the clear) |
+//! | 212 | 16 | tag: XChaCha20-Poly1305(record key, record nonce, empty message, AAD = `"your-wallet/v3/bio-record"` ‖ bytes 0..212) |
 //!
 //! record key = HKDF-SHA256(salt = none, ikm = DEK, info = `"your-wallet/v3/bio-record"`).
 //!
@@ -67,6 +71,7 @@ const DEK_AT: usize = 124;
 const RECORD_NONCE_AT: usize = 172;
 const RECORD_AT: usize = 196;
 const RECORD_LEN: usize = 16;
+const RECORD_TAG_AT: usize = 212;
 const DEK_AAD: &[u8] = b"your-wallet/v3/bio-dek";
 const RECORD_AAD: &[u8] = b"your-wallet/v3/bio-record";
 const HKDF_RECORD_INFO: &[u8] = b"your-wallet/v3/bio-record";
@@ -116,12 +121,14 @@ impl fmt::Debug for BioKey {
     }
 }
 
-/// When a full password check happened, or now: the device's boot count and the milliseconds
-/// since that boot (Android: `Settings.Global.BOOT_COUNT`, `SystemClock.elapsedRealtime`; the
-/// shell reads them, spec/15 §6.3). Neither follows the wall clock.
+/// When a full password check happened, or now: the device's boot identity and the milliseconds
+/// since that boot (Android: `Settings.Global.BOOT_COUNT` or a value adb cannot set, A5-4
+/// decides, and `SystemClock.elapsedRealtime`; the shell reads them, spec/15 §6.3). Neither
+/// follows the wall clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootFacts {
-    /// Boots of the device so far.
+    /// Which boot: only compared for equality (a boot count, or 8 bytes of a hash of the
+    /// kernel's per-boot id, spec/15 §6.3, 2026-12-04 A5-3 review).
     pub boot_count: u64,
     /// Milliseconds since this boot (deep sleep counted).
     pub elapsed_ms: u64,
@@ -196,6 +203,9 @@ impl From<VaultError> for BioError {
 pub struct BioDek {
     dek: Zeroizing<[u8; 32]>,
     section: [u8; 32],
+    /// The vault's lock epoch when it was opened (2026-12-04 A5-3 review): a lock in between
+    /// makes it useless (`Vault::unlock_with_dek` refuses it).
+    epoch: u64,
 }
 
 impl BioDek {
@@ -206,6 +216,17 @@ impl BioDek {
     /// The key-section hash the file was opened against.
     pub(crate) const fn section(&self) -> &[u8; 32] {
         &self.section
+    }
+
+    /// The lock epoch it was opened in.
+    pub(crate) const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// The same DEK, stamped with the vault's lock epoch at the open.
+    pub(crate) fn stamped(mut self, epoch: u64) -> Self {
+        self.epoch = epoch;
+        self
     }
 }
 
@@ -281,7 +302,7 @@ struct Parts<'a> {
     sealed_dek: [u8; 32],
     dek_tag: [u8; TAG_LEN],
     record_nonce: [u8; NONCE_LEN],
-    sealed_record: [u8; RECORD_LEN],
+    record: [u8; RECORD_LEN],
     record_tag: [u8; TAG_LEN],
 }
 
@@ -313,8 +334,8 @@ fn parts(bytes: &[u8]) -> Result<Parts<'_>, BioError> {
         sealed_dek: array(bytes, DEK_AT)?,
         dek_tag: array(bytes, DEK_AT.saturating_add(32))?,
         record_nonce: array(bytes, RECORD_NONCE_AT)?,
-        sealed_record: array(bytes, RECORD_AT)?,
-        record_tag: array(bytes, RECORD_AT.saturating_add(RECORD_LEN))?,
+        record: array(bytes, RECORD_AT)?,
+        record_tag: array(bytes, RECORD_TAG_AT)?,
     })
 }
 
@@ -327,6 +348,20 @@ fn parts(bytes: &[u8]) -> Result<Parts<'_>, BioError> {
 pub fn wrapped_key(bytes: &[u8]) -> Result<[u8; WRAPPED_KEY_LEN], BioError> {
     parts(bytes)?;
     array(bytes, 8)
+}
+
+/// Whether the record of a `bio.ywb` (inner bytes) whose fixed fields this build knows asks for
+/// the password at `now`, read **without** authentication (2026-12-04 A5-3 review, spec/15
+/// §6.3): the shell asks it before a fingerprint prompt, so after a reboot or 72 hours it asks
+/// for the password at once instead of a touch that [`super::Vault::open_bio`] would refuse.
+/// Only that skip may follow it: `open_bio` checks the authenticated record and stays the
+/// deciding check (a record edited to look fresh fails its tag there, `Refused`).
+///
+/// # Errors
+///
+/// [`BioError::Damaged`].
+pub fn password_due_hint(bytes: &[u8], now: BootFacts) -> Result<Option<PasswordDue>, BioError> {
+    Ok(due(facts(&parts(bytes)?.record), now))
 }
 
 /// The DEK, when the bio key opens it for `section` (the hash of the vault file in hand: the
@@ -353,23 +388,8 @@ fn open_dek(
     Ok(dek)
 }
 
-/// The record, when it opens under `dek`: proof that a holder of that DEK wrote bytes 0..172.
-fn open_record(dek: &[u8; 32], parts: &Parts<'_>) -> Result<BootFacts, BioError> {
-    let key = record_key(dek)?;
-    let head = parts
-        .bytes
-        .get(..RECORD_NONCE_AT)
-        .ok_or(BioError::Damaged)?;
-    let mut plain = Zeroizing::new(parts.sealed_record);
-    if !open_in_place(
-        &key,
-        &parts.record_nonce,
-        &aad(RECORD_AAD, head),
-        plain.as_mut(),
-        &parts.record_tag,
-    ) {
-        return Err(BioError::Refused);
-    }
+/// The record's two numbers (not yet authenticated).
+fn facts(record: &[u8; RECORD_LEN]) -> BootFacts {
     let [
         b0,
         b1,
@@ -387,14 +407,31 @@ fn open_record(dek: &[u8; 32], parts: &Parts<'_>) -> Result<BootFacts, BioError>
         e5,
         e6,
         e7,
-    ] = *plain;
-    Ok(BootFacts {
+    ] = *record;
+    BootFacts {
         boot_count: u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]),
         elapsed_ms: u64::from_le_bytes([e0, e1, e2, e3, e4, e5, e6, e7]),
-    })
+    }
 }
 
-/// Appends the record part (nonce, sealed record) to the first 172 bytes in `out`.
+/// The record, when its tag opens under `dek`: proof that a holder of that DEK wrote bytes
+/// 0..212 (the record itself among them).
+fn open_record(dek: &[u8; 32], parts: &Parts<'_>) -> Result<BootFacts, BioError> {
+    let key = record_key(dek)?;
+    let covered = parts.bytes.get(..RECORD_TAG_AT).ok_or(BioError::Damaged)?;
+    if !open_in_place(
+        &key,
+        &parts.record_nonce,
+        &aad(RECORD_AAD, covered),
+        &mut [],
+        &parts.record_tag,
+    ) {
+        return Err(BioError::Refused);
+    }
+    Ok(facts(&parts.record))
+}
+
+/// Appends the record part (nonce, record, tag) to the first 172 bytes in `out`.
 fn append_record(
     out: &mut Vec<u8>,
     dek: &[u8; 32],
@@ -404,15 +441,15 @@ fn append_record(
     if out.len() != RECORD_NONCE_AT {
         return Err(INTERNAL);
     }
+    out.extend_from_slice(nonce);
+    out.extend_from_slice(&at.boot_count.to_le_bytes());
+    out.extend_from_slice(&at.elapsed_ms.to_le_bytes());
+    if out.len() != RECORD_TAG_AT {
+        return Err(INTERNAL);
+    }
     let covered = aad(RECORD_AAD, out);
     let key = record_key(dek)?;
-    let mut plain = Zeroizing::new([0_u8; RECORD_LEN]);
-    let (boot, elapsed) = plain.split_at_mut(8);
-    boot.copy_from_slice(&at.boot_count.to_le_bytes());
-    elapsed.copy_from_slice(&at.elapsed_ms.to_le_bytes());
-    let tag = seal_in_place(&key, nonce, &covered, plain.as_mut())?;
-    out.extend_from_slice(nonce);
-    out.extend_from_slice(plain.as_slice());
+    let tag = seal_in_place(&key, nonce, &covered, &mut [])?;
     out.extend_from_slice(&tag);
     Ok(())
 }
@@ -484,11 +521,12 @@ pub(crate) fn open(
     Ok(BioDek {
         dek,
         section: *section,
+        epoch: 0,
     })
 }
 
 /// The same file with a new record `at` (a fresh record nonce), for a session that checked the
-/// password and holds `dek`. The file must be for `section` and its record must open under `dek`
+/// password and holds `dek` (once per password check, `Vault::refresh_bio`). The file must be for `section` and its record must open under `dek`
 /// (so its first 172 bytes were written by a holder of that DEK); the sealed DEK is kept as is.
 pub(crate) fn refresh_with(
     rng: &mut impl RandomSource,

@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     BioError, BioKey, BootFacts, FILE_LEN, PASSWORD_MAX_AGE_MS, PasswordDue, WRAPPED_KEY_LEN, due,
-    open, refresh_with, seal_parts, wrapped_key,
+    open, password_due_hint, refresh_with, seal_parts, wrapped_key,
 };
 use crate::entropy::ScriptedRandom;
 use crate::hex;
@@ -24,12 +24,14 @@ const AT: BootFacts = BootFacts {
     elapsed_ms: 123_456_789,
 };
 
-/// `ct ‖ tag` of the sealed DEK and of the sealed record of [`vector`], and the SHA-256 of the
-/// whole file: computed independently with Node's `chacha20-poly1305` after a hand-written
-/// `HChaCha20` (checked against draft-irtf-cfrg-xchacha §2.2.1) and Node's `hkdfSync`.
+/// `ct ‖ tag` of the sealed DEK and `record ‖ tag` of the record of [`vector`], and the SHA-256
+/// of the whole file: computed independently with Node's `chacha20-poly1305` after a
+/// hand-written `HChaCha20` (checked against draft-irtf-cfrg-xchacha §2.2.1) and Node's
+/// `hkdfSync` (2026-12-04 A5-3 review: recomputed for the record in the clear; the DEK part is
+/// unchanged).
 const VECTOR_DEK: &str = "5d180f883f7252cc70f71af6040a4f9e6d04836f8bc650e2b93806725364b45de5fbb9fb593f584d4bd23aa903e64d97";
-const VECTOR_RECORD: &str = "9a8cfcebebf1151636aa3f9becc4c2b6f21f6568568270247bdc9de1f64ea90d";
-const VECTOR_SHA256: &str = "2557a1b5facd3b4732facd3022930626a3b2591306db019ee5e118060b48d6d4";
+const VECTOR_RECORD: &str = "070000000000000015cd5b0700000000eb64ba1e3a0e3dc73b459ffe3bad8340";
+const VECTOR_SHA256: &str = "7c4b7f8bbe27d188b8fa0d28cfe63b06c86cfe1861e28df723b2a2e6a49bb37c";
 
 fn vector_key() -> BioKey {
     BioKey::from_answer(&seq::<32>(0x00)).unwrap()
@@ -178,6 +180,44 @@ fn the_record_asks_for_the_password_after_a_reboot_72_hours_or_a_clock_back() {
     assert!(!BioError::PasswordDue(PasswordDue::Reboot).drops_file());
     assert!(BioError::Stale.drops_file() && BioError::Damaged.drops_file());
     assert!(BioError::Refused.drops_file());
+}
+
+/// The hint reads the record without the DEK (2026-12-04 A5-3 review): it gives what the
+/// authenticated open would, but a record edited to look fresh, which the hint believes, is
+/// refused by the open.
+#[test]
+fn the_hint_reads_the_record_before_the_fingerprint() {
+    let file = vector_file();
+    let key = vector_key();
+    let at = |boot_count, elapsed_ms| BootFacts {
+        boot_count,
+        elapsed_ms,
+    };
+    for (now, reason) in [
+        (AT, None),
+        (at(8, AT.elapsed_ms), Some(PasswordDue::Reboot)),
+        (
+            at(7, AT.elapsed_ms + PASSWORD_MAX_AGE_MS),
+            Some(PasswordDue::Expired),
+        ),
+        (at(7, AT.elapsed_ms - 1), Some(PasswordDue::Backwards)),
+    ] {
+        assert_eq!(password_due_hint(&file, now), Ok(reason));
+        assert_eq!(
+            open(&key, &file, &seq(0xa0), now).err(),
+            reason.map(BioError::PasswordDue)
+        );
+    }
+    // Edited to the boot of `now`: the hint believes it, the open does not.
+    let mut edited = file.clone();
+    edited[196] = 8;
+    let now = at(8, AT.elapsed_ms);
+    assert_eq!(password_due_hint(&edited, now), Ok(None));
+    assert_eq!(
+        open(&key, &edited, &seq(0xa0), now).err(),
+        Some(BioError::Refused)
+    );
+    assert_eq!(password_due_hint(&file[..227], AT), Err(BioError::Damaged));
 }
 
 /// A refresh keeps bytes 0..172 and writes only a new record; it needs the DEK and the same key

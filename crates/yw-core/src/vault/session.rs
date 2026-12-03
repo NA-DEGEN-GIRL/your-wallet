@@ -226,6 +226,13 @@ pub struct Vault {
     /// DEK from `bio.ywb` ([`Vault::unlock_with_dek`]): only such a session may refresh the
     /// last-full-password record (spec/02 §5.6, 2026-12-04 A5-3).
     password_session: bool,
+    /// The record may still be refreshed once: set by the password opens only, cleared by a
+    /// refresh, a lock and a DEK open (2026-12-04 A5-3 review: before, a password session could
+    /// refresh it any number of times, with any time, for as long as it lasted).
+    refresh_due: bool,
+    /// Advanced by every [`Vault::lock`], also in `Locked`: a [`BioDek`] opened before a lock
+    /// does not unlock after it (2026-12-04 A5-3 review).
+    lock_epoch: u64,
 }
 
 impl fmt::Debug for Vault {
@@ -646,6 +653,8 @@ impl Vault {
             alt_passphrase: false,
             rotation: Rotation::Idle,
             password_session: false,
+            refresh_due: false,
+            lock_epoch: 0,
         })
     }
 
@@ -1147,8 +1156,9 @@ impl Vault {
         self.alt_passphrase = false;
         self.sidecar_generations.set([Known::Unknown; 2]);
         self.rotation = Rotation::Idle;
-        // Every caller opens with the password; `unlock_with_dek` clears it right after.
+        // Every caller opens with the password; `unlock_with_dek` clears both right after.
         self.password_session = true;
+        self.refresh_due = true;
         Ok(())
     }
 
@@ -1381,24 +1391,27 @@ impl Vault {
         let bytes = self.load_main()?;
         format::decode_header(&bytes, &self.kdf)?;
         let section = bio::key_section_hash(&bytes)?;
-        bio::open(key, sealed, &section, now)
+        Ok(bio::open(key, sealed, &section, now)?.stamped(self.lock_epoch))
     }
 
     /// Unlocks with a DEK from [`Vault::open_bio`] (spec/02 §4.5, §7.2; 2026-12-04 A5-3): the
     /// password path minus the KEK — the same structure checks, the same payload open (which
     /// alone proves the DEK), the same status, and the same rotation resume and `.prev` rewrite of
-    /// an unfinished DEK rotation (they need no password). `Locked` only. The session can refresh
-    /// no last-full-password record ([`Vault::refresh_bio`]).
+    /// an unfinished DEK rotation (they need no password). `Locked` only, and only in the lock
+    /// epoch `dek` was opened in: a [`Vault::lock`] between the two (a late fingerprint result)
+    /// makes it `InvalidState` (2026-12-04 A5-3 review). The session can refresh no
+    /// last-full-password record ([`Vault::refresh_bio`]).
     ///
     /// # Errors
     ///
-    /// `InvalidState` outside `Locked`; `Malformed`/`UnsupportedVersion`/`UnsupportedParams`;
+    /// `InvalidState` outside `Locked` or after a lock since the open;
+    /// `Malformed`/`UnsupportedVersion`/`UnsupportedParams`;
     /// `UnlockFailed` when `vault.ywv`'s key section is not the one `dek` was opened for or the
     /// payload does not open with it (never `PayloadCorrupt`: an unproven DEK cannot tell a
     /// damaged payload from a wrong key, so the state stays `Locked` and the password path
     /// decides); `UnsupportedPayload`; `OutOfMemory`; `Storage`. On failure the slot is wiped.
     pub fn unlock_with_dek(&mut self, dek: BioDek, slot: Slot) -> Result<VaultStatus, VaultError> {
-        if self.status != VaultStatus::Locked {
+        if self.status != VaultStatus::Locked || dek.epoch() != self.lock_epoch {
             wipe_and_drop(slot);
             return Err(VaultError::InvalidState);
         }
@@ -1420,6 +1433,7 @@ impl Vault {
             Ok(opened) => {
                 let status = self.finish_open(slot, opened);
                 self.password_session = false;
+                self.refresh_due = false;
                 status
             }
             Err(error) => {
@@ -1471,28 +1485,35 @@ impl Vault {
 
     /// `sealed` with its last-full-password record set to `at`, for a session opened with the
     /// password (spec/02 §5.6, spec/15 §6.3; 2026-12-04 A5-3). The file must be for the current
-    /// key section and its record must open under this DEK.
+    /// key section and its record must open under this DEK. `at` is the [`BootFacts`] the shell
+    /// read when that password was checked, and the record is refreshed **once** per password
+    /// open (2026-12-04 A5-3 review: before, any number of times with any `at`, so a long
+    /// password session could move the 72 hours past its password check). A failed refresh
+    /// (nothing written) may be tried again.
     ///
     /// # Errors
     ///
-    /// [`BioError::Vault`] with `InvalidState` without a session or in one opened by
-    /// [`Vault::unlock_with_dek`], or `RandomnessUnavailable`; [`BioError::Damaged`],
-    /// [`BioError::Stale`], [`BioError::Refused`].
-    pub fn refresh_bio(&self, sealed: &[u8], at: BootFacts) -> Result<Vec<u8>, BioError> {
+    /// [`BioError::Vault`] with `InvalidState` without a session, in one opened by
+    /// [`Vault::unlock_with_dek`] or after this session's refresh, or `RandomnessUnavailable`;
+    /// [`BioError::Damaged`], [`BioError::Stale`], [`BioError::Refused`].
+    pub fn refresh_bio(&mut self, sealed: &[u8], at: BootFacts) -> Result<Vec<u8>, BioError> {
         self.refresh_bio_with(&mut OsRandom, sealed, at)
     }
 
     pub(crate) fn refresh_bio_with(
-        &self,
+        &mut self,
         rng: &mut impl RandomSource,
         sealed: &[u8],
         at: BootFacts,
     ) -> Result<Vec<u8>, BioError> {
-        if !self.password_session || self.slot.is_none() {
+        if !self.password_session || !self.refresh_due || self.slot.is_none() {
             return Err(VaultError::InvalidState.into());
         }
         let section = bio::key_section_hash(self.current_bytes()?)?;
-        bio::refresh_with(rng, sealed, &section, slot_dek(self.slot.as_ref())?, at)
+        let refreshed =
+            bio::refresh_with(rng, sealed, &section, slot_dek(self.slot.as_ref())?, at)?;
+        self.refresh_due = false;
+        Ok(refreshed)
     }
 
     /// Whether the open session was opened with the password (not by [`Vault::unlock_with_dek`]);
@@ -1619,7 +1640,8 @@ impl Vault {
     }
 
     /// Wipes and releases the slot, drops the challenge and the held vault bytes (spec/02 §7.2).
-    /// A no-op outside the session states.
+    /// A no-op outside the session states but for the lock epoch, which every call advances
+    /// (2026-12-04 A5-3 review: a [`BioDek`] opened before it no longer unlocks).
     pub fn lock(&mut self) {
         if let Some(slot) = self.slot.take() {
             wipe_and_drop(slot);
@@ -1632,6 +1654,9 @@ impl Vault {
         self.sidecar_generations.set([Known::Unknown; 2]);
         self.rotation = Rotation::Idle;
         self.password_session = false;
+        self.refresh_due = false;
+        // Also in `Locked`: a `BioDek` opened before this lock is refused after it.
+        self.lock_epoch = self.lock_epoch.wrapping_add(1);
         if matches!(
             self.status,
             VaultStatus::PassphraseRequired

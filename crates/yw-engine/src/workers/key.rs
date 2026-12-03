@@ -4520,8 +4520,11 @@ pub(crate) mod tests {
     /// The vault calls that derive the KEK with Argon2id (the yw-core fns that call `derive_kek`:
     /// `unwrap_dek`, `seal_create_with`, `verify_password`) and the argument of the leave each
     /// must hold, `self.kdf(<it>)`: the runs it asks for (spec/15 §5.3). A `.prev` recovery's
-    /// runs follow the vault's state (`recover_runs`; 2026-11-25 A2-8 review).
-    const ARGON2: [(&str, &str); 18] = [
+    /// runs follow the vault's state (`recover_runs`; 2026-11-25 A2-8 review). Every name of
+    /// yw-core's `vault::ARGON2_FNS` (pinned there to the vault's sources) is a row (2026-12-04
+    /// A5-3 review: before, this table alone was the list, kept by hand; `seal_bio` came then,
+    /// before its first caller).
+    const ARGON2: [(&str, &str); 19] = [
         ("create_wallet", "KdfRuns::One"),
         ("import_mnemonic", "KdfRuns::One"),
         ("create_with_key", "KdfRuns::One"),
@@ -4540,6 +4543,7 @@ pub(crate) mod tests {
         ("remove_mnemonic", "KdfRuns::One"),
         ("reveal_mnemonic_of", "KdfRuns::One"),
         ("add_mnemonic", "KdfRuns::One"),
+        ("seal_bio", "KdfRuns::One"),
     ];
 
     /// The worker's sources the scan reads.
@@ -4730,6 +4734,12 @@ pub(crate) mod tests {
             assert!(bad.is_empty(), "{bad:#?}");
         }
         assert!(calls >= 18, "the scan found the calls ({calls})");
+        // yw-core's list of the Argon2-bound vault calls and this table name the same calls.
+        let mut core: Vec<&str> = yw_core::vault::ARGON2_FNS.to_vec();
+        let mut table: Vec<&str> = ARGON2.iter().map(|(function, _)| *function).collect();
+        core.sort_unstable();
+        table.sort_unstable();
+        assert_eq!(table, core, "yw_core::vault::ARGON2_FNS");
 
         // Negative self-tests on mutated copies of key.rs's code (not this test's own text).
         let source = KEY_SOURCES[0].1;
