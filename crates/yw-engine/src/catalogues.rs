@@ -156,6 +156,10 @@ const CATALOGUES: &[(&str, &[Entry])] = &[
     ("yw_engine::secret::text", crate::secret::text::ALL),
     ("yw_engine::settings::text", crate::settings::text::ALL),
     (
+        "yw_engine::wallet::app_bio::text",
+        crate::wallet::app_bio::text::ALL,
+    ),
+    (
         "yw_engine::wallet::app_book::text",
         crate::wallet::app_book::text::ALL,
     ),

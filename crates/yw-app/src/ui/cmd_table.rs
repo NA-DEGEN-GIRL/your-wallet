@@ -452,6 +452,33 @@ mod tests {
         ids
     }
 
+    /// 2026-12-04 (A5-4, spec/15 §6.3): the fingerprint presses are Android only. Their ids are
+    /// no control id of a `FIXED` list or range (so the census does not change), and no Windows id
+    /// maps to them (a press that arrives as data is refused by the lowering, which finds no id that
+    /// maps back).
+    #[test]
+    fn the_fingerprint_presses_have_no_windows_control() {
+        use yw_engine::cmd::CorePress;
+        let controls = ControlSet::default();
+        let ids = every_id();
+        for press in [CorePress::BioUnlock, CorePress::BioOn, CorePress::BioOff] {
+            let id = id_of(Press::Core(press));
+            assert!(!ids.contains(&id), "{press:?} has a Windows control id");
+            assert_eq!(press_of(id, &controls), None, "{press:?}");
+        }
+        for id in ids {
+            assert!(
+                !matches!(
+                    press_of(id, &controls),
+                    Some(Press::Core(
+                        CorePress::BioUnlock | CorePress::BioOn | CorePress::BioOff
+                    ))
+                ),
+                "{id}"
+            );
+        }
+    }
+
     /// Table test (1): the table is injective and round-trips every id that is a press (S3 D3:
     /// the others are exactly those of `only_unclaimed_ids_are_no_press`).
     #[test]

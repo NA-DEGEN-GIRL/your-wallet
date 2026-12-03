@@ -199,6 +199,13 @@ pub trait KeyPlatform: Send {
         include_settings: bool,
         lang: Lang,
     ) -> Result<ResetReport, ResetError>;
+
+    /// The fingerprint parts (`bio.ywb`, `yw.bio.v1`, the prompt; spec/15 §6, 2026-12-04 A5-4).
+    /// The default (Windows, every test platform but the fingerprint tests') has none: the
+    /// fingerprint jobs answer "unavailable" and nothing else changes.
+    fn bio(&self) -> Option<&dyn super::bio::BioPlatform> {
+        None
+    }
 }
 
 /// What `KeyWorker::new` takes from the platform.

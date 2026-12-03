@@ -104,6 +104,7 @@ fn wallet_on(clock: &Arc<TestClock>, seen_all: bool) -> Wallet {
             walletconnect: None,
             ua_platform: "test",
             seen_all,
+            biometrics: false,
         },
         true,
         Settings::default(),

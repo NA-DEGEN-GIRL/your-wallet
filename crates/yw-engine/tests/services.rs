@@ -26,6 +26,7 @@ fn the_one_shot_llm_factory_calls_the_services_factory_only_when_run() {
         walletconnect: None,
         ua_platform: "test",
         seen_all: false,
+        biometrics: false,
     };
     let url = endpoint().unwrap();
     let factory = services.llm_factory();
@@ -45,6 +46,7 @@ fn services_debug_names_parts_and_the_platform_word_only() {
         walletconnect: None,
         ua_platform: "test",
         seen_all: false,
+        biometrics: false,
     };
     assert_eq!(
         format!("{services:?}"),

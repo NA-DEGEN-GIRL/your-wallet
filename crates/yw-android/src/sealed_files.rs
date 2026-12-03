@@ -4,7 +4,7 @@
 //! writes is a `YWK2` envelope ([`yw_core::vault::envelope`]) on disk and its inner bytes above.
 //!
 //! - The kind (and so both AADs) comes from the file name: `vault.ywv`, `meta.ywm`, `journal.ywj`,
-//!   `apikeys.ks`, alone or followed by `.` (`.prev`, `.tmp`, `.prev.tmp`, `.copy.tmp`,
+//!   `apikeys.ks`, `bio.ywb` (2026-12-04 A5-4), alone or followed by `.` (`.prev`, `.tmp`, `.prev.tmp`, `.copy.tmp`,
 //!   `.corrupt-<t>`). A rename keeps the kind, so a quarantined copy still opens as its kind. Any
 //!   other name is refused for reading and writing ([`NOT_SEALED`]): nothing else may pass
 //!   through this type unsealed (settings and logs use the plain `Files`).
@@ -60,6 +60,8 @@ pub fn kind_of(path: &Path) -> Option<SealKind> {
         ("meta.ywm", SealKind::Meta),
         ("journal.ywj", SealKind::Journal),
         ("apikeys.ks", SealKind::ApiKeys),
+        // 2026-12-04 A5-4 (spec/15 §6.2): fingerprint unlock's file.
+        ("bio.ywb", SealKind::Bio),
     ]
     .into_iter()
     .find_map(|(base, kind)| {

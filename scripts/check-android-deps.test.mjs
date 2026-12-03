@@ -306,20 +306,22 @@ test("the manifest passes: INTERNET only, no backup, only the launcher exported"
   assert.deepEqual(checkManifest(manifest({ debuggable: "true" }), "release"), ["release build is debuggable"]);
 });
 
-test("the permission list is exact: INTERNET and HIDE_OVERLAY_WINDOWS once and nothing else (2026-11-26 A3-2, 2026-11-28 A5-1)", () => {
-  assert.deepEqual(PERMISSIONS, ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS"]);
-  assert.deepEqual(checkManifest(manifest({ permissions: ["android.permission.HIDE_OVERLAY_WINDOWS"] }), "release"),
+test("the permission list is exact: INTERNET, HIDE_OVERLAY_WINDOWS and USE_BIOMETRIC once and nothing else (2026-11-26 A3-2, 2026-11-28 A5-1, 2026-12-04 A5-4)", () => {
+  assert.deepEqual(PERMISSIONS, ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC"]);
+  assert.deepEqual(checkManifest(manifest({ permissions: ["android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC"] }), "release"),
     ["permission android.permission.INTERNET is not requested"]);
-  assert.deepEqual(checkManifest(manifest({ permissions: ["android.permission.INTERNET"] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ permissions: ["android.permission.INTERNET", "android.permission.USE_BIOMETRIC"] }), "release"),
     ["permission android.permission.HIDE_OVERLAY_WINDOWS is not requested"]);
+  assert.deepEqual(checkManifest(manifest({ permissions: ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS"] }), "release"),
+    ["permission android.permission.USE_BIOMETRIC is not requested"]);
   assert.deepEqual(checkManifest(manifest({ permissions: [...PERMISSIONS, "android.permission.INTERNET"] }), "release"),
     ["uses-permission android.permission.INTERNET"]);
   for (const name of ["android.permission.ACCESS_NETWORK_STATE", "android.permission.POST_NOTIFICATIONS", "android.permission.SYSTEM_ALERT_WINDOW",
-    "android.permission.QUERY_ALL_PACKAGES", "android.permission.WAKE_LOCK", "android.permission.CAMERA"]) {
+    "android.permission.QUERY_ALL_PACKAGES", "android.permission.WAKE_LOCK", "android.permission.CAMERA", "android.permission.USE_FINGERPRINT"]) {
     assert.deepEqual(checkManifest(manifest({ extra: usesPermission(name) }), "release"), [`uses-permission ${name}`]);
   }
   const sdk23 = ["      E: uses-permission-sdk-23 (line=6)", `        A: ${NS}:name(0x01010003)="android.permission.INTERNET" (Raw: "android.permission.INTERNET")`];
-  assert.deepEqual(checkManifest(manifest({ permissions: ["android.permission.HIDE_OVERLAY_WINDOWS"], extra: sdk23 }), "release"),
+  assert.deepEqual(checkManifest(manifest({ permissions: ["android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC"], extra: sdk23 }), "release"),
     ["uses-permission-sdk-23 android.permission.INTERNET", "permission android.permission.INTERNET is not requested"]);
 });
 

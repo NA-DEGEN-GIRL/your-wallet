@@ -21,6 +21,7 @@ public final class JvmTests {
         run("start input is the bytes Rust parses", JvmTests::startInput);
         run("I/O frames are read as Rust writes them", JvmTests::ioFrames);
         run("I/O statuses and kind strings are Rust's", JvmTests::ioConstants);
+        run("fingerprint prompt frames are the bytes Rust writes, read strictly", JvmTests::bioFrames);
         run("HTTP requests and answers are the bytes Rust writes and reads", JvmTests::httpFrames);
         run("memory facts are the bytes Rust parses", JvmTests::memoryFacts);
         run("only the create request may make the device key", JvmTests::createFrame);
@@ -1025,7 +1026,7 @@ public final class JvmTests {
         for (int at = 0; at < statuses.length; at++) {
             check(statuses[at] == at, "status " + at);
         }
-        String[] kinds = {null, "vault", "meta", "journal", "apikeys", null};
+        String[] kinds = {null, "vault", "meta", "journal", "apikeys", "bio", null};
         for (int kind = 0; kind < kinds.length; kind++) {
             byte[] aad = IoFrame.aad(kind);
             check(kinds[kind] == null ? aad == null : Arrays.equals(aad, ascii(kinds[kind])), "kind " + kind);
@@ -1034,6 +1035,66 @@ public final class JvmTests {
         first[0] = 0;
         check(IoFrame.aad(1)[0] == 'v', "aad is a fresh array");
         check(IoFrame.HEADER == 11 && IoFrame.WRAPPED_LEN == 60 && IoFrame.KEY_LEN == 32, "lengths");
+    }
+
+    /** yw-android bio::tests::the_wire_parts and io_request (2026-12-04 A5-4): ops 7-10, statuses 13 and 14, texts. */
+    private static void bioFrames() {
+        check(IoFrame.OP_BIO_STATUS == 7 && IoFrame.OP_BIO_DELETE == 8 && IoFrame.OP_BIO_SEAL == 9
+                && IoFrame.OP_BIO_OPEN == 10, "op numbers");
+        check(IoFrame.BIO_BACK == 13 && IoFrame.BIO_BLOCKED == 14 && IoFrame.HTTP_CANCELED == 12, "statuses");
+        byte[] status = {0x01, 0x07, 0x00, 0x05, 0, 0, 0, 0, 0, 0, 0};
+        check(IoFrame.valid(status), "status request");
+        byte[] statusBody = Arrays.copyOf(status, IoFrame.HEADER + 1);
+        check(!IoFrame.valid(statusBody), "status with a body");
+        byte[] delete = status.clone();
+        delete[1] = 8;
+        check(IoFrame.valid(delete), "delete request");
+        delete[2] = 5;
+        check(!IoFrame.valid(delete), "delete with a kind");
+        // An open: the 60 wrapped bytes, then two Hangul syllables (6 bytes), "s", two more (6 bytes), each u16 LE length first.
+        byte[] texts = {6, 0, (byte) 0xec, (byte) 0xa7, (byte) 0x80, (byte) 0xeb, (byte) 0xac, (byte) 0xb8, 1, 0, 's',
+            6, 0, (byte) 0xec, (byte) 0xb7, (byte) 0xa8, (byte) 0xec, (byte) 0x86, (byte) 0x8c};
+        byte[] open = new byte[IoFrame.HEADER + IoFrame.WRAPPED_LEN + texts.length];
+        open[0] = 0x01;
+        open[1] = 10;
+        open[3] = 9;
+        System.arraycopy(texts, 0, open, IoFrame.HEADER + IoFrame.WRAPPED_LEN, texts.length);
+        String[] read = BioFrame.texts(open);
+        check(read != null && read[0].equals("\uc9c0\ubb38") && read[1].equals("s") && read[2].equals("\ucde8\uc18c"),
+                "open texts");
+        check(IoFrame.valid(open) && IoFrame.id(open) == 9, "open request");
+        byte[] seal = new byte[IoFrame.HEADER + IoFrame.KEY_LEN + texts.length];
+        seal[0] = 0x01;
+        seal[1] = 9;
+        System.arraycopy(texts, 0, seal, IoFrame.HEADER + IoFrame.KEY_LEN, texts.length);
+        check(IoFrame.valid(seal) && BioFrame.texts(seal) != null, "seal request");
+        check(!IoFrame.valid(Arrays.copyOf(open, open.length - 1)), "a short text");
+        check(!IoFrame.valid(Arrays.copyOf(open, open.length + 1)), "a byte after the texts");
+        byte[] kind = open.clone();
+        kind[2] = 1;
+        check(!IoFrame.valid(kind), "a prompt with a kind");
+        byte[] bad = open.clone();
+        bad[IoFrame.HEADER + IoFrame.WRAPPED_LEN + 2] = (byte) 0xff;
+        check(!IoFrame.valid(bad), "a text that is no UTF-8");
+        byte[] wrongHead = open.clone();
+        wrongHead[1] = 9;
+        check(!IoFrame.valid(wrongHead), "an open's body read as a seal");
+        byte[] longText = new byte[IoFrame.HEADER + IoFrame.KEY_LEN + 2 + 257 + 2 + 2];
+        longText[0] = 0x01;
+        longText[1] = 9;
+        longText[IoFrame.HEADER + IoFrame.KEY_LEN] = 1;
+        longText[IoFrame.HEADER + IoFrame.KEY_LEN + 1] = 1;
+        Arrays.fill(longText, IoFrame.HEADER + IoFrame.KEY_LEN + 2, IoFrame.HEADER + IoFrame.KEY_LEN + 2 + 257, (byte) 'a');
+        check(BioFrame.texts(longText) == null, "a text over TEXT_MAX");
+        check(BioFrame.authState(0) == 1 && BioFrame.authState(11) == 0 && BioFrame.authState(12) == 2
+                && BioFrame.authState(1) == 2 && BioFrame.authState(15) == 2, "canAuthenticate");
+        check(BioFrame.errorStatus(5) == IoFrame.BIO_BACK && BioFrame.errorStatus(10) == IoFrame.BIO_BACK
+                && BioFrame.errorStatus(13) == IoFrame.BIO_BACK, "back");
+        for (int code : new int[] {1, 2, 3, 4, 7, 8, 9, 11, 12, 14, 15}) {
+            check(BioFrame.errorStatus(code) == IoFrame.BIO_BLOCKED, "blocked " + code);
+        }
+        check(BioFrame.levelByte(0) == 0 && BioFrame.levelByte(1) == 1 && BioFrame.levelByte(2) == 2
+                && BioFrame.levelByte(-1) == 3 && BioFrame.levelByte(-2) == 3 && BioFrame.levelByte(3) == 3, "levels");
     }
 
     private static void createFrame() {

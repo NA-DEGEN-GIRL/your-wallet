@@ -82,6 +82,13 @@ pub const VAULT_SEEN_KEY: &str = "vault_generation_seen";
 /// for a check and Solana and Zcash sends wait (the App's sidecar code). Written when non-zero.
 pub const JOURNAL_RESET_KEY: &str = "journal_reset_at";
 
+/// The optional top-level key of fingerprint unlock (2026-12-04 A5-4, spec/02 §5.3, spec/15
+/// §6.2): `true` while the user has it on (Android only; `bio.ywb` and `yw.bio.v1` hold the
+/// rest). Written only when `true`; any other value rejects the document like every security
+/// key, so a meta that says off can never be read as on. Kept unread (as an unknown key) by
+/// earlier versions.
+pub const BIO_UNLOCK_KEY: &str = "android_bio_unlock";
+
 /// The optional top-level key of the address-book favorites (spec/02 §5.3, spec/04 §2.10):
 /// `[{"chain": "evm"|"sol"|"btc", "address": string}]` naming `address_book` entries, in the
 /// order they were starred. A view preference kept apart from the entries because earlier
@@ -784,6 +791,9 @@ pub struct Meta {
     /// `mnemonic_accounts` (optional key, 2026-11-08): the Solana accounts of added mnemonics
     /// and their selection.
     pub mnemonic_accounts: Box<MnemonicAccounts>,
+    /// `android_bio_unlock` (optional key, 2026-12-04 A5-4, spec/15 §6.2): fingerprint unlock is
+    /// on ([`BIO_UNLOCK_KEY`]).
+    pub bio_unlock: bool,
     /// Top-level keys this version does not know (a newer minor version's), in file order; written
     /// back after the known keys while the plaintext stays within 8 MiB (spec/04 §6.6).
     pub unknown: Vec<(String, Value)>,
@@ -833,6 +843,7 @@ impl Default for Meta {
             mnemonics: Vec::new(),
             zcash: Box::default(),
             mnemonic_accounts: Box::default(),
+            bio_unlock: false,
             unknown: Vec::new(),
         }
     }
@@ -1405,6 +1416,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
                 && *key != BOOK_FAVORITES_KEY
                 && *key != HW_CARD_NAMES_KEY
                 && *key != BTC_ACCOUNT_VIEW_KEY
+                && *key != BIO_UNLOCK_KEY
         })
         .map(|(key, value)| (key.to_owned(), value.clone()))
         .collect();
@@ -1513,6 +1525,11 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         None => 0,
         Some(value) => u64_of(value).ok_or(MetaError)?,
     };
+    let bio_unlock = match object.get(BIO_UNLOCK_KEY) {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err(MetaError),
+    };
     // A view preference: an invalid value falls back to the default like `prefs`.
     let (token_view, token_view_reset) = match object.get(TOKEN_VIEW_KEY) {
         None => (TokenView::default(), false),
@@ -1567,6 +1584,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         mnemonics,
         zcash: Box::new(zcash),
         mnemonic_accounts: Box::new(mnemonic_accounts),
+        bio_unlock,
         unknown,
     };
     // Names of accounts the document no longer has go (an earlier build removed the account).
@@ -1747,6 +1765,9 @@ impl Meta {
         }
         if let Some(view) = self.btc_view_json() {
             members.push((BTC_ACCOUNT_VIEW_KEY, view));
+        }
+        if self.bio_unlock {
+            members.push((BIO_UNLOCK_KEY, Value::Bool(true)));
         }
         members
     }
@@ -3727,5 +3748,33 @@ mod tests {
         assert!(parsed.prefs_reset);
         assert_eq!(parsed.meta.prefs.evm_account, EvmAccountPref::Index(0));
         assert_eq!(parsed.meta.hw_accounts, meta.hw_accounts);
+    }
+
+    /// 2026-12-04 A5-4 (spec/02 §5.3, spec/15 §6.2): `android_bio_unlock` is written only when on,
+    /// read back as on, and any value but `true` rejects the document (a meta that says off is
+    /// never read as on); without the key it is off.
+    #[test]
+    fn bio_unlock_key_is_true_or_absent() {
+        let off = Meta::default();
+        let text = String::from_utf8(off.to_json()).unwrap();
+        assert!(!text.contains(super::BIO_UNLOCK_KEY));
+        assert!(!parse(text.as_bytes()).unwrap().meta.bio_unlock);
+        let on = Meta {
+            bio_unlock: true,
+            ..Meta::default()
+        };
+        let text = String::from_utf8(on.to_json()).unwrap();
+        assert!(text.contains("\"android_bio_unlock\":true"));
+        let parsed = parse(text.as_bytes()).unwrap();
+        assert!(parsed.meta.bio_unlock);
+        assert!(parsed.meta.unknown.is_empty());
+        for bad in ["false", "1", "\"true\"", "null", "{}"] {
+            let bad = text.replacen(
+                "\"android_bio_unlock\":true",
+                &format!("\"android_bio_unlock\":{bad}"),
+                1,
+            );
+            assert!(parse(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 }

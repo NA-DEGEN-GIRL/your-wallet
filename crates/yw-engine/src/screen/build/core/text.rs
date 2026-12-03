@@ -273,6 +273,10 @@ yw_core::texts! {
     LOCKED_TEXT = "계정과 잔액을 보려면 비밀번호로 잠금을 해제하세요." / "Unlock with your password to see accounts and balances.";
     /// S07 button.
     UNLOCK = "잠금 해제" / "Unlock";
+    /// S07 fingerprint button (2026-12-04 A5-4, spec/15 §6.3; Android only).
+    BIO_UNLOCK = "지문으로 잠금 해제" / "Unlock with fingerprint";
+    /// S07 while the fingerprint prompt is up.
+    BIO_PROMPTING = "지문 확인을 기다립니다…" / "Waiting for the fingerprint…";
     /// S07 auto-lock note: {0} minutes.
     LOCKED_AUTO_LOCK(1) = "{0}분 동안 쓰지 않거나, Windows를 잠그거나 절전에 들어가면 지갑이 자동으로 잠깁니다."
         / "The wallet locks itself after {0} minutes without use, or when Windows locks or goes to sleep.";
@@ -488,6 +492,26 @@ yw_core::texts! {
     /// Copy help.
     ALLOW_COPY_HELP = "기본은 꺼짐입니다. 켜면 복사한 값은 클립보드 기록에 남지 않고 30초 뒤 지워집니다."
         / "Off by default. When on, a copied value is kept out of the clipboard history and cleared after 30 seconds.";
+    /// The fingerprint card (2026-12-04 A5-4, spec/15 §6.2; Android only).
+    BIO_TITLE = "지문 잠금 해제" / "Fingerprint unlock";
+    /// Its help.
+    BIO_HELP = "켜면 잠긴 지갑을 이 기기에 등록된 강한 지문으로 열 수 있습니다. 켜고 끌 때마다 비밀번호를 묻습니다. 기기를 다시 켠 뒤, 마지막 비밀번호 확인 뒤 72시간이 지나면, 지문을 추가하거나 지우면, 비밀번호를 바꾸면 다시 비밀번호가 필요합니다. 복구 단어 보기처럼 비밀번호를 묻는 작업은 지문으로 연 뒤에도 비밀번호를 묻습니다."
+        / "When on, the locked wallet opens with a strong fingerprint enrolled on this device. Turning it on or off asks for the password. The password is needed again after the device restarts, 72 hours after the last password check, when a fingerprint is added or removed, and after a password change. Actions that ask for the password, such as showing the recovery words, still ask for it after a fingerprint unlock.";
+    /// Its risk note.
+    BIO_RISK = "주의: 지문은 잠든 사이나 강요로 대어질 수 있습니다. 그런 위험이 있으면 켜지 마세요."
+        / "Caution: a fingerprint can be taken while you sleep or under coercion. If that is a risk for you, leave it off.";
+    /// State: on.
+    BIO_STATE_ON = "상태: 켜짐" / "Status: on";
+    /// State: off.
+    BIO_STATE_OFF = "상태: 꺼짐" / "Status: off";
+    /// State: no enrolled fingerprint.
+    BIO_STATE_NOT_ENROLLED = "상태: 꺼짐 — 기기에 등록된 지문이 없습니다" / "Status: off — no fingerprint is enrolled on this device";
+    /// State: the device cannot.
+    BIO_STATE_UNAVAILABLE = "상태: 이 기기에서 쓸 수 없음" / "Status: not available on this device";
+    /// `켜기`.
+    BIO_ON = "켜기" / "Turn on";
+    /// `끄기`.
+    BIO_OFF = "끄기" / "Turn off";
     /// Password card.
     PASSWORD_TITLE = "비밀번호" / "Password";
     /// Password card help.

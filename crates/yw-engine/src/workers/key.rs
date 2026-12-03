@@ -27,6 +27,7 @@ use crate::meta::{self, Account, EvmAccountPref, Meta, RawAccount, SolRawAccount
 use crate::workers::journal::{JournalState, SolSignTimes};
 use platform::{KdfPass, KdfRuns, KeyDeps, KeyPlatform};
 
+pub mod bio;
 pub mod mnemonics;
 pub mod platform;
 pub mod yubikey;
@@ -73,6 +74,13 @@ pub struct KeyWorker {
     /// The app language (`KeyJob::SetLanguage`, spec/14 §1): the default labels this worker
     /// writes (`계정 1` / `Account 1` …). Korean until the app says otherwise.
     lang: yw_core::lang::Lang,
+    /// The epoch of the job being run (set by [`step`]): a fingerprint prompt's answer is queued
+    /// with the epoch of the job that asked, so a lock in between cancels it (2026-12-04 A5-4).
+    epoch: u64,
+    /// The last fingerprint prompt's ticket.
+    bio_ticket: u64,
+    /// The fingerprint prompt that is up (spec/15 §6.2; wiped and cancelled by [`Self::lock`]).
+    bio_pending: Option<bio::BioPending>,
 }
 
 impl core::fmt::Debug for KeyWorker {
@@ -643,6 +651,9 @@ impl KeyWorker {
             clock,
             meta_unreadable: false,
             lang: yw_core::lang::Lang::Ko,
+            epoch: 0,
+            bio_ticket: 0,
+            bio_pending: None,
         }
     }
 
@@ -1271,6 +1282,7 @@ impl KeyWorker {
         self.yk_wipe();
         self.pending_mnemonic = None;
         self.journal.clear();
+        self.bio_lock();
         if let Some(vault) = self.vault.as_mut() {
             vault.lock();
         }
@@ -1527,6 +1539,9 @@ impl KeyWorker {
             self.vault()?
                 .recover_from_prev(&password, slot, now, &mut || kdf.between())
         })();
+        if result.is_ok() {
+            self.bio_after_password();
+        }
         let mut out = Vec::with_capacity(2);
         if result.is_ok()
             && let Some(at) = self.vault.as_ref().and_then(Vault::quarantined_at)
@@ -1979,6 +1994,7 @@ impl KeyWorker {
                 self.remove_mnemonic(&password, id)
             }
             KeyJob::RecoverFromPrev { password: bytes } => self.recover_from_prev(&bytes),
+            KeyJob::Bio(job) => self.bio_job(job),
             other => {
                 let outcome = self.handle_single(other);
                 // Several mnemonics with a passphrase: say which one the window asks for.
@@ -2029,12 +2045,20 @@ impl KeyWorker {
                 KeyOutcome::Imported(Err(VaultError::InvalidState))
             }
             KeyJob::CommitImport => KeyOutcome::Imported(self.commit_import()),
-            KeyJob::Unlock { password: bytes } => KeyOutcome::Status((|| {
-                let password = password(&bytes).map_err(|_| VaultError::UnlockFailed)?;
-                let slot = self.platform.new_slot()?;
-                let _kdf = self.kdf(KdfRuns::One)?;
-                self.vault()?.unlock(&password, slot)
-            })()),
+            KeyJob::Unlock { password: bytes } => {
+                let result = (|| {
+                    let password = password(&bytes).map_err(|_| VaultError::UnlockFailed)?;
+                    let slot = self.platform.new_slot()?;
+                    let _kdf = self.kdf(KdfRuns::One)?;
+                    self.vault()?.unlock(&password, slot)
+                })();
+                // A full password check: the fingerprint record starts again from it (2026-12-04
+                // A5-4, spec/15 §6.3).
+                if result.is_ok() {
+                    self.bio_after_password();
+                }
+                KeyOutcome::Status(result)
+            }
             KeyJob::EnterPassphrase { passphrase: bytes } => KeyOutcome::Status((|| {
                 let passphrase = passphrase(&bytes).map_err(VaultError::Key)?;
                 self.vault()?.enter_passphrase(passphrase)
@@ -2065,6 +2089,12 @@ impl KeyWorker {
             KeyJob::ChangePassword { old, new } => KeyOutcome::PasswordChanged((|| {
                 let old = password(&old).map_err(|_| VaultError::UnlockFailed)?;
                 let new = password(&new)?;
+                // Fingerprint unlock goes first (2026-12-04 A5-4, spec/15 §6.3): `bio.ywb` and
+                // `yw.bio.v1` are deleted before the rotation, and a delete that fails refuses
+                // the change, so no file of the old password check outlives it.
+                if !self.bio_before_rewrap() {
+                    return Err(VaultError::Storage(yw_core::error::StorageError::Io(0)));
+                }
                 // A meta or journal this build cannot read refuses the change (E-VLT-006):
                 // the rotation would push out its readable older `.prev` (spec/02 §4.4 step 0).
                 // Two derivations in one call; the leave's step runs between them (2026-11-27
@@ -2179,7 +2209,9 @@ impl KeyWorker {
                 lang,
             } => {
                 // No unlock: the files are moved as they are. Every vault write runs on this
-                // thread, so nothing writes them while (or after) they move.
+                // thread, so nothing writes them while (or after) they move. Fingerprint unlock's
+                // file and key go first (2026-12-04 A5-4, spec/15 §6.3; nothing on Windows).
+                self.bio_before_rewrap();
                 self.lock();
                 self.vault = None;
                 KeyOutcome::WalletReset(self.platform.move_wallet_files(
@@ -2248,7 +2280,8 @@ impl KeyWorker {
             | KeyJob::BtcJournal { .. }
             | KeyJob::Zec(_)
             | KeyJob::RemoveImportedKey { .. }
-            | KeyJob::RecoverFromPrev { .. } => KeyOutcome::Journal(Err(VaultError::InvalidState)),
+            | KeyJob::RecoverFromPrev { .. }
+            | KeyJob::Bio(_) => KeyOutcome::Journal(Err(VaultError::InvalidState)),
             KeyJob::Lock | KeyJob::Shutdown => {
                 self.lock();
                 KeyOutcome::LockDone
@@ -2344,6 +2377,7 @@ pub fn step(
             true
         }
         other => {
+            worker.epoch = epoch;
             for outcome in worker.handle(other) {
                 sink(KeyResult { epoch, outcome });
             }
@@ -4524,7 +4558,7 @@ pub(crate) mod tests {
     /// yw-core's `vault::ARGON2_FNS` (pinned there to the vault's sources) is a row (2026-12-04
     /// A5-3 review: before, this table alone was the list, kept by hand; `seal_bio` came then,
     /// before its first caller).
-    const ARGON2: [(&str, &str); 19] = [
+    const ARGON2: [(&str, &str); 20] = [
         ("create_wallet", "KdfRuns::One"),
         ("import_mnemonic", "KdfRuns::One"),
         ("create_with_key", "KdfRuns::One"),
@@ -4544,11 +4578,13 @@ pub(crate) mod tests {
         ("reveal_mnemonic_of", "KdfRuns::One"),
         ("add_mnemonic", "KdfRuns::One"),
         ("seal_bio", "KdfRuns::One"),
+        ("check_password", "KdfRuns::One"),
     ];
 
     /// The worker's sources the scan reads.
-    const KEY_SOURCES: [(&str, &str); 5] = [
+    const KEY_SOURCES: [(&str, &str); 6] = [
         ("key.rs", include_str!("key.rs")),
+        ("key/bio.rs", include_str!("key/bio.rs")),
         ("key/mnemonics.rs", include_str!("key/mnemonics.rs")),
         ("key/yubikey.rs", include_str!("key/yubikey.rs")),
         (

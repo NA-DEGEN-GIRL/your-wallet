@@ -8,10 +8,13 @@
      2026-11-28 A5-1 (spec/15 §8.2, §8.3): HIDE_OVERLAY_WINDOWS, a normal permission (API 31+), so the approval and
      secret windows can hide other apps' overlay windows while they are up; and one <queries> entry, the
      AccessibilityService action, so those windows can read the labels of the accessibility services that are on (their
-     band names the app). No QUERY_ALL_PACKAGES. -->
+     band names the app). No QUERY_ALL_PACKAGES.
+     2026-12-04 A5-4 (spec/15 §6.1-§6.3): USE_BIOMETRIC, a normal permission, for the fingerprint unlock's
+     BiometricPrompt (BIOMETRIC_STRONG only; never USE_FINGERPRINT). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <queries>
         <intent>
             <action android:name="android.accessibilityservice.AccessibilityService" />

@@ -37,6 +37,17 @@
 //! and keeps its pool place until Java answers (the late answer is dropped and wiped). `take`
 //! hands out cancels first, then Keystore requests, then HTTP requests, then UI frames. Before,
 //! there was one lane: every answer was read up to 256 bytes and every op waited in one queue.
+//!
+//! 2026-12-04 A5-4 (spec/15 §3.2, §6.2): a third lane, the fingerprint prompt. A prompt waits for
+//! a person, so neither the key worker nor Java's I/O thread may wait for it (correction 24): the
+//! key worker only submits it ([`IoBroker::submit_prompt`], at most [`PROMPT_MAX`] waiting) and
+//! returns; a thread of its own ([`IoBroker::wait_prompt`]) waits for the answer and hands it to
+//! the key queue; Java's I/O thread hands the frame to `BioKeys`, which shows the system prompt
+//! and answers later with `ioComplete`. [`IoBroker::cancel_prompt`] (a lock, a newer prompt) and a
+//! passed deadline end the wait at once and queue a cancel frame (op 6, the same id), which closes
+//! the prompt; Java's late answer is dropped and wiped. `take` hands out a prompt after the
+//! Keystore requests and before the HTTP requests. The fingerprint key's status and delete
+//! (ops 7, 8) are Keystore-lane requests (no person).
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -63,6 +74,11 @@ pub const QUEUE_MAX: usize = 16;
 pub const HTTP_QUEUE_MAX: usize = 16;
 /// The most HTTP requests in Java's hands at once: the size of Java's HTTP pool (2026-11-26 A3-2).
 pub const HTTP_POOL: usize = 4;
+/// The most fingerprint prompts waiting at once (2026-12-04 A5-4): one.
+pub const PROMPT_MAX: usize = 1;
+/// The status [`IoBroker::wait_prompt`] gives a prompt [`IoBroker::cancel_prompt`] ended (never
+/// one of Java's).
+pub const PROMPT_CANCELLED: i32 = -1;
 
 /// What a UI frame is to the queue (2026-11-25 A2-6 review; module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +110,18 @@ pub enum Op {
     Http,
     /// Disconnect the HTTP request of this id (2026-11-26 A3-2; kind 0, no body, no answer): made
     /// by the broker when the request's deadline passed after Java took it, never requested.
+    /// 2026-12-04 A5-4: also for a fingerprint prompt that was cancelled or timed out.
     Cancel,
+    /// The fingerprint facts (2026-12-04 A5-4; body: none; answer: 2 bytes, `crate::bio`).
+    BioStatus,
+    /// Delete `yw.bio.v1` (body: none; answer: none).
+    BioDelete,
+    /// Make a new `yw.bio.v1` and, after a fingerprint, wrap the 32-byte bio key (prompt lane;
+    /// body: key ‖ texts; answer: level ‖ 60 bytes).
+    BioSeal,
+    /// After a fingerprint, unwrap 60 bytes with `yw.bio.v1` (prompt lane; body: wrapped ‖ texts;
+    /// answer: the 32-byte bio key).
+    BioOpen,
 }
 
 impl Op {
@@ -108,6 +135,10 @@ impl Op {
             Self::Create => 4,
             Self::Http => 5,
             Self::Cancel => 6,
+            Self::BioStatus => 7,
+            Self::BioDelete => 8,
+            Self::BioSeal => 9,
+            Self::BioOpen => 10,
         }
     }
 }
@@ -117,6 +148,8 @@ impl Op {
 enum Lane {
     Keystore,
     Http,
+    /// 2026-12-04 A5-4.
+    Prompt,
 }
 
 /// The answer statuses Java sends (fixed numbers, never an exception text, spec/15 §3.3).
@@ -148,6 +181,12 @@ pub mod status {
     pub const HTTP_NET: i32 = 11;
     /// HTTP: Java disconnected it on a cancel frame (the answer is late by then and dropped).
     pub const HTTP_CANCELED: i32 = 12;
+    /// Fingerprint (2026-12-04 A5-4): the prompt ended without a fingerprint and may be tried
+    /// again (the negative button, error 5 or 10, the device locked): "back" of spec/15 §6.4 (2).
+    pub const BIO_BACK: i32 = 13;
+    /// Fingerprint: the prompt was blocked (error 7 or 9, any other error, a success that was not
+    /// a fingerprint or whose cipher failed): "blocked" of spec/15 §6.4 (2).
+    pub const BIO_BLOCKED: i32 = 14;
 }
 
 /// Why a request got no answer. Codes only.
@@ -205,6 +244,8 @@ struct State {
     http_out: BTreeSet<u64>,
     /// Ids whose cancel frame Java has not taken yet (2026-11-26 A3-2).
     cancels: VecDeque<u64>,
+    /// Fingerprint prompts not yet taken (2026-12-04 A5-4).
+    prompt_queue: VecDeque<Queued>,
     /// UI frames for Java, tagged, with their kind (2026-11-25 A2-6).
     ui: VecDeque<(UiKind, Vec<u8>)>,
     waiting: BTreeMap<u64, Entry>,
@@ -262,6 +303,7 @@ impl IoBroker {
                 http_queue: VecDeque::new(),
                 http_out: BTreeSet::new(),
                 cancels: VecDeque::new(),
+                prompt_queue: VecDeque::new(),
                 ui: VecDeque::new(),
                 waiting: BTreeMap::new(),
             }),
@@ -286,8 +328,9 @@ impl IoBroker {
         body: &[u8],
         timeout: Duration,
     ) -> Result<Zeroizing<Vec<u8>>, IoError> {
-        if matches!(op, Op::Http | Op::Cancel) {
+        if matches!(op, Op::Http | Op::Cancel | Op::BioSeal | Op::BioOpen) {
             // 2026-11-26 A3-2: the HTTP lane has its own entry; a cancel is never requested.
+            // 2026-12-04 A5-4: neither is a prompt, which is never waited for here.
             return Err(IoError::Busy);
         }
         self.queue_and_wait(Lane::Keystore, op, kind, body, ANSWER_MAX, timeout)
@@ -310,20 +353,72 @@ impl IoBroker {
         self.queue_and_wait(Lane::Http, Op::Http, 0, body, answer_max, timeout)
     }
 
-    fn queue_and_wait(
+    /// Queues one fingerprint prompt (`op` [`Op::BioSeal`] or [`Op::BioOpen`]) and returns its
+    /// id at once (2026-12-04 A5-4, module doc): its answer is read by [`Self::wait_prompt`] (at
+    /// most `limit` bytes), never by the caller.
+    ///
+    /// # Errors
+    ///
+    /// [`IoError::Busy`] for another op or a prompt already waiting, [`IoError::Poisoned`].
+    pub fn submit_prompt(&self, op: Op, body: &[u8], limit: usize) -> Result<u64, IoError> {
+        if !matches!(op, Op::BioSeal | Op::BioOpen) {
+            return Err(IoError::Busy);
+        }
+        let mut state = self.lock()?;
+        self.submit(&mut state, Lane::Prompt, op, 0, body, limit)
+    }
+
+    /// Waits up to `timeout` for the answer of the prompt `id` (2026-12-04 A5-4). A passed
+    /// deadline forgets the id and queues a cancel frame (Java closes the prompt);
+    /// [`Self::cancel_prompt`] ends the wait with [`PROMPT_CANCELLED`].
+    ///
+    /// # Errors
+    ///
+    /// [`IoError`]: no answer in time, a non-OK status (or [`PROMPT_CANCELLED`]), a poisoned lock.
+    pub fn wait_prompt(&self, id: u64, timeout: Duration) -> Result<Zeroizing<Vec<u8>>, IoError> {
+        let deadline = Instant::now().checked_add(timeout).ok_or(IoError::Busy)?;
+        let state = self.lock()?;
+        self.wait(state, id, deadline)
+    }
+
+    /// Ends the prompt `id` (2026-12-04 A5-4): its wait returns [`PROMPT_CANCELLED`], a cancel
+    /// frame closes it in Java, and Java's answer, if one still comes, is dropped. Nothing for an
+    /// id that no longer waits.
+    pub fn cancel_prompt(&self, id: u64) {
+        let Ok(mut state) = self.lock() else {
+            return;
+        };
+        let Some(entry) = state.waiting.get_mut(&id) else {
+            return;
+        };
+        if entry.lane != Lane::Prompt || !matches!(entry.answer, Answer::Waiting) {
+            return;
+        }
+        entry.answer = Answer::Done(PROMPT_CANCELLED, Zeroizing::new(Vec::new()));
+        let untaken = state.prompt_queue.len();
+        state.prompt_queue.retain(|queued| queued.id != id);
+        if state.prompt_queue.len() == untaken {
+            // Java holds it: close the prompt.
+            state.cancels.push_back(id);
+            self.queued.notify_one();
+        }
+        self.answered.notify_all();
+    }
+
+    /// Queues a request of `lane` and returns its id (the caller holds the lock).
+    fn submit(
         &self,
+        state: &mut MutexGuard<'_, State>,
         lane: Lane,
         op: Op,
         kind: u8,
         body: &[u8],
         limit: usize,
-        timeout: Duration,
-    ) -> Result<Zeroizing<Vec<u8>>, IoError> {
-        let deadline = Instant::now().checked_add(timeout).ok_or(IoError::Busy)?;
-        let mut state = self.lock()?;
+    ) -> Result<u64, IoError> {
         let max = match lane {
             Lane::Keystore => QUEUE_MAX,
             Lane::Http => HTTP_QUEUE_MAX,
+            Lane::Prompt => PROMPT_MAX,
         };
         if state.count(lane) >= max {
             return Err(IoError::Busy);
@@ -337,6 +432,7 @@ impl IoBroker {
         match lane {
             Lane::Keystore => state.queue.push_back(queued),
             Lane::Http => state.http_queue.push_back(queued),
+            Lane::Prompt => state.prompt_queue.push_back(queued),
         }
         state.waiting.insert(
             id,
@@ -347,17 +443,46 @@ impl IoBroker {
             },
         );
         self.queued.notify_one();
+        Ok(id)
+    }
+
+    fn queue_and_wait(
+        &self,
+        lane: Lane,
+        op: Op,
+        kind: u8,
+        body: &[u8],
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<Zeroizing<Vec<u8>>, IoError> {
+        let deadline = Instant::now().checked_add(timeout).ok_or(IoError::Busy)?;
+        let mut state = self.lock()?;
+        let id = self.submit(&mut state, lane, op, kind, body, limit)?;
+        self.wait(state, id, deadline)
+    }
+
+    /// Waits for the answer of `id` until `deadline` (module doc).
+    fn wait(
+        &self,
+        mut state: MutexGuard<'_, State>,
+        id: u64,
+        deadline: Instant,
+    ) -> Result<Zeroizing<Vec<u8>>, IoError> {
         loop {
-            if let Some(Entry {
-                answer: Answer::Done(..),
-                ..
-            }) = state.waiting.get(&id)
-            {
-                return match state.waiting.remove(&id).map(|entry| entry.answer) {
-                    Some(Answer::Done(status::OK, body)) => Ok(body),
-                    Some(Answer::Done(code, _body)) => Err(IoError::Status(code)),
-                    _ => Err(IoError::Poisoned),
-                };
+            match state.waiting.get(&id) {
+                Some(Entry {
+                    answer: Answer::Done(..),
+                    ..
+                }) => {
+                    return match state.waiting.remove(&id).map(|entry| entry.answer) {
+                        Some(Answer::Done(status::OK, body)) => Ok(body),
+                        Some(Answer::Done(code, _body)) => Err(IoError::Status(code)),
+                        _ => Err(IoError::Poisoned),
+                    };
+                }
+                Some(_) => {}
+                // Not (or no longer) waiting: nothing will answer it.
+                None => return Err(IoError::Timeout),
             }
             let now = Instant::now();
             let Some(left) = deadline
@@ -365,11 +490,17 @@ impl IoBroker {
                 .filter(|left| !left.is_zero())
             else {
                 // Fail closed: forget the id (a late answer is dropped) and the request too if Java
-                // has not taken it; an HTTP request Java holds is cancelled (2026-11-26 A3-2).
-                state.waiting.remove(&id);
+                // has not taken it; an HTTP request Java holds is cancelled (2026-11-26 A3-2), and
+                // so is a prompt Java holds (2026-12-04 A5-4).
+                let prompt = state
+                    .waiting
+                    .remove(&id)
+                    .is_some_and(|entry| entry.lane == Lane::Prompt);
                 state.queue.retain(|queued| queued.id != id);
                 state.http_queue.retain(|queued| queued.id != id);
-                if state.http_out.contains(&id) {
+                let untaken = state.prompt_queue.len();
+                state.prompt_queue.retain(|queued| queued.id != id);
+                if state.http_out.contains(&id) || (prompt && state.prompt_queue.len() == untaken) {
                     state.cancels.push_back(id);
                     self.queued.notify_one();
                 }
@@ -396,6 +527,9 @@ impl IoBroker {
                 return Some(frame_of(Op::Cancel, 0, id, &[]));
             }
             if let Some(queued) = state.queue.pop_front() {
+                return Some(queued.frame);
+            }
+            if let Some(queued) = state.prompt_queue.pop_front() {
                 return Some(queued.frame);
             }
             if state.http_out.len() < HTTP_POOL
@@ -570,6 +704,88 @@ mod tests {
             }
             ids
         })
+    }
+
+    /// 2026-12-04 A5-4 (spec/15 §3.2, §6.2): a prompt is submitted without waiting, one at a time,
+    /// is never a `request`, comes after the Keystore requests, and is answered to its own waiter;
+    /// a cancel ends that wait at once, sends Java a cancel frame and drops Java's late answer.
+    #[test]
+    fn a_prompt_is_submitted_waited_for_elsewhere_and_cancelled() {
+        let broker = Arc::new(IoBroker::new());
+        assert_eq!(
+            broker.request(Op::BioSeal, 0, &[], SHORT).map(|_| ()),
+            Err(IoError::Busy)
+        );
+        assert_eq!(broker.submit_prompt(Op::Wrap, &[], 32), Err(IoError::Busy));
+        let id = broker.submit_prompt(Op::BioOpen, &[1; 60], 32).unwrap();
+        assert_eq!(
+            broker.submit_prompt(Op::BioOpen, &[1; 60], 32),
+            Err(IoError::Busy),
+            "one prompt at a time"
+        );
+        // A Keystore request queued later is taken first.
+        let keystore = std::thread::spawn({
+            let broker = Arc::clone(&broker);
+            move || {
+                broker
+                    .request(Op::BioStatus, 0, &[], LONG)
+                    .map(|body| body.to_vec())
+            }
+        });
+        while broker.waiting() < 2 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let frame = broker.take(LONG).unwrap();
+        let (op, _, first, _) = parse_frame(&frame).unwrap();
+        assert_eq!(
+            op,
+            Op::BioStatus.number(),
+            "the Keystore request before the prompt"
+        );
+        broker.complete(first, status::OK, Zeroizing::new(vec![1, 0]));
+        assert_eq!(keystore.join().unwrap().unwrap(), [1, 0]);
+        assert_ne!(first, id);
+        let frame = broker.take(LONG).unwrap();
+        let (op, _, taken, body) = parse_frame(&frame).unwrap();
+        assert_eq!((op, taken, body.len()), (Op::BioOpen.number(), id, 60));
+        // Its waiter gets the answer.
+        let waiter = std::thread::spawn({
+            let broker = Arc::clone(&broker);
+            move || broker.wait_prompt(id, LONG).map(|body| body.to_vec())
+        });
+        assert!(broker.complete(id, status::OK, Zeroizing::new(vec![5; 32])));
+        assert_eq!(waiter.join().unwrap().unwrap(), vec![5; 32]);
+        // A cancelled prompt: the wait ends at once, Java gets a cancel frame, its answer drops.
+        let id = broker.submit_prompt(Op::BioSeal, &[2; 40], 61).unwrap();
+        let frame = broker.take(LONG).unwrap();
+        assert_eq!(parse_frame(&frame).unwrap().2, id);
+        let waiter = std::thread::spawn({
+            let broker = Arc::clone(&broker);
+            move || broker.wait_prompt(id, LONG).map(|body| body.to_vec())
+        });
+        broker.cancel_prompt(id);
+        assert_eq!(
+            waiter.join().unwrap(),
+            Err(IoError::Status(super::PROMPT_CANCELLED))
+        );
+        let frame = broker.take(LONG).unwrap();
+        assert_eq!(
+            parse_frame(&frame).map(|(op, _, other, _)| (op, other)),
+            Some((Op::Cancel.number(), id))
+        );
+        assert!(!broker.complete(id, status::OK, Zeroizing::new(vec![1; 61])));
+        assert_eq!(broker.waiting(), 0);
+        // A prompt past its deadline is cancelled too; one never taken leaves the queue.
+        let id = broker.submit_prompt(Op::BioOpen, &[3; 60], 32).unwrap();
+        assert_eq!(
+            broker.wait_prompt(id, SHORT).map(|_| ()),
+            Err(IoError::Timeout)
+        );
+        assert!(
+            broker.take(SHORT).is_none(),
+            "an untaken prompt is simply gone"
+        );
+        assert_eq!(broker.waiting(), 0);
     }
 
     #[test]

@@ -1516,6 +1516,20 @@ impl Vault {
         Ok(refreshed)
     }
 
+    /// Checks `password` against this session (Argon2 once) and changes nothing (spec/15 §6.3;
+    /// 2026-12-04 A5-4): turning fingerprint unlock on (before the prompt, so a wrong password is
+    /// refused before a fingerprint is asked) and turning it off ask for the password again, as
+    /// the other actions Windows re-asks for.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidState` outside `BackupPending`/`Unlocked`, `UnlockFailed` for a wrong password,
+    /// `OutOfMemory`.
+    pub fn check_password(&self, password: &VaultPassword) -> Result<(), VaultError> {
+        self.require_public()?;
+        self.verify_password(password)
+    }
+
     /// Whether the open session was opened with the password (not by [`Vault::unlock_with_dek`]);
     /// `false` without a session.
     #[must_use]

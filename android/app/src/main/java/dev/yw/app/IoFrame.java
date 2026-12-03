@@ -34,8 +34,19 @@ final class IoFrame {
      * (spec/15 §12; 2026-11-26 A3-2).
      */
     static final int OP_HTTP = 5;
-    /** Disconnect the HTTP request of this id (kind 0, no body, no answer; Rust's deadline passed). */
+    /**
+     * Disconnect the HTTP request of this id (kind 0, no body, no answer; Rust's deadline passed). 2026-12-04 A5-4:
+     * also closes the fingerprint prompt of this id (a lock, Rust's deadline).
+     */
     static final int OP_CANCEL = 6;
+    /** The fingerprint facts (2026-12-04 A5-4; kind 0, no body; answer: two bytes, {@link BioKeys#status}). */
+    static final int OP_BIO_STATUS = 7;
+    /** Delete yw.bio.v1 (kind 0, no body, no answer body). */
+    static final int OP_BIO_DELETE = 8;
+    /** A new yw.bio.v1 and, after a fingerprint, the wrap of the bio key (body: key ‖ texts, {@link BioFrame}). */
+    static final int OP_BIO_SEAL = 9;
+    /** After a fingerprint, the unwrap of the bio key (body: wrapped ‖ texts). */
+    static final int OP_BIO_OPEN = 10;
 
     /** A file key. */
     static final int KEY_LEN = 32;
@@ -61,6 +72,9 @@ final class IoFrame {
     static final int HTTP_DNS = 10;
     static final int HTTP_NET = 11;
     static final int HTTP_CANCELED = 12;
+    // 2026-12-04 A5-4: a fingerprint prompt ended without a fingerprint (may be tried again), or was blocked.
+    static final int BIO_BACK = 13;
+    static final int BIO_BLOCKED = 14;
 
     /**
      * The Keystore aliases of the device keys are this prefix and a number: yw.device.v1, v2, ... (spec/15 §5.2,
@@ -213,7 +227,12 @@ final class IoFrame {
                 // HttpFrame.request reads the body itself (2026-11-26 A3-2).
                 return body > 0 && kind(frame) == 0;
             case OP_CANCEL:
+            case OP_BIO_STATUS:
+            case OP_BIO_DELETE:
                 return body == 0 && kind(frame) == 0;
+            case OP_BIO_SEAL:
+            case OP_BIO_OPEN:
+                return BioFrame.texts(frame) != null;
             default:
                 return false;
         }
@@ -251,6 +270,9 @@ final class IoFrame {
                 return ascii("journal");
             case 4:
                 return ascii("apikeys");
+            case 5:
+                // 2026-12-04 A5-4: bio.ywb.
+                return ascii("bio");
             default:
                 return null;
         }

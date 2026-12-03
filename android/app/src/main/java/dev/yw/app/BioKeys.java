@@ -1,0 +1,345 @@
+package dev.yw.app;
+
+import android.content.Context;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.os.Build;
+import android.os.CancellationSignal;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyInfo;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
+import android.security.keystore.KeyProperties;
+import android.security.keystore.StrongBoxUnavailableException;
+import java.nio.charset.StandardCharsets;
+import java.security.Key;
+import java.security.KeyStore;
+import java.util.Arrays;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.GCMParameterSpec;
+
+/**
+ * Fingerprint unlock's Keystore key and prompt (spec/15 §6.1-§6.3, §3.2; 2026-12-04 A5-4).
+ *
+ * <p>The key yw.bio.v1: AES-256-GCM in AndroidKeyStore, a user authentication for every use
+ * ({@code setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG)}: a Class 3 fingerprint only, never the device PIN
+ * or a weaker biometric), invalidated when a fingerprint is added or every one removed
+ * ({@code setInvalidatedByBiometricEnrollment(true)}), usable only while the device is unlocked, StrongBox when the
+ * device has one (else the TEE; the level goes to Rust, which refuses a software key outside a test build). It wraps
+ * the 32-byte bio key Rust makes (the wallet's DEK never comes here, D23); Rust keeps the wrapped bytes in bio.ywb.
+ *
+ * <p>Ops (IoFrame): {@link IoFrame#OP_BIO_STATUS} and {@link IoFrame#OP_BIO_DELETE} are served on the I/O thread (no
+ * person, no prompt). A prompt ({@link IoFrame#OP_BIO_SEAL}, {@link IoFrame#OP_BIO_OPEN}) is handed here by the I/O
+ * thread, which returns at once: the key is made and the cipher set up on this class's own thread, the system prompt
+ * is shown from the main thread, and the answer goes back with ioComplete when the person acted (correction 24: the
+ * I/O thread never waits for a person). A cancel frame for the prompt's id ({@link IoFrame#OP_CANCEL}: a lock, Rust's
+ * deadline) closes it; its answer is then late and Rust drops it.
+ *
+ * <p>A success counts only when it was a biometric ({@code AUTHENTICATION_RESULT_TYPE_BIOMETRIC}) and the cipher of
+ * the CryptoObject finished; anything else is BIO_BLOCKED. The negative button, error 5 (canceled) and 10 (user
+ * canceled) are BIO_BACK; a lockout (7, 9) and every other error are BIO_BLOCKED; a key that is gone or permanently
+ * invalidated is KEY_MISSING and a wrapped key it does not open CRYPTO_FAILED (Rust deletes bio.ywb and the key then).
+ * The frame (which holds the plain bio key of a seal) and every answer are zeroed after use. No fixed text: the
+ * prompt's three texts come from Rust (spec/15 §3.3). Below API 30 nothing is offered (fail closed).
+ */
+final class BioKeys {
+    static final String ALIAS = "yw.bio.v1";
+    private static final String STORE = "AndroidKeyStore";
+    private static final String TRANSFORM = "AES/GCM/NoPadding";
+    private static final int TAG_BITS = 128;
+    /** The AAD of the bio key's wrap. */
+    private static final byte[] AAD = "yw.bio.v1".getBytes(StandardCharsets.US_ASCII);
+
+    /** The key worker's thread of this class (key generation, cipher setup, the finish after a success). */
+    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "bio");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    /** The prompt that is up: its id and its cancel (one at a time; Rust sends no second one). */
+    private static final Object LOCK = new Object();
+    private static long current;
+    private static CancellationSignal signal;
+
+    private BioKeys() {}
+
+    /** The status answer: [strong fingerprint: 0 none enrolled, 1 ready, 2 not usable] [key: 0, 1, 2 unknown]. */
+    static DeviceKeys.Answer status(Context context) {
+        byte[] out = {2, 2};
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                android.app.KeyguardManager keyguard = context.getSystemService(android.app.KeyguardManager.class);
+                BiometricManager manager = context.getSystemService(BiometricManager.class);
+                if (keyguard != null && keyguard.isDeviceSecure() && manager != null) {
+                    out[0] = (byte) BioFrame.authState(manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG));
+                }
+            } catch (Throwable error) {
+                out[0] = 2;
+            }
+            try {
+                out[1] = (byte) (store().containsAlias(ALIAS) ? 1 : 0);
+            } catch (Throwable error) {
+                out[1] = 2;
+            }
+        }
+        return DeviceKeys.Answer.ok(out);
+    }
+
+    /** Deletes yw.bio.v1 (already gone is fine). */
+    static DeviceKeys.Answer delete() {
+        try {
+            KeyStore store = store();
+            if (store.containsAlias(ALIAS)) {
+                store.deleteEntry(ALIAS);
+            }
+            return store.containsAlias(ALIAS) ? DeviceKeys.Answer.of(IoFrame.KEY_FAILED) : DeviceKeys.Answer.of(IoFrame.OK);
+        } catch (Throwable error) {
+            return DeviceKeys.Answer.of(IoFrame.KEY_FAILED);
+        }
+    }
+
+    /**
+     * Takes a prompt frame from the I/O thread and returns at once; this class owns (and zeroes) the frame from here
+     * and answers it with ioComplete later.
+     */
+    static void start(Context context, byte[] frame) {
+        long id = IoFrame.id(frame);
+        String[] texts = BioFrame.texts(frame);
+        if (Build.VERSION.SDK_INT < 30 || texts == null) {
+            Arrays.fill(frame, (byte) 0);
+            Native.ioComplete(id, IoFrame.BIO_BLOCKED, null);
+            return;
+        }
+        synchronized (LOCK) {
+            current = id;
+            signal = new CancellationSignal();
+        }
+        WORKER.execute(() -> prepare(context, frame, id, texts));
+    }
+
+    /** A cancel frame for id: closes its prompt if it is the one up. */
+    static void cancel(long id) {
+        CancellationSignal cancel = null;
+        synchronized (LOCK) {
+            if (current == id && signal != null) {
+                cancel = signal;
+                signal = null;
+                current = 0;
+            }
+        }
+        if (cancel != null) {
+            cancel.cancel();
+        }
+    }
+
+    private static boolean live(long id) {
+        synchronized (LOCK) {
+            return current == id && signal != null;
+        }
+    }
+
+    private static void answer(long id, int status, byte[] body) {
+        synchronized (LOCK) {
+            if (current == id) {
+                current = 0;
+                signal = null;
+            }
+        }
+        try {
+            Native.ioComplete(id, status, body);
+        } finally {
+            if (body != null) {
+                Arrays.fill(body, (byte) 0);
+            }
+        }
+    }
+
+    private static KeyStore store() throws Exception {
+        KeyStore store = KeyStore.getInstance(STORE);
+        store.load(null);
+        return store;
+    }
+
+    /** On {@link #WORKER}: the key and the cipher, then the prompt on the main thread. */
+    private static void prepare(Context context, byte[] frame, long id, String[] texts) {
+        boolean seal = IoFrame.op(frame) == IoFrame.OP_BIO_SEAL;
+        Cipher cipher;
+        int level = 3;
+        try {
+            if (!live(id)) {
+                Arrays.fill(frame, (byte) 0);
+                return;
+            }
+            if (seal) {
+                SecretKey key = make();
+                level = levelOf(key);
+                cipher = Cipher.getInstance(TRANSFORM);
+                cipher.init(Cipher.ENCRYPT_MODE, key);
+            } else {
+                Key key = store().getKey(ALIAS, null);
+                if (!(key instanceof SecretKey)) {
+                    Arrays.fill(frame, (byte) 0);
+                    answer(id, IoFrame.KEY_MISSING, null);
+                    return;
+                }
+                cipher = Cipher.getInstance(TRANSFORM);
+                cipher.init(Cipher.DECRYPT_MODE, key,
+                        new GCMParameterSpec(TAG_BITS, frame, IoFrame.HEADER, IoFrame.IV_LEN));
+            }
+        } catch (KeyPermanentlyInvalidatedException gone) {
+            Arrays.fill(frame, (byte) 0);
+            answer(id, IoFrame.KEY_MISSING, null);
+            return;
+        } catch (Throwable error) {
+            Arrays.fill(frame, (byte) 0);
+            answer(id, seal ? IoFrame.KEY_FAILED : IoFrame.BIO_BLOCKED, null);
+            return;
+        }
+        int keyLevel = level;
+        Executor main = context.getMainExecutor();
+        main.execute(() -> show(context, frame, id, texts, cipher, seal, keyLevel));
+    }
+
+    /** On the main thread: the system prompt. */
+    private static void show(Context context, byte[] frame, long id, String[] texts, Cipher cipher, boolean seal, int level) {
+        CancellationSignal cancel;
+        synchronized (LOCK) {
+            cancel = current == id ? signal : null;
+        }
+        if (cancel == null) {
+            Arrays.fill(frame, (byte) 0);
+            return;
+        }
+        try {
+            Executor main = context.getMainExecutor();
+            BiometricPrompt prompt = new BiometricPrompt.Builder(context)
+                    .setTitle(texts[0])
+                    .setSubtitle(texts[1])
+                    .setNegativeButton(texts[2], main, (dialog, which) -> {
+                        Arrays.fill(frame, (byte) 0);
+                        answer(id, IoFrame.BIO_BACK, null);
+                    })
+                    .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                    .setConfirmationRequired(true)
+                    .build();
+            prompt.authenticate(new BiometricPrompt.CryptoObject(cipher), cancel, main,
+                    new BiometricPrompt.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                            boolean biometric = result != null
+                                    && result.getAuthenticationType() == BiometricPrompt.AUTHENTICATION_RESULT_TYPE_BIOMETRIC
+                                    && result.getCryptoObject() != null
+                                    && result.getCryptoObject().getCipher() == cipher;
+                            if (!biometric) {
+                                Arrays.fill(frame, (byte) 0);
+                                answer(id, IoFrame.BIO_BLOCKED, null);
+                                return;
+                            }
+                            WORKER.execute(() -> finish(frame, id, cipher, seal, level));
+                        }
+
+                        @Override
+                        public void onAuthenticationError(int code, CharSequence ignored) {
+                            Arrays.fill(frame, (byte) 0);
+                            answer(id, BioFrame.errorStatus(code), null);
+                        }
+
+                        @Override
+                        public void onAuthenticationFailed() {
+                            // One finger not recognised: the prompt stays up and counts towards a lockout.
+                        }
+                    });
+        } catch (Throwable error) {
+            Arrays.fill(frame, (byte) 0);
+            answer(id, IoFrame.BIO_BLOCKED, null);
+        }
+    }
+
+    /** On {@link #WORKER} after a fingerprint: the cipher's work and the answer. */
+    private static void finish(byte[] frame, long id, Cipher cipher, boolean seal, int level) {
+        byte[] out = null;
+        int status;
+        try {
+            // The AAD only after the fingerprint: a per-use key's operation takes nothing before its auth token.
+            cipher.updateAAD(AAD);
+            if (seal) {
+                byte[] sealed = cipher.doFinal(frame, IoFrame.HEADER, IoFrame.KEY_LEN);
+                byte[] iv = cipher.getIV();
+                if (iv == null || iv.length != IoFrame.IV_LEN || sealed.length != IoFrame.WRAPPED_LEN - IoFrame.IV_LEN) {
+                    status = IoFrame.BIO_BLOCKED;
+                } else {
+                    out = new byte[1 + IoFrame.WRAPPED_LEN];
+                    out[0] = (byte) level;
+                    System.arraycopy(iv, 0, out, 1, IoFrame.IV_LEN);
+                    System.arraycopy(sealed, 0, out, 1 + IoFrame.IV_LEN, sealed.length);
+                    status = IoFrame.OK;
+                }
+                Arrays.fill(sealed, (byte) 0);
+            } else {
+                out = cipher.doFinal(frame, IoFrame.HEADER + IoFrame.IV_LEN, IoFrame.WRAPPED_LEN - IoFrame.IV_LEN);
+                status = out.length == IoFrame.KEY_LEN ? IoFrame.OK : IoFrame.CRYPTO_FAILED;
+            }
+        } catch (javax.crypto.AEADBadTagException wrong) {
+            status = IoFrame.CRYPTO_FAILED;
+        } catch (Throwable error) {
+            status = IoFrame.BIO_BLOCKED;
+        } finally {
+            Arrays.fill(frame, (byte) 0);
+        }
+        if (status != IoFrame.OK && out != null) {
+            Arrays.fill(out, (byte) 0);
+            out = null;
+        }
+        answer(id, status, out);
+    }
+
+    /** A new yw.bio.v1 over any old one: StrongBox first, then the TEE. */
+    private static SecretKey make() throws Exception {
+        KeyStore store = store();
+        if (store.containsAlias(ALIAS)) {
+            store.deleteEntry(ALIAS);
+        }
+        try {
+            return generate(true);
+        } catch (StrongBoxUnavailableException none) {
+            return generate(false);
+        }
+    }
+
+    private static SecretKey generate(boolean strongBox) throws Exception {
+        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, STORE);
+        KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(256)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true)
+                .setUserAuthenticationRequired(true)
+                .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+                .setInvalidatedByBiometricEnrollment(true)
+                .setUnlockedDeviceRequired(true)
+                .setIsStrongBoxBacked(strongBox);
+        generator.init(spec.build());
+        return generator.generateKey();
+    }
+
+    /** The key's level byte for Rust: 0 software, 1 TEE, 2 StrongBox, 3 unknown. */
+    private static int levelOf(SecretKey key) {
+        try {
+            SecretKeyFactory factory = SecretKeyFactory.getInstance(key.getAlgorithm(), STORE);
+            KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
+            if (Build.VERSION.SDK_INT >= 31) {
+                return BioFrame.levelByte(info.getSecurityLevel());
+            }
+            return info.isInsideSecureHardware() ? 1 : 0;
+        } catch (Throwable error) {
+            return 3;
+        }
+    }
+}

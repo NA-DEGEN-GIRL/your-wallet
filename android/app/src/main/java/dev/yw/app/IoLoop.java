@@ -19,6 +19,10 @@ import java.util.Arrays;
  * <p>2026-11-26 A3-2: HTTP requests (op 5) are handed to {@link HttpWorker}'s pool and cancels (op 6) to its
  * disconnect; this thread only serves the Keystore ops and the memory facts. Rust hands out at most four HTTP frames at
  * a time (yw-android io_request HTTP_POOL), the pool's size.
+ *
+ * <p>2026-12-04 A5-4 (spec/15 §6.1-§6.3): a fingerprint prompt (ops 9, 10) is handed to {@link BioKeys}, which owns the
+ * frame from here and answers when the person acted; this thread never waits for a person (correction 24). A cancel
+ * (op 6) also closes the prompt of its id. The fingerprint status and the key's delete (ops 7, 8) are served here.
  */
 final class IoLoop implements Runnable {
     /** How long one next call waits. */
@@ -72,12 +76,27 @@ final class IoLoop implements Runnable {
             }
             return;
         }
+        if (IoFrame.valid(frame)
+                && (IoFrame.op(frame) == IoFrame.OP_BIO_SEAL || IoFrame.op(frame) == IoFrame.OP_BIO_OPEN)) {
+            try {
+                BioKeys.start(context, frame);
+            } catch (Throwable notRun) {
+                Arrays.fill(frame, (byte) 0);
+                Native.ioComplete(id, IoFrame.BIO_BLOCKED, null);
+            }
+            return;
+        }
         if (IoFrame.valid(frame) && IoFrame.op(frame) == IoFrame.OP_CANCEL) {
             Arrays.fill(frame, (byte) 0);
             try {
                 HttpWorker.cancel(id);
             } catch (Throwable ignored) {
                 // Nothing to report (above).
+            }
+            try {
+                BioKeys.cancel(id);
+            } catch (Throwable ignored) {
+                // Nothing to report: Rust has already ended the prompt's wait.
             }
             return;
         }
@@ -93,6 +112,10 @@ final class IoLoop implements Runnable {
                 answer = DeviceKeys.make(context, frame);
             } else if (IoFrame.op(frame) == IoFrame.OP_MEMORY) {
                 answer = DeviceKeys.memory(context);
+            } else if (IoFrame.op(frame) == IoFrame.OP_BIO_STATUS) {
+                answer = BioKeys.status(context);
+            } else if (IoFrame.op(frame) == IoFrame.OP_BIO_DELETE) {
+                answer = BioKeys.delete();
             } else {
                 answer = DeviceKeys.Answer.of(IoFrame.BAD_REQUEST);
             }

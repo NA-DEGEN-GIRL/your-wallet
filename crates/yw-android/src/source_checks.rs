@@ -221,6 +221,32 @@ fn only_the_create_request_makes_the_device_key() {
     assert_eq!(guard, ["} else if (IoFrame.makesKey(frame)) {"]);
 }
 
+/// 2026-12-04 (A5-4, spec/15 §6.2): fingerprint unlock's key `yw.bio.v1` is not a device key:
+/// `BioKeys` deletes and makes it (turning it on makes a new one over the old, turning it off
+/// deletes it), and only it, by its own constant. Collects the lines that name a delete, a key
+/// spec, a key generation or the constant; the other `refused` words and the device-key aliases
+/// are refused there.
+fn bio_key_line(line: &str, refused: &[&str], bio: &mut Vec<String>) {
+    if [
+        "deleteEntry",
+        "KeyGenParameterSpec.Builder(",
+        "generateKey(",
+    ]
+    .iter()
+    .any(|word| line.contains(word))
+        || line.contains("ALIAS =")
+    {
+        bio.push(line.to_owned());
+    }
+    for word in refused
+        .iter()
+        .copied()
+        .chain(["\"yw.device", "ALIAS_PREFIX", "IoFrame.alias"])
+    {
+        assert!(!line.contains(word), "BioKeys.java: {line}");
+    }
+}
+
 /// spec/15 §5.2, §18 71 (D22; 2026-11-26 A3-1b): no Java code deletes a Keystore entry, a key spec
 /// is built only in `DeviceKeys.create` with the alias it is given, and that alias is a new number
 /// (`IoFrame.nextNumber`); the alias names are only `IoFrame`'s. 2026-11-26 (A3-1b review): every
@@ -242,6 +268,7 @@ fn no_device_key_is_deleted_or_made_over() {
         .join("../../android/app/src/main/java/dev/yw/app");
     let mut builders = Vec::new();
     let mut generators = Vec::new();
+    let mut bio = Vec::new();
     let mut read = 0;
     for entry in std::fs::read_dir(&java).unwrap() {
         let path = entry.unwrap().path();
@@ -249,6 +276,13 @@ fn no_device_key_is_deleted_or_made_over() {
         let text = std::fs::read_to_string(&path).unwrap();
         read += 1;
         for line in code_lines(&text) {
+            if line.contains("\"yw.bio") {
+                assert_eq!(name, "BioKeys.java", "{line}");
+            }
+            if name == "BioKeys.java" {
+                bio_key_line(line, &REFUSED[1..], &mut bio);
+                continue;
+            }
             for refused in REFUSED {
                 assert!(!line.contains(refused), "{name}: {line}");
             }
@@ -267,6 +301,17 @@ fn no_device_key_is_deleted_or_made_over() {
         }
     }
     assert!(read >= 10, "the Java sources were read");
+    assert_eq!(
+        bio,
+        [
+            "static final String ALIAS = \"yw.bio.v1\";",
+            "store.deleteEntry(ALIAS);",
+            "store.deleteEntry(ALIAS);",
+            "KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(ALIAS,",
+            "return generator.generateKey();",
+        ],
+        "BioKeys names only yw.bio.v1"
+    );
     assert_eq!(builders.len(), 1, "{builders:?}");
     assert_eq!(builders[0].0, "DeviceKeys.java");
     assert!(

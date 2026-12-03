@@ -525,6 +525,7 @@ journal_key = HKDF-SHA256(salt = 없음,                   ikm = DEK, info = "yo
 | `btc_accounts_mn` (선택, 2026-11-08) | object | 추가한 니모닉의 Bitcoin HD 계정·선택·HD 모드([08] §12.3c). 엄격 |
 | `vault_generation_seen` (선택, 2026-11-01) | u64 | 이 meta와 함께 본 가장 큰 `vault.ywv` `generation`. 0이면 쓰지 않는다. 잠금 해제 때 본 파일의 generation이 이보다 작으면 경고 배너([04] §6.7) |
 | `journal_reset_at` (선택, 2026-11-10) | u64 | 열리지 않던 `journal.ywj`를 `격리하고 새로 시작`한 마지막 시각(Unix 초). 0이면 쓰지 않는다. 그 전에 보낸 거래가 기록 없이 확정될 수 있어 Bitcoin 보내기 폼은 30일 동안 확인 체크를, Solana는 3분·Zcash는 2시간 기다림을 둔다([04] §2.5). 이전 빌드는 모르는 최상위 키로 보존한다 |
+| `android_bio_unlock` (선택, 2026-12-04 A5-4) | `true` | Android의 지문 잠금 해제가 켜짐([15](15-android.md) §6.1–§6.3, §18 96). 값은 `true` 하나이고 꺼짐은 키가 없는 것이다(쓰지 않음); `false`·다른 형은 meta 오류다(닫힌 쪽). 평문 `settings.json`이 아니라 봉인된 meta에 둬 같은 UID의 다른 프로세스가 고칠 수 없다. Windows는 쓰지 않는다(늘 없음, 바이트 그대로). 켤 때 `bio.ywb`를 쓴 뒤, 끌 때·비밀번호 변경 때 파일과 키를 지운 뒤 바뀌고, 엔진은 meta를 읽을 때마다 파일과 맞춘다([15] §6.2) |
 
 ```
 Account          = { "index": u32(0..=999), "label": Label, "address": string, "hidden": bool }

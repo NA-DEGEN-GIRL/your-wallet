@@ -122,6 +122,7 @@ pub fn first_run_wallet() -> Wallet {
             walletconnect: None,
             ua_platform: "test",
             seen_all: false,
+            biometrics: false,
         },
         false,
         Settings::default(),

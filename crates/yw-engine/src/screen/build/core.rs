@@ -796,6 +796,22 @@ impl super::Screen<'_> {
         items.push(Item::Row(vec![
             Ctl::primary(CorePress::Unlock, text::UNLOCK.get(lang)).width(160),
         ]));
+        // 2026-12-04 (A5-4, spec/15 §6.3; Android only, `Services::biometrics`): the fingerprint
+        // button when the worker offers it, and why the password is due when it does not.
+        if self.services.biometrics {
+            if self.bio.prompting {
+                items.push(Item::Muted(text::BIO_PROMPTING.get(lang).to_owned()));
+            } else if self.bio.offer == Some(crate::workers::key::bio::BioPeek::Ready)
+                && self.mode == AppMode::Locked
+            {
+                items.push(Item::Row(vec![
+                    Ctl::button(CorePress::BioUnlock, text::BIO_UNLOCK.get(lang)).width(160),
+                ]));
+            }
+            if let Some((note, tone)) = self.bio_note_text() {
+                items.push(Item::Banner(note, tone));
+            }
+        }
         items.push(Item::Help(
             text::LOCKED_AUTO_LOCK.fill(lang, [&self.settings.auto_lock_minutes.to_string()]),
         ));
@@ -1590,6 +1606,29 @@ impl super::Screen<'_> {
         )]));
     }
 
+    /// Settings → 보안 `지문 잠금 해제` (2026-12-04 A5-4, spec/15 §6.2; Android only).
+    fn bio_card(&self, unlocked: bool, items: &mut Vec<Item>) {
+        use crate::workers::key::bio::BioPeek;
+        let lang = self.settings.language;
+        let on = self.meta.as_ref().is_some_and(|meta| meta.bio_unlock);
+        items.push(Item::CardStart(Some(text::BIO_TITLE.get(lang).to_owned())));
+        items.push(Item::Help(text::BIO_HELP.get(lang).to_owned()));
+        items.push(Item::Help(text::BIO_RISK.get(lang).to_owned()));
+        let (state, can) = match (on, self.bio.offer) {
+            (true, _) => (text::BIO_STATE_ON, true),
+            (false, Some(BioPeek::NotEnrolled)) => (text::BIO_STATE_NOT_ENROLLED, false),
+            (false, Some(BioPeek::Unavailable) | None) => (text::BIO_STATE_UNAVAILABLE, false),
+            (false, _) => (text::BIO_STATE_OFF, true),
+        };
+        items.push(Item::Text(state.get(lang).to_owned()));
+        items.push(Item::Row(vec![if on {
+            Ctl::button(CorePress::BioOff, text::BIO_OFF.get(lang)).enabled(unlocked)
+        } else {
+            Ctl::button(CorePress::BioOn, text::BIO_ON.get(lang)).enabled(unlocked && can)
+        }]));
+        items.push(Item::CardEnd);
+    }
+
     fn security_section(&self, items: &mut Vec<Item>) {
         let lang = self.settings.language;
         self.language_card(items);
@@ -1646,6 +1685,9 @@ impl super::Screen<'_> {
             items.push(Item::Help(text::ALLOW_COPY_HELP.get(lang).to_owned()));
         }
         items.push(Item::CardEnd);
+        if self.services.biometrics {
+            self.bio_card(unlocked, items);
+        }
         items.push(Item::CardStart(Some(
             text::PASSWORD_TITLE.get(lang).to_owned(),
         )));

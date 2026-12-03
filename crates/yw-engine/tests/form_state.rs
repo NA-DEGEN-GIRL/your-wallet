@@ -114,6 +114,7 @@ fn wallet() -> Wallet {
             walletconnect: None,
             ua_platform: "test",
             seen_all: false,
+            biometrics: false,
         },
         true,
         Settings::default(),

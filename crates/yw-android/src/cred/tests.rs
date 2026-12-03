@@ -94,6 +94,7 @@ fn host_with(
             walletconnect: None,
             ua_platform: "android",
             seen_all: true,
+            biometrics: false,
         },
         false,
         settings,

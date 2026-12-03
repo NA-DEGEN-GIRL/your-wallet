@@ -35,6 +35,13 @@ pub enum CorePress {
     ImportWrong,
     /// S07 `잠금 해제`.
     Unlock,
+    /// S07 `지문으로 잠금 해제` (2026-12-04 A5-4, spec/15 §6.3; Android only: no Windows id is
+    /// ever drawn or pressed).
+    BioUnlock,
+    /// Settings → 보안 `지문 잠금 해제` `켜기` (Android only).
+    BioOn,
+    /// Settings → 보안 `지문 잠금 해제` `끄기` (Android only).
+    BioOff,
     /// S04 `복구 단어 보고 백업 확인`.
     BackupCheck,
     /// `잠금`.

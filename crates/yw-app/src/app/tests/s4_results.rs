@@ -4885,7 +4885,7 @@ fn wallet_chains_on_made_up_code() {
 /// §11.4 S5-10): `timer_tail`, the window timer's tail after its `Tick` (`ApprovalSignal::TimerTail`;
 /// was the shell's `Step::TimerTail` arm); `toggle_ai_panel` and `hold_shown_ai_for_ack` above
 /// are reached through `ApprovalSignal::AiExpand`/`AiPaint` since, no longer from the shell.
-static WALLET_FNS: [(&str, &str); 1011] = [
+static WALLET_FNS: [(&str, &str); 1019] = [
     ("W3", "key"),
     ("W3", "set_mode"),
     ("W3", "passphrase_unverified"),
@@ -5917,6 +5917,18 @@ static WALLET_FNS: [(&str, &str); 1011] = [
     // lock's wipe ends them all.
     ("A3-11", "prune_records"),
     ("A3-11", "wire_cut"),
+    // 2026-12-04 (spec/15 §6.1–§6.3, A5-4): fingerprint unlock (`wallet/app_bio.rs`): the key
+    // worker's peek and prompts asked, the presses, the password window's answer, the meta flag,
+    // the password change's drop and the outcomes. Android only: Windows has no `biometrics`
+    // service, so none of these runs there but `bio_password_changed`, a no-op without it.
+    ("A5-4", "bio_ask"),
+    ("A5-4", "bio_texts"),
+    ("A5-4", "on_bio_press"),
+    ("A5-4", "bio_submit"),
+    ("A5-4", "bio_meta"),
+    ("A5-4", "bio_password_changed"),
+    ("A5-4", "on_bio_outcome"),
+    ("A5-4", "bio_note_text"),
 ];
 
 /// The `self.` field names `body` reads or writes: the first segment of each `self.` chain that

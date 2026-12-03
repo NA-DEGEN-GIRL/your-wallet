@@ -217,6 +217,16 @@ pub mod ids {
     pub const RPC_ROW_OPEN_BASE: u16 = 16_720;
     /// Span of [`RPC_ROW_OPEN_BASE`].
     pub const RPC_ROW_OPEN_SPAN: u16 = 64;
+    /// The fingerprint presses (2026-12-04 A5-4, spec/15 §6.3): Android only. The screens draw
+    /// them only with `Services::biometrics`, which Windows leaves off, so no Windows control has
+    /// these ids: they are in no `FIXED` list or range (the census is unchanged) and
+    /// [`press_of`] never returns their presses (`ui::cmd_table` test
+    /// `the_fingerprint_presses_have_no_windows_control`).
+    pub const BIO_UNLOCK: u16 = 16_790;
+    /// Settings → 보안 지문 `켜기` (Android only, above).
+    pub const BIO_ON: u16 = 16_791;
+    /// Settings → 보안 지문 `끄기` (Android only, above).
+    pub const BIO_OFF: u16 = 16_792;
 
     /// Every fixed id of this module (`ui::command_ids` checks them against all ranges).
     pub const FIXED: &[u16] = &[
@@ -518,6 +528,9 @@ pub mod ids {
             CorePress::SolRpcTest => SOL_RPC_TEST,
             CorePress::EvmRpcRow => EVM_RPC_ROW,
             CorePress::SolRpcRow => SOL_RPC_ROW,
+            CorePress::BioUnlock => BIO_UNLOCK,
+            CorePress::BioOn => BIO_ON,
+            CorePress::BioOff => BIO_OFF,
             CorePress::Network(Row(row)) => NETWORK_BASE.wrapping_add(row),
             CorePress::Account(Row(row)) => ACCOUNT_BASE.wrapping_add(row),
             CorePress::RpcRowOpen(Row(row)) => RPC_ROW_OPEN_BASE.wrapping_add(row),

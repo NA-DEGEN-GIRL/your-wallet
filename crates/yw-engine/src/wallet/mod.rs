@@ -17,6 +17,7 @@
 //! 2026-11-23 (S4d E0b), this was yw-app `app::wallet`, split out of `app.rs` that day.
 
 pub mod app_approval;
+pub mod app_bio;
 pub mod app_book;
 pub mod app_browser;
 pub mod app_btc;
@@ -450,6 +451,8 @@ pub enum Purpose {
     YubiKey(crate::wallet::app_yubikey::YkPurpose),
     /// A window of the recovery-phrase flows (spec/04 §2.22).
     Mnemonics(crate::wallet::app_mnemonics::MnPurpose),
+    /// W03 of fingerprint unlock's `켜기`/`끄기` (spec/15 §6.2; 2026-12-04 A5-4, Android only).
+    Bio(crate::wallet::app_bio::BioAction),
 }
 
 /// A main-window banner (shown until dismissed; one per code).
@@ -658,6 +661,8 @@ pub struct Wallet {
     pub card: crate::wallet::app_card::CardUi,
     /// The recovery phrases (spec/04 §2.22).
     pub mn: crate::wallet::app_mnemonics::MnUi,
+    /// Fingerprint unlock (spec/15 §6; 2026-12-04 A5-4, Android only).
+    pub(crate) bio: crate::wallet::app_bio::BioUi,
     pub browser: Option<crate::wallet::app_browser::BrowserUi>,
     /// The `yw-llm` worker, only while the AI explanation is effectively on (spec/06 §9).
     pub llm: Option<crate::explain::ExplainService>,
@@ -822,6 +827,7 @@ impl Wallet {
             keys: crate::wallet::app_keys::KeysUi::default(),
             card: crate::wallet::app_card::CardUi::default(),
             mn: crate::wallet::app_mnemonics::MnUi::default(),
+            bio: crate::wallet::app_bio::BioUi::default(),
             browser: None,
             llm: None,
             llm_ui: crate::wallet::app_llm::LlmUi::default(),
@@ -1805,7 +1811,17 @@ impl Wallet {
                 };
                 self.set_screen(screen);
                 if status == VaultStatus::Locked && self.startup_load && !self.background {
-                    self.open_input(SecretKind::Unlock, Purpose::Unlock, false);
+                    // 2026-12-04 (A5-4, spec/15 §6.3): with fingerprint unlock on the platform,
+                    // W02 waits for the lock screen's offer and opens only without a fingerprint.
+                    if self.services.biometrics {
+                        self.bio.unlock_after_peek = true;
+                    } else {
+                        self.open_input(SecretKind::Unlock, Purpose::Unlock, false);
+                    }
+                }
+                if status == VaultStatus::Locked {
+                    self.bio.note = None;
+                    self.bio_ask();
                 }
                 self.startup_load = false;
                 self.browser_vault_loaded();
@@ -1944,6 +1960,7 @@ impl Wallet {
             KeyOutcome::YubiKeyEnrolled(result) => self.on_yubikey_enrolled(result),
             KeyOutcome::YubiKey(outcome) => self.on_yk_outcome(outcome),
             KeyOutcome::Mnemonics(outcome) => self.on_mn_outcome(outcome, now),
+            KeyOutcome::Bio(outcome) => self.on_bio_outcome(outcome, now),
             KeyOutcome::Imported(Err(_))
             | KeyOutcome::LockDone
             | KeyOutcome::Cancelled(..)
@@ -2061,6 +2078,8 @@ impl Wallet {
                     &[("prev", Field::Word(if complete { "ok" } else { "stale" }))],
                 );
                 self.info = Some(password_changed_text(self.settings.language, change).to_owned());
+                // 2026-12-04 (A5-4, spec/15 §6.3): fingerprint unlock went before the change.
+                self.bio_password_changed();
                 // Review L17: the meta remembers the new vault generation.
                 self.save_meta();
                 self.refresh();
@@ -2115,6 +2134,9 @@ impl Wallet {
                 // Review M1/L15/L17: compare settings.json with the snapshot in the meta.
                 self.verify_settings();
                 self.hardware_accounts_reloaded(hardware);
+                // 2026-12-04 (A5-4, spec/15 §6.2): the fingerprint file follows the meta's switch
+                // and the switch a file that is gone (`on_bio_outcome`); nothing on Windows.
+                self.bio_ask();
                 if self.mode == AppMode::BackupPending {
                     // S04 (and its S12) only needs the account list. The chain hooks (journal,
                     // balances, card) run after the backup check, which loads the meta again.
@@ -2936,6 +2958,10 @@ impl Wallet {
                     }
                 }
             }
+            Purpose::Bio(action) => {
+                let password = next();
+                self.bio_submit(action, password);
+            }
             Purpose::ChangePassword => {
                 let old = next();
                 let new = next();
@@ -3027,6 +3053,10 @@ impl Wallet {
             Purpose::CardSign(id) => self.card_cancel(id),
             Purpose::YubiKey(yk) => self.yk_cancel(yk),
             Purpose::Mnemonics(mn) => self.mn_cancel(mn),
+            Purpose::Bio(_) => {
+                self.bio.waiting = None;
+                self.refresh();
+            }
             Purpose::ConfirmPassword(_)
             | Purpose::ShowRevealed
             | Purpose::ChangePassword
@@ -3645,6 +3675,9 @@ impl Wallet {
                 self.open_input(SecretKind::Mnemonic, Purpose::ImportMnemonic, false);
             }
             CorePress::Unlock => self.open_input(SecretKind::Unlock, Purpose::Unlock, false),
+            CorePress::BioUnlock | CorePress::BioOn | CorePress::BioOff => {
+                self.on_bio_press(press);
+            }
             CorePress::BackupCheck => self.open_input(
                 SecretKind::ConfirmPassword,
                 Purpose::ConfirmPassword(PasswordAction::RevealMnemonic { then_backup: true }),

@@ -1974,6 +1974,8 @@
 | LOCKED_TITLE | 지갑이 잠겨 있습니다 | The wallet is locked |
 | LOCKED_TEXT | 계정과 잔액을 보려면 비밀번호로 잠금을 해제하세요. | Unlock with your password to see accounts and balances. |
 | UNLOCK | 잠금 해제 | Unlock |
+| BIO_UNLOCK | 지문으로 잠금 해제 | Unlock with fingerprint |
+| BIO_PROMPTING | 지문 확인을 기다립니다… | Waiting for the fingerprint… |
 | LOCKED_AUTO_LOCK | {0}분 동안 쓰지 않거나, Windows를 잠그거나 절전에 들어가면 지갑이 자동으로 잠깁니다. | The wallet locks itself after {0} minutes without use, or when Windows locks or goes to sleep. |
 | LOCKED_DAMAGED | 비밀번호가 맞는데도 계속 열리지 않으면 지갑 파일이 손상되었을 수 있습니다. 같은 비밀번호로 이전 사본(.prev) 복구를 시도할 수 있습니다. 지갑 파일이 정상이면 복구하지 않고 그대로 엽니다. | If the wallet keeps failing to open although the password is right, the wallet file may be damaged. You can try restoring the previous copy (.prev) with the same password. If the wallet file is fine, it simply opens without restoring. |
 | RECOVER_PREV | 이전 사본(.prev)으로 복구 | Restore the previous copy (.prev) |
@@ -2067,6 +2069,15 @@
 | SECRETS_KEY_NOTE | 개인키 보기는 메인 화면에서 선택한 EVM 계정의 키를 보여줍니다. Solana·Bitcoin의 가져온 개인키는 각 탭의 계정에서 '개인키 보기'를 누르세요. | 'Show private key' shows the key of the EVM account selected on the main screen. For imported Solana and Bitcoin keys, press 'Show private key' at the account on each tab. |
 | ALLOW_COPY | 복구 단어·개인키 복사 허용 | Allow copying recovery words and private keys |
 | ALLOW_COPY_HELP | 기본은 꺼짐입니다. 켜면 복사한 값은 클립보드 기록에 남지 않고 30초 뒤 지워집니다. | Off by default. When on, a copied value is kept out of the clipboard history and cleared after 30 seconds. |
+| BIO_TITLE | 지문 잠금 해제 | Fingerprint unlock |
+| BIO_HELP | 켜면 잠긴 지갑을 이 기기에 등록된 강한 지문으로 열 수 있습니다. 켜고 끌 때마다 비밀번호를 묻습니다. 기기를 다시 켠 뒤, 마지막 비밀번호 확인 뒤 72시간이 지나면, 지문을 추가하거나 지우면, 비밀번호를 바꾸면 다시 비밀번호가 필요합니다. 복구 단어 보기처럼 비밀번호를 묻는 작업은 지문으로 연 뒤에도 비밀번호를 묻습니다. | When on, the locked wallet opens with a strong fingerprint enrolled on this device. Turning it on or off asks for the password. The password is needed again after the device restarts, 72 hours after the last password check, when a fingerprint is added or removed, and after a password change. Actions that ask for the password, such as showing the recovery words, still ask for it after a fingerprint unlock. |
+| BIO_RISK | 주의: 지문은 잠든 사이나 강요로 대어질 수 있습니다. 그런 위험이 있으면 켜지 마세요. | Caution: a fingerprint can be taken while you sleep or under coercion. If that is a risk for you, leave it off. |
+| BIO_STATE_ON | 상태: 켜짐 | Status: on |
+| BIO_STATE_OFF | 상태: 꺼짐 | Status: off |
+| BIO_STATE_NOT_ENROLLED | 상태: 꺼짐 — 기기에 등록된 지문이 없습니다 | Status: off — no fingerprint is enrolled on this device |
+| BIO_STATE_UNAVAILABLE | 상태: 이 기기에서 쓸 수 없음 | Status: not available on this device |
+| BIO_ON | 켜기 | Turn on |
+| BIO_OFF | 끄기 | Turn off |
 | PASSWORD_TITLE | 비밀번호 | Password |
 | PASSWORD_HELP | 이 PC에서 지갑을 열 때 쓰는 비밀번호입니다. 바꿔도 복구 단어와 주소는 그대로입니다. | The password that opens the wallet on this PC. Changing it keeps the recovery words and addresses. |
 | T_PASSWORD_OLD_COPIES | 비밀번호를 바꾸면 지갑의 암호화 키도 새로 만듭니다. 그래서 바꾼 뒤에 더하거나 고친 내용(새 복구 단어·가져온 키, 계정 이름·주소록·기록)은 예전 사본과 예전 비밀번호로 열 수 없습니다. 2026-11-13 이전 버전에서 바꾼 비밀번호는 키를 그대로 두었으니, 그때 바꿨다면 지금 한 번 더 바꾸세요. 하지만 바꾸기 전에 만든 지갑 파일 사본(백업해 둔 vault.ywv, vault.ywv.corrupt-… 등)은 예전 비밀번호로 계속 열리고, 그 안에 이미 있던 복구 단어·개인키는 그대로 드러납니다. 예전 비밀번호가 약했다면 그런 사본은 나중에라도 오프라인으로 풀릴 수 있습니다. 예전 비밀번호와 사본이 함께 샜을 수 있다면 사본을 지우고, 새 복구 단어로 따로 만든 새 지갑으로 자산을 옮기세요. | Changing the password also renews the wallet's encryption key. So what you add or change afterwards (new recovery words, imported keys, account names, address book, records) cannot be opened with old copies and the old password. Versions before 2026-11-13 kept the key on a password change, so if you changed it then, change it once more now. Wallet file copies made before the change (a backed-up vault.ywv, vault.ywv.corrupt-… etc.) still open with the old password and reveal the recovery words and private keys they already hold. If the old password was weak, such copies may be cracked offline even later. If the old password and a copy may have leaked together, delete the copy and move your assets to a new wallet created separately with new recovery words. |
@@ -3373,6 +3384,28 @@
 | SETTINGS_TAMPERED_TEXT | 설정 파일이 앱 밖에서 바뀌었습니다 — 확인하세요 | The settings file was changed outside the app — check it |
 | LLM_FORCED_OFF_TEXT | AI 설명 설정이 앱 밖에서 바뀌어(동의한 주소와 다름) AI 설명을 껐습니다. 아무것도 보내지 않습니다. 쓰려면 설정 → AI 설명에서 주소를 확인하고 다시 켜세요. | The AI explanation settings were changed outside the app (a different address than the one you agreed to), so AI explanation was turned off. Nothing is sent. To use it, check the address in Settings → AI explanation and turn it on again. |
 | PIN_RESTORED_TEXT | 설정 파일의 체인 genesis 고정값이 앱 밖에서 지워지거나 바뀌어, 앱에 저장된 값으로 되돌렸습니다. | A chain genesis pin in the settings file was removed or changed outside the app, so it was restored to the value saved in the app. |
+
+<!-- catalogue: yw_engine::wallet::app_bio::text -->
+
+| 이름 | 한국어 | English |
+|---|---|---|
+| PROMPT_UNLOCK_TITLE | 지문으로 잠금 해제 | Unlock with fingerprint |
+| PROMPT_UNLOCK_SUBTITLE | Your Wallet을 열려면 등록된 지문을 대세요. | Touch the sensor with an enrolled finger to open Your Wallet. |
+| PROMPT_ARM_TITLE | 지문 잠금 해제 켜기 | Turn on fingerprint unlock |
+| PROMPT_ARM_SUBTITLE | 이 기기에 등록된 지문으로 확인하세요. | Confirm with a fingerprint enrolled on this device. |
+| PROMPT_CANCEL | 취소 | Cancel |
+| ENABLED | 지문 잠금 해제를 켰습니다. 기기를 다시 켠 뒤, 마지막 비밀번호 확인 뒤 72시간이 지나면, 지문을 추가하거나 지우면 다시 비밀번호가 필요합니다. | Fingerprint unlock is on. The password is needed again after the device restarts, 72 hours after the last password check, and when a fingerprint is added or removed. |
+| DISABLED | 지문 잠금 해제를 껐습니다. 지문 키와 파일을 지웠습니다. | Fingerprint unlock is off. Its fingerprint key and file were deleted. |
+| ENABLE_CANCELLED | 지문 확인을 취소해 지문 잠금 해제를 켜지 않았습니다. | The fingerprint check was cancelled, so fingerprint unlock was not turned on. |
+| ENABLE_FAILED | 지문 잠금 해제를 켜지 못했습니다. 지문 키를 만들거나 파일을 쓰지 못했습니다. 아무것도 남기지 않았습니다. | Fingerprint unlock could not be turned on: the fingerprint key or its file could not be made. Nothing was left behind. |
+| UNAVAILABLE | 이 기기에서는 지문 잠금 해제를 쓸 수 없습니다(강한 지문 센서, 측정된 Android 버전, 부팅 식별이 필요합니다). | Fingerprint unlock is not available on this device (it needs a strong fingerprint sensor, a measured Android version and a boot identity). |
+| NOT_ENROLLED | 기기 설정에 지문을 먼저 등록하세요. | Enrol a fingerprint in the device settings first. |
+| TURNED_OFF | 지문 잠금 해제가 꺼졌습니다. 지문이 바뀌었거나 지문 파일이 더 이상 맞지 않습니다. 다시 쓰려면 설정 → 보안에서 켜세요. | Fingerprint unlock was turned off: a fingerprint changed or its file no longer fits. To use it again, turn it on in Settings → Security. |
+| DUE_REBOOT | 기기를 다시 켰으므로 비밀번호가 필요합니다. | The device restarted, so the password is needed. |
+| DUE_EXPIRED | 마지막 비밀번호 확인 뒤 72시간이 지나 비밀번호가 필요합니다. | 72 hours have passed since the last password check, so the password is needed. |
+| DUE_BACKWARDS | 기기 시간이 이상해 비밀번호가 필요합니다. | The device time looks wrong, so the password is needed. |
+| BLOCKED | 지문을 지금 쓸 수 없습니다(시도가 너무 많았거나 오류). 비밀번호를 입력하세요. | The fingerprint cannot be used now (too many tries or an error). Enter the password. |
+| DROPPED | 지문이 바뀌었거나 지문 파일이 맞지 않아 지문 잠금 해제를 지웠습니다. 비밀번호를 입력하세요. | A fingerprint changed or its file no longer fits, so fingerprint unlock was removed. Enter the password. |
 
 <!-- catalogue: yw_engine::wallet::app_book::text -->
 

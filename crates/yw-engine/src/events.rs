@@ -274,6 +274,8 @@ pub enum KeyJob {
     YubiKey(crate::workers::key::yubikey::YkJob),
     /// A recovery-phrase step (several mnemonics, spec/02 §8.6).
     Mnemonics(crate::workers::key::mnemonics::MnJob),
+    /// A fingerprint-unlock step (spec/15 §6, Android only; 2026-12-04 A5-4).
+    Bio(crate::workers::key::bio::BioJob),
     /// [`KeyJob::SignChainMessage`] for a `YubiKey` Solana or Bitcoin account (spec/10 §10):
     /// `sol::msgsign::sign_message_card` / `btc::msgsign::sign_message_card` with the card.
     SignChainMessageCard {
@@ -701,6 +703,7 @@ impl KeyJob {
             Self::HardwareKeys => "HardwareKeys",
             Self::YubiKey(job) => job.name(),
             Self::Mnemonics(job) => job.name(),
+            Self::Bio(job) => job.name(),
             Self::SignChainMessageCard { .. } => "SignChainMessageCard",
             Self::SignSolCard { .. } => "SignSolCard",
             Self::SignSolDapp { .. } => "SignSolDapp",
@@ -733,7 +736,15 @@ impl KeyJob {
     /// whose `Lock` the worker has not reached yet (it was still busy, e.g. waiting for a
     /// `YubiKey` touch), they belong to the locked session and are not cancelled by that `Lock`.
     const fn after_lock(&self) -> bool {
-        matches!(self, Self::Unlock { .. } | Self::RecoverFromPrev { .. })
+        matches!(
+            self,
+            Self::Unlock { .. }
+                | Self::RecoverFromPrev { .. }
+                | Self::Bio(
+                    crate::workers::key::bio::BioJob::Peek
+                        | crate::workers::key::bio::BioJob::Unlock { .. }
+                )
+        )
     }
 
     /// What a job cancelled by `Lock` reports: signing jobs answer their ticket's waiter
@@ -917,6 +928,8 @@ pub enum KeyOutcome {
     YubiKey(crate::workers::key::yubikey::YkOutcome),
     /// A recovery-phrase step finished.
     Mnemonics(crate::workers::key::mnemonics::MnOutcome),
+    /// A fingerprint-unlock step finished (a fingerprint unlock itself is [`Self::Status`]).
+    Bio(crate::workers::key::bio::BioOutcome),
     /// A card job stopped at the PIN check, before its approval was used (wrong PIN, another
     /// card, no card; spec/10 §9.2): the unused approval comes back, just before the job's
     /// failure outcome, with the reason, so the app may ask for the PIN again while the card step

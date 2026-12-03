@@ -58,12 +58,14 @@ use yw_platform::files::{Files, FsError};
 use yw_platform::http::Transport;
 
 use crate::android_files::AndroidFiles;
+use crate::bio::AndroidBio;
 use crate::clock::{AndroidClock, SharedClock};
 use crate::device_key::{BrokerKey, FACTS_TIMEOUT, memory_facts};
 use crate::http_io::HttpIo;
 use crate::io_request::{IoBroker, UiKind};
 use crate::kdf_gate;
 use crate::log_file::LogFile;
+use crate::sealed_files::SealedFiles;
 use crate::slot::AndroidSlot;
 use crate::storage::{DATA_FOLDER, DataPlatform, DataStore, KdfHooks, SETTINGS_NAME};
 use crate::ui_host::{self, EVENTS_FRAME, UiHost};
@@ -190,6 +192,21 @@ fn ring_events() {
     }
 }
 
+/// Fingerprint unlock's platform (2026-12-04 A5-4, spec/15 §6): its prompt answers come back on
+/// the key `queue` (`crate::bio`).
+fn fingerprint(
+    queue: Arc<yw_engine::events::KeyQueue>,
+) -> Box<dyn yw_engine::workers::key::bio::BioPlatform> {
+    Box::new(AndroidBio::new(
+        SealedFiles::new(AndroidFiles, BrokerKey::new(&BROKER)),
+        &BROKER,
+        queue,
+        crate::bio::boot_facts,
+        crate::bio::sdk,
+        crate::device::TEST_BUILD,
+    ))
+}
+
 /// Makes the wallet, its workers and the screen host on the started data folder, and posts the
 /// first frames (module doc; 2026-11-25 A2-6, A2-8).
 fn start_screen(folder: &Path) {
@@ -213,6 +230,7 @@ fn start_screen(folder: &Path) {
             // 2026-11-28 (A3-7 review, spec/15 §8.5): every approval flow opens with the
             // "모두 본 뒤 arm" rule on and waits for the window's first display facts.
             seen_all: crate::ui_host::ANDROID_FLAGS.seen_all,
+            biometrics: true,
         },
         false,
         loaded.settings,
@@ -247,11 +265,12 @@ fn start_screen(folder: &Path) {
     let key_events = Arc::clone(&events);
     let key_clock = Arc::clone(&clock);
     let dir = folder.to_path_buf();
+    let bio_queue = Arc::clone(&queue);
     let key_thread = std::thread::Builder::new()
         .name("yw-key".to_owned())
         .spawn(move || {
             let deps = KeyDeps {
-                platform: Box::new(platform()),
+                platform: Box::new(platform().with_bio(fingerprint(bio_queue))),
                 clock: Box::new(SharedClock(key_clock)),
                 cards: Box::new(NoReaders),
             };

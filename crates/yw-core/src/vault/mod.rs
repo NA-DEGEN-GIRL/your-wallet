@@ -42,9 +42,10 @@ pub const KDF_ID_ARGON2ID_V13: u16 = 1;
 /// table). Pinned to `session.rs` by the test `argon2_fns_are_every_pub_call_that_derives`
 /// (2026-12-04 A5-3 review: before, the engine's table was kept by hand only).
 #[doc(hidden)]
-pub const ARGON2_FNS: [&str; 19] = [
+pub const ARGON2_FNS: [&str; 20] = [
     "add_mnemonic",
     "change_password",
+    "check_password",
     "create_wallet",
     "create_with_hardware",
     "create_with_key",

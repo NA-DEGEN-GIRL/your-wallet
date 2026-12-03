@@ -62,11 +62,15 @@
 //!
 //! 2026-12-03 A3-13f (spec/15 §8.2, §18 93): [`presentation`], whether an approval or secret window
 //! is shown whole (API 35+ trusted-presentation listener; a covered window counts as obscured).
+//!
+//! 2026-12-04 A5-4 (spec/15 §6): [`bio`], fingerprint unlock's platform (`bio.ywb` sealed, the
+//! Keystore key `yw.bio.v1` and the prompt through the broker's prompt lane, the boot facts).
 
 pub mod approval_host;
 pub mod approval_input;
 pub mod approval_wire;
 pub mod away;
+pub mod bio;
 pub mod clock;
 pub mod cred;
 pub mod device;

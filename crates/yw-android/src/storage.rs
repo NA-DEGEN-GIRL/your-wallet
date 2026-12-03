@@ -43,6 +43,7 @@ use yw_core::vault::{FileKind, LockedSlot, peek_generation};
 use yw_engine::app_store::{AppStore, SealedRead};
 use yw_engine::file_storage::FileStorage;
 use yw_engine::wallet_files::{ResetError, ResetReport, file_name, with_suffix};
+use yw_engine::workers::key::bio::BioPlatform;
 use yw_engine::workers::key::platform::{KdfPass, KdfRuns, KeyPlatform, WalletStore};
 use yw_platform::files::{Files, FsError};
 
@@ -108,6 +109,8 @@ pub struct DataPlatform<F, D> {
     device: D,
     slot: SlotMaker,
     kdf: KdfHooks,
+    /// Fingerprint unlock (2026-12-04 A5-4, `crate::bio`; `None` until [`Self::with_bio`]).
+    bio: Option<Box<dyn BioPlatform>>,
 }
 
 impl<F, D> fmt::Debug for DataPlatform<F, D> {
@@ -125,7 +128,15 @@ impl<F, D> DataPlatform<F, D> {
             device,
             slot,
             kdf,
+            bio: None,
         }
+    }
+
+    /// The same platform with fingerprint unlock (2026-12-04 A5-4).
+    #[must_use]
+    pub fn with_bio(mut self, bio: Box<dyn BioPlatform>) -> Self {
+        self.bio = Some(bio);
+        self
     }
 }
 
@@ -161,6 +172,10 @@ where
         _lang: Lang,
     ) -> Result<ResetReport, ResetError> {
         Err(ResetError::Folder(StorageError::Io(RESET_REFUSED)))
+    }
+
+    fn bio(&self) -> Option<&dyn BioPlatform> {
+        self.bio.as_deref()
     }
 }
 

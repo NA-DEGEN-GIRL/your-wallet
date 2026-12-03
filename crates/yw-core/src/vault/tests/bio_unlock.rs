@@ -707,3 +707,25 @@ fn debug_of_the_session_shows_no_key() {
     assert!(!text.contains("dek") && !text.contains("password_session"));
     assert_eq!(sealed.len(), bio::FILE_LEN);
 }
+
+/// `Vault::check_password` (2026-12-04 A5-4, spec/15 §6.3): one derivation, changes nothing,
+/// refuses a wrong password and needs an open session.
+#[test]
+fn check_password_checks_and_changes_nothing() {
+    let (storage, mut vault, _) = created();
+    let before = kdf_calls();
+    vault.check_password(&pw(PASSWORD)).unwrap();
+    assert_eq!(kdf_calls(), before + 1);
+    let commits = storage.with(|inner| inner.commits);
+    assert_eq!(
+        vault.check_password(&pw(OTHER_PASSWORD)),
+        Err(VaultError::UnlockFailed)
+    );
+    assert_eq!(storage.with(|inner| inner.commits), commits);
+    assert!(vault.status() == VaultStatus::BackupPending);
+    vault.lock();
+    assert_eq!(
+        vault.check_password(&pw(PASSWORD)),
+        Err(VaultError::InvalidState)
+    );
+}

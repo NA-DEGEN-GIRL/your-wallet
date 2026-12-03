@@ -68,6 +68,12 @@ pub struct Services {
     /// (`ApprovalSession::complete_holds_at_release`; the touch map judges a release by its own
     /// event times). Only narrows; not in `Debug`.
     pub seen_all: bool,
+    /// Fingerprint unlock may be offered (2026-12-04 A5-4, spec/15 §6.1; Android `true`,
+    /// Windows `false`): the settings card `지문 잠금 해제` and the lock screen's fingerprint
+    /// button exist only then, and the wallet sends no fingerprint job otherwise (the key
+    /// worker's platform decides the rest: an unmeasured device answers "unavailable"). Not in
+    /// `Debug`.
+    pub biometrics: bool,
 }
 
 impl Services {
