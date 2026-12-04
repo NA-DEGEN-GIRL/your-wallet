@@ -27,6 +27,14 @@ import java.util.List;
  * ({@link KeyLayout#label}; Java has no words) and no action: a key is typed only by a touch (a screen reader's double
  * tap is one), never by a service's click. Below API 34 there are no key nodes (fail closed: they would reach every
  * service, and a hover over a key would tell any of them what is typed).
+ *
+ * <p>2026-12-05 A5-6 review (spec/15 §2.4, §18 98 (6)): the data-sensitive mark lets through every service that declares
+ * itself a tool, and that declaration is the service's own (a sideloaded one may lie). So the key nodes are handed out
+ * only while touch exploration is on (a service that turns it on changes how every touch of the phone works), and they
+ * are quiet ({@link A11yNodes#announces}): a layer switch or a new model sends no event unless touch exploration is on or
+ * a key node holds the screen reader's focus. Before, any tool service read the current layer's glyphs at any time and
+ * heard every layer switch. What is left (spec/15 §2.4): with touch exploration on, such a service gets each touched
+ * key's glyph as a hover, as a screen reader must.
  */
 final class KeyPad extends View {
     /** Where a key's unit goes. */
@@ -76,7 +84,7 @@ final class KeyPad extends View {
                 public void act(int id) {
                     // no key node acts (A11yNodes.acts)
                 }
-            });
+            }, true); // quiet: a layer switch is told only to a screen reader at work (2026-12-05 A5-6 review)
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         } else {
             nodes = null;
@@ -87,7 +95,8 @@ final class KeyPad extends View {
     /** Each key's region and glyph (row by row). */
     private List<A11yNodes.Node> keyNodes() {
         List<A11yNodes.Node> keys = new ArrayList<>();
-        if (getVisibility() != View.VISIBLE || getWidth() <= 0) {
+        // 2026-12-05 A5-6 review: only while touch exploration is on (class doc).
+        if (getVisibility() != View.VISIBLE || getWidth() <= 0 || !VirtualNodes.exploring(getContext())) {
             return keys;
         }
         for (int row = 0; row < rows.length; row++) {

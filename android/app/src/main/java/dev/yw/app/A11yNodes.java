@@ -165,6 +165,25 @@ final class A11yNodes {
         return null;
     }
 
+    /**
+     * Whether the approval window hands out its nodes (2026-12-05 A5-6 review, spec/15 §8.3, §18 98 (6)): from API 34
+     * always (the window's data-sensitive mark keeps them and their events from services that are not tools), below only
+     * while touch exploration is on — there every service would get them. Before, every API: below 34 every service, tool
+     * or not, got each approval text line with its region, which it had not before A5-6.
+     */
+    static boolean approvalExposed(int sdk, boolean exploring) {
+        return sdk >= 34 || exploring;
+    }
+
+    /**
+     * Whether a change of a view's nodes is told (2026-12-05 A5-6 review, spec/15 §8.3, §18 98 (6)): always for a view
+     * that is not {@code quiet}; for a quiet one (the app keyboard: its layer switches would tell the pattern of what is
+     * typed) only while touch exploration is on or one of its nodes holds the screen reader's focus.
+     */
+    static boolean announces(boolean quiet, boolean exploring, boolean focusHeld) {
+        return !quiet || exploring || focusHeld;
+    }
+
     /** The AccessibilityNodeInfo.ACTION_CLICK value (a constant of the platform, pinned by the JVM tests). */
     static final int ACTION_CLICK = 0x00000010;
 

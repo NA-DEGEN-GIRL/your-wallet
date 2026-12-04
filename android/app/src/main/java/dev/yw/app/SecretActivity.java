@@ -71,8 +71,8 @@ import java.util.List;
  * {@link Native#call}; the clipboard is emptied when it held text; then {@code s_clip} names the id. The window reads the
  * clipboard nowhere else. <b>Capture</b> — while it is started the screenshot (API 34+) and recording (API 35+)
  * callbacks send {@code s_capture} ({@link CaptureWatch}); Rust adds a warning band, nothing more. <b>Screen reader</b>
- * — from API 34 the keyboard's keys and W08's word cells are nodes with a glyph or a number and no action
- * ({@link KeyPad}, {@link SecretBox}); the window's buttons have no click listener, so a service's click does nothing and
+ * — from API 34 the keyboard's keys (only while touch exploration is on, 2026-12-05 A5-6 review) and W08's word cells
+ * are nodes with a glyph or a number and no action ({@link KeyPad}, {@link SecretBox}); the window's buttons have no click listener, so a service's click does nothing and
  * a screen reader's double tap is a touch.
  */
 public final class SecretActivity extends Activity implements SecretWindows.Win {

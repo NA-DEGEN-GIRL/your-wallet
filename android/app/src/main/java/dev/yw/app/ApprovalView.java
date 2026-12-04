@@ -28,6 +28,9 @@ import java.util.Map;
  * <p>2026-12-04 A5-6 (spec/15 §8.3): a screen reader gets the drawn text lines as virtual nodes ({@link VirtualNodes},
  * {@link A11yNodes#approval}); the only node that acts is {@code 거부}, whose click is Back (rejected). {@code 승인}, the
  * acknowledgement and the account toggles are text nodes with no action. Before, the view had no node at all.
+ * 2026-12-05 A5-6 review (spec/15 §18 98 (6)): below API 34, where the window has no data-sensitive mark and every
+ * service would get the lines, the nodes are handed out only while touch exploration is on
+ * ({@link A11yNodes#approvalExposed}).
  *
  * <p>Each code point is drawn alone at the position the model gives it, with the role's paint whose advances this view
  * reported ({@link #advance}), so a line is as wide as Rust laid it out. The revision {@link #drawnRev} is the one last
@@ -103,6 +106,11 @@ final class ApprovalView extends View {
         nodes = new VirtualNodes(this, new VirtualNodes.Source() {
             @Override
             public List<A11yNodes.Node> nodes() {
+                // 2026-12-05 A5-6 review: below API 34 (no data-sensitive mark) only while touch exploration is on.
+                boolean exploring = VirtualNodes.exploring(getContext());
+                if (!A11yNodes.approvalExposed(android.os.Build.VERSION.SDK_INT, exploring)) {
+                    return java.util.Collections.emptyList();
+                }
                 return A11yNodes.approval(shown ? model : null, scroll);
             }
 

@@ -1134,6 +1134,15 @@ public final class JvmTests {
         check(cells.size() == 2 && "1".equals(cells.get(0).label) && "2".equals(cells.get(1).label)
                 && !cells.get(0).acts && !A11yNodes.acts(cells, cells.get(0).id, A11yNodes.ACTION_CLICK),
                 "word cells: numbers only, no action");
+        // 2026-12-05 A5-6 review (spec/15 §18 98 (6)): approval nodes below API 34 only to touch exploration; the
+        // keyboard's changes only to touch exploration or a held focus.
+        check(A11yNodes.approvalExposed(34, false) && A11yNodes.approvalExposed(37, false)
+                && A11yNodes.approvalExposed(29, true) && A11yNodes.approvalExposed(33, true)
+                && !A11yNodes.approvalExposed(29, false) && !A11yNodes.approvalExposed(33, false),
+                "approval nodes below API 34 only while touch exploration is on");
+        check(A11yNodes.announces(false, false, false) && A11yNodes.announces(true, true, false)
+                && A11yNodes.announces(true, false, true) && !A11yNodes.announces(true, false, false),
+                "a quiet view tells a change only to a screen reader at work");
     }
 
     /** yw-android bio::tests::the_wire_parts and io_request (2026-12-04 A5-4): ops 7-10, statuses 13 and 14, texts. */

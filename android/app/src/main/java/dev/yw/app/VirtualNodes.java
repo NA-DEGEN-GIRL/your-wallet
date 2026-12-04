@@ -19,6 +19,12 @@ import java.util.List;
  * approval window's {@code 거부}); {@link #performAction} refuses every other action on every node and on the view
  * itself. Hover events (touch exploration) move the focus over the nodes. A view with no source (a secret window below
  * API 34, where its nodes would reach every accessibility service, not only the tools) has none.
+ *
+ * <p>2026-12-05 A5-6 review (spec/15 §8.3, §18 98 (6)): a quiet view (the app keyboard) tells no change of its nodes
+ * ({@link #changed}) unless touch exploration is on or one of its nodes holds the screen reader's focus
+ * ({@link A11yNodes#announces}) — before, every layer switch (shift, digits, symbols) sent a content-change event while
+ * any service was on, so a service that declares itself a tool (falsely too) learned the layer pattern of what was typed.
+ * The keyboard also hands out its nodes only while touch exploration is on ({@link #exploring}).
  */
 final class VirtualNodes extends AccessibilityNodeProvider {
     /** Where the nodes come from and where the one click goes. */
@@ -34,12 +40,25 @@ final class VirtualNodes extends AccessibilityNodeProvider {
 
     private final View host;
     private final Source source;
+    /** Whether a change is told only while touch exploration is on or a node holds the focus (class doc). */
+    private final boolean quiet;
     private int focused = NONE;
     private int hovered = NONE;
 
     VirtualNodes(View host, Source source) {
+        this(host, source, false);
+    }
+
+    VirtualNodes(View host, Source source, boolean quiet) {
         this.host = host;
         this.source = source;
+        this.quiet = quiet;
+    }
+
+    /** Whether an accessibility service is on and touch exploration with it (a screen reader's hover). */
+    static boolean exploring(android.content.Context context) {
+        AccessibilityManager manager = context.getSystemService(AccessibilityManager.class);
+        return manager != null && manager.isEnabled() && manager.isTouchExplorationEnabled();
     }
 
     @Override
@@ -131,8 +150,7 @@ final class VirtualNodes extends AccessibilityNodeProvider {
 
     /** A hover event of the view (touch exploration): the node under it is entered; whether one was. */
     boolean hover(MotionEvent event) {
-        AccessibilityManager manager = host.getContext().getSystemService(AccessibilityManager.class);
-        if (manager == null || !manager.isEnabled() || !manager.isTouchExplorationEnabled()) {
+        if (!exploring(host.getContext())) {
             return false;
         }
         int now = NONE;
@@ -160,6 +178,9 @@ final class VirtualNodes extends AccessibilityNodeProvider {
         }
         if (focused != NONE && A11yNodes.find(source.nodes(), focused) == null) {
             focused = NONE;
+        }
+        if (!A11yNodes.announces(quiet, exploring(host.getContext()), focused != NONE)) {
+            return;
         }
         ViewParent parent = host.getParent();
         if (parent == null) {

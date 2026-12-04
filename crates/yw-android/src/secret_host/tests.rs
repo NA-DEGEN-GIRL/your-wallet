@@ -1508,6 +1508,44 @@ fn a_paste_only_where_offered() {
     assert_eq!(broker.waiting(), 0);
 }
 
+/// 2026-12-05 A5-6 review (spec/15 §9.4, §18 98 (1)): W12's PIV management key draws no
+/// `붙여넣기` and its paste press asks Java for nothing, although the engine's form would take a
+/// paste there; W12's admin PIN (a PIN) draws it.
+#[test]
+fn the_management_key_window_takes_no_paste() {
+    use yw_engine::secret::CardSecretKind;
+    use yw_engine::wallet::app_yubikey::YkPurpose;
+    let broker: &'static IoBroker = Box::leak(Box::new(IoBroker::new()));
+    let mut host = host_with(Some(broker));
+    let (_, model) = input_window(
+        &mut host,
+        SecretKind::CardSecret(CardSecretKind::ManagementKey),
+        Purpose::YubiKey(YkPurpose::ManagementKey),
+        1,
+    );
+    assert!(!model.contains(r#""b":"paste""#), "{model}");
+    let _ = typed(&mut host, 1, 0, "0102");
+    let frames = paste(&mut host, 1);
+    assert!(
+        frames.iter().all(|frame| !frame.contains("s_paste")),
+        "{frames:?}"
+    );
+    assert_eq!(broker.waiting(), 0);
+    assert_eq!(
+        fill(&host, 1, FillItem::Field(0)).map(|shown| shown.chars().count()),
+        Some(4),
+        "the field is as typed (masked)"
+    );
+    let mut host = host_with(Some(broker));
+    let (_, model) = input_window(
+        &mut host,
+        SecretKind::CardSecret(CardSecretKind::AdminPin),
+        Purpose::YubiKey(YkPurpose::AdminPin),
+        2,
+    );
+    assert!(model.contains(r#""b":"paste""#), "{model}");
+}
+
 /// 2026-12-04 A5-6 (spec/15 §9.1): a screenshot's band stays until the window closes, a
 /// recording's follows it; both go after every other band; nothing else of the window changes.
 #[test]
