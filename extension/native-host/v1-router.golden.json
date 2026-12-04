@@ -1,0 +1,208 @@
+{
+  "constants": {
+    "READ_DEADLINE_MS": 60000,
+    "INTERACTIVE_DEADLINE_MS": 600000,
+    "MAX_ACTIVE_DOCUMENTS": 128,
+    "MAX_GLOBAL_PENDING": 512,
+    "MAX_PENDING_PER_DOCUMENT": 64,
+    "RATE_PER_SECOND": 40,
+    "RATE_BURST": 80
+  },
+  "errors": {
+    "UNSUPPORTED_METHOD": { "code": 4200, "message": "Unsupported method." },
+    "UNAVAILABLE": { "code": 4900, "message": "Wallet is unavailable." },
+    "CONNECTION_CLOSED": { "code": 4900, "message": "Wallet connection closed." },
+    "RATE_LIMITED": { "code": -32005, "message": "Rate limit exceeded." },
+    "TOO_MANY_PENDING": { "code": -32005, "message": "Too many pending requests." },
+    "REQUEST_TOO_LARGE": { "code": -32600, "message": "Request too large." },
+    "INTERNAL": { "code": -32603, "message": "Internal error." },
+    "TIMED_OUT": { "code": -32603, "message": "Request timed out." },
+    "RESPONSE_TOO_LARGE": { "code": -32603, "message": "Response too large." }
+  },
+  "scenarios": [
+    {
+      "name": "first request: activation, envelope and its answer",
+      "steps": [
+        { "op": "connect", "doc": 1, "expect": ["activated:1"] },
+        { "op": "request", "doc": 1, "method": "eth_chainId", "expect": ["native:request:1:permission"] },
+        { "op": "respond", "id": 1, "expect": ["result:1:1"] },
+        { "op": "respond", "id": 1, "expect": [] }
+      ]
+    },
+    {
+      "name": "unknown methods take no token; a waiting id is ignored",
+      "steps": [
+        { "op": "connect", "doc": 1, "expect": ["activated:1"] },
+        { "op": "request", "doc": 1, "method": "eth_sign", "repeat": 100, "expect": ["error:1:{id}:UNSUPPORTED_METHOD"] },
+        { "op": "request", "doc": 1, "method": "foo_bar", "expect": ["error:1:{id}:UNSUPPORTED_METHOD"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "id": 500, "expect": ["native:request:500:read"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "id": 500, "expect": [] },
+        { "op": "respond", "id": 500, "expect": ["result:1:500"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "id": 500, "expect": ["native:request:500:read"] }
+      ]
+    },
+    {
+      "name": "token bucket: burst 80, then 40 per second per document",
+      "steps": [
+        { "op": "connect", "doc": 1, "expect": ["activated:1"] },
+        { "op": "connect", "doc": 2, "expect": ["activated:2"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "repeat": 80, "respond": true, "expect": ["native:request:{id}:read", "result:1:{id}"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "expect": ["error:1:{id}:RATE_LIMITED"] },
+        { "op": "request", "doc": 2, "method": "eth_blockNumber", "respond": true, "expect": ["native:request:{id}:read", "result:2:{id}"] },
+        { "op": "advance", "ms": 25, "expect": [] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "respond": true, "expect": ["native:request:{id}:read", "result:1:{id}"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "expect": ["error:1:{id}:RATE_LIMITED"] },
+        { "op": "advance", "ms": 50, "expect": [] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "repeat": 2, "respond": true, "expect": ["native:request:{id}:read", "result:1:{id}"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "expect": ["error:1:{id}:RATE_LIMITED"] }
+      ]
+    },
+    {
+      "name": "token bucket: 24 ms refill less than one token",
+      "steps": [
+        { "op": "connect", "doc": 1, "expect": ["activated:1"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "repeat": 80, "respond": true, "expect": ["native:request:{id}:read", "result:1:{id}"] },
+        { "op": "advance", "ms": 24, "expect": [] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "expect": ["error:1:{id}:RATE_LIMITED"] }
+      ]
+    },
+    {
+      "name": "pending limits: 64 per document, 512 overall",
+      "steps": [
+        { "op": "connect", "docs": [1, 9], "expect": ["activated:{doc}"] },
+        { "op": "request", "docs": [1, 8], "method": "eth_blockNumber", "repeat": 64, "expect": ["native:request:{id}:read"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "expect": ["error:1:{id}:TOO_MANY_PENDING"] },
+        { "op": "request", "doc": 9, "method": "eth_blockNumber", "expect": ["error:9:{id}:TOO_MANY_PENDING"] },
+        { "op": "cancel", "doc": 1, "id": 1, "expect": ["native:cancel:1:page-cancel"] },
+        { "op": "request", "doc": 9, "method": "eth_blockNumber", "expect": ["native:request:{id}:read"] },
+        { "op": "request", "doc": 9, "method": "eth_blockNumber", "expect": ["error:9:{id}:TOO_MANY_PENDING"] },
+        { "op": "respond", "id": 2, "expect": ["result:1:2"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "expect": ["native:request:{id}:read"] }
+      ]
+    },
+    {
+      "name": "deadlines: read 60 s, permission and signing 600 s; expiry cancels the dispatcher",
+      "steps": [
+        { "op": "connect", "doc": 1, "expect": ["activated:1"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "expect": ["native:request:1:read"] },
+        { "op": "request", "doc": 1, "method": "personal_sign", "params": ["0x00", "0x0000000000000000000000000000000000000001"], "expect": ["native:request:2:signing"] },
+        { "op": "request", "doc": 1, "method": "eth_requestAccounts", "expect": ["native:request:3:permission"] },
+        { "op": "advance", "ms": 59999, "expect": [] },
+        { "op": "advance", "ms": 1, "expect": ["error:1:1:TIMED_OUT", "native:cancel:1:deadline"] },
+        { "op": "respond", "id": 1, "expect": [] },
+        { "op": "advance", "ms": 539999, "expect": [] },
+        { "op": "advance", "ms": 1, "expect": ["error:1:2:TIMED_OUT", "native:cancel:2:deadline", "error:1:3:TIMED_OUT", "native:cancel:3:deadline"] },
+        { "op": "respond", "id": 2, "expect": [] }
+      ]
+    },
+    {
+      "name": "cancel, page disconnect and port close",
+      "steps": [
+        { "op": "connect", "doc": 1, "expect": ["activated:1"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "repeat": 3, "expect": ["native:request:{id}:read"] },
+        { "op": "cancel", "doc": 1, "id": 2, "expect": ["native:cancel:2:page-cancel"] },
+        { "op": "cancel", "doc": 1, "id": 2, "expect": [] },
+        { "op": "respond", "id": 2, "expect": [] },
+        { "op": "respond", "id": 1, "stale": true, "expect": [] },
+        { "op": "disconnect", "doc": 1, "reason": "document-pagehide", "expect": ["native:cancel:1:document-pagehide", "native:cancel:3:document-pagehide"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "expect": [] },
+        { "op": "respond", "id": 3, "expect": [] },
+        { "op": "connect", "doc": 2, "expect": ["activated:2"] },
+        { "op": "request", "doc": 2, "method": "eth_blockNumber", "id": 10, "expect": ["native:request:10:read"] },
+        { "op": "disconnect", "doc": 2, "reason": "has space", "expect": [] },
+        { "op": "disconnect", "doc": 2, "reason": "", "expect": [] },
+        { "op": "portClose", "doc": 2, "expect": ["native:cancel:10:content-port-disconnect"] }
+      ]
+    },
+    {
+      "name": "a full table closes the idle document used longest ago",
+      "steps": [
+        { "op": "connect", "docs": [1, 128], "expect": ["activated:{doc}"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "respond": true, "expect": ["native:request:{id}:read", "result:1:{id}"] },
+        { "op": "connect", "doc": 129, "expect": ["closed:2", "activated:129"] },
+        { "op": "request", "doc": 2, "method": "eth_blockNumber", "expect": [] },
+        { "op": "request", "doc": 129, "method": "eth_blockNumber", "expect": ["native:request:{id}:read"] }
+      ]
+    },
+    {
+      "name": "a full table of busy documents refuses the new one",
+      "steps": [
+        { "op": "connect", "docs": [1, 128], "expect": ["activated:{doc}"] },
+        { "op": "request", "docs": [1, 128], "method": "eth_blockNumber", "expect": ["native:request:{id}:read"] },
+        { "op": "connect", "doc": 129, "expect": ["closed:129"] },
+        { "op": "respond", "id": 5, "expect": ["result:5:5"] },
+        { "op": "connect", "doc": 129, "expect": ["closed:5", "activated:129"] }
+      ]
+    },
+    {
+      "name": "page messages that are not exactly a content message get nothing",
+      "steps": [
+        { "op": "connect", "doc": 1, "expect": ["activated:1"] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "activated", "activationNonce": "$nonce" }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "response", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "result": "0x1" }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "event", "activationNonce": "$nonce", "event": "chainChanged", "payload": "0x1" }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "method": "eth_chainId", "params": [], "origin": "https://other.example" }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "method": "eth_chainId", "params": [], "context": {} }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "method": "eth_chainId", "params": [], "route": "read" }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "method": "eth_chainId", "params": [], "sessionId": "$nonce" }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$other", "id": "000000000000000000000000000000aa", "method": "eth_chainId", "params": [] }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 2, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "method": "eth_chainId", "params": [] }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "other", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "method": "eth_chainId", "params": [] }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000AA", "method": "eth_chainId", "params": [] }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "00000000000000000000000000000000", "method": "eth_chainId", "params": [] }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "method": "eth_chainId", "params": "x" }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "method": "eth_chainId" }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "method": 7, "params": [] }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "method": "eth_chainId", "params": [], "compatMode": "off" }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "method": "sol_connect", "params": {}, "compatMode": "metamask" }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "request", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "method": "eth_chainId", "params": [], "compatMode": "phantom" }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "cancel", "activationNonce": "$nonce", "id": "000000000000000000000000000000aa", "reason": "page-cancel", "extra": 1 }, "expect": [] },
+        { "op": "raw", "doc": 1, "message": { "namespace": "your-wallet", "version": 1, "kind": "disconnect", "activationNonce": "$nonce" }, "expect": [] },
+        { "op": "request", "doc": 1, "method": "sol_connect", "params": {}, "compatMode": "phantom", "expect": ["native:request:{id}:permission:phantom"] },
+        { "op": "request", "doc": 1, "method": "eth_chainId", "compatMode": "metamask", "expect": ["native:request:{id}:permission:metamask"] },
+        { "op": "request", "doc": 1, "method": "btc_requestAccounts", "params": {}, "compatMode": "xverse", "expect": ["native:request:{id}:permission:xverse"] }
+      ]
+    },
+    {
+      "name": "events reach live documents only",
+      "steps": [
+        { "op": "connect", "doc": 1, "expect": ["activated:1"] },
+        { "op": "connect", "doc": 2, "expect": ["activated:2"] },
+        { "op": "request", "doc": 1, "method": "eth_chainId", "respond": true, "expect": ["native:request:{id}:permission", "result:1:{id}"] },
+        { "op": "event", "doc": 1, "event": "chainChanged", "payload": "0x1", "expect": ["event:1:chainChanged"] },
+        { "op": "event", "doc": 2, "event": "accountsChanged", "payload": [], "expect": ["event:2:accountsChanged"] },
+        { "op": "portClose", "doc": 2, "expect": [] },
+        { "op": "event", "doc": 2, "event": "chainChanged", "payload": "0x1", "expect": [] }
+      ]
+    },
+    {
+      "name": "envelopes over the REQUEST limits",
+      "steps": [
+        { "op": "connect", "doc": 1, "expect": ["activated:1"] },
+        { "op": "request", "doc": 1, "method": "eth_call", "fill": { "kind": "string", "n": 1048176 }, "expect": ["error:1:{id}:REQUEST_TOO_LARGE"] },
+        { "op": "request", "doc": 1, "method": "eth_call", "fill": { "kind": "string", "n": 1047576 }, "expect": ["native:request:{id}:read"] },
+        { "op": "request", "doc": 1, "method": "eth_call", "fill": { "kind": "array", "n": 4074 }, "expect": ["error:1:{id}:REQUEST_TOO_LARGE"] },
+        { "op": "request", "doc": 1, "method": "eth_call", "fill": { "kind": "array", "n": 4073 }, "expect": ["native:request:{id}:read"] }
+      ]
+    },
+    {
+      "name": "dispatcher unreachable",
+      "steps": [
+        { "op": "connect", "doc": 1, "expect": ["activated:1"] },
+        { "op": "nativeDown", "expect": [] },
+        { "op": "request", "doc": 1, "method": "eth_chainId", "expect": ["error:1:{id}:UNAVAILABLE"] }
+      ]
+    },
+    {
+      "name": "shutdown answers every waiting request in document then arrival order",
+      "steps": [
+        { "op": "connect", "doc": 1, "expect": ["activated:1"] },
+        { "op": "connect", "doc": 2, "expect": ["activated:2"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "repeat": 2, "expect": ["native:request:{id}:read"] },
+        { "op": "request", "doc": 2, "method": "eth_blockNumber", "expect": ["native:request:{id}:read"] },
+        { "op": "request", "doc": 1, "method": "eth_blockNumber", "expect": ["native:request:{id}:read"] },
+        { "op": "shutdown", "expect": ["error:1:1:CONNECTION_CLOSED", "error:1:2:CONNECTION_CLOSED", "error:1:4:CONNECTION_CLOSED", "error:2:3:CONNECTION_CLOSED"] }
+      ]
+    }
+  ]
+}

@@ -540,15 +540,12 @@ pub fn accounts_value(accounts: &[[u8; 20]]) -> Value {
     )
 }
 
-/// Encodes an event (spec/05 §6.1, golden key order).
+/// The wire name and payload of an event (spec/05 §6.1 `event`, `payload`). (2026-12-05
+/// spec/15 §7.6 A4-3: split out of [`encode_event`] unchanged so the Android document router
+/// builds the same payload for its page message.)
 #[must_use]
-pub fn encode_event(
-    session_id: &Id32,
-    out_sequence: u64,
-    activation_nonce: &Id32,
-    event: &BrowserEvent,
-) -> Vec<u8> {
-    let (name, payload) = match event {
+pub fn event_parts(event: &BrowserEvent) -> (&'static str, Value) {
+    match event {
         BrowserEvent::AccountsChanged(accounts) => ("accountsChanged", accounts_value(accounts)),
         BrowserEvent::ChainChanged(chain_id) => {
             ("chainChanged", json_str(&chain_id_hex(*chain_id)))
@@ -565,7 +562,18 @@ pub fn encode_event(
             "btcAccountsChanged",
             Value::Array(addresses.iter().map(|address| json_str(address)).collect()),
         ),
-    };
+    }
+}
+
+/// Encodes an event (spec/05 §6.1, golden key order).
+#[must_use]
+pub fn encode_event(
+    session_id: &Id32,
+    out_sequence: u64,
+    activation_nonce: &Id32,
+    event: &BrowserEvent,
+) -> Vec<u8> {
+    let (name, payload) = event_parts(event);
     yw_json::to_vec(&json_object(vec![
         ("namespace", json_str(NAMESPACE)),
         ("version", json_u64(PROTOCOL_VERSION)),

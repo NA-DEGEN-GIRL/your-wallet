@@ -11,6 +11,11 @@
 //! [`read::run_worker`] threads; approval-class requests go to the UI thread as
 //! [`DappEvent::Request`]. The UI owns meta; grants changed by the reader thread (revoke,
 //! chain switch) are mirrored to meta through [`DappEvent::GrantChanged`].
+//!
+//! (2026-12-05 A4-3, spec/15 §7.6) [`router`] is the Android document router: the extension
+//! background router's limits, deadlines and envelope building in Rust, in front of the same
+//! [`BrowserCore`]. Windows keeps the extension's router; the shared golden
+//! `extension/native-host/v1-router.golden.json` keeps the two the same.
 
 pub mod chain_params;
 pub mod dispatch;
@@ -18,6 +23,7 @@ pub mod envelope;
 pub mod grants;
 pub mod params;
 pub mod read;
+pub mod router;
 
 use yw_core::evm::address::Address;
 use yw_core::evm::chain::ChainInfo;
