@@ -1752,3 +1752,76 @@ fn below_api_35_a_window_is_not_watched() {
     let shown = watched.touch.presentation(true);
     assert!(format!("{shown:?}").contains("Activated"), "{shown:?}");
 }
+
+/// 2026-12-04 A5-6 (spec/15 §9.1): a screenshot or recording signal brings its band (after every
+/// other band) and, as every band change, is a display change: the regions seen and the arm start
+/// again. The same signal again changes nothing; another window's is no signal. The model names
+/// the reject region (the one node an accessibility service may act on, as Back).
+#[test]
+fn a_capture_signal_bands_and_is_a_display_change() {
+    use yw_engine::protection::Band;
+    let mut lab = Lab::new();
+    let frames = lab.opened(20_000);
+    let model = drawn_models(&frames).pop().unwrap();
+    let reject = lab
+        .map()
+        .zones
+        .iter()
+        .find(|zone| zone.hit == Hit::Reject)
+        .map(|zone| zone.rect)
+        .unwrap();
+    assert!(
+        model.contains(&format!(
+            r#""reject":[{},{},{},{}]"#,
+            reject.left, reject.top, reject.right, reject.bottom
+        )),
+        "{model}"
+    );
+    see_and_wait(&mut lab);
+    assert!(lab.host.approval().armed_since().is_some());
+    let before = lab.map().rev;
+    let win = lab.win;
+    lab.later(5);
+    let frames = lab.send(&format!(r#"{{"t":"a_capture","win":{win},"e":"shot"}}"#));
+    let frames = lab.answer(frames);
+    // A band's first sentence (the model breaks its lines).
+    let first = |band: Band| {
+        band.text(yw_core::lang::Lang::Ko)
+            .split('.')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let captured = first(Band::Captured);
+    let model = drawn_models(&frames).pop().unwrap();
+    assert!(model.contains(&captured), "{model}");
+    assert!(lab.map().rev > before);
+    assert_eq!(
+        lab.host.approval().armed_since(),
+        None,
+        "the arm starts again"
+    );
+    let rev = lab.map().rev;
+    lab.later(5);
+    assert!(
+        lab.send(&format!(r#"{{"t":"a_capture","win":{win},"e":"shot"}}"#))
+            .is_empty()
+    );
+    lab.later(5);
+    let other = win + 1;
+    assert!(
+        lab.send(&format!(
+            r#"{{"t":"a_capture","win":{other},"e":"rec_on"}}"#
+        ))
+        .iter()
+        .all(|frame| !frame.contains("a_model"))
+    );
+    assert_eq!(lab.map().rev, rev);
+    lab.later(5);
+    let frames = lab.send(&format!(r#"{{"t":"a_capture","win":{win},"e":"rec_on"}}"#));
+    let model = drawn_models(&lab.answer(frames)).pop().unwrap();
+    let recorded = first(Band::Recorded);
+    let shot = model.find(&captured).unwrap();
+    assert!(shot < model.find(&recorded).unwrap(), "{model}");
+    assert!(lab.shown().is_some());
+}

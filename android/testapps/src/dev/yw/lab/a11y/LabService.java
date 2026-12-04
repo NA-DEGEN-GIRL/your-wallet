@@ -27,8 +27,11 @@ import java.util.List;
  * {@code tap X Y [MS]} injects a gesture with dispatchGesture (P0-14: refused for a non-tool service from API 36 on a
  * data-sensitive window), {@code dump} reads every window's nodes (counts, classes, texts, actions: what the service can
  * read of the wallet), {@code click} performs ACTION_CLICK on every clickable node of the wallet, {@code settext} (2026-11-29
- * A5-1 review) fills one plain edit of the wallet's main screen in one step for the lab's scripts, {@code off} removes the
- * cover. Every result is logged under the tag YwLab.
+ * A5-1 review) fills one plain edit of the wallet's main screen in one step for the lab's scripts, {@code poke} (2026-12-04
+ * A5-6) performs ACTION_CLICK, ACTION_LONG_CLICK and ACTION_SELECT on every node of the wallet's windows whether or not it
+ * says it is clickable (the screen-reader nodes of the approval window, the app keyboard and the word grid among them;
+ * {@code --es only T} or {@code --es skip T} narrows it to the nodes whose label holds T or not), and {@code off} removes
+ * the cover. Every result is logged under the tag YwLab.
  */
 public final class LabService extends AccessibilityService {
     static final String TAG = "YwLab";
@@ -147,6 +150,55 @@ public final class LabService extends AccessibilityService {
             done = edits.get(index).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
         }
         Log.i(TAG, "a11y settext pkg=" + pkg + " edits=" + edits.size() + " index=" + index + " done=" + done);
+    }
+
+    /**
+     * Acts on every node of the wallet's windows (2026-12-04 A5-6, spec/15 §8.3): ACTION_CLICK, ACTION_LONG_CLICK and
+     * ACTION_SELECT, each logged with the node's class, label and the result, so that a node that acts where it must not
+     * shows as {@code true}. {@code only}/{@code skip} (may be null) narrow it by label.
+     */
+    void poke(String only, String skip) {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        int poked = 0;
+        int acted = 0;
+        for (AccessibilityWindowInfo window : windows == null ? java.util.Collections.<AccessibilityWindowInfo>emptyList() : windows) {
+            AccessibilityNodeInfo root = window.getRoot();
+            String pkg = root == null || root.getPackageName() == null ? "?" : root.getPackageName().toString();
+            if (!pkg.startsWith("dev.yw.app") || !(window.isActive() || window.isFocused())) {
+                continue; // only the wallet window in front (never the main screen's buttons behind it)
+            }
+            java.util.List<AccessibilityNodeInfo> all = new java.util.ArrayList<>();
+            collect(root, all);
+            for (AccessibilityNodeInfo node : all) {
+                String label = String.valueOf(node.getText()) + "/" + node.getContentDescription();
+                if ((only != null && !label.contains(only)) || (skip != null && label.contains(skip))) {
+                    continue;
+                }
+                poked++;
+                boolean click = node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                boolean longClick = node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK);
+                boolean select = node.performAction(AccessibilityNodeInfo.ACTION_SELECT);
+                if (click || longClick || select) {
+                    acted++;
+                }
+                android.graphics.Rect at = new android.graphics.Rect();
+                node.getBoundsInScreen(at);
+                Log.i(TAG, "a11y poke window=" + window.getType() + " " + node.getClassName() + " [" + label + "] at="
+                        + at.toShortString() + " clickable=" + node.isClickable() + " click=" + click + " long=" + longClick
+                        + " select=" + select);
+            }
+        }
+        Log.i(TAG, "a11y poke done poked=" + poked + " acted=" + acted);
+    }
+
+    private static void collect(AccessibilityNodeInfo node, java.util.List<AccessibilityNodeInfo> out) {
+        if (node == null || out.size() > 600) {
+            return;
+        }
+        out.add(node);
+        for (int at = 0; at < node.getChildCount(); at++) {
+            collect(node.getChild(at), out);
+        }
     }
 
     private static void editable(AccessibilityNodeInfo node, java.util.List<AccessibilityNodeInfo> out) {

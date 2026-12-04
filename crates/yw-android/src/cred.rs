@@ -59,6 +59,7 @@ use yw_engine::secure_field::{Charset, SecretField};
 use yw_engine::wire::Drawn;
 use yw_json::{Number, Object, Value};
 
+use crate::capture::Captures;
 use crate::presentation::{Presentation, Report};
 use crate::secret_host::{FillItem, handle, parse_handle};
 use crate::secret_keys::{Control, Edge, KeyEvent, KeyTarget};
@@ -103,6 +104,16 @@ struct OpenWin {
     revealing: bool,
     /// The window has the focus (a reveal ends when it loses it).
     focused: bool,
+    /// The capture signals it heard (2026-12-04 A5-6, spec/15 §9.1, `crate::capture`).
+    captures: Captures,
+}
+
+impl OpenWin {
+    /// `base` with the overlay, cover and (2026-12-04 A5-6) capture bands of this window.
+    fn rebands(&self, base: Vec<Band>) -> Vec<Band> {
+        self.captures
+            .bands(with_cover(base, self.obscured, self.presentation.covered()))
+    }
 }
 
 /// One field's text.
@@ -371,6 +382,7 @@ impl CredHost {
                     presentation,
                     revealing: false,
                     focused: true,
+                    captures: Captures::NONE,
                 });
                 self.push_model(frames);
                 false
@@ -415,8 +427,7 @@ impl CredHost {
             // them; an obscured touch — a held `보기` ends and the overlay band shows.
             SecretInput::Facts { win, facts } => {
                 if let Some(open) = self.open.as_mut().filter(|open| open.win == win) {
-                    let fresh =
-                        with_cover(bands(facts), open.obscured, open.presentation.covered());
+                    let fresh = open.rebands(bands(facts));
                     if fresh != open.bands {
                         open.bands = fresh;
                         self.push_model(frames);
@@ -429,11 +440,8 @@ impl CredHost {
                     open.revealing = false;
                     if !open.obscured {
                         open.obscured = true;
-                        open.bands = with_cover(
-                            core::mem::take(&mut open.bands),
-                            true,
-                            open.presentation.covered(),
-                        );
+                        let base = core::mem::take(&mut open.bands);
+                        open.bands = open.rebands(base);
                         logging::info("secret", "cred.obscured", &[]);
                     }
                     self.push_model(frames);
@@ -447,6 +455,20 @@ impl CredHost {
                 self.present(win, report, frames);
                 false
             }
+            // 2026-12-04 A5-6 (spec/15 §9.1): a capture signal's band, a warning only.
+            SecretInput::Capture { win, signal } => {
+                if let Some(open) = self.open.as_mut().filter(|open| open.win == win)
+                    && open.captures.take(signal)
+                {
+                    let base = core::mem::take(&mut open.bands);
+                    open.bands = open.rebands(base);
+                    logging::info("secret", "cred.capture_signal", &[]);
+                    self.push_model(frames);
+                }
+                false
+            }
+            // A credential window takes no paste (spec/15 §9.2, §9.4): a paste answer is none of its.
+            SecretInput::Clip { .. } => false,
         }
     }
 
@@ -465,7 +487,8 @@ impl CredHost {
             if covered {
                 open.revealing = false;
             }
-            open.bands = with_cover(core::mem::take(&mut open.bands), open.obscured, covered);
+            let base = core::mem::take(&mut open.bands);
+            open.bands = open.rebands(base);
             self.push_model(frames);
         }
     }

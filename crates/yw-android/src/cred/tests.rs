@@ -733,3 +733,75 @@ fn the_dots_frame() {
     assert!(CredHost::owns_serial(SERIAL_BASE));
     assert!(!CredHost::owns_serial(SERIAL_BASE - 1));
 }
+
+/// 2026-12-04 A5-6 (spec/15 §9.1, §9.4): the credential window takes the capture signals as the
+/// secret windows do (the bands after every other, a screenshot's to the end), and no paste: it
+/// draws no `붙여넣기`, and a paste press or an `s_clip` changes nothing.
+#[test]
+fn capture_bands_and_no_paste_in_the_credential_window() {
+    use yw_engine::protection::Band;
+    let captured = Band::Captured.text(Lang::Ko).into_owned();
+    let recorded = Band::Recorded.text(Lang::Ko).into_owned();
+    let last_model = |frames: &[String]| -> Option<String> {
+        frames
+            .iter()
+            .rev()
+            .find(|frame| frame.starts_with(r#"{"t":"s_model","#))
+            .cloned()
+    };
+    let store = Store::default();
+    let mut host = host(RpcTemplate::Alchemy, &store);
+    let _ = host.start();
+    let frames = open(&mut host, CredField::AlchemyKey, 1);
+    let model = last_model(&frames).unwrap();
+    assert!(!model.contains(r#""b":"paste""#), "{model}");
+    typed(&mut host, 1, "abc");
+    let field = i64::try_from(handle(1, FillItem::Field(0))).unwrap();
+    for input_text in [
+        r#"{"t":"s_btn","win":1,"b":"paste","i":0,"e":"down"}"#,
+        r#"{"t":"s_btn","win":1,"b":"paste","i":0,"e":"up"}"#,
+        r#"{"t":"s_clip","win":1,"id":1}"#,
+    ] {
+        let (_, frames) = input(&mut host, input_text);
+        assert!(
+            frames.iter().all(|frame| !frame.contains("s_paste")),
+            "{input_text}: {frames:?}"
+        );
+    }
+    let _ = input(
+        &mut host,
+        r#"{"t":"s_btn","win":1,"b":"reveal","i":0,"e":"down"}"#,
+    );
+    assert_eq!(host.secret_fill(field).unwrap().as_slice(), units("abc"));
+    let _ = input(
+        &mut host,
+        r#"{"t":"s_btn","win":1,"b":"reveal","i":0,"e":"up"}"#,
+    );
+    let (_, frames) = input(&mut host, r#"{"t":"s_capture","win":1,"e":"rec_on"}"#);
+    let model = last_model(&frames).unwrap();
+    assert_eq!(model.matches(&recorded).count(), 1, "{model}");
+    let (_, frames) = input(&mut host, r#"{"t":"s_capture","win":2,"e":"shot"}"#);
+    assert!(last_model(&frames).is_none(), "another window");
+    let (_, frames) = input(&mut host, r#"{"t":"s_capture","win":1,"e":"shot"}"#);
+    let model = last_model(&frames).unwrap();
+    let shot = model.find(&captured).unwrap();
+    assert!(shot < model.find(&recorded).unwrap(), "{model}");
+    let (_, frames) = input(&mut host, r#"{"t":"s_capture","win":1,"e":"rec_off"}"#);
+    let model = last_model(&frames).unwrap();
+    assert!(
+        model.contains(&captured) && !model.contains(&recorded),
+        "{model}"
+    );
+    // Facts again keep the screenshot's band.
+    let (_, frames) = input(
+        &mut host,
+        r#"{"t":"s_facts","win":1,"sdk":"y","patch":"","adb":false,"adbw":false,"a11yn":null,"a11y":[]}"#,
+    );
+    if let Some(model) = last_model(&frames) {
+        assert!(model.contains(&captured), "{model}");
+    }
+    let drawn = texts(&host.resync());
+    let model = last_model(&drawn).unwrap();
+    assert_eq!(model.matches(&captured).count(), 1, "{model}");
+    assert_eq!(host.cred().open_win(), Some(1));
+}

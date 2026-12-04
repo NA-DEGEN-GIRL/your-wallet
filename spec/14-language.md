@@ -1615,6 +1615,8 @@
 | APP_MORE | {0} 외 {1}개 | {0} and {1} more |
 | BAND_OVERLAY | 다른 앱이 화면 위에 있습니다. 가려진 동안의 누름은 받지 않습니다 | Another app is on top of the screen. Touches while it covers this window are ignored. |
 | BAND_COVERED | 다른 앱의 창이 이 창을 덮고 있을 수 있습니다. 덮인 자리의 누름은 이 창에 오지 않고 그 앱이 받을 수 있으니, 그 창을 닫고 입력하세요 | Another app's window may be covering this window. Taps on the covered part do not reach this window and may go to that app, so close it before you type. |
+| BAND_CAPTURED | 이 창이 열린 동안 화면이 캡처되었습니다. 직접 하지 않았다면 다른 앱이나 컴퓨터가 화면을 가져가고 있을 수 있습니다 | The screen was captured while this window was open. If you did not do it, another app or a computer may be taking the screen. |
+| BAND_RECORDED | 화면이 녹화되거나 공유되고 있습니다. 직접 시작하지 않았다면 이 창을 닫고 녹화를 멈추세요 | The screen is being recorded or shared. If you did not start this, close this window and stop the recording. |
 
 <!-- catalogue: yw_engine::received::btc::text -->
 
@@ -3384,6 +3386,10 @@
 | LATER | 나중에 | Later |
 | CANCEL | 취소 | Cancel |
 | CLEAR_ALL | 모두 지우기 | Clear all |
+| PASTE | 붙여넣기 | Paste |
+| PASTE_CLEARED_PHONE | 붙여넣은 뒤 클립보드를 비웠습니다. 키보드 앱이 클립보드 기록을 따로 둔다면 그 항목도 지우세요. | The clipboard was emptied after pasting. If your keyboard app keeps its own clipboard history, delete that entry too. |
+| PASTE_EDGE_SPACE | 앞/뒤 공백이 포함되어 있습니다. 공백도 그대로 비밀번호·passphrase의 일부가 됩니다. | It starts or ends with a space. Spaces become part of the password or passphrase as they are. |
+| PASTE_EMPTY | 클립보드에 붙여넣을 글자가 없습니다. | The clipboard holds no text to paste. |
 | COPY | 복사 | Copy |
 | BACKUP_RETRY | 입력한 단어 중 종이와 다른 것이 있습니다. 같은 위치({0}·{1}·{2}·{3}번째)를 다시 묻습니다. {4} | Some of the words you entered differ from your paper. The same positions (words {0}, {1}, {2} and {3}) are asked again. {4} |
 | BACKUP_RETRY_WORDS_AGAIN | 종이에 잘못 적었을 수 있으니, 이 창을 닫고 복구 단어를 다시 보면서 이 네 단어를 종이와 대조해 고치세요. | You may have written them down wrong: close this window, view the recovery words again and correct these four words on your paper. |

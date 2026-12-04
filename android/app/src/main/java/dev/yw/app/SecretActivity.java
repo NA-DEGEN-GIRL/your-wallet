@@ -1,6 +1,8 @@
 package dev.yw.app;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -61,6 +63,17 @@ import java.util.List;
  * right after its ready ({@link PresentationWatch}) and sends {@code s_present} when it changes; Rust shows the overlay
  * band until the first {@code on}, while another window (a picture-in-picture window over the keyboard) covers a part of
  * it, and for good after {@code fail}, and ends a held button when it is covered. Typing is not blocked.
+ *
+ * <p>2026-12-04 A5-6 (spec/15 §9.4, §9.1, §8.3): <b>paste</b> — the password, passphrase and PIN windows draw Rust's
+ * {@code 붙여넣기} button; its release goes to Rust like every button, and only Rust's {@code s_paste} for this window
+ * makes it read the clipboard ({@link #paste}): only while it is ready, not closed, in front and FLAG_SECURE; the text
+ * goes to the paste id by {@link Native#ioComplete} as UTF-16LE bytes (zeroed right after), never through
+ * {@link Native#call}; the clipboard is emptied when it held text; then {@code s_clip} names the id. The window reads the
+ * clipboard nowhere else. <b>Capture</b> — while it is started the screenshot (API 34+) and recording (API 35+)
+ * callbacks send {@code s_capture} ({@link CaptureWatch}); Rust adds a warning band, nothing more. <b>Screen reader</b>
+ * — from API 34 the keyboard's keys and W08's word cells are nodes with a glyph or a number and no action
+ * ({@link KeyPad}, {@link SecretBox}); the window's buttons have no click listener, so a service's click does nothing and
+ * a screen reader's double tap is a touch.
  */
 public final class SecretActivity extends Activity implements SecretWindows.Win {
     /** The intent extra: the secret session's serial. */
@@ -115,6 +128,8 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
     private final DeviceFacts.Watch watch = new DeviceFacts.Watch(this::factsChanged);
     /** 2026-12-03 A3-13f (spec/15 §8.2, §18 93): whether the window is shown whole (API 35+). */
     private final PresentationWatch presentation = new PresentationWatch();
+    /** 2026-12-04 A5-6 (spec/15 §9.1): the screenshot and recording callbacks while the window is started. */
+    private final CaptureWatch capture = new CaptureWatch();
     private LinearLayout candidates;
     private KeyPad keypad;
     private Object model;
@@ -266,6 +281,16 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
                 Screen.send(SecretWire.present(win, word));
             }
         });
+        watchCaptures();
+    }
+
+    /** The capture callbacks, from the ready on, while the window is started (2026-12-04 A5-6). */
+    private void watchCaptures() {
+        capture.start(this, word -> {
+            if (readySent && !closedByRust) {
+                Screen.send(SecretWire.capture(win, word));
+            }
+        });
     }
 
     @Override
@@ -273,6 +298,9 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         super.onStart();
         Screen.started(this);
         main.postDelayed(tick, UiWire.TICK_MS);
+        if (readySent && !closedByRust) {
+            watchCaptures();
+        }
         if (model != null) {
             draw(model);
         }
@@ -280,6 +308,7 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
 
     @Override
     protected void onStop() {
+        capture.stop();
         main.removeCallbacks(tick);
         held.clear();
         wipeAll();
@@ -330,6 +359,8 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
     protected void onDestroy() {
         watch.stop(this);
         presentation.stop();
+        capture.end();
+        capture.stop();
         wipeAll();
         Screen.secretDestroyed(this);
         if (!closedByRust && serial >= 0) {
@@ -355,6 +386,7 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
     public void closeFromRust() {
         closedByRust = true;
         presentation.stop();
+        capture.end();
         wipeAll();
         finish();
         // 2026-11-28 A3-10 review: no window is started from this one any more (Screen, StartFrom).
@@ -368,6 +400,48 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         }
         model = frame;
         draw(frame);
+    }
+
+    /**
+     * Rust's {@code s_paste} for this window (2026-12-04 A5-6, spec/15 §9.4; class doc): the clipboard's text to paste id
+     * {@code id}, or a status. Refused (nothing read, the clipboard left as it is) unless the window is ready, not closed,
+     * in front and FLAG_SECURE. A clipboard that held text is emptied, whether the text was taken or too long.
+     */
+    void paste(long id) {
+        if (id < 0) {
+            return;
+        }
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        if (!readySent || closedByRust || !hasWindowFocus() || !secure() || clipboard == null) {
+            Native.ioComplete(id, IoFrame.CLIP_REFUSED, null);
+            if (readySent) {
+                Screen.send(SecretWire.clip(win, id));
+            }
+            return;
+        }
+        int status;
+        byte[] body = null;
+        try {
+            ClipData clip = clipboard.getPrimaryClip();
+            CharSequence text = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;
+            status = ClipText.status(text);
+            if (status == IoFrame.OK) {
+                body = ClipText.utf16le(text);
+            }
+            if (text != null && text.length() > 0) {
+                clipboard.clearPrimaryClip();
+            }
+        } catch (RuntimeException refused) {
+            status = IoFrame.CLIP_REFUSED;
+            ClipText.wipe(body);
+            body = null;
+        }
+        try {
+            Native.ioComplete(id, status, status == IoFrame.OK ? body : null);
+        } finally {
+            ClipText.wipe(body);
+        }
+        Screen.send(SecretWire.clip(win, id));
     }
 
     private void wipeAll() {

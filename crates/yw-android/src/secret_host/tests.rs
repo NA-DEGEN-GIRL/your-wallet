@@ -22,6 +22,7 @@ use yw_engine::wallet::{AppMode, PasswordAction, Purpose, Screen, Wallet};
 use yw_engine::wire::InputOutcome;
 
 use super::{FillItem, handle, parse_handle};
+use crate::io_request::{IoBroker, status};
 use crate::secret_keys::{TARGET_PICK, field_token};
 use crate::ui_host::UiHost;
 
@@ -54,6 +55,11 @@ impl AppStore for NoFiles {
 }
 
 fn host() -> UiHost {
+    host_with(None)
+}
+
+/// [`host`] with the broker of the paste ids (2026-12-04 A5-6), or none.
+fn host_with(clip: Option<&'static IoBroker>) -> UiHost {
     let clock = Arc::new(crate::clock::AndroidClock::new());
     let mut wallet = Wallet::new(
         Box::new(NoFiles),
@@ -73,6 +79,9 @@ fn host() -> UiHost {
     wallet.mode = AppMode::NoVault;
     wallet.screen = Screen::FirstRun;
     let mut host = UiHost::new(wallet);
+    if let Some(broker) = clip {
+        host = host.with_clip(broker);
+    }
     let _ = host.start();
     host
 }
@@ -1327,4 +1336,213 @@ fn every_keyboard_mode_is_a_java_layout() {
             "KeyLayout.rows has no {mode}"
         );
     }
+}
+
+/// The paste id of the last `s_paste` frame of window `win` of session `serial`.
+fn paste_id(frames: &[String], serial: u64, win: u32) -> u64 {
+    let head = format!(r#"{{"t":"s_paste","serial":{serial},"win":{win},"id":"#);
+    frames
+        .iter()
+        .rev()
+        .find_map(|frame| frame.strip_prefix(&head))
+        .expect("an s_paste frame")
+        .trim_end_matches('}')
+        .parse()
+        .unwrap()
+}
+
+fn utf16le(text: &str) -> yw_core::secret::Zeroizing<Vec<u8>> {
+    yw_core::secret::Zeroizing::new(
+        text.encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<u8>>(),
+    )
+}
+
+fn paste(host: &mut UiHost, win: u32) -> Vec<String> {
+    let mut frames = button(host, win, "paste", 0, "down");
+    frames.extend(button(host, win, "paste", 0, "up"));
+    frames
+}
+
+/// 2026-12-04 A5-6 (spec/15 §9.4): a password window draws `붙여넣기`; its release asks Java for
+/// one paste id (`s_paste`), and the broker's answer of that id, named by `s_clip` (no text in any
+/// input or frame), fills the active field once and tells that the clipboard was emptied. An
+/// answer of another id or window, one after another input of the window, or none in time does
+/// nothing to the field.
+#[test]
+fn a_paste_fills_the_active_field_once() {
+    let broker: &'static IoBroker = Box::leak(Box::new(IoBroker::new()));
+    let mut host = host_with(Some(broker));
+    let _ = press(&mut host, Press::Core(CorePress::FirstCreate));
+    let serial = opened(&press(&mut host, Press::Core(CorePress::CreateNext)));
+    let frames = send(&mut host, &ready(serial, 1, true));
+    let model = last_model(&frames);
+    assert!(
+        model.contains(r#"{"b":"paste","label":"붙여넣기","on":true"#),
+        "{model}"
+    );
+    // The down does nothing; the up asks.
+    assert!(
+        button(&mut host, 1, "paste", 0, "down")
+            .iter()
+            .all(|frame| !frame.contains("s_paste"))
+    );
+    let frames = button(&mut host, 1, "paste", 0, "up");
+    let id = paste_id(&frames, serial, 1);
+    assert!(
+        last_model(&frames).contains(r#"{"b":"paste","label":"붙여넣기","on":false"#),
+        "a second press waits"
+    );
+    assert!(broker.complete(id, status::OK, utf16le(PASSWORD)));
+    // Another window's s_clip of the id takes the answer and drops it.
+    let frames = send(&mut host, &format!(r#"{{"t":"s_clip","win":2,"id":{id}}}"#));
+    assert!(frames.iter().all(|frame| !frame.contains("horse")));
+    assert_eq!(fill(&host, 1, FillItem::Field(0)), Some(String::new()));
+    // Asked again: the right window and id fill the field.
+    let id = paste_id(&paste(&mut host, 1), serial, 1);
+    let _ = send(
+        &mut host,
+        &format!(r#"{{"t":"s_clip","win":1,"id":{}}}"#, id + 1),
+    );
+    assert!(broker.complete(id, status::OK, utf16le(PASSWORD)));
+    let frames = send(&mut host, &format!(r#"{{"t":"s_clip","win":1,"id":{id}}}"#));
+    assert!(frames.iter().all(|frame| !frame.contains("horse")));
+    let model = last_model(&frames);
+    assert!(
+        model.contains(text::PASTE_CLEARED_PHONE.get(Lang::Ko)),
+        "{model}"
+    );
+    assert!(model.contains(r#""right":"16/128""#), "{model}");
+    assert_eq!(
+        fill(&host, 1, FillItem::Field(0)).map(|dots| dots.chars().count()),
+        Some(16)
+    );
+    // Taken once: the same s_clip again changes nothing.
+    let _ = send(&mut host, &format!(r#"{{"t":"s_clip","win":1,"id":{id}}}"#));
+    assert_eq!(
+        fill(&host, 1, FillItem::Field(0)).map(|dots| dots.chars().count()),
+        Some(16)
+    );
+    // A key between the press and the answer ends the paste.
+    let id = paste_id(&paste(&mut host, 1), serial, 1);
+    let _ = typed(&mut host, 1, 0, "z");
+    assert!(
+        !broker.complete(id, status::OK, utf16le("pasted")),
+        "forgotten"
+    );
+    let _ = send(&mut host, &format!(r#"{{"t":"s_clip","win":1,"id":{id}}}"#));
+    assert_eq!(
+        fill(&host, 1, FillItem::Field(0)).map(|dots| dots.chars().count()),
+        Some(17)
+    );
+    // An empty clipboard and a too long text: lines, no field change.
+    let id = paste_id(&paste(&mut host, 1), serial, 1);
+    assert!(broker.complete(
+        id,
+        status::CLIP_EMPTY,
+        yw_core::secret::Zeroizing::new(Vec::new())
+    ));
+    let frames = send(&mut host, &format!(r#"{{"t":"s_clip","win":1,"id":{id}}}"#));
+    assert!(last_model(&frames).contains(text::PASTE_EMPTY.get(Lang::Ko)));
+    let id = paste_id(&paste(&mut host, 1), serial, 1);
+    assert!(broker.complete(
+        id,
+        status::CLIP_TOO_LONG,
+        yw_core::secret::Zeroizing::new(Vec::new())
+    ));
+    let frames = send(&mut host, &format!(r#"{{"t":"s_clip","win":1,"id":{id}}}"#));
+    assert!(last_model(&frames).contains("E-INP-018"), "{frames:?}");
+    assert_eq!(
+        fill(&host, 1, FillItem::Field(0)).map(|dots| dots.chars().count()),
+        Some(17)
+    );
+    // No answer in time: E-SEC-002, and a late answer is no paste.
+    let id = paste_id(&paste(&mut host, 1), serial, 1);
+    host.wallet_mut().clock = Arc::new(Later(30_000));
+    let frames = send(&mut host, r#"{"t":"tick"}"#);
+    assert!(last_model(&frames).contains("E-SEC-002"), "{frames:?}");
+    assert!(!broker.complete(id, status::OK, utf16le("late")));
+    assert_eq!(
+        fill(&host, 1, FillItem::Field(0)).map(|dots| dots.chars().count()),
+        Some(17)
+    );
+    assert_eq!(broker.waiting(), 0);
+}
+
+/// 2026-12-04 A5-6 (spec/15 §9.4): with no paste id to be had the press fails at once
+/// (E-SEC-002); the word, key and display windows draw no `붙여넣기` and take no paste press.
+#[test]
+fn a_paste_only_where_offered() {
+    let mut host = host();
+    let _ = press(&mut host, Press::Core(CorePress::FirstCreate));
+    let serial = opened(&press(&mut host, Press::Core(CorePress::CreateNext)));
+    let _ = send(&mut host, &ready(serial, 1, true));
+    let frames = paste(&mut host, 1);
+    assert!(frames.iter().all(|frame| !frame.contains("s_paste")));
+    assert!(last_model(&frames).contains("E-SEC-002"), "{frames:?}");
+    // W05: the words window.
+    let broker: &'static IoBroker = Box::leak(Box::new(IoBroker::new()));
+    let mut host = host_with(Some(broker));
+    host.wallet_mut()
+        .open_input(SecretKind::Mnemonic, Purpose::ImportMnemonic, false);
+    host.drain();
+    let serial = opened(&texts(&host.take_frames()));
+    let frames = send(&mut host, &ready(serial, 1, true));
+    assert!(!last_model(&frames).contains(r#""b":"paste""#));
+    let frames = paste(&mut host, 1);
+    assert!(frames.iter().all(|frame| !frame.contains("s_paste")));
+    assert_eq!(fill(&host, 1, FillItem::Field(0)), Some(String::new()));
+    // W08: a display window.
+    let serial = {
+        let _ = send(&mut host, r#"{"t":"s_back","win":1}"#);
+        display(&mut host)
+    };
+    let frames = send(&mut host, &ready(serial, 5, true));
+    assert!(!last_model(&frames).contains(r#""b":"paste""#));
+    assert!(
+        paste(&mut host, 5)
+            .iter()
+            .all(|frame| !frame.contains("s_paste"))
+    );
+    assert_eq!(broker.waiting(), 0);
+}
+
+/// 2026-12-04 A5-6 (spec/15 §9.1): a screenshot's band stays until the window closes, a
+/// recording's follows it; both go after every other band; nothing else of the window changes.
+#[test]
+fn capture_signals_band_the_secret_window() {
+    use yw_engine::protection::Band;
+    let mut host = host();
+    let _ = press(&mut host, Press::Core(CorePress::FirstCreate));
+    let serial = opened(&press(&mut host, Press::Core(CorePress::CreateNext)));
+    let frames = send(&mut host, &ready(serial, 1, true));
+    let captured = Band::Captured.text(Lang::Ko);
+    let recorded = Band::Recorded.text(Lang::Ko);
+    assert!(!last_model(&frames).contains(&*captured));
+    let frames = send(&mut host, r#"{"t":"s_capture","win":1,"e":"rec_on"}"#);
+    assert!(last_model(&frames).contains(&*recorded));
+    let frames = send(&mut host, r#"{"t":"s_capture","win":1,"e":"shot"}"#);
+    let model = last_model(&frames);
+    let debugging = model.find(&*Band::Debugging.text(Lang::Ko)).unwrap();
+    let shot = model.find(&*captured).unwrap();
+    assert!(
+        debugging < shot && shot < model.find(&*recorded).unwrap(),
+        "{model}"
+    );
+    assert!(
+        send(&mut host, r#"{"t":"s_capture","win":1,"e":"shot"}"#).is_empty(),
+        "no change"
+    );
+    assert!(
+        send(&mut host, r#"{"t":"s_capture","win":2,"e":"rec_off"}"#).is_empty(),
+        "another window"
+    );
+    let frames = send(&mut host, r#"{"t":"s_capture","win":1,"e":"rec_off"}"#);
+    let model = last_model(&frames);
+    assert!(
+        model.contains(&*captured) && !model.contains(&*recorded),
+        "{model}"
+    );
+    assert!(host.wallet().secret_open());
 }

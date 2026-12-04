@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- spec/15 §9.1 (2026-12-04 A5-6): an assistant that takes the assist structure and screenshot. -->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="dev.yw.lab.probe.AssistSessions"
+    android:recognitionService="dev.yw.lab.probe.Recog"
+    android:supportsAssist="true" />

@@ -3664,11 +3664,13 @@ fn the_display_secret_moves_only_in_the_composition(files: &[Src]) {
     // A3-13f (spec/15 §8.2): and with its presentation state, the overlay band added while it is
     // not shown whole; before, the bands as given and five fields. 2026-12-03 android-a3 phase
     // review (spec/15 §8.2): the cover band instead (`with_cover`, no obscured touch yet); before,
-    // `with_overlay`.
+    // `with_overlay`. 2026-12-04 A5-6 (spec/15 §9.1, §9.4): and no capture signal heard yet and no
+    // paste waiting (`captures: Captures::NONE`, `paste: None`: plain data, the display window is
+    // never offered a paste); before, the six fields only.
     assert_eq!(
         body_of("fill_and_show"),
         [
-            "{*self.slot=Some(OpenWin{serial,win:window,form,bands:with_cover(core::mem::take(&mutself.bands),false,self.presentation.covered(),),obscured:false,presentation:self.presentation,});}"
+            "{*self.slot=Some(OpenWin{serial,win:window,form,bands:with_cover(core::mem::take(&mutself.bands),false,self.presentation.covered(),),obscured:false,presentation:self.presentation,captures:Captures::NONE,paste:None,});}"
         ],
         "AndroidDisplayHost::fill_and_show"
     );

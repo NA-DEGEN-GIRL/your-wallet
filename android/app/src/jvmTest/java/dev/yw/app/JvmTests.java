@@ -67,6 +67,13 @@ public final class JvmTests {
         run("an obscured touch cancels its gesture once", JvmTests::obscuredRule);
         run("a window's presentation words change only on a change, never after a failure or a stop",
                 JvmTests::presentationRule);
+        // 2026-12-04 A5-6 (spec/15 §9.4, §9.1, §8.3).
+        run("paste, clipboard and capture inputs are the bytes Rust decodes", JvmTests::pasteWire);
+        run("a paste's text is UTF-16LE, empty and too long are statuses, and it is wiped", JvmTests::clipText);
+        run("capture words: a screenshot each time, a recording only on a change, nothing after a stop",
+                JvmTests::captureRule);
+        run("screen-reader nodes: only reject acts, no word or approval action, lines clipped to the screen",
+                JvmTests::a11yNodes);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);
@@ -1036,6 +1043,97 @@ public final class JvmTests {
         first[0] = 0;
         check(IoFrame.aad(1)[0] == 'v', "aad is a fresh array");
         check(IoFrame.HEADER == 11 && IoFrame.WRAPPED_LEN == 60 && IoFrame.KEY_LEN == 32, "lengths");
+        // 2026-12-04 A5-6: yw-android io_request::status::CLIP_*.
+        check(IoFrame.CLIP_EMPTY == 15 && IoFrame.CLIP_TOO_LONG == 16 && IoFrame.CLIP_REFUSED == 17, "paste statuses");
+    }
+
+    /** yw-android secret_wire::tests and approval_wire::tests (2026-12-04 A5-6). */
+    private static void pasteWire() {
+        check(text(SecretWire.clip(2, 77)).equals("{\"t\":\"s_clip\",\"win\":2,\"id\":77}"), "s_clip");
+        for (String word : new String[] {CaptureRule.SHOT, CaptureRule.REC_ON, CaptureRule.REC_OFF}) {
+            check(text(SecretWire.capture(2, word)).equals("{\"t\":\"s_capture\",\"win\":2,\"e\":\"" + word + "\"}"),
+                    "s_capture " + word);
+            check(text(ApprovalWire.capture(2, word)).equals("{\"t\":\"a_capture\",\"win\":2,\"e\":\"" + word + "\"}"),
+                    "a_capture " + word);
+        }
+        check(CaptureRule.SHOT.equals("shot") && CaptureRule.REC_ON.equals("rec_on") && CaptureRule.REC_OFF.equals("rec_off"),
+                "words");
+        Object paste = Json.parse(utf8("{\"t\":\"s_paste\",\"serial\":3,\"win\":2,\"id\":77}"));
+        check(Json.number(paste, "serial", -1) == 3 && Json.number(paste, "win", -1) == 2
+                && Json.number(paste, "id", -1) == 77, "s_paste as Rust writes it");
+    }
+
+    private static void clipText() {
+        check(ClipText.UNITS_MAX == 4_096, "yw-android clip::PASTE_UNITS_MAX");
+        check(ClipText.status(null) == IoFrame.CLIP_EMPTY && ClipText.status("") == IoFrame.CLIP_EMPTY, "empty");
+        check(ClipText.status("x".repeat(4_096)) == IoFrame.OK, "4 096 units");
+        check(ClipText.status("x".repeat(4_097)) == IoFrame.CLIP_TOO_LONG, "4 097 units");
+        byte[] bytes = ClipText.utf16le("a\uac00\ud83d\ude00");
+        check(Arrays.equals(bytes, new byte[] {0x61, 0, 0x00, (byte) 0xac, 0x3d, (byte) 0xd8, 0x00, (byte) 0xde}),
+                "UTF-16LE, surrogates as they are");
+        ClipText.wipe(bytes);
+        check(Arrays.equals(bytes, new byte[8]), "wiped");
+        ClipText.wipe(null);
+    }
+
+    private static void captureRule() {
+        CaptureRule rule = new CaptureRule();
+        check(CaptureRule.SHOT.equals(rule.shot()) && CaptureRule.SHOT.equals(rule.shot()), "every screenshot");
+        check(rule.recording(false).equals(CaptureRule.REC_OFF), "the first state is sent");
+        check(rule.recording(false) == null, "same state: nothing");
+        check(CaptureRule.REC_ON.equals(rule.recording(true)) && rule.recording(true) == null, "on once");
+        check(CaptureRule.REC_OFF.equals(rule.recording(false)), "off");
+        rule.stop();
+        check(rule.shot() == null && rule.recording(true) == null, "nothing after a stop");
+    }
+
+    private static void a11yNodes() {
+        // Bands, two content lines (one scrolled out), a bar with reject inside its region and approve outside it.
+        String frame = "{\"t\":\"a_model\",\"win\":2,\"rev\":3,\"fonts\":[{\"r\":\"body\",\"h\":40,"
+                + "\"cp\":[97,98,44144,48512,49849,51064],\"w\":[10,11,20,20,20,20]}],"
+                + "\"top\":[{\"k\":\"text\",\"x\":0,\"y\":0,\"r\":\"body\",\"c\":\"warn_text\",\"s\":\"ab\",\"m\":[]}],"
+                + "\"view\":[0,100,1000,500],\"content\":2000,"
+                + "\"items\":[{\"k\":\"text\",\"x\":5,\"y\":10,\"r\":\"body\",\"c\":\"text\",\"s\":\"ba\",\"m\":[]},"
+                + "{\"k\":\"box\",\"b\":[0,0,10,10],\"f\":\"card\",\"l\":\"card\",\"rad\":0},"
+                + "{\"k\":\"text\",\"x\":5,\"y\":1500,\"r\":\"body\",\"c\":\"text\",\"s\":\"aa\",\"m\":[]}],"
+                + "\"bar\":[{\"k\":\"text\",\"x\":30,\"y\":620,\"r\":\"body\",\"c\":\"text\",\"s\":\"\uac70\ubd80\",\"m\":[]},"
+                + "{\"k\":\"text\",\"x\":600,\"y\":620,\"r\":\"body\",\"c\":\"text\",\"s\":\"\uc2b9\uc778\",\"m\":[]}],"
+                + "\"reject\":[20,600,500,700],\"focus\":\"reject\"}";
+        ApprovalModel model = ApprovalModel.parse(Json.parse(utf8(frame)));
+        check(model != null, "read");
+        java.util.List<A11yNodes.Node> nodes = A11yNodes.approval(model, 0);
+        check(nodes.size() == 4, "reject, the band, the visible line, approve: " + nodes.size());
+        A11yNodes.Node reject = nodes.get(0);
+        check(reject.id == A11yNodes.REJECT && reject.acts && "\uac70\ubd80".equals(reject.label)
+                && reject.left == 20 && reject.top == 600 && reject.right == 500 && reject.bottom == 700, "reject first");
+        check("ab".equals(nodes.get(1).label) && !nodes.get(1).acts, "the band");
+        A11yNodes.Node line = nodes.get(2);
+        check("ba".equals(line.label) && line.left == 5 && line.top == 110 && line.right == 26 && line.bottom == 150,
+                "a content line in window pixels");
+        A11yNodes.Node approve = nodes.get(3);
+        check("\uc2b9\uc778".equals(approve.label) && !approve.acts, "approve is a text, no action");
+        for (A11yNodes.Node node : nodes) {
+            for (int action : new int[] {A11yNodes.ACTION_CLICK, 0x20, 0x40, 0x80, 0x1000, 0x2000, 0x200000}) {
+                boolean acts = A11yNodes.acts(nodes, node.id, action);
+                check(acts == (node.id == A11yNodes.REJECT && action == A11yNodes.ACTION_CLICK),
+                        "only reject's click acts: " + node.label + " " + action);
+            }
+        }
+        check(!A11yNodes.acts(nodes, 999, A11yNodes.ACTION_CLICK), "an unknown node");
+        check(A11yNodes.at(nodes, 25, 650) == reject && A11yNodes.at(nodes, 7, 120) == line, "hit test");
+        // Scrolled: the first line leaves, the second is clipped to the viewport.
+        java.util.List<A11yNodes.Node> scrolled = A11yNodes.approval(model, 1420);
+        check(scrolled.size() == 4 && "aa".equals(scrolled.get(2).label) && scrolled.get(2).top == 180, "scrolled");
+        check(A11yNodes.approval(null, 0).isEmpty(), "no model, no node");
+        ApprovalModel blank = ApprovalModel.parse(Json.parse(utf8(frame.replace("[20,600,500,700]", "[0,0,0,0]"))));
+        check(blank != null && A11yNodes.approval(blank, 0).stream().noneMatch(node -> node.acts),
+                "no reject region: nothing acts");
+        check(A11yNodes.ACTION_CLICK == 16, "AccessibilityNodeInfo.ACTION_CLICK");
+        java.util.List<A11yNodes.Node> cells = A11yNodes.numbered(java.util.Arrays.asList(
+                new int[] {0, 0, 10, 10}, new int[] {10, 0, 20, 10}));
+        check(cells.size() == 2 && "1".equals(cells.get(0).label) && "2".equals(cells.get(1).label)
+                && !cells.get(0).acts && !A11yNodes.acts(cells, cells.get(0).id, A11yNodes.ACTION_CLICK),
+                "word cells: numbers only, no action");
     }
 
     /** yw-android bio::tests::the_wire_parts and io_request (2026-12-04 A5-4): ops 7-10, statuses 13 and 14, texts. */
@@ -1563,7 +1661,7 @@ public final class JvmTests {
     private static final String APPROVAL_MODEL = "{\"t\":\"a_model\",\"win\":2,\"rev\":3,\"fonts\":[{\"r\":\"body\",\"h\":40,"
             + "\"cp\":[97,98],\"w\":[10,11]}],\"top\":[],\"view\":[0,10,1080,900],\"content\":1500,\"items\":[{\"k\":\"text\",\"x\":4,"
             + "\"y\":-2,\"r\":\"body\",\"c\":\"text\",\"s\":\"ab\",\"m\":[[0,1,\"escape\"]]},{\"k\":\"box\",\"b\":[0,1,2,3],\"f\":\"card\","
-            + "\"l\":\"card_border\",\"rad\":5}],\"bar\":[],\"focus\":\"reject\"}";
+            + "\"l\":\"card_border\",\"rad\":5}],\"bar\":[],\"reject\":[20,1800,520,1900],\"focus\":\"reject\"}";
 
     private static void approvalModel() {
         ApprovalModel model = ApprovalModel.parse(Json.parse(utf8(APPROVAL_MODEL)));
@@ -1578,9 +1676,12 @@ public final class JvmTests {
         check(!box.text && java.util.Arrays.equals(box.box, new int[] {0, 1, 2, 3}) && box.radius == 5
                 && box.fill == ApprovalModel.color("card") && box.line == ApprovalModel.color("card_border"), "a box");
         check(!model.blank(), "not blank");
+        check(java.util.Arrays.equals(model.reject, new int[] {20, 1800, 520, 1900}), "the reject region (2026-12-04 A5-6)");
+        check(model.right(text) == 25 && model.right(box) == 2, "a text's right edge is its last advance's");
         ApprovalModel blank = ApprovalModel.parse(Json.parse(utf8("{\"t\":\"a_model\",\"win\":2,\"rev\":4,\"fonts\":[],\"top\":[],"
-                + "\"view\":[0,0,1080,0],\"content\":0,\"items\":[],\"bar\":[],\"focus\":\"reject\"}")));
+                + "\"view\":[0,0,1080,0],\"content\":0,\"items\":[],\"bar\":[],\"reject\":[0,0,0,0],\"focus\":\"reject\"}")));
         check(blank != null && blank.blank() && blank.maxScroll() == 0, "the empty model of a window waiting for widths");
+        check(blank.reject == null, "no reject region in a blank model");
     }
 
     private static void approvalModelRefused() {
@@ -1601,6 +1702,11 @@ public final class JvmTests {
             {"\"rad\":5", "\"rad\":5,\"x\":1"},
             {"\"k\":\"box\"", "\"k\":\"image\""},
             {",\"focus\":\"reject\"", ""},
+            // 2026-12-04 A5-6: the reject region is required and read strictly.
+            {",\"reject\":[20,1800,520,1900]", ""},
+            {"[20,1800,520,1900]", "[520,1800,20,1900]"},
+            {"[20,1800,520,1900]", "[20,1800,520]"},
+            {"[20,1800,520,1900]", "null"},
         };
         for (String[] edit : edits) {
             String frame = APPROVAL_MODEL.replace(edit[0], edit[1]);
@@ -1617,7 +1723,8 @@ public final class JvmTests {
         ApprovalModel model = ApprovalModel.parse(Json.parse(utf8(APPROVAL_MODEL)));
         ApprovalModel next = model.withBar(Json.parse(utf8("{\"t\":\"a_bar\",\"win\":2,\"rev\":3,\"bar\":[{\"k\":\"text\",\"x\":0,"
                 + "\"y\":0,\"r\":\"body\",\"c\":\"muted\",\"s\":\"ba\",\"m\":[]}]}")));
-        check(next != null && next.bar.size() == 1 && next.items == model.items && next.rev == 3, "same revision: the bar");
+        check(next != null && next.bar.size() == 1 && next.items == model.items && next.rev == 3
+                && next.reject == model.reject, "same revision: the bar");
         check(java.util.Arrays.equals(next.bar.get(0).xs, new int[] {0, 11}), "positioned from the model's tables");
         check(model.withBar(Json.parse(utf8("{\"t\":\"a_bar\",\"win\":2,\"rev\":4,\"bar\":[]}"))) == null, "another revision");
         check(model.withBar(Json.parse(utf8("{\"t\":\"a_bar\",\"win\":3,\"rev\":3,\"bar\":[]}"))) == null, "another window");

@@ -89,6 +89,14 @@ final class ApprovalWire {
         return utf8("{\"t\":\"a_present\",\"win\":" + win + ",\"e\":\"" + word + "\"}");
     }
 
+    /**
+     * {@code {"t":"a_capture","win":W,"e":"shot"|"rec_on"|"rec_off"}} (2026-12-04 A5-6, spec/15 §9.1): the window's
+     * screenshot or recording callback ({@link CaptureRule}); Rust adds a warning band, as a display change.
+     */
+    static byte[] capture(int win, String word) {
+        return utf8("{\"t\":\"a_capture\",\"win\":" + win + ",\"e\":\"" + word + "\"}");
+    }
+
     /** {@code {"t":"a_metrics","win":W,"w":PX,"h":PX,"dens":D,"font":F,"mono":M}}. */
     static byte[] metrics(int win, int w, int h, int dens, int font, int mono) {
         return utf8("{\"t\":\"a_metrics\",\"win\":" + win + ",\"w\":" + w + ",\"h\":" + h + ",\"dens\":" + dens

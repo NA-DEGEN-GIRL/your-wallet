@@ -87,11 +87,12 @@ use yw_engine::protection::{Band, Surface, with_overlay};
 use yw_engine::wallet::Wallet;
 use yw_json::Value;
 
-use crate::approval_input::{ApprovalTouch, HitMap, Rect, raw};
+use crate::approval_input::{ApprovalTouch, Frame, Hit, HitMap, Rect, raw};
 use crate::approval_wire::{
     ASK_MAX, Fact, Metrics, ModelParts, bar_frame, chars_frame, close_frame, close_win_frame,
     items_value, keep_frame, model_frame, open_frame,
 };
+use crate::capture::Captures;
 use crate::device;
 use crate::presentation::{Presentation, Report};
 use layout::{AiLines, Fonts, Item, Missing, Role};
@@ -150,6 +151,8 @@ struct OpenWin {
     obscured: bool,
     /// Whether the window is shown whole (2026-12-03 A3-13f, `crate::presentation`).
     presentation: Presentation,
+    /// The capture signals it heard (2026-12-04 A5-6, spec/15 §9.1, `crate::capture`).
+    captures: Captures,
     touch: ApprovalTouch,
     fonts: Fonts,
     asks: Vec<Ask>,
@@ -194,6 +197,7 @@ impl OpenWin {
             bands: with_overlay(bands, presentation.covered()),
             obscured: false,
             presentation,
+            captures: Captures::NONE,
             touch,
             fonts: Fonts::new(),
             asks: Vec::new(),
@@ -260,7 +264,9 @@ impl OpenWin {
             "approval.presented",
             &[("on", Field::Word(if covered { "no" } else { "yes" }))],
         );
-        let bands = with_overlay(self.bands.clone(), self.overlay());
+        let bands = self
+            .captures
+            .bands(with_overlay(self.bands.clone(), self.overlay()));
         self.relaid(bands);
         covered
     }
@@ -723,7 +729,7 @@ impl ApprovalHost {
                         if obscured && !open.obscured {
                             open.obscured = true;
                             logging::info("approval", "approval.obscured", &[]);
-                            let bands = with_overlay(open.bands.clone(), true);
+                            let bands = open.captures.bands(with_overlay(open.bands.clone(), true));
                             if open.rebanded(bands) {
                                 let columns = open.columns();
                                 inputs.extend(open.touch.metrics(columns));
@@ -732,14 +738,14 @@ impl ApprovalHost {
                         inputs
                     }
                     Fact::Facts { facts, .. } => {
-                        let bands = with_overlay(
+                        let bands = open.captures.bands(with_overlay(
                             device::bands_with(
                                 facts,
                                 Surface::Approval,
                                 wallet.clock.now_unix_ms(),
                             ),
                             open.overlay(),
-                        );
+                        ));
                         if open.rebanded(bands) {
                             let columns = open.columns();
                             open.touch.metrics(columns)
@@ -796,6 +802,23 @@ impl ApprovalHost {
                         inputs
                     }
                     Fact::Back { .. } => open.touch.back(),
+                    // 2026-12-04 A5-6 (spec/15 §9.1): a capture signal's band, a warning only —
+                    // and, as every band change, a display change (the arm delay, hold, check and
+                    // regions seen start over).
+                    Fact::Capture { signal, .. } => {
+                        if open.captures.take(signal) {
+                            logging::info("approval", "approval.capture_signal", &[]);
+                            let bands = open.captures.bands(open.bands.clone());
+                            if open.rebanded(bands) {
+                                let columns = open.columns();
+                                open.touch.metrics(columns)
+                            } else {
+                                Vec::new()
+                            }
+                        } else {
+                            Vec::new()
+                        }
+                    }
                     Fact::Ready { .. } | Fact::Gone { .. } => Vec::new(),
                 }
             }
@@ -960,6 +983,7 @@ impl ApprovalHost {
                 content_height: 0,
                 items: &empty,
                 bar: &empty,
+                reject: None,
             }));
             open.sent = Some(Sent {
                 rev: open.rev,
@@ -1011,6 +1035,7 @@ impl ApprovalHost {
                 content_height: 0,
                 items: &empty,
                 bar: &empty,
+                reject: None,
             }));
         }
         let new_map = blank || restart || open.map.as_ref() != Some(&map);
@@ -1040,6 +1065,11 @@ impl ApprovalHost {
                 content_height: map.content_height,
                 items: &items,
                 bar: &bar,
+                reject: map
+                    .zones
+                    .iter()
+                    .find(|zone| zone.hit == Hit::Reject && zone.frame == Frame::Window)
+                    .map(|zone| zone.rect),
             }));
         } else if open.sent.as_ref().is_some_and(|sent| sent.bar != bar) {
             frames.push(bar_frame(open.win, open.rev, &bar));

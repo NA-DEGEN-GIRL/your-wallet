@@ -35,6 +35,13 @@
 //!   never reaches it (the covering window or the system takes it; measured on API 37 with a
 //!   transparent picture-in-picture window, under which the keys showed through dimmed). Before,
 //!   that window showed [`Band::Overlay`].
+//! - [`Band::Captured`] and [`Band::Recorded`] (2026-12-04 A5-6, spec/15 §9.1): the system told a
+//!   secret, credential or approval window that the screen was captured while it was open (the
+//!   screenshot callback, API 34+; the band stays until the window closes) or that a recording or
+//!   share shows it now (the recording callback, API 35+; the band goes when it stops). The window
+//!   host adds them ([`with_capture`]), never from the facts. They are warnings only: a capture the
+//!   system does not report (an `adb` screen capture, a recording before API 35) shows no band, so
+//!   no band never means no capture.
 //!
 //! No facts yet (`None`) reads as the worst case: the weak-device band, and the debugging and the
 //! generic accessibility band where they apply.
@@ -92,6 +99,14 @@ pub mod text {
         /// phase review): the taps on the covered part do not reach the window.
         BAND_COVERED = "다른 앱의 창이 이 창을 덮고 있을 수 있습니다. 덮인 자리의 누름은 이 창에 오지 않고 그 앱이 받을 수 있으니, 그 창을 닫고 입력하세요"
             / "Another app's window may be covering this window. Taps on the covered part do not reach this window and may go to that app, so close it before you type.";
+        /// The system reported a screen capture while this window was open (spec/15 §9.1;
+        /// 2026-12-04 A5-6): a warning only, never a promise that nothing else was taken.
+        BAND_CAPTURED = "이 창이 열린 동안 화면이 캡처되었습니다. 직접 하지 않았다면 다른 앱이나 컴퓨터가 화면을 가져가고 있을 수 있습니다"
+            / "The screen was captured while this window was open. If you did not do it, another app or a computer may be taking the screen.";
+        /// The system reports that a screen recording or share shows this window (spec/15 §9.1;
+        /// 2026-12-04 A5-6).
+        BAND_RECORDED = "화면이 녹화되거나 공유되고 있습니다. 직접 시작하지 않았다면 이 창을 닫고 녹화를 멈추세요"
+            / "The screen is being recorded or shared. If you did not start this, close this window and stop the recording.";
     }
 }
 
@@ -509,6 +524,12 @@ pub enum Band {
     /// A secret or credential window not shown whole (added by the window host, never from the
     /// facts; 2026-12-03 android-a3 phase review).
     Covered,
+    /// The system reported a screen capture while the window was open (added by the window host;
+    /// 2026-12-04 A5-6).
+    Captured,
+    /// The system reports a recording or share showing the window now (added by the window host;
+    /// 2026-12-04 A5-6).
+    Recorded,
 }
 
 impl Band {
@@ -523,6 +544,8 @@ impl Band {
             Self::Accessibility(services) => Cow::Owned(services.text(lang)),
             Self::Overlay => Cow::Borrowed(text::BAND_OVERLAY.get(lang)),
             Self::Covered => Cow::Borrowed(text::BAND_COVERED.get(lang)),
+            Self::Captured => Cow::Borrowed(text::BAND_CAPTURED.get(lang)),
+            Self::Recorded => Cow::Borrowed(text::BAND_RECORDED.get(lang)),
         }
     }
 
@@ -553,6 +576,21 @@ pub fn with_cover(bands: Vec<Band>, obscured: bool, covered: bool) -> Vec<Band> 
     bands.retain(|band| *band != Band::Covered);
     if covered {
         bands.push(Band::Covered);
+    }
+    bands
+}
+
+/// `bands` with [`Band::Captured`] once when `captured` and then [`Band::Recorded`] once when
+/// `recorded`, at the end (2026-12-04 A5-6, spec/15 §9.1): the capture signals of a secret,
+/// credential or approval window, after its overlay and cover bands.
+#[must_use]
+pub fn with_capture(mut bands: Vec<Band>, captured: bool, recorded: bool) -> Vec<Band> {
+    bands.retain(|band| !matches!(band, Band::Captured | Band::Recorded));
+    if captured {
+        bands.push(Band::Captured);
+    }
+    if recorded {
+        bands.push(Band::Recorded);
     }
     bands
 }
@@ -593,7 +631,7 @@ mod tests {
 
     use super::{
         APP_NAME_BYTES, APP_NAME_SHOWN_MAX, Accessibility, AppName, Band, DeviceFacts, PatchDate,
-        Surface, Tier, bands, text, with_cover, with_overlay,
+        Surface, Tier, bands, text, with_capture, with_cover, with_overlay,
     };
     use crate::screen::Tone;
     use crate::screen::model::Item;
@@ -816,6 +854,40 @@ mod tests {
         );
         assert_eq!(with_cover(both, false, false), base);
         assert!(!Band::Covered.text(Lang::Ko).contains("받지 않습니다"));
+    }
+
+    /// 2026-12-04 A5-6 (spec/15 §9.1): the capture signals go last, each once, in that order, and
+    /// their texts warn without promising anything.
+    #[test]
+    fn the_capture_bands_go_last_once() {
+        let base = vec![Band::TestBuild, Band::Overlay];
+        assert_eq!(with_capture(base.clone(), false, false), base);
+        let shot = with_capture(base.clone(), true, false);
+        assert_eq!(shot, [Band::TestBuild, Band::Overlay, Band::Captured]);
+        assert_eq!(with_capture(shot.clone(), true, false), shot);
+        let both = with_capture(shot, true, true);
+        assert_eq!(
+            both,
+            [
+                Band::TestBuild,
+                Band::Overlay,
+                Band::Captured,
+                Band::Recorded
+            ]
+        );
+        assert_eq!(
+            with_capture(both.clone(), false, true),
+            [Band::TestBuild, Band::Overlay, Band::Recorded]
+        );
+        assert_eq!(with_capture(both, false, false), base);
+        for lang in [Lang::Ko, Lang::En] {
+            for band in [Band::Captured, Band::Recorded] {
+                let shown = band.text(lang);
+                for promise in ["보호", "막았", "안전", "protected", "blocked", "safe"] {
+                    assert!(!shown.contains(promise), "{shown}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1042,6 +1114,8 @@ mod tests {
             Band::Accessibility(services(1, &["Reader"])),
             Band::Overlay,
             Band::Covered,
+            Band::Captured,
+            Band::Recorded,
         ] {
             for lang in [Lang::Ko, Lang::En] {
                 assert_eq!(
@@ -1072,6 +1146,6 @@ mod tests {
             "다른 앱의 창이 이 창을 덮고 있을 수 있습니다. 덮인 자리의 누름은 이 창에 오지 않고 그 앱이 받을 수 있으니, 그 창을 닫고 입력하세요",
             "spec/15 §8.2"
         );
-        assert_eq!(text::ALL.len(), 13);
+        assert_eq!(text::ALL.len(), 15);
     }
 }

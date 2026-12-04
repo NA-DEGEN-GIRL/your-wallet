@@ -32,6 +32,10 @@
 //! - `{"t":"s_back","win":W}`: the Back key in window `W`.
 //! - `{"t":"s_gone","serial":S,"win":W}`: window `W` of session `S` is destroyed (Java wiped what
 //!   it drew).
+//! - `{"t":"s_clip","win":W,"id":N}` (2026-12-04 A5-6, spec/15 §9.4): window `W` answered the paste
+//!   id `N` with `ioComplete` (`crate::clip`); the text is never here.
+//! - `{"t":"s_capture","win":W,"e":"shot"|"rec_on"|"rec_off"}` (2026-12-04 A5-6, spec/15 §9.1):
+//!   the system's screenshot or recording callback (`crate::capture`).
 //!
 //! Frames: `{"t":"s_open","serial":S}` (open a secret window for session `S`),
 //! `{"t":"s_close","serial":S}` (close every window of that session, wiped) and the window's
@@ -42,13 +46,15 @@
 //! `{"t":"s_keep","wins":[{"serial":S,"win":W},…]}` (the host's resync, `UiHost::resync`: Java
 //! closes every secret window not named; `W` 0 keeps every window of an asked session whose
 //! instance is not known yet), so that a `s_close` the full UI queue dropped still closes its
-//! window. Platform-neutral: the gate's Windows build tests it; Java's `SecretWire` builds the
+//! window. 2026-12-04 A5-6: and `{"t":"s_paste","serial":S,"win":W,"id":N}`, the paste press's
+//! request (`crate::clip`). Platform-neutral: the gate's Windows build tests it; Java's `SecretWire` builds the
 //! same bytes (`JvmTests.secretInputs`, `JvmTests.secretWindows`).
 #![forbid(unsafe_code)]
 
 use yw_engine::protection::DeviceFacts;
 use yw_json::{Number, Object, Value};
 
+use crate::capture::Signal;
 use crate::presentation::Report;
 use crate::secret_keys::{Control, Edge, WIN_MAX, control};
 
@@ -119,6 +125,20 @@ pub enum SecretInput {
         win: u32,
         /// What it said.
         report: Report,
+    },
+    /// The window answered a paste id (2026-12-04 A5-6).
+    Clip {
+        /// The window.
+        win: u32,
+        /// The paste id.
+        id: u64,
+    },
+    /// A capture signal (2026-12-04 A5-6).
+    Capture {
+        /// The window.
+        win: u32,
+        /// What the system said.
+        signal: Signal,
     },
 }
 
@@ -194,6 +214,14 @@ pub fn decode(bytes: &[u8]) -> Option<SecretInput> {
             serial: object.get("serial")?.as_number()?.as_u64()?,
             win: win_of(object)?,
         }),
+        "s_clip" if members == 3 => Some(SecretInput::Clip {
+            win: win_of(object)?,
+            id: object.get("id")?.as_number()?.as_u64()?,
+        }),
+        "s_capture" if members == 3 => Some(SecretInput::Capture {
+            win: win_of(object)?,
+            signal: Signal::of_word(object.get("e")?.as_str()?)?,
+        }),
         _ => None,
     }
 }
@@ -250,6 +278,22 @@ pub fn keep_frame(wins: &[(u64, u32)]) -> Vec<u8> {
     yw_json::to_vec(&object)
 }
 
+/// `{"t":"s_paste","serial":S,"win":W,"id":N}` (2026-12-04 A5-6, module doc).
+#[must_use]
+pub fn paste_frame(serial: u64, win: u32, id: u64) -> Vec<u8> {
+    let object = Object::from_pairs(vec![
+        ("t".to_owned(), Value::String("s_paste".to_owned())),
+        ("serial".to_owned(), Value::Number(Number::from_u64(serial))),
+        (
+            "win".to_owned(),
+            Value::Number(Number::from_u64(u64::from(win))),
+        ),
+        ("id".to_owned(), Value::Number(Number::from_u64(id))),
+    ])
+    .map_or(Value::Null, Value::Object);
+    yw_json::to_vec(&object)
+}
+
 fn serial_frame(kind: &str, serial: u64) -> Vec<u8> {
     let object = Object::from_pairs(vec![
         ("t".to_owned(), Value::String(kind.to_owned())),
@@ -266,7 +310,9 @@ mod tests {
 
     use super::{
         SecretInput, close_frame, close_win_frame, decode, is_secret_input, keep_frame, open_frame,
+        paste_frame,
     };
+    use crate::capture::Signal;
     use crate::presentation::Report;
     use crate::secret_keys::{Control, Edge};
 
@@ -344,6 +390,35 @@ mod tests {
             assert_eq!(decoded, Some(SecretInput::Present { win: 2, report }));
             assert!(!decoded.is_some_and(|input| super::is_user_input(&input)));
         }
+        // 2026-12-04 A5-6 (spec/15 §9.4, §9.1): a paste's answer named, a capture signal, the
+        // paste button; none is the user's own input but the button.
+        assert_eq!(
+            decode(br#"{"t":"s_clip","win":2,"id":77}"#),
+            Some(SecretInput::Clip { win: 2, id: 77 })
+        );
+        for (word, signal) in [
+            ("shot", Signal::Shot),
+            ("rec_on", Signal::Recording(true)),
+            ("rec_off", Signal::Recording(false)),
+        ] {
+            let input = format!(r#"{{"t":"s_capture","win":2,"e":"{word}"}}"#);
+            let decoded = decode(input.as_bytes());
+            assert_eq!(decoded, Some(SecretInput::Capture { win: 2, signal }));
+            assert!(!decoded.is_some_and(|input| super::is_user_input(&input)));
+        }
+        assert!(!super::is_user_input(&SecretInput::Clip { win: 2, id: 1 }));
+        assert_eq!(
+            decode(br#"{"t":"s_btn","win":2,"b":"paste","i":0,"e":"up"}"#),
+            Some(SecretInput::Button {
+                win: 2,
+                control: Control::Paste,
+                edge: Edge::Up,
+            })
+        );
+        assert_eq!(
+            paste_frame(3, 2, 77),
+            br#"{"t":"s_paste","serial":3,"win":2,"id":77}"#
+        );
         // The list out of shape, or unreadable (null), is unknown: never none.
         for a11y in [
             r#""a11yn":null,"a11y":[]"#,
@@ -408,6 +483,11 @@ mod tests {
             br#"{"t":"s_ready","serial":4,"win":2,"secure":1,"sdk":29,"patch":"","adb":true,"adbw":false,"a11yn":0,"a11y":[]}"#,
             br#"{"t":"s_ready","serial":4,"win":8388608,"secure":true,"sdk":29,"patch":"","adb":true,"adbw":false,"a11yn":0,"a11y":[]}"#,
             br#"{"t":"s_btn","win":2,"b":"copy","i":0,"e":"down"}"#,
+            br#"{"t":"s_clip","win":2}"#,
+            br#"{"t":"s_clip","win":2,"id":-1}"#,
+            br#"{"t":"s_clip","win":2,"id":1,"text":"a"}"#,
+            br#"{"t":"s_capture","win":2,"e":"rec"}"#,
+            br#"{"t":"s_capture","win":0,"e":"shot"}"#,
             br#"{"t":"s_btn","win":2,"b":"primary","i":0,"e":"move"}"#,
             br#"{"t":"s_btn","win":2,"b":"primary","e":"down"}"#,
             br#"{"t":"s_btn","win":2,"b":"primary","i":0,"e":"down","x":1}"#,

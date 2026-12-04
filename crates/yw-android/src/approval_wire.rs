@@ -42,6 +42,8 @@
 //!   the window's trusted-presentation listener (API 35+) says it is shown whole, no longer is, or
 //!   could not be registered (`crate::presentation`);
 //! - `{"t":"a_gone","shown":S,"win":W}`: the window is destroyed.
+//! - `{"t":"a_capture","win":W,"e":"shot"|"rec_on"|"rec_off"}` (2026-12-04 A5-6, spec/15 §9.1):
+//!   the system's screenshot or recording callback (`crate::capture`): a band, a warning only.
 //!
 //! Frames: `{"t":"a_open","shown":S}` (start the approval window for `S`),
 //! `{"t":"a_close","shown":S}` (close every window of `S`), `{"t":"a_close_win","win":W}` (close
@@ -58,6 +60,7 @@ use yw_json::{Number, Object, Value};
 
 use crate::approval_host::layout::{Fonts, Ink, Item, Role};
 use crate::approval_input::{Key, Life, MAX_SAMPLES, Rect, Sample, Stamp, Touch};
+use crate::capture::Signal;
 use crate::presentation::Report;
 
 /// The longest fact read.
@@ -184,6 +187,13 @@ pub enum Fact {
         /// What it said.
         report: Report,
     },
+    /// A capture signal (2026-12-04 A5-6).
+    Capture {
+        /// The instance.
+        win: u32,
+        /// What the system said.
+        signal: Signal,
+    },
 }
 
 impl Fact {
@@ -202,7 +212,8 @@ impl Fact {
             | Self::Back { win }
             | Self::Gone { win, .. }
             | Self::Facts { win, .. }
-            | Self::Present { win, .. } => *win,
+            | Self::Present { win, .. }
+            | Self::Capture { win, .. } => *win,
         }
     }
 
@@ -292,6 +303,10 @@ fn touch_of(object: &Object) -> Option<Touch> {
 /// One approval window's fact (module doc); `None` for anything else, a member too many or too
 /// few, or a value out of range.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one strict arm per fact kind (2026-12-04 A5-6: a_capture made it 101)"
+)]
 pub fn decode(bytes: &[u8]) -> Option<Fact> {
     if bytes.len() > FACT_MAX || !is_approval_fact(bytes) {
         return None;
@@ -380,6 +395,10 @@ pub fn decode(bytes: &[u8]) -> Option<Fact> {
         "a_present" if members == 3 => Some(Fact::Present {
             win: win_of(object)?,
             report: Report::of_word(object.get("e")?.as_str()?)?,
+        }),
+        "a_capture" if members == 3 => Some(Fact::Capture {
+            win: win_of(object)?,
+            signal: Signal::of_word(object.get("e")?.as_str()?)?,
         }),
         "a_back" if members == 2 => Some(Fact::Back {
             win: win_of(object)?,
@@ -587,14 +606,19 @@ pub struct ModelParts<'a> {
     pub items: &'a Value,
     /// The bar.
     pub bar: &'a Value,
+    /// The `거부` button's rectangle in window pixels (2026-12-04 A5-6, spec/15 §9.1): the only
+    /// node a screen reader may act on (Java's `A11yNodes`); `None` while none is drawn.
+    pub reject: Option<Rect>,
 }
 
 /// `{"t":"a_model","win":W,"rev":R,"fonts":[…],"top":[…],"view":[L,T,R,B],"content":H,
-/// "items":[…],"bar":[…],"focus":"reject"}`: Java draws `top` and `bar` at their window
+/// "items":[…],"bar":[…],"reject":[L,T,R,B],"focus":"reject"}`: Java draws `top` and `bar` at their window
 /// coordinates and `items` inside `view` scrolled, each text's code point `i` at its `x` plus the
 /// advances of the code points before it from `fonts` (module doc of
 /// `crate::approval_host::layout`); the first focus is `거부` (spec/15 §8.1). An empty model (no
-/// items, no bar) is a window waiting for its widths.
+/// items, no bar) is a window waiting for its widths. 2026-12-04 A5-6 (spec/15 §9.1): `reject`
+/// is the `거부` button's rectangle (all zero while none is drawn), the one virtual node Java
+/// gives an action (a screen reader's click on it is the Back key, `a_back`).
 #[must_use]
 pub fn model_frame(parts: &ModelParts<'_>) -> Vec<u8> {
     frame(vec![
@@ -607,6 +631,10 @@ pub fn model_frame(parts: &ModelParts<'_>) -> Vec<u8> {
         ("content", int(i64::from(parts.content_height))),
         ("items", parts.items.clone()),
         ("bar", parts.bar.clone()),
+        (
+            "reject",
+            rect_value(parts.reject.unwrap_or(Rect::new(0, 0, 0, 0))),
+        ),
         ("focus", text("reject")),
     ])
 }

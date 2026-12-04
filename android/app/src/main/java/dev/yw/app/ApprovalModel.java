@@ -21,6 +21,9 @@ import java.util.Map;
  * <p>Coordinates: {@code top} and {@code bar} items are window pixels (the window being the approval view), content
  * items are relative to the viewport's top left and scrolled ({@link #view}, {@link #content}).
  *
+ * <p>2026-12-04 A5-6 (spec/15 §8.3): the model also names the {@code 거부} button's region ({@link #reject}, window
+ * pixels; all zero: none), the one screen-reader node that may act ({@link A11yNodes#approval}); before, 10 members.
+ *
  * <p>Platform-neutral: tested by the JVM runner.
  */
 final class ApprovalModel {
@@ -144,9 +147,11 @@ final class ApprovalModel {
     final List<Item> items;
     /** The bottom bar (window pixels). */
     final List<Item> bar;
+    /** The {@code 거부} button's region (window pixels), or null (2026-12-04 A5-6). */
+    final int[] reject;
 
     private ApprovalModel(long win, long rev, Map<String, Map<Integer, Integer>> widths, Map<String, Integer> heights,
-            List<Item> top, int[] view, int content, List<Item> items, List<Item> bar) {
+            List<Item> top, int[] view, int content, List<Item> items, List<Item> bar, int[] reject) {
         this.win = win;
         this.rev = rev;
         this.widths = widths;
@@ -156,6 +161,7 @@ final class ApprovalModel {
         this.content = content;
         this.items = items;
         this.bar = bar;
+        this.reject = reject;
     }
 
     /** Whether nothing is drawn but the background (a window waiting for its widths). */
@@ -168,6 +174,23 @@ final class ApprovalModel {
         return Math.max(0, content - (view[3] - view[1]));
     }
 
+    /**
+     * The right edge of text {@code item} (its last code point's left edge and advance); a box's right edge (2026-12-04
+     * A5-6, the screen-reader nodes).
+     */
+    int right(Item item) {
+        if (!item.text) {
+            return item.box[2];
+        }
+        if (item.points.length == 0) {
+            return item.xs.length == 0 ? 0 : item.xs[0];
+        }
+        int last = item.points.length - 1;
+        Map<Integer, Integer> table = widths.get(item.role);
+        Integer advance = table == null ? null : table.get(item.points[last]);
+        return item.xs[last] + (advance == null ? 0 : advance);
+    }
+
     /** The line height of {@code role} in this model's tables, or 0. */
     int height(String role) {
         Integer height = heights.get(role);
@@ -176,10 +199,10 @@ final class ApprovalModel {
 
     /**
      * {@code {"t":"a_model","win":W,"rev":R,"fonts":[…],"top":[…],"view":[L,T,R,B],"content":H,"items":[…],"bar":[…],
-     * "focus":"reject"}} read strictly, or null (class doc).
+     * "reject":[L,T,R,B],"focus":"reject"}} read strictly, or null (class doc).
      */
     static ApprovalModel parse(Object frame) {
-        if (!(frame instanceof Map) || ((Map<?, ?>) frame).size() != 10 || !"a_model".equals(Json.string(frame, "t"))
+        if (!(frame instanceof Map) || ((Map<?, ?>) frame).size() != 11 || !"a_model".equals(Json.string(frame, "t"))
                 || !"reject".equals(Json.string(frame, "focus"))) {
             return null;
         }
@@ -187,9 +210,13 @@ final class ApprovalModel {
         long rev = Json.number(frame, "rev", -1);
         long content = Json.number(frame, "content", -1);
         int[] view = rect(Json.get(frame, "view"));
+        int[] reject = rect(Json.get(frame, "reject"));
         if (win <= 0 || win > ApprovalWire.WIN_MAX || rev <= 0 || content < 0 || content > COORD_MAX
-                || view == null) {
+                || view == null || reject == null) {
             return null;
+        }
+        if (reject[0] == reject[2] || reject[1] == reject[3]) {
+            reject = null; // no 거부 drawn (a blank model)
         }
         Map<String, Map<Integer, Integer>> widths = new HashMap<>();
         Map<String, Integer> heights = new HashMap<>();
@@ -203,7 +230,7 @@ final class ApprovalModel {
         if (top == null || items == null || bar == null) {
             return null;
         }
-        return new ApprovalModel(win, rev, widths, heights, top, view, (int) content, items, bar);
+        return new ApprovalModel(win, rev, widths, heights, top, view, (int) content, items, bar, reject);
     }
 
     /**
@@ -217,7 +244,8 @@ final class ApprovalModel {
             return null;
         }
         List<Item> next = items(Json.get(frame, "bar"), widths, new int[] {POINTS_MAX});
-        return next == null ? null : new ApprovalModel(win, rev, widths, heights, top, view, content, items, next);
+        return next == null ? null
+                : new ApprovalModel(win, rev, widths, heights, top, view, content, items, next, reject);
     }
 
     private static boolean fonts(Object value, Map<String, Map<Integer, Integer>> widths, Map<String, Integer> heights) {

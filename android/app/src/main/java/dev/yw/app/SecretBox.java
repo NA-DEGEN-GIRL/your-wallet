@@ -9,7 +9,9 @@ import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewStructure;
 import android.view.accessibility.AccessibilityNodeInfo;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * One secret text of a secret window (spec/15 §3.1, §9.1; 2026-11-25 A2-7): a field's content, the shown recovery
@@ -21,6 +23,11 @@ import java.util.Arrays;
  *
  * <p>A grid box (W08) draws the words numbered in two columns; any other box wraps its text at spaces (and inside a
  * run longer than the line).
+ *
+ * <p>2026-12-04 A5-6 (spec/15 §9.1, §8.3): from API 34 (the window's data-sensitive mark keeps the nodes from services
+ * that are not tools) a grid box gives a screen reader one node per word cell, labelled with the cell's number only
+ * ({@link A11yNodes#numbered}) — never its word — and no action. Any other box, and every box below API 34, has no node
+ * of its own and no text.
  */
 final class SecretBox extends View {
     private static final int INK = 0xff1f2328;
@@ -43,6 +50,8 @@ final class SecretBox extends View {
     /** Line (or grid cell) starts and lengths, in pairs. */
     private int[] spans = new int[0];
     private int spanCount;
+    /** The word cells' nodes (2026-12-04 A5-6; a grid box on API 34+ only). */
+    private final VirtualNodes nodes;
 
     SecretBox(Context context, long handle, int capacity, boolean grid, boolean framed, float textSp) {
         super(context);
@@ -62,6 +71,44 @@ final class SecretBox extends View {
         lineHeight = ink.getFontSpacing() * 1.25f;
         setSaveEnabled(false);
         setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        if (grid && android.os.Build.VERSION.SDK_INT >= 34) {
+            nodes = new VirtualNodes(this, new VirtualNodes.Source() {
+                @Override
+                public List<A11yNodes.Node> nodes() {
+                    return A11yNodes.numbered(cells());
+                }
+
+                @Override
+                public void act(int id) {
+                    // no cell acts (A11yNodes.acts)
+                }
+            });
+        } else {
+            nodes = null;
+        }
+    }
+
+    /** The word cells' regions in order (a grid box; none while it holds nothing). */
+    private List<int[]> cells() {
+        List<int[]> cells = new ArrayList<>();
+        float column = (getWidth() - 2 * pad) / 2;
+        for (int at = 0; at < spanCount && count > 0; at++) {
+            float left = pad + (at % 2) * column;
+            float top = pad + (at / 2) * lineHeight;
+            cells.add(new int[] {Math.round(left), Math.round(top), Math.round(left + column),
+                Math.round(top + lineHeight)});
+        }
+        return cells;
+    }
+
+    @Override
+    public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider() {
+        return nodes;
+    }
+
+    @Override
+    public boolean dispatchHoverEvent(android.view.MotionEvent event) {
+        return (nodes != null && nodes.hover(event)) || super.dispatchHoverEvent(event);
     }
 
     /** Fills the box from Rust (the caller read FLAG_SECURE back right before); how many units it now holds. */
@@ -71,6 +118,9 @@ final class SecretBox extends View {
         count = Math.max(0, Math.min(buffer.length, written));
         requestLayout();
         invalidate();
+        if (nodes != null) {
+            nodes.changed();
+        }
         return count;
     }
 
@@ -80,6 +130,9 @@ final class SecretBox extends View {
         count = 0;
         spanCount = 0;
         invalidate();
+        if (nodes != null) {
+            nodes.changed();
+        }
     }
 
     /** How many units it holds. */

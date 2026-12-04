@@ -115,7 +115,7 @@ use yw_json::{Number, Object, Value};
 use crate::approval_host::{ApprovalHost, Step};
 use crate::away::{Away, BACKGROUND_LOCK_MS};
 use crate::cred::CredHost;
-use crate::io_request::UiKind;
+use crate::io_request::{IoBroker, IoError, UiKind};
 use crate::secret_host::{Reply, SecretHost, Shape};
 use crate::secret_wire::SecretInput;
 use crate::tz::TzTable;
@@ -251,6 +251,9 @@ pub struct UiHost {
     background_ms: u64,
     /// When the log's buffered lines were last written (2026-11-25 A2-8, [`LOG_FLUSH_MS`]).
     last_flush_ms: u64,
+    /// The broker whose paste ids the secret windows' paste uses (2026-12-04 A5-6,
+    /// `crate::clip`); `None` (tests that set none): every paste fails (E-SEC-002).
+    clip: Option<&'static IoBroker>,
 }
 
 impl core::fmt::Debug for UiHost {
@@ -282,7 +285,15 @@ impl UiHost {
             away: Away::NEW,
             background_ms: BACKGROUND_LOCK_MS,
             last_flush_ms: 0,
+            clip: None,
         }
+    }
+
+    /// The same host with the broker of the paste ids (2026-12-04 A5-6; `crate::shell`'s).
+    #[must_use]
+    pub const fn with_clip(mut self, broker: &'static IoBroker) -> Self {
+        self.clip = Some(broker);
+        self
     }
 
     /// The same host with another background time (tests; spec/15 §5.4 allows 0–10 minutes).
@@ -340,6 +351,14 @@ impl UiHost {
     /// window's end of the entry ([`Self::flush_approval`]), so every entry ends with it.
     pub fn take_frames(&mut self) -> Vec<Vec<u8>> {
         self.flush_approval();
+        // 2026-12-04 A5-6: no paste id waits in the broker that no open secret window waits for
+        // (the window closed, the wallet locked, another input or the time ended it): its late
+        // answer is dropped and wiped.
+        if let Some(broker) = self.clip
+            && self.secret.paste_waiting().is_none()
+        {
+            broker.forget_clip();
+        }
         core::mem::take(&mut self.frames)
     }
 
@@ -473,6 +492,16 @@ impl UiHost {
                 if changed {
                     self.cred_dots();
                 }
+                return Ok((InputOutcome::Done, self.take_frames()));
+            }
+            // 2026-12-04 A5-6 (spec/15 §9.4): a paste's answer, taken from the broker here (never
+            // from the input, which carries no text).
+            if let SecretInput::Clip { win, id } = input {
+                let answer = self
+                    .clip
+                    .map_or(Err(IoError::Timeout), |broker| broker.take_clip(id));
+                self.secret.on_clip(win, id, answer, now_ms, &mut frames);
+                self.frames.extend(frames);
                 return Ok((InputOutcome::Done, self.take_frames()));
             }
             let mut reply = Reply::default();
@@ -614,7 +643,10 @@ impl UiHost {
             | SecretInput::Back { win }
             | SecretInput::Facts { win, .. }
             | SecretInput::Obscured { win }
-            | SecretInput::Present { win, .. } => self.cred.open_win() == Some(win),
+            | SecretInput::Present { win, .. }
+            | SecretInput::Capture { win, .. } => self.cred.open_win() == Some(win),
+            // 2026-12-04 A5-6: a credential window takes no paste.
+            SecretInput::Clip { .. } => false,
         }
     }
 
@@ -787,6 +819,14 @@ impl UiHost {
     /// Gives the wallet the secret host's answers and window actions, each an entry followed by
     /// its drain (2026-11-25 A2-7).
     fn answer(&mut self, reply: Reply) {
+        // 2026-12-04 A5-6 (spec/15 §9.4): a paste press the form took gets its paste id.
+        if let Some((_serial, win)) = reply.paste {
+            let id = self.clip.and_then(|broker| broker.submit_clip().ok());
+            let now_ms = self.wallet.clock.now_ms();
+            let mut frames = Vec::new();
+            self.secret.paste_asked(win, id, now_ms, &mut frames);
+            self.frames.extend(frames);
+        }
         if reply.opened.is_empty() && reply.actions.is_empty() {
             return;
         }

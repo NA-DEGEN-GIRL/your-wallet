@@ -198,6 +198,20 @@ yw_core::texts! {
     LATER = "나중에" / "Later";
     CANCEL = "취소" / "Cancel";
     CLEAR_ALL = "모두 지우기" / "Clear all";
+    /// The Android paste button of the password, passphrase and PIN windows (spec/15 §9.4;
+    /// 2026-12-04 A5-6). Windows pastes with Ctrl+V and draws no such button.
+    PASTE = "붙여넣기" / "Paste";
+    /// After an Android paste (spec/15 §9.4; 2026-12-04 A5-6): the app emptied the clipboard; a
+    /// keyboard app's own clipboard history is not the app's to empty (Windows: yw-app
+    /// `PASTE_CLEARED`).
+    PASTE_CLEARED_PHONE = "붙여넣은 뒤 클립보드를 비웠습니다. 키보드 앱이 클립보드 기록을 따로 둔다면 그 항목도 지우세요."
+        / "The clipboard was emptied after pasting. If your keyboard app keeps its own clipboard history, delete that entry too.";
+    /// T-PASTE-EDGE-SPACE on Android (spec/04 §4.7-3; Windows: yw-app `PASTE_EDGE_SPACE`, the
+    /// same words).
+    PASTE_EDGE_SPACE = "앞/뒤 공백이 포함되어 있습니다. 공백도 그대로 비밀번호·passphrase의 일부가 됩니다."
+        / "It starts or ends with a space. Spaces become part of the password or passphrase as they are.";
+    /// An Android paste found no text on the clipboard (spec/15 §9.4; 2026-12-04 A5-6).
+    PASTE_EMPTY = "클립보드에 붙여넣을 글자가 없습니다." / "The clipboard holds no text to paste.";
     COPY = "복사" / "Copy";
     /// T-BACKUP-FAIL: {0}–{3} the positions, {4} the next step.
     BACKUP_RETRY(5) = "입력한 단어 중 종이와 다른 것이 있습니다. 같은 위치({0}·{1}·{2}·{3}번째)를 다시 묻습니다. {4}"

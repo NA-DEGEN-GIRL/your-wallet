@@ -10,11 +10,16 @@
      AccessibilityService action, so those windows can read the labels of the accessibility services that are on (their
      band names the app). No QUERY_ALL_PACKAGES.
      2026-12-04 A5-4 (spec/15 §6.1-§6.3): USE_BIOMETRIC, a normal permission, for the fingerprint unlock's
-     BiometricPrompt (BIOMETRIC_STRONG only; never USE_FINGERPRINT). -->
+     BiometricPrompt (BIOMETRIC_STRONG only; never USE_FINGERPRINT).
+     2026-12-04 A5-6 (spec/15 §9.1): DETECT_SCREEN_CAPTURE (API 34) and DETECT_SCREEN_RECORDING (API 35), normal
+     permissions, for the secret, credential and approval windows' screenshot and recording callbacks, which only bring
+     a warning band. No clipboard permission: a paste reads the clipboard only in a focused secret window (§9.4). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
+    <uses-permission android:name="android.permission.DETECT_SCREEN_RECORDING" />
     <queries>
         <intent>
             <action android:name="android.accessibilityservice.AccessibilityService" />

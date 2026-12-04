@@ -59,6 +59,11 @@ import android.widget.FrameLayout;
  * {@code a_present} when it changes. Rust keeps a window of API 35+ covered — the overlay band, out of the foreground,
  * so nothing arms or approves — until the first {@code on}, again after an {@code off} (another app's picture-in-picture
  * window over a part of it, which no obscured flag reports), and for good after {@code fail}.
+ *
+ * <p>2026-12-04 A5-6 (spec/15 §9.1, §8.3): from its ready on, while it is started, the window's screenshot (API 34+)
+ * and recording (API 35+) callbacks send {@code a_capture} ({@link CaptureWatch}); Rust adds a warning band (a display
+ * change). The window is not FLAG_SECURE, so its content is in a screenshot or recording either way. A screen reader
+ * gets its text lines as nodes, and only {@code 거부}'s node acts (Back; {@link ApprovalView}).
  */
 public final class ApprovalActivity extends Activity implements SecretWindows.Win {
     /** The intent extra: the approval window's ShownId. */
@@ -99,6 +104,8 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
     private final DeviceFacts.Watch watch = new DeviceFacts.Watch(this::factsChanged);
     /** 2026-12-03 A3-13f (spec/15 §8.2, §18 93): whether the window is shown whole (API 35+). */
     private final PresentationWatch presentation = new PresentationWatch();
+    /** 2026-12-04 A5-6 (spec/15 §9.1): the screenshot and recording callbacks while the window is started. */
+    private final CaptureWatch capture = new CaptureWatch();
 
     @Override
     protected void onCreate(Bundle state) {
@@ -140,6 +147,11 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
             @Override
             public void sized() {
                 metricsChanged();
+            }
+
+            @Override
+            public void reject() {
+                back(); // 2026-12-04 A5-6 (spec/15 §8.3): the 거부 node's click is Back, nothing else
             }
         });
         root.addView(view, new FrameLayout.LayoutParams(
@@ -231,6 +243,7 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
             // 2026-12-03 A3-13f (spec/15 §8.2): from API 35 Rust keeps the window covered until this listener
             // first says it is shown whole; a listener that cannot be registered says "fail" (covered for good).
             presentation.start(this, word -> send(ApprovalWire.present(win, word)));
+            watchCaptures();
             ticking = true;
             Choreographer.getInstance().postFrameCallbackDelayed(tick, ApprovalWire.TICK_MS);
             return;
@@ -243,15 +256,24 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         send(ApprovalWire.metrics(win, now[0], now[1], now[2], now[3], now[4]));
     }
 
+    /** The capture callbacks, from the ready on, while the window is started (2026-12-04 A5-6). */
+    private void watchCaptures() {
+        capture.start(this, word -> send(ApprovalWire.capture(win, word)));
+    }
+
     @Override
     protected void onStart() {
         super.onStart();
         Screen.started(this);
         main.postDelayed(mainTick, UiWire.TICK_MS);
+        if (readySent && !closedByRust) {
+            watchCaptures();
+        }
     }
 
     @Override
     protected void onStop() {
+        capture.stop();
         main.removeCallbacks(mainTick);
         Screen.stopped(this);
         super.onStop();
@@ -341,6 +363,8 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
     protected void onDestroy() {
         watch.stop(this);
         presentation.stop();
+        capture.end();
+        capture.stop();
         ticking = false;
         Choreographer.getInstance().removeFrameCallback(tick);
         main.removeCallbacks(mainTick);
@@ -370,6 +394,7 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
     public void closeFromRust() {
         closedByRust = true;
         presentation.stop();
+        capture.end();
         ticking = false;
         Choreographer.getInstance().removeFrameCallback(tick);
         finish();

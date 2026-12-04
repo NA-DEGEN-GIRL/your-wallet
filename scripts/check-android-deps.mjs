@@ -10,7 +10,8 @@
 //     (2026-11-28 A5-1) 어느 classes*.dex에도 시험용 적대 앱(android/testapps, 패키지 dev.yw.lab)의 클래스 이름이 없음.
 //   node scripts/check-android-deps.mjs manifest <aapt2 dump xmltree 출력> <release|debug>
 //     권한 요청이 정확히 PERMISSIONS(2026-11-26 A3-2: INTERNET 하나; 전에는 하나도 없었다, §12, §18 42 N16; 2026-11-28 A5-1:
-//     HIDE_OVERLAY_WINDOWS를 더해 둘, §8.2)이고 각각 한 번; <queries>는 접근성 서비스 동작 하나의 intent만(2026-11-28 A5-1, §8.3:
+//     HIDE_OVERLAY_WINDOWS를 더해 둘, §8.2; 2026-12-04 A5-4: USE_BIOMETRIC, §6.1; 2026-12-04 A5-6: DETECT_SCREEN_CAPTURE·
+//     DETECT_SCREEN_RECORDING, §9.1)이고 각각 한 번; <queries>는 접근성 서비스 동작 하나의 intent만(2026-11-28 A5-1, §8.3:
 //     띠에 앱 이름을 쓰려고; package·provider·다른 동작은 실패) — QUERY_ALL_PACKAGES는 권한 목록이 막는다;
 //     networkSecurityConfig가 있다; 백업·기기 이전 끔(§5.1); 모든 구성 요소는 exported="false"이고 런처 Activity 하나만
 //     true(§13); release는 debuggable이 아니다. 창 Activity(비밀·승인, 2026-11-28 A3-10, §8.4·§9.1)는 하나씩 있고
@@ -209,9 +210,11 @@ const PERMISSION_ELEMENTS = new Set(["uses-permission", "uses-permission-sdk-23"
 /**
  * The exact permissions the app requests, each once with uses-permission (2026-11-26 A3-2: INTERNET, the first; before,
  * none). Each later step that needs one adds it here in its own commit (A5-1 HIDE_OVERLAY_WINDOWS — added 2026-11-28 —,
- * A5-4 USE_BIOMETRIC — added 2026-12-04 —, A6-3 NFC, A7-2 FOREGROUND_SERVICE, A7-3 CAMERA; spec/15 §12, §18 56).
+ * A5-4 USE_BIOMETRIC — added 2026-12-04 —, A5-6 DETECT_SCREEN_CAPTURE and DETECT_SCREEN_RECORDING — added 2026-12-04, the
+ * normal permissions of the screenshot (API 34) and recording (API 35) callbacks, spec/15 §9.1 —, A6-3 NFC,
+ * A7-2 FOREGROUND_SERVICE, A7-3 CAMERA; spec/15 §12, §18 56).
  */
-export const PERMISSIONS = ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC"];
+export const PERMISSIONS = ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING"];
 /** The one intent action a <queries> element may name (2026-11-28 A5-1, spec/15 §8.3: the accessibility services' labels). */
 export const QUERIES_ACTIONS = ["android.accessibilityservice.AccessibilityService"];
 /**

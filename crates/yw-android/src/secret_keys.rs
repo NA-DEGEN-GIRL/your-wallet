@@ -19,6 +19,9 @@
 //! - A button input ([`button_steps`]): a press, a release inside (`up`) or the finger leaving it
 //!   (`out`, the hold and the reveal end). Focus (`focus`) masks the plaintext windows when lost
 //!   and shows them again when back; the Back key is Esc ([`back_steps`]).
+//! - 2026-12-04 A5-6 (spec/15 §9.4): the paste button (`paste`) is the form's paste key on its
+//!   release (`up`) only — one explicit press; a press or a finger that leaves it does nothing.
+//!   The screen host feeds it only to a window that draws the button (`crate::clip::paste_offered`).
 //!
 //! No event here is a `Cmd` or an `Effect`; [`KeyEvent`]'s `Debug` shows no unit. Platform-neutral
 //! (no `unsafe`): the gate's Windows build tests the tables.
@@ -154,6 +157,8 @@ pub enum Control {
     Button(SecretButton),
     /// The field box at this index.
     Field(usize),
+    /// The paste button (2026-12-04 A5-6, module doc).
+    Paste,
 }
 
 /// The control of the wire word `word` (and index `index` for `reveal` and `field`); `None` for
@@ -168,6 +173,7 @@ pub fn control(word: &str, index: usize) -> Option<Control> {
         "checkbox" => Some(Control::Button(SecretButton::Checkbox)),
         "reveal" if in_range => Some(Control::Button(SecretButton::Reveal(index))),
         "field" if in_range => Some(Control::Field(index)),
+        "paste" => Some(Control::Paste),
         _ => None,
     }
 }
@@ -194,7 +200,6 @@ pub fn button_steps(control: Control, edge: Edge) -> Vec<Step> {
         (Control::Field(index), Edge::Down) => vec![Step::Pointer(SecretPointer::Down(Some(
             SecretTarget::Field(index),
         )))],
-        (Control::Field(_), Edge::Up | Edge::Out) => Vec::new(),
         (Control::Button(button), Edge::Down) => vec![Step::Pointer(SecretPointer::Down(Some(
             SecretTarget::Button(button),
         )))],
@@ -202,6 +207,11 @@ pub fn button_steps(control: Control, edge: Edge) -> Vec<Step> {
             vec![Step::Pointer(SecretPointer::Up(Some(button)))]
         }
         (Control::Button(_), Edge::Out) => vec![Step::CaptureLost],
+        (Control::Paste, Edge::Up) => vec![Step::Key(SecretKey::Paste)],
+        // A field acts on its down; a paste only on its release (2026-12-04 A5-6).
+        (Control::Field(_), Edge::Up | Edge::Out) | (Control::Paste, Edge::Down | Edge::Out) => {
+            Vec::new()
+        }
     }
 }
 
@@ -318,6 +328,8 @@ mod tests {
             ("reveal", 0x40, None),
             ("field", 0x40, None),
             ("copy", 0, None),
+            ("paste", 3, Some(Control::Paste)),
+            ("Paste", 0, None),
             ("Primary", 0, None),
             ("", 0, None),
         ] {
@@ -360,6 +372,12 @@ mod tests {
             )))]
         );
         assert!(button_steps(Control::Field(1), Edge::Up).is_empty());
+        assert_eq!(
+            button_steps(Control::Paste, Edge::Up),
+            [Step::Key(SecretKey::Paste)]
+        );
+        assert!(button_steps(Control::Paste, Edge::Down).is_empty());
+        assert!(button_steps(Control::Paste, Edge::Out).is_empty());
         assert_eq!(
             (
                 Edge::from_word("down"),

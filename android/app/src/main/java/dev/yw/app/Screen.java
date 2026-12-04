@@ -299,6 +299,19 @@ final class Screen {
             case "s_keep":
                 WINDOWS.keep(SecretWire.kept(frame));
                 break;
+            // 2026-12-04 A5-6 (spec/15 §9.4): read the clipboard for a paste id, only in the window Rust names; any
+            // other answer is refused at once (no clipboard read).
+            case "s_paste": {
+                long id = Json.number(frame, "id", -1);
+                SecretActivity window =
+                        WINDOWS.find(Json.number(frame, "serial", -1), Json.number(frame, "win", -1));
+                if (window != null) {
+                    window.paste(id);
+                } else if (id >= 0) {
+                    Native.ioComplete(id, IoFrame.CLIP_REFUSED, null);
+                }
+                break;
+            }
             // 2026-11-28 A3-10 (spec/15 §8.4): the approval windows' frames (yw-android approval_wire).
             case "a_open": {
                 // 2026-11-28 A3-10 review: authoritative, also for a ShownId closed after a held ready (§18 76).

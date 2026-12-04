@@ -5,7 +5,8 @@
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-testapps.ps1 -OutDir <폴더> -SignKey <키스토어.p12>
 #        -SignPassFile <암호 파일> [-ToolRoot <폴더>]
 #   만드는 것: <OutDir>\lab-cover.apk(겹침 창 앱), lab-reader.apk(도구 아닌 접근성 서비스, 라벨에 U+202E·U+200B),
-#   lab-helper.apk(isAccessibilityTool을 거짓 선언한 같은 서비스). 키는 저장소 밖의 시험 키만 쓴다.
+#   lab-helper.apk(isAccessibilityTool을 거짓 선언한 같은 서비스), lab-probe.apk(2026-12-04 A5-6: assist 구조·스크린숏을 받는
+#   비서, 자동 완성 서비스, MediaProjection 녹화기 — spec/15 §9.1, §16 P0-15의 에뮬레이터 몫). 키는 저장소 밖의 시험 키만 쓴다.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$OutDir,
@@ -52,7 +53,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $Apps = @(
     @{ Name = "cover"; Java = "dev\yw\lab\cover" },
     @{ Name = "reader"; Java = "dev\yw\lab\a11y" },
-    @{ Name = "helper"; Java = "dev\yw\lab\a11y" }
+    @{ Name = "helper"; Java = "dev\yw\lab\a11y" },
+    @{ Name = "probe"; Java = "dev\yw\lab\probe" }
 )
 foreach ($app in $Apps) {
     $name = $app.Name

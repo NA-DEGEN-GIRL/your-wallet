@@ -10,6 +10,7 @@ use super::{
 };
 use crate::approval_host::layout::{Fonts, Ink, Item, Role};
 use crate::approval_input::{Key, Life, Rect, Sample, Stamp, Touch, raw};
+use crate::capture::Signal;
 use crate::presentation::Report;
 
 const METRICS: Metrics = Metrics {
@@ -170,6 +171,27 @@ fn the_java_facts() {
         );
         assert!(!decode(input.as_bytes()).is_some_and(|fact| fact.is_user_input()));
     }
+    // 2026-12-04 A5-6 (spec/15 §9.1): the capture signals; none is the user's own.
+    for (word, signal) in [
+        ("shot", Signal::Shot),
+        ("rec_on", Signal::Recording(true)),
+        ("rec_off", Signal::Recording(false)),
+    ] {
+        let input = format!(r#"{{"t":"a_capture","win":2,"e":"{word}"}}"#);
+        assert_eq!(
+            decode(input.as_bytes()),
+            Some(Fact::Capture { win: 2, signal })
+        );
+        assert!(!decode(input.as_bytes()).is_some_and(|fact| fact.is_user_input()));
+    }
+    for bad in [
+        &br#"{"t":"a_capture","win":2,"e":"rec"}"#[..],
+        br#"{"t":"a_capture","win":2}"#,
+        br#"{"t":"a_capture","win":0,"e":"shot"}"#,
+        br#"{"t":"a_capture","win":2,"e":"shot","x":1}"#,
+    ] {
+        assert_eq!(decode(bad), None);
+    }
     // Only a touch, a key and Back are the user's own.
     assert!(decode(br#"{"t":"a_back","win":2}"#).is_some_and(|fact| fact.is_user_input()));
     assert!(
@@ -286,8 +308,26 @@ fn the_frames() {
             content_height: 1_500,
             items: &items,
             bar: &empty,
+            reject: Some(Rect::new(20, 1800, 520, 1900)),
         }),
-        br#"{"t":"a_model","win":2,"rev":3,"fonts":[{"r":"body","h":40,"cp":[97,98],"w":[10,11]}],"top":[],"view":[0,10,1080,900],"content":1500,"items":[{"k":"text","x":4,"y":-2,"r":"body","c":"text","s":"ab","m":[[0,1,"escape"]]},{"k":"box","b":[0,1,2,3],"f":"card","l":"card_border","rad":5}],"bar":[],"focus":"reject"}"#
+        br#"{"t":"a_model","win":2,"rev":3,"fonts":[{"r":"body","h":40,"cp":[97,98],"w":[10,11]}],"top":[],"view":[0,10,1080,900],"content":1500,"items":[{"k":"text","x":4,"y":-2,"r":"body","c":"text","s":"ab","m":[[0,1,"escape"]]},{"k":"box","b":[0,1,2,3],"f":"card","l":"card_border","rad":5}],"bar":[],"reject":[20,1800,520,1900],"focus":"reject"}"#
+    );
+    // 2026-12-04 A5-6: no `거부` drawn, no node (all zero).
+    let blank = model_frame(&ModelParts {
+        win: 2,
+        rev: 4,
+        fonts: &fonts,
+        top: &empty,
+        viewport: Rect::new(0, 0, 1080, 0),
+        content_height: 0,
+        items: &empty,
+        bar: &empty,
+        reject: None,
+    });
+    assert!(
+        String::from_utf8(blank)
+            .unwrap()
+            .ends_with(r#""bar":[],"reject":[0,0,0,0],"focus":"reject"}"#)
     );
     assert_eq!(
         bar_frame(2, 3, &empty),

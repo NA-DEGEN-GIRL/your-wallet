@@ -48,6 +48,15 @@
 //! the prompt; Java's late answer is dropped and wiped. `take` hands out a prompt after the
 //! Keystore requests and before the HTTP requests. The fingerprint key's status and delete
 //! (ops 7, 8) are Keystore-lane requests (no person).
+//!
+//! 2026-12-04 A5-6 (spec/15 §9.4, §3.2): a fourth lane, the paste. It has no request frame: a
+//! secret window's paste press makes one waiting id ([`IoBroker::submit_clip`], at most one —
+//! a newer one forgets the older), the screen host names it in the UI frame `s_paste`, Java's main
+//! thread reads the clipboard and answers the id with `ioComplete` (the text as UTF-16LE, at most
+//! [`CLIP_ANSWER_MAX`] bytes), then sends the input `s_clip` naming the id, and the host takes the
+//! answer with [`IoBroker::take_clip`] (never waiting: Java answered before it sent the input). The
+//! pasted text so never goes through `call`'s JSON; an answer of an id that no longer waits is
+//! dropped and wiped like any other.
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -67,6 +76,9 @@ pub const FRAME_HEADER: usize = 1 + 1 + 1 + 8;
 /// The largest body Rust reads from the `ioComplete` of a Keystore-lane request (the ops' answers
 /// are at most 60 bytes). 2026-11-26 A3-2: the HTTP lane's limit is per request.
 pub const ANSWER_MAX: usize = 256;
+/// The longest paste answer Rust reads (2026-12-04 A5-6): the paste bound of 4 096 UTF-16 units
+/// (Windows `PASTE_MAX_UTF16_UNITS`) as UTF-16LE.
+pub const CLIP_ANSWER_MAX: usize = 8_192;
 /// The most Keystore-lane requests waiting at once (more fail at once: nothing queues without
 /// bound). 2026-11-26 A3-2: the HTTP lane has its own limit, [`HTTP_QUEUE_MAX`].
 pub const QUEUE_MAX: usize = 16;
@@ -164,6 +176,8 @@ enum Lane {
     Http,
     /// 2026-12-04 A5-4.
     Prompt,
+    /// 2026-12-04 A5-6: a paste's answer (no frame; module doc).
+    Clip,
 }
 
 /// The answer statuses Java sends (fixed numbers, never an exception text, spec/15 §3.3).
@@ -201,6 +215,14 @@ pub mod status {
     /// Fingerprint: the prompt was blocked (error 7 or 9, any other error, a success that was not
     /// a fingerprint or whose cipher failed): "blocked" of spec/15 §6.4 (2).
     pub const BIO_BLOCKED: i32 = 14;
+    /// Paste (2026-12-04 A5-6, spec/15 §9.4): the clipboard holds no text.
+    pub const CLIP_EMPTY: i32 = 15;
+    /// Paste: the clipboard's text is longer than the paste bound (it was not read into the
+    /// answer; the clipboard was emptied all the same).
+    pub const CLIP_TOO_LONG: i32 = 16;
+    /// Paste: the window could not read the clipboard (not in front, not focused, its
+    /// `FLAG_SECURE` not read back, or the system refused).
+    pub const CLIP_REFUSED: i32 = 17;
 }
 
 /// Why a request got no answer. Codes only.
@@ -444,6 +466,60 @@ impl IoBroker {
         }
     }
 
+    /// A new paste id (2026-12-04 A5-6, module doc): no frame is queued (the screen host names it
+    /// in `s_paste`); Java's answer to it is read up to [`CLIP_ANSWER_MAX`] bytes. A paste id
+    /// still waiting is forgotten first (its late answer is dropped and wiped): at most one.
+    ///
+    /// # Errors
+    ///
+    /// [`IoError::Busy`] when the id counter is spent, [`IoError::Poisoned`].
+    pub fn submit_clip(&self) -> Result<u64, IoError> {
+        let mut state = self.lock()?;
+        state.waiting.retain(|_, entry| entry.lane != Lane::Clip);
+        let id = state.last_id.checked_add(1).ok_or(IoError::Busy)?;
+        state.last_id = id;
+        state.waiting.insert(
+            id,
+            Entry {
+                answer: Answer::Waiting,
+                lane: Lane::Clip,
+                limit: CLIP_ANSWER_MAX,
+            },
+        );
+        Ok(id)
+    }
+
+    /// The answer of the paste id `id`, taken at once and never waited for (2026-12-04 A5-6): the
+    /// id is forgotten whatever it holds, so a later answer is dropped.
+    ///
+    /// # Errors
+    ///
+    /// [`IoError::Status`] for a non-OK answer, [`IoError::Timeout`] when Java has not answered
+    /// (or `id` is no paste id), [`IoError::Poisoned`].
+    pub fn take_clip(&self, id: u64) -> Result<Zeroizing<Vec<u8>>, IoError> {
+        let mut state = self.lock()?;
+        if !state
+            .waiting
+            .get(&id)
+            .is_some_and(|entry| entry.lane == Lane::Clip)
+        {
+            return Err(IoError::Timeout);
+        }
+        match state.waiting.remove(&id).map(|entry| entry.answer) {
+            Some(Answer::Done(status::OK, body)) => Ok(body),
+            Some(Answer::Done(code, _body)) => Err(IoError::Status(code)),
+            _ => Err(IoError::Timeout),
+        }
+    }
+
+    /// Forgets every paste id (2026-12-04 A5-6: the window closed, the wallet locked, the wait ran
+    /// out); a later answer is dropped and wiped.
+    pub fn forget_clip(&self) {
+        if let Ok(mut state) = self.lock() {
+            state.waiting.retain(|_, entry| entry.lane != Lane::Clip);
+        }
+    }
+
     /// Queues a request of `lane` and returns its id (the caller holds the lock).
     fn submit(
         &self,
@@ -457,7 +533,7 @@ impl IoBroker {
         let max = match lane {
             Lane::Keystore => QUEUE_MAX,
             Lane::Http => HTTP_QUEUE_MAX,
-            Lane::Prompt => PROMPT_MAX,
+            Lane::Prompt | Lane::Clip => PROMPT_MAX,
         };
         if state.count(lane) >= max {
             return Err(IoError::Busy);
@@ -472,6 +548,8 @@ impl IoBroker {
             Lane::Keystore => state.queue.push_back(queued),
             Lane::Http => state.http_queue.push_back(queued),
             Lane::Prompt => state.prompt_queue.push_back(queued),
+            // Never submitted here (`submit_clip` makes its id without a frame).
+            Lane::Clip => return Err(IoError::Busy),
         }
         state.waiting.insert(
             id,
@@ -719,8 +797,8 @@ mod tests {
     use yw_core::secret::Zeroizing;
 
     use super::{
-        ANSWER_MAX, FRAME_IO, FRAME_UI, HTTP_POOL, HTTP_QUEUE_MAX, IoBroker, IoError, Op,
-        QUEUE_MAX, UI_MAX, UiKind, parse_frame, status,
+        ANSWER_MAX, CLIP_ANSWER_MAX, FRAME_IO, FRAME_UI, HTTP_POOL, HTTP_QUEUE_MAX, IoBroker,
+        IoError, Op, QUEUE_MAX, UI_MAX, UiKind, parse_frame, status,
     };
 
     const LONG: Duration = Duration::from_secs(5);
@@ -1246,6 +1324,51 @@ mod tests {
         assert_eq!(broker.answer_limit(id), 0);
         assert_eq!(Op::Http.number(), 5);
         assert_eq!(Op::Cancel.number(), 6);
+        assert_eq!(
+            (
+                status::CLIP_EMPTY,
+                status::CLIP_TOO_LONG,
+                status::CLIP_REFUSED
+            ),
+            (15, 16, 17)
+        );
+    }
+
+    /// 2026-12-04 A5-6 (spec/15 §9.4): a paste id has no frame, its answer is read up to the paste
+    /// bound, taken once without waiting, and a newer id or a forget drops an older one's answer.
+    #[test]
+    fn a_paste_answer_is_taken_once_and_never_queued() {
+        let broker = IoBroker::new();
+        let first = broker.submit_clip().unwrap();
+        assert!(broker.take(Duration::ZERO).is_none(), "no frame");
+        assert_eq!(broker.answer_limit(first), CLIP_ANSWER_MAX);
+        let second = broker.submit_clip().unwrap();
+        assert!(second > first);
+        assert_eq!(broker.answer_limit(first), 0, "the older id is forgotten");
+        assert!(!broker.complete(first, status::OK, Zeroizing::new(vec![0x61, 0])));
+        assert_eq!(broker.take_clip(first), Err(IoError::Timeout));
+        assert_eq!(
+            broker.take_clip(second),
+            Err(IoError::Timeout),
+            "not answered"
+        );
+        assert_eq!(broker.answer_limit(second), 0, "a take forgets it");
+        let third = broker.submit_clip().unwrap();
+        assert!(broker.complete(third, status::OK, Zeroizing::new(vec![0x61, 0])));
+        assert_eq!(broker.take_clip(third).unwrap().as_slice(), [0x61, 0]);
+        assert_eq!(broker.take_clip(third), Err(IoError::Timeout), "taken once");
+        let fourth = broker.submit_clip().unwrap();
+        assert!(broker.complete(fourth, status::CLIP_TOO_LONG, Zeroizing::new(Vec::new())));
+        assert_eq!(
+            broker.take_clip(fourth),
+            Err(IoError::Status(status::CLIP_TOO_LONG))
+        );
+        let fifth = broker.submit_clip().unwrap();
+        broker.forget_clip();
+        assert!(!broker.complete(fifth, status::OK, Zeroizing::new(vec![0x61, 0])));
+        assert_eq!(broker.waiting(), 0);
+        // A Keystore id is no paste id.
+        assert_eq!(broker.take_clip(1), Err(IoError::Timeout));
     }
 
     /// 2026-11-25 A2-6 review: when nothing can be dropped, every waiting frame goes and the

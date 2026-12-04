@@ -239,7 +239,7 @@ fn start_screen(folder: &Path) {
         now,
     );
     // The host first: each finding is an entry with its drain (Windows `App::platform_note`).
-    let mut host = UiHost::new(wallet);
+    let mut host = UiHost::new(wallet).with_clip(&BROKER);
     if !loaded.banners.is_empty() {
         logging::warn(
             "app",

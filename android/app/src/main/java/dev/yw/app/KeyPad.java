@@ -9,6 +9,8 @@ import android.view.MotionEvent;
 import android.view.SoundEffectConstants;
 import android.view.View;
 import android.view.ViewStructure;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * The app keyboard (spec/15 §9.2; 2026-11-25 A2-7): the fixed layout of {@link KeyLayout}, drawn and hit-tested here
@@ -19,6 +21,12 @@ import android.view.ViewStructure;
  * <p>2026-11-26 A2 final review: every finger is followed by its pointer id ({@link KeyTracker}; before, only the first
  * one, so two-thumb typing lost keys), and the rows get lower when the window is low ({@link #room},
  * {@link KeyLayout#keyHeight}), so that the warning bands above the content always stay.
+ *
+ * <p>2026-12-04 A5-6 (spec/15 §9.1, §8.3): from API 34, where the window's data-sensitive mark keeps its nodes and events
+ * from every accessibility service that is not a tool, a screen reader gets each key as a node labelled with its glyph
+ * ({@link KeyLayout#label}; Java has no words) and no action: a key is typed only by a touch (a screen reader's double
+ * tap is one), never by a service's click. Below API 34 there are no key nodes (fail closed: they would reach every
+ * service, and a hover over a key would tell any of them what is typed).
  */
 final class KeyPad extends View {
     /** Where a key's unit goes. */
@@ -44,6 +52,8 @@ final class KeyPad extends View {
     /** The height the window has for the content and this keyboard together (bands and completions taken off). */
     private int room = Integer.MAX_VALUE;
     private float keyHeight;
+    /** The key nodes (2026-12-04 A5-6; API 34+ only). */
+    private final VirtualNodes nodes;
 
     KeyPad(Context context, Sink sink) {
         super(context);
@@ -55,6 +65,49 @@ final class KeyPad extends View {
         setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         setSoundEffectsEnabled(true);
         setHapticFeedbackEnabled(true);
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            nodes = new VirtualNodes(this, new VirtualNodes.Source() {
+                @Override
+                public List<A11yNodes.Node> nodes() {
+                    return keyNodes();
+                }
+
+                @Override
+                public void act(int id) {
+                    // no key node acts (A11yNodes.acts)
+                }
+            });
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        } else {
+            nodes = null;
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+    }
+
+    /** Each key's region and glyph (row by row). */
+    private List<A11yNodes.Node> keyNodes() {
+        List<A11yNodes.Node> keys = new ArrayList<>();
+        if (getVisibility() != View.VISIBLE || getWidth() <= 0) {
+            return keys;
+        }
+        for (int row = 0; row < rows.length; row++) {
+            for (int col = 0; col < rows[row].length; col++) {
+                RectF key = bounds(row, col);
+                keys.add(new A11yNodes.Node(A11yNodes.FIRST + row * 32 + col, Math.round(key.left), Math.round(key.top),
+                        Math.round(key.right), Math.round(key.bottom), KeyLayout.label(rows[row][col], layer), false));
+            }
+        }
+        return keys;
+    }
+
+    @Override
+    public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider() {
+        return nodes;
+    }
+
+    @Override
+    public boolean dispatchHoverEvent(MotionEvent event) {
+        return (nodes != null && nodes.hover(event)) || super.dispatchHoverEvent(event);
     }
 
     /** The window model's keyboard and whether its input is on. */
@@ -70,6 +123,9 @@ final class KeyPad extends View {
         setVisibility(rows.length == 0 ? View.GONE : View.VISIBLE);
         requestLayout();
         invalidate();
+        if (nodes != null) {
+            nodes.changed();
+        }
     }
 
     /** The height for the content and this keyboard (the window's root says it before it measures its children). */
@@ -194,6 +250,9 @@ final class KeyPad extends View {
             layer = KeyLayout.next(layer, code);
             rows = KeyLayout.rows(mode, layer);
             invalidate();
+            if (nodes != null) {
+                nodes.changed();
+            }
             return;
         }
         if (enabled) {

@@ -544,6 +544,31 @@
   - 끝: 모든 단계의 crash 버퍼 0줄, FATAL 0. 서명은 지문 성공 뒤의 셋(P0-12 행, 회전 행, 손가락 2)과 지문 승인을 끈 뒤의 하나뿐이었다(`approval.consumed` 4, 모의 전송 넷). 패키지를 지웠고 에뮬레이터·모의 서버·adb 서버를 멈췄다. 원시 출력은 저장소 밖에 있다.
   - 돌리지 않은 것: 두 요청의 대기열(앱 자신의 보내기는 창이 덮는 동안 둘째를 만들 수 없다; dApp은 A4-7) — 엔진 시험 `approval_confirm::two_queued_requests_never_share_an_ask`. 성공의 재사용·다른 물음의 답(주입으로 만들 수 없음) — `only_the_asks_own_answer_signs_once`·`a_display_change_cancels_the_prompt`. 사이트의 권한 철회·페이지 취소(dApp은 A4). 시도 잠김(영구 잠김)과 Keystore 오류의 막음 — 작업자 시험 `workers::key::bio`의 표. `Connect` 창(지문 승인을 거치지 않음, [15] §18 97 (6)). API 29–36(대상이 아님). 실제 센서·TEE·StrongBox, 사람의 손가락(AND-A1).
   - Windows 확인: 커밋 `acae5ed5`의 트리에서 스크린숏 투어 한국어·영어 각 58장이 A5-5 앞(`45e40ef3`)의 대조 투어와 바이트까지 같음(22·23도 같았다), 창 띄운 양식 시험(보이는 콘솔) `form_mismatch = 0, credential misses = 0, differences = 0`·`press_mismatch = 0`·주 창 거울(보임·최소화·숨김·다시 보임), 창 띄운 비밀 특성화 `secret_sessions_match_the_goldens` 통과, 승인 창 렌더 하네스 `app_approval::smoke` 2 통과. 게이트 `check.ps1 -Offline -RequireAndroid`는 `check: OK`(골든·고정 파일 그대로).
+- A5-6(2026-12-04, `feat(android): paste rules, capture signals, screen-reader nodes, A5 end`, [15] §8.3·§9.1·§9.4·§16 P0-15·§17 A5-6·§18 98, 주인 위임 결정(2026-11-26)): 붙여넣기, 캡처 신호, 스크린 리더 노드와 P0-15의 에뮬레이터 몫을 돌았다. 이것으로 A5가 끝났다([15] §17 A5 끝 기록).
+  - 대상과 규칙: A5-5와 같다 — `sp37`(API 37, pixel_6)만(API 29–36·폴더블·작은 화면·글꼴 크기는 '대상이 아님(주인 2026-12-02, [15] §18 91 (1))'), 전용 adb 서버(`--one-device none`), mDNS 끔, 명령마다 차단 증명, CheckJNI 켬, `adb devices`는 `emulator-5600` 하나, 새 지갑(공개 시험 값이 아닌 버릴 지갑 — 그 주소는 어디에도 적지 않는다)과 합성 비밀번호, Sepolia RPC는 모의 서버(`/nosim` → 고위험). 시험 앱: 접근성 `lab-helper`(도구라고 선언)·`lab-reader`(도구 아님)와 새 `lab-probe`(기본 디지털 비서 `VoiceInteractionService`, 자동 완성 서비스, MediaProjection 녹화, 클립보드 도구 — 길이만 기록). 실험실은 21:05–23:59에 돌았다.
+  - APK: 커밋 전 작업 트리의 debug x86_64 `-DeviceTest`(실험실 서명, SHA-256 `86d4018d3c61ce45e671deef85c0dfa613caba8a06ac043caafa9a535a5670cf`); 그 뒤 앱 코드는 바뀌지 않았다(시험 앱·명세만).
+
+| 행 | 한 일 | 결과 |
+|---|---|---|
+| 붙여넣기 — 받는 창 | 시험 도구로 클립보드에 12글자를 두고 W03(`비밀번호 확인`)의 `붙여넣기` | `12/128`, 알림 `붙여넣은 뒤 클립보드를 비웠습니다. …`; 다시 읽은 클립보드 `has=false`; Enter → W08이 열림(붙여넣은 비밀번호가 맞음). 앱 로그 `clipboard.paste window=W03 taken=yes` |
+| 붙여넣기 — 받지 않는 창 | W01·W05·W08·자격 정보 창(`RPC 주소`)의 단추를 찾음 | W01에 있음; W05·W08·자격 정보 창에 없음 |
+| 붙여넣기 — 남은 글 | logcat 전체와 앱 로그에서 시험 비밀번호를 찾음 | 0번, 0번 |
+| 노드 — W08 | 도구 서비스의 덤프와 모든 노드에 `ACTION_CLICK`·`ACTION_LONG_CLICK`·`ACTION_SELECT` | 격자 노드는 번호 1–24뿐, 덤프에 BIP39 단어 0; 받아들여진 것은 뿌리 `FrameLayout`의 `select` 하나(플랫폼 기본), 창 그대로 |
+| 노드 — 승인 창(적대) | 높은 위험 승인 창에서 도구 서비스가 `거부` 말고 모든 노드(31)에 같은 세 동작 | 승인·체크 없음, `approval.consumed` 0, 창 그대로(받아들여진 것은 뿌리의 `select` 하나) |
+| 노드 — 도구 아닌 서비스 | `lab-reader`의 덤프와 모든 노드의 세 동작 | 승인 창의 노드 3개, 글 없음; 받아들여진 동작 0 |
+| 노드 — `거부` | 도구 서비스가 `거부` 노드(Button, 설명 `거부`)에 `ACTION_CLICK` | `approval.finished outcome=Rejected`, 주 화면 |
+| 스크린숏 — 비밀·자격 정보 창 | W08과 자격 정보 창에서 `KEYCODE_SYSRQ` | 그림은 검음(상태 표시줄 화소만, 표본 10200 중 17–19), 띠 `이 창이 열린 동안 화면이 캡처되었습니다. …`, `secret.capture_signal`·`cred.capture_signal` |
+| 스크린숏 — 승인 창 | `KEYCODE_SYSRQ`, 다음 전원+음량 내림(`input keycombination`) | SYSRQ: 창이 키를 소비해 스크린숏 없음; 조합: 밝은 그림(비밀 없는 창, 설계대로)과 캡처 띠, `approval.capture_signal` |
+| 녹화 — MediaProjection | `lab-probe`로 전체 화면 공유를 시작(동의 화면에서 `Share entire screen`), W02·승인 창·주 화면에서 프레임을 받음, 멈춤 | W02 프레임 검음(10200 중 59), 승인 창·주 화면 밝음; 공유 중 W02와 승인 창에 녹화 띠 `화면이 녹화되거나 공유되고 있습니다. …`; 멈춘 뒤 띠 없음 |
+| 녹화 — `adb screenrecord` | W02에서 | 띠 없음(시스템이 알리지 않는 캡처, [15] §9.1) |
+| 최근 앱 | W02를 연 채 최근 앱 | W02의 미리보기 검음 |
+| assist | `lab-probe`를 기본 디지털 비서로 두고 W08·승인 창·주 화면에서 assist | W08: 노드 1개·글 없음, 스크린숏 검음; 승인 창: 노드 34개와 승인의 글, 스크린숏 밝음(설계대로); 주 화면: 전체 구조 |
+| 자동 완성 | `lab-probe` 자동 완성 서비스를 켜고 대조(설정 검색 칸)·지갑의 보내기 칸·비밀 창 | 대조는 채우기 요청을 받음; 보내기 칸은 요청 없음(`IMPORTANT_FOR_AUTOFILL_NO`); 비밀 창의 칸까지는 실험실이 가지 못해 결과 없음 |
+| 끝 | 로그 검사 | JNI DETECTED ERROR 0, `dev.yw.app` FATAL 0, 단계마다 crash 버퍼 0줄 |
+
+  - 실험실의 일: 처음 두 실행은 PowerShell 구문 오류로 아무것도 돌지 않았다(고쳐 다시 돌림). 첫 승인 창 노드 시험(t3)은 PowerShell의 단계가 느려 창이 120초 안에 끝나지 않아 `Expired`였고 그 동작은 주 화면에 닿았다 — 그래서 승인 행은 기기 안의 스크립트 하나로 다시 돌았다(t4, 위 표). 첫 자격 정보 창 행은 저장 단추의 자리가 띠로 밀려 빗나갔다 — 글로 찾아 다시 눌렀다. 실험실은 끝에 멈췄다(에뮬레이터·모의 서버·adb 서버). 원시 출력과 그림은 저장소 밖에 있다.
+  - 돌지 않은 것: 콘텐츠 캡처(시스템 API라 시험 앱이 받을 수 없음 — 코드 `importantForContentCapture=no`); 비밀 창 칸의 자동 완성 요청(위); TalkBack 제스처(설치돼 있으나 몰지 않음 — 스크린 리더 사용자의 승인은 [15] §8.3의 잔여, A7 기능 표 줄 7); API 29–36·폴더블·작은 화면·글꼴 크기(대상이 아님); 실제 Gemini·Circle to Search·제조사 화면 공유(AND-C1).
+  - Windows 확인: 커밋 전 작업 트리(같은 코드)에서 창 띄운 비밀 특성화 `ui::tour_secrets::secret_sessions_match_the_goldens` 통과(`s4_secret/{secret,lock}.txt` 바이트까지 같음). 이 단계의 Windows 확인은 `fs`뿐이다 — yw-engine의 바뀜은 Android의 띠·글뿐이고 Windows는 그 띠를 만들지 않는다; 스크린숏 투어·창 띄운 양식 시험은 돌지 않았다. 게이트 `check.ps1 -Offline -RequireAndroid`는 `check: OK`(승인·비밀·센서스 골든과 고정 파일 그대로).
 
 **주인 Android 체크리스트**(에이전트가 하지 않는 것. 결과는 날짜와 함께 이 표 아래와 [15]의 해당 절에 적는다. 2026-11-26 §18 50: 단계마다의 기한이던 것을 전달 뒤 **실자금 전**의 한 목록으로 모았고, 잃는 것은 [15] §16의 예외 표에 있다 — 전의 기한은 "언제까지" 칸에 남긴다. 순서: AND-R1 → AND-F1 → AND-K1·K2 → 나머지. 모두 시험용 지갑·시험넷 자금으로 하고, '실자금 전' 항목이 하나라도 남아 있으면 실자금을 넣지 않는다. 실제로 돌려 결과를 적은 것만 마친 것이다(2026-11-26 A3-0 검토))
 

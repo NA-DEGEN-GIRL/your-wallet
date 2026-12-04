@@ -38,6 +38,13 @@
 //! a fixed capacity, and always [`yw_engine::secret::form::WORD_CANDIDATES_MAX`] completion
 //! handles whatever their number.
 //!
+//! **Paste and capture** (2026-12-04 A5-6, spec/15 §9.4, §9.1). The password, passphrase and PIN
+//! windows draw a `붙여넣기` button (`crate::clip::paste_offered`); its release is the form's
+//! paste key, and the form's `FormAction::Paste` asks the screen host for one paste id
+//! ([`Reply::paste`]), whose answer reaches only this window, only while no other input reached
+//! it in between ([`SecretHost::on_clip`]). The system's screenshot and recording callbacks add
+//! the capture bands (`crate::capture`), warnings only.
+//!
 //! Platform-neutral (no `unsafe`): the gate's Windows build tests it (`tests`).
 #![forbid(unsafe_code)]
 
@@ -60,8 +67,11 @@ use yw_engine::wallet::Wallet;
 use yw_engine::wallet::secret_session::SecretAction;
 use yw_json::{Number, Object, Value};
 
+use crate::capture::Captures;
+use crate::clip::{self, PASTE_WAIT_MS};
+use crate::io_request::IoError;
 use crate::presentation::{Presentation, Report};
-use crate::secret_keys::{self, KeyEvent, Step};
+use crate::secret_keys::{self, Control, KeyEvent, Step};
 use crate::secret_wire::{self, SecretInput};
 use crate::ui_host::ANDROID_FLAGS;
 
@@ -152,6 +162,10 @@ struct OpenWin {
     obscured: bool,
     /// Whether the window is shown whole (2026-12-03 A3-13f, `crate::presentation`).
     presentation: Presentation,
+    /// The capture signals it heard (2026-12-04 A5-6, `crate::capture`).
+    captures: Captures,
+    /// The paste id it waits for and since when (2026-12-04 A5-6, `crate::clip`).
+    paste: Option<(u64, u64)>,
 }
 
 impl OpenWin {
@@ -160,7 +174,12 @@ impl OpenWin {
     /// blocked then, so the overlay band's "touches are ignored" would be false; 2026-12-03
     /// A3-13f: before, the overlay band for either).
     fn with_bands(&self, bands: Vec<Band>) -> Vec<Band> {
-        with_cover(bands, self.obscured, self.presentation.covered())
+        // 2026-12-04 A5-6: and the capture bands, last.
+        self.captures.bands(with_cover(
+            bands,
+            self.obscured,
+            self.presentation.covered(),
+        ))
     }
 
     /// Its own bands again after its obscured or shown-whole state changed.
@@ -179,6 +198,9 @@ pub struct Reply {
     pub opened: Vec<(u64, OpenOutcome)>,
     /// What a window ended or asked for.
     pub actions: Vec<(u64, SecretAction)>,
+    /// A paste press the form took: the screen host makes a paste id for this session and window
+    /// and hands it to [`SecretHost::paste_asked`] (2026-12-04 A5-6).
+    pub paste: Option<(u64, u32)>,
 }
 
 impl fmt::Debug for Reply {
@@ -187,6 +209,7 @@ impl fmt::Debug for Reply {
             .debug_struct("Reply")
             .field("opened", &self.opened.len())
             .field("actions", &self.actions.len())
+            .field("paste", &self.paste.is_some())
             .finish()
     }
 }
@@ -267,6 +290,8 @@ impl DisplayHost for AndroidDisplayHost<'_> {
             ),
             obscured: false,
             presentation: self.presentation,
+            captures: Captures::NONE,
+            paste: None,
         });
     }
 }
@@ -410,6 +435,15 @@ impl SecretHost {
                 );
             }
             SecretInput::Button { win, control, edge } => {
+                // 2026-12-04 A5-6 (spec/15 §9.4): the paste button only of a window that draws it.
+                if control == Control::Paste
+                    && !self
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| clip::paste_offered(open.form.kind()))
+                {
+                    return;
+                }
                 self.steps(
                     win,
                     secret_keys::button_steps(control, edge),
@@ -477,6 +511,19 @@ impl SecretHost {
                     self.steps(win, secret_keys::obscured_steps(), now_ms, frames, reply);
                 }
             }
+            // 2026-12-04 A5-6 (spec/15 §9.1): a capture signal adds or drops its band (a warning,
+            // nothing more).
+            SecretInput::Capture { win, signal } => {
+                if let Some(open) = self.open.as_mut().filter(|open| open.win == win)
+                    && open.captures.take(signal)
+                {
+                    logging::info("secret", "secret.capture_signal", &[]);
+                    open.reband();
+                    frames.push(model(open, now_ms));
+                }
+            }
+            // The screen host takes a paste's answer itself (`on_clip`): here it is no input.
+            SecretInput::Clip { .. } => {}
         }
     }
 
@@ -575,6 +622,8 @@ impl SecretHost {
                     bands: with_cover(bands, false, presentation.covered()),
                     obscured: false,
                     presentation,
+                    captures: Captures::NONE,
+                    paste: None,
                 });
                 OpenOutcome::Shown {
                     capture_excluded: true,
@@ -662,6 +711,9 @@ impl SecretHost {
             let Some(open) = self.open.as_mut().filter(|open| open.win == win) else {
                 return;
             };
+            // 2026-12-04 A5-6: any input of the window ends a paste it waited for (the answer would
+            // otherwise land in a field tapped meanwhile; the screen host then forgets its id).
+            open.paste = None;
             let action = feed(&mut open.form, step, now_ms);
             self.act(action, now_ms, frames, reply);
         }
@@ -699,19 +751,93 @@ impl SecretHost {
         let Some(open) = self.open.as_mut() else {
             return;
         };
+        // 2026-12-04 A5-6: a paste unanswered for too long is forgotten (E-SEC-002).
+        if open
+            .paste
+            .is_some_and(|(_, at_ms)| now_ms.saturating_sub(at_ms) >= PASTE_WAIT_MS)
+        {
+            open.paste = None;
+            clip::apply(&mut open.form, clip::Clip::Failed);
+            frames.push(model(open, now_ms));
+        }
         let action = open.form.on_tick(now_ms);
         self.act(action, now_ms, frames, reply);
     }
 
-    /// What the form asked for: a redraw, or an end that is the wallet's. Android offers no
-    /// paste (A5) and no secret copy (spec/15 §9.3): those ask nothing.
+    /// The paste id `id` the screen host made for the paste press of window `win` (2026-12-04
+    /// A5-6): the window waits for it and Java is asked (`s_paste`). Nothing for another window.
+    /// `None` (no id could be made) fails the paste at once (E-SEC-002).
+    pub fn paste_asked(
+        &mut self,
+        win: u32,
+        id: Option<u64>,
+        now_ms: u64,
+        frames: &mut Vec<Vec<u8>>,
+    ) {
+        let Some(open) = self.open.as_mut().filter(|open| open.win == win) else {
+            return;
+        };
+        match id {
+            Some(id) => {
+                open.paste = Some((id, now_ms));
+                frames.push(secret_wire::paste_frame(open.serial, win, id));
+            }
+            None => {
+                clip::apply(&mut open.form, clip::Clip::Failed);
+            }
+        }
+        frames.push(model(open, now_ms));
+    }
+
+    /// Java's `s_clip` (2026-12-04 A5-6, module doc): `answer` (the broker's `take_clip` of `id`)
+    /// goes to window `win`'s form only when that window waits for exactly this id; otherwise it
+    /// is dropped (and wiped). Whether the window took it.
+    pub fn on_clip(
+        &mut self,
+        win: u32,
+        id: u64,
+        answer: Result<Zeroizing<Vec<u8>>, IoError>,
+        now_ms: u64,
+        frames: &mut Vec<Vec<u8>>,
+    ) -> bool {
+        let Some(open) = self
+            .open
+            .as_mut()
+            .filter(|open| open.win == win && open.paste.is_some_and(|(asked, _)| asked == id))
+        else {
+            drop(answer);
+            return false;
+        };
+        open.paste = None;
+        let taken = clip::apply(&mut open.form, clip::of_answer(answer));
+        logging::info(
+            "secret",
+            "clipboard.paste",
+            &[
+                ("window", Field::Word(open.form.kind().id())),
+                ("taken", Field::Word(if taken { "yes" } else { "no" })),
+            ],
+        );
+        frames.push(model(open, now_ms));
+        true
+    }
+
+    /// What the form asked for: a redraw, a paste (2026-12-04 A5-6: the screen host makes its id;
+    /// before, Android offered none), or an end that is the wallet's. Android offers no secret
+    /// copy (spec/15 §9.3): that asks nothing.
     fn act(&self, action: FormAction, now_ms: u64, frames: &mut Vec<Vec<u8>>, reply: &mut Reply) {
         let Some(open) = self.open.as_ref() else {
             return;
         };
         let serial = open.serial;
         let ended = match action {
-            FormAction::None | FormAction::Paste | FormAction::Copy => return,
+            FormAction::None | FormAction::Copy => return,
+            FormAction::Paste => {
+                if clip::paste_offered(open.form.kind()) {
+                    reply.paste = Some((serial, open.win));
+                }
+                return;
+            }
             FormAction::Redraw => None,
             FormAction::Submit(submission) => Some(SecretAction::Submit(submission)),
             FormAction::Cancel => Some(SecretAction::Cancel),
@@ -780,6 +906,15 @@ impl SecretHost {
             frames.push(model(open, now_ms));
         }
         frames
+    }
+
+    /// The paste id the open window waits for (2026-12-04 A5-6): the screen host forgets every
+    /// other (`crate::ui_host::UiHost::take_frames`).
+    #[must_use]
+    pub fn paste_waiting(&self) -> Option<u64> {
+        self.open
+            .as_ref()
+            .and_then(|open| open.paste.map(|(id, _)| id))
     }
 
     /// The open window's session and window id, if one is open (tests and logs).
@@ -1023,6 +1158,17 @@ fn model(open: &OpenWin, now_ms: u64) -> Vec<u8> {
     });
     let (right, left) = view.button_labels(now_ms);
     let mut buttons = Vec::new();
+    // 2026-12-04 A5-6 (spec/15 §9.4): the paste button of the password, passphrase and PIN
+    // windows, first; off while the input is off or a paste is waiting.
+    if clip::paste_offered(kind) && !view.masked() {
+        buttons.push(object(vec![
+            ("b", text("paste")),
+            ("label", text(text::PASTE.get(lang))),
+            ("on", Value::Bool(enabled && open.paste.is_none())),
+            ("hold", Value::Bool(false)),
+            ("done", number(0)),
+        ]));
+    }
     for (button, label) in left.iter().chain(&right) {
         let Some(word) = secret_keys::button_word(*button) else {
             continue;

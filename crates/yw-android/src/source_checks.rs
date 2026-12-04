@@ -512,3 +512,166 @@ fn no_approval_input_is_decoded() {
         "{body:?}"
     );
 }
+
+/// The Java files of the app with their code lines (no `//`, `/*` or `*` comment lines).
+fn java_sources() -> Vec<(String, Vec<String>)> {
+    let java = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../android/app/src/main/java/dev/yw/app");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&java).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines = code_lines(&text)
+            .filter(|line| !line.starts_with("/*") && !line.starts_with('*'))
+            .map(|line| line.split(" // ").next().unwrap_or(line).to_owned())
+            .collect();
+        files.push((name, lines));
+    }
+    files.sort();
+    assert!(files.len() >= 40, "the Java sources were read");
+    files
+}
+
+/// 2026-12-04 A5-6 (spec/15 §8.3): no accessibility action approves, ticks, toggles or types.
+/// The one `performAction` of the app is `VirtualNodes`', whose only way to act is the branch of
+/// `A11yNodes.acts`, which lets through only a click on the node that acts — `A11yNodes.approval`
+/// makes only the `거부` node so, and `ApprovalView` hands that click to `Sink.reject` (Back).
+/// No view of a window has a click listener or its own accessibility action, and no other file
+/// names `ACTION_CLICK`.
+#[test]
+fn only_reject_acts_by_accessibility() {
+    const WINDOW_FILES: [&str; 7] = [
+        "ApprovalActivity.java",
+        "ApprovalView.java",
+        "KeyPad.java",
+        "SecretActivity.java",
+        "SecretBox.java",
+        "VirtualNodes.java",
+        "A11yNodes.java",
+    ];
+    let mut perform = Vec::new();
+    let mut acts_true = Vec::new();
+    for (name, lines) in java_sources() {
+        for line in &lines {
+            if line.contains("ACTION_CLICK") {
+                assert!(
+                    name == "A11yNodes.java" || name == "VirtualNodes.java",
+                    "{name}: {line}"
+                );
+            }
+            if line.contains("performAction(") || line.contains("performAccessibilityAction(") {
+                perform.push(format!("{name}: {line}"));
+            }
+            assert!(!line.contains("AccessibilityDelegate"), "{name}: {line}");
+            if WINDOW_FILES.contains(&name.as_str()) {
+                let listens =
+                    line.contains("setOnClickListener") || line.contains("setOnLongClickListener");
+                let adds = line.contains("addAction(") && name != "VirtualNodes.java";
+                assert!(!listens && !adds, "{name}: {line}");
+            }
+            if name == "A11yNodes.java" && line.contains(", true)") {
+                acts_true.push(line.clone());
+            }
+        }
+        if name == "VirtualNodes.java" {
+            let acts: Vec<&String> = lines
+                .iter()
+                .filter(|line| line.contains("source.act(") || line.contains("A11yNodes.acts("))
+                .collect();
+            assert_eq!(
+                acts,
+                [
+                    "if (A11yNodes.acts(nodes, id, action)) {",
+                    "source.act(id);"
+                ],
+                "the one way to act"
+            );
+            let adds: Vec<&String> = lines
+                .iter()
+                .filter(|line| line.contains("addAction("))
+                .collect();
+            assert_eq!(
+                adds,
+                [
+                    "info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);",
+                    "info.addAction(focused == id ? AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS",
+                ],
+                "a click only on the node that acts, else focus"
+            );
+        }
+        if name == "A11yNodes.java" {
+            let acts: Vec<&String> = lines
+                .iter()
+                .filter(|line| line.contains("node.acts &&"))
+                .collect();
+            assert_eq!(
+                acts,
+                ["return node != null && node.acts && action == ACTION_CLICK;"]
+            );
+        }
+        if name == "ApprovalView.java" {
+            let reject: Vec<&String> = lines
+                .iter()
+                .filter(|line| line.contains("sink.reject()") || line.contains("A11yNodes.REJECT"))
+                .collect();
+            assert_eq!(
+                reject,
+                ["if (id == A11yNodes.REJECT) {", "sink.reject();"],
+                "the reject node's click is Back"
+            );
+        }
+    }
+    assert_eq!(
+        perform,
+        ["VirtualNodes.java: public boolean performAction(int id, int action, Bundle arguments) {"],
+        "one performAction"
+    );
+    assert_eq!(
+        acts_true,
+        [
+            "nodes.add(new Node(REJECT, reject[0], reject[1], reject[2], reject[3], rejectLabel.toString(), true));"
+        ],
+        "only the reject node acts"
+    );
+}
+
+/// 2026-12-04 A5-6 (spec/15 §9.4): the clipboard is read and emptied only in
+/// `SecretActivity.paste`, which answers by `Native.ioComplete` (never `Native.call`); the main
+/// screen's copy only writes non-secret text. No other file reads or clears it.
+#[test]
+fn the_clipboard_is_read_only_by_the_paste() {
+    let mut reads = Vec::new();
+    for (name, lines) in java_sources() {
+        let mut in_paste = false;
+        for line in &lines {
+            if line.starts_with("void paste(long id) {") {
+                in_paste = true;
+            } else if in_paste && line.starts_with("private void ") {
+                in_paste = false;
+            }
+            for word in [
+                "getPrimaryClip",
+                "clearPrimaryClip",
+                "getText()",
+                "coerceToText",
+                "hasPrimaryClip",
+            ] {
+                if line.contains(word) && (word != "getText()" || line.contains("getItemAt(")) {
+                    reads.push(format!("{name}: {in_paste}: {line}"));
+                }
+            }
+            if line.contains("setPrimaryClip") {
+                assert_eq!(name, "Screen.java", "{line}");
+            }
+        }
+    }
+    assert_eq!(
+        reads,
+        [
+            "SecretActivity.java: true: ClipData clip = clipboard.getPrimaryClip();",
+            "SecretActivity.java: true: CharSequence text = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;",
+            "SecretActivity.java: true: clipboard.clearPrimaryClip();",
+        ]
+    );
+}

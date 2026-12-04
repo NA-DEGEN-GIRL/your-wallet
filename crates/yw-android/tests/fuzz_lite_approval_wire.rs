@@ -109,8 +109,9 @@ fn runs() -> u32 {
         .unwrap_or(1_000_000)
 }
 
-const SEEDS: [&str; 12] = [
+const SEEDS: [&str; 13] = [
     r#"{"t":"a_present","win":2,"e":"off"}"#,
+    r#"{"t":"a_capture","win":2,"e":"rec_on"}"#,
     r#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"2026-10-01","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
     r#"{"t":"a_metrics","win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26}"#,
     r#"{"t":"a_widths","win":2,"req":1,"h":40,"w":[10,0,22,4096]}"#,
@@ -156,7 +157,8 @@ fn check(fact: &Fact) {
         | Fact::Back { .. }
         | Fact::Gone { .. }
         | Fact::Facts { .. }
-        | Fact::Present { .. } => {}
+        | Fact::Present { .. }
+        | Fact::Capture { .. } => {}
     }
 }
 

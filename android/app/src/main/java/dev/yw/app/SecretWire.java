@@ -13,12 +13,16 @@ import java.nio.charset.StandardCharsets;
  *       with the device facts read for this open (the debugging band, §8.2);
  *   <li>{@code s_btn}: a button, a field's reveal or a field box: {@code down}, {@code up} (released on it) or
  *       {@code out} (the finger left it or the touch was cancelled);
- *   <li>{@code s_focus}, {@code s_back}, {@code s_gone} (the Activity is destroyed).
+ *   <li>{@code s_focus}, {@code s_back}, {@code s_gone} (the Activity is destroyed);
+ *   <li>{@code s_clip} (2026-12-04 A5-6, spec/15 §9.4): the window answered the paste id Rust named in {@code s_paste}
+ *       through {@link Native#ioComplete} (the text, or a status); this input carries no text;
+ *   <li>{@code s_capture} (2026-12-04 A5-6, spec/15 §9.1): its screenshot or recording callback ({@link CaptureRule}).
  * </ul>
  *
  * <p>Frames (yw-android secret_wire): {@code s_open}, {@code s_close} (every window of a session), {@code s_model},
  * and since the 2026-11-25 A2-7 review {@code s_close_win} (one window: a ready Rust did not take) and {@code s_keep}
- * (Rust's resync: every window not named closes, {@link #kept}).
+ * (Rust's resync: every window not named closes, {@link #kept}); since 2026-12-04 A5-6 {@code s_paste} (read the
+ * clipboard for the paste id, {@code SecretActivity.paste}).
  *
  * <p>Platform-neutral: tested by the JVM runner.
  */
@@ -89,6 +93,16 @@ final class SecretWire {
      */
     static byte[] present(int win, String word) {
         return utf8("{\"t\":\"s_present\",\"win\":" + win + ",\"e\":\"" + word + "\"}");
+    }
+
+    /** {@code {"t":"s_clip","win":W,"id":N}} (2026-12-04 A5-6): paste id {@code id} was answered. */
+    static byte[] clip(int win, long id) {
+        return utf8("{\"t\":\"s_clip\",\"win\":" + win + ",\"id\":" + id + "}");
+    }
+
+    /** {@code {"t":"s_capture","win":W,"e":"shot"|"rec_on"|"rec_off"}} (2026-12-04 A5-6). */
+    static byte[] capture(int win, String word) {
+        return utf8("{\"t\":\"s_capture\",\"win\":" + win + ",\"e\":\"" + word + "\"}");
     }
 
     /** {@code {"t":"s_gone","serial":S,"win":W}}. */

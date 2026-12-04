@@ -88,6 +88,11 @@ final class IoFrame {
     // 2026-12-04 A5-4: a fingerprint prompt ended without a fingerprint (may be tried again), or was blocked.
     static final int BIO_BACK = 13;
     static final int BIO_BLOCKED = 14;
+    // 2026-12-04 A5-6 (spec/15 §9.4): a paste's answer — the clipboard holds no text, its text is too long, or the
+    // window could not read it (not ready, closed, not in front or not secure: nothing was read).
+    static final int CLIP_EMPTY = 15;
+    static final int CLIP_TOO_LONG = 16;
+    static final int CLIP_REFUSED = 17;
 
     /**
      * The Keystore aliases of the device keys are this prefix and a number: yw.device.v1, v2, ... (spec/15 §5.2,

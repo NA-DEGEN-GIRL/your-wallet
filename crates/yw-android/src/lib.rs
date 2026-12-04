@@ -71,6 +71,8 @@ pub mod approval_input;
 pub mod approval_wire;
 pub mod away;
 pub mod bio;
+pub mod capture;
+pub mod clip;
 pub mod clock;
 pub mod cred;
 pub mod device;

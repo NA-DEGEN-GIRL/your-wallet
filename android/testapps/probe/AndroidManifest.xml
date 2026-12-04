@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The capture probes for the emulator only (spec/15 §9.1, §16 P0-15 emulator half, spec/09 §2.6; 2026-12-04 A5-6): an
+     assistant (VoiceInteractionService) that logs the assist structure and screenshot it is handed, an autofill service
+     that logs the structure of every fill request, a MediaProjection recorder that logs and saves frames, and a clipboard
+     setter and reader. Built by
+     scripts/build-testapps.ps1, never by Gradle, never in the wallet APK, never on a phone. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.yw.lab.probe">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <application android:label="Lab Probe" android:allowBackup="false">
+        <service
+            android:name="dev.yw.lab.probe.Assist"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data android:name="android.voice_interaction" android:resource="@xml/assist" />
+        </service>
+        <service
+            android:name="dev.yw.lab.probe.AssistSessions"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <service android:name="dev.yw.lab.probe.Recog" android:exported="true">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+        </service>
+        <service
+            android:name="dev.yw.lab.probe.Fill"
+            android:exported="true"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+        </service>
+        <activity
+            android:name="dev.yw.lab.probe.Project"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name="dev.yw.lab.probe.Recorder"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <receiver android:name="dev.yw.lab.probe.Snap" android:exported="true" />
+        <activity
+            android:name="dev.yw.lab.probe.Clip"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    </application>
+</manifest>

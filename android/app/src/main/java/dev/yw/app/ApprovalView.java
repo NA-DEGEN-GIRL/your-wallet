@@ -20,10 +20,14 @@ import java.util.Map;
 /**
  * The approval window's one view (spec/15 §8, §8.5, §8.6; 2026-11-28 A3-10, 주인 위임 결정(2026-11-26) D11): it draws
  * Rust's {@link ApprovalModel} and nothing else — the warning bands pinned at the top, the content scrolled inside the
- * model's viewport, the bar at the bottom — and measures the widths Rust asks for. It has no button, no text node and no
- * accessibility action (not clickable, not focusable: no service can click it, spec/15 §8.3, A3 plan critic 11); every
- * touch reaches Rust as a raw fact from {@link ApprovalActivity}'s root before it gets here, and this view only scrolls
- * the content for a drag (or a fling, or a wheel) that began inside the viewport. Rust decides what any touch means.
+ * model's viewport, the bar at the bottom — and measures the widths Rust asks for. It has no button and is neither
+ * clickable nor focusable (no service can click it, spec/15 §8.3, A3 plan critic 11); every touch reaches Rust as a raw
+ * fact from {@link ApprovalActivity}'s root before it gets here, and this view only scrolls the content for a drag (or a
+ * fling, or a wheel) that began inside the viewport. Rust decides what any touch means.
+ *
+ * <p>2026-12-04 A5-6 (spec/15 §8.3): a screen reader gets the drawn text lines as virtual nodes ({@link VirtualNodes},
+ * {@link A11yNodes#approval}); the only node that acts is {@code 거부}, whose click is Back (rejected). {@code 승인}, the
+ * acknowledgement and the account toggles are text nodes with no action. Before, the view had no node at all.
  *
  * <p>Each code point is drawn alone at the position the model gives it, with the role's paint whose advances this view
  * reported ({@link #advance}), so a line is as wide as Rust laid it out. The revision {@link #drawnRev} is the one last
@@ -38,6 +42,9 @@ final class ApprovalView extends View {
 
         /** The view's size changed (or it was laid out the first time). */
         void sized();
+
+        /** A screen reader's click on the {@code 거부} node (2026-12-04 A5-6): Back. */
+        void reject();
     }
 
     /** The text sizes of the roles in sp (the Windows A01 roles, a little larger for a phone). */
@@ -76,6 +83,8 @@ final class ApprovalView extends View {
     private float downY;
     private float lastY;
     private final Runnable report = this::report;
+    /** The screen-reader nodes (2026-12-04 A5-6). */
+    private final VirtualNodes nodes;
 
     ApprovalView(Context context, Sink sink) {
         super(context);
@@ -91,6 +100,30 @@ final class ApprovalView extends View {
         flingMax = config.getScaledMaximumFlingVelocity();
         fill.setStyle(Paint.Style.FILL);
         paints();
+        nodes = new VirtualNodes(this, new VirtualNodes.Source() {
+            @Override
+            public List<A11yNodes.Node> nodes() {
+                return A11yNodes.approval(shown ? model : null, scroll);
+            }
+
+            @Override
+            public void act(int id) {
+                if (id == A11yNodes.REJECT) {
+                    sink.reject();
+                }
+            }
+        });
+        setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+    }
+
+    @Override
+    public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider() {
+        return nodes;
+    }
+
+    @Override
+    public boolean dispatchHoverEvent(MotionEvent event) {
+        return nodes.hover(event) || super.dispatchHoverEvent(event);
     }
 
     /**
@@ -156,6 +189,7 @@ final class ApprovalView extends View {
         scroller.forceFinished(true);
         scroll = next == null ? 0 : Math.min(scroll, next.maxScroll());
         invalidate();
+        nodes.changed();
     }
 
     /**
@@ -171,6 +205,7 @@ final class ApprovalView extends View {
         }
         model = next;
         invalidate();
+        nodes.changed();
     }
 
     /**
@@ -189,6 +224,7 @@ final class ApprovalView extends View {
             scroller.forceFinished(true);
         }
         invalidate();
+        nodes.changed();
     }
 
     /** The model held now, or null. */
@@ -316,6 +352,7 @@ final class ApprovalView extends View {
         if (next != scroll) {
             scroll = next;
             invalidate();
+            nodes.changed();
         }
     }
 
