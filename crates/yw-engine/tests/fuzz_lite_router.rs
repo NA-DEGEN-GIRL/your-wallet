@@ -3,7 +3,8 @@
 //! dispatcher: connects of 300 tabs and their generations from two origins, page messages
 //! (valid ones and byte mutations of them, from the document's origin or another), dispatcher
 //! answers (current, stale, foreign), events, time and port closes. Invariants: no panic; at most
-//! 128 documents, 512 pending requests, 64 per document; every dispatcher frame is a valid
+//! 128 documents, 512 pending requests, 64 per document, the pending count the sum of the
+//! documents' (2026-12-05 A4-3 review: a reconnect leaves none behind); every dispatcher frame is a valid
 //! envelope v1 of the dispatcher's own parser whose origin is the origin its document connected
 //! with; the page gets a response only for an id it sent to that document, at most once per
 //! request it sent; nothing reaches a document that was never activated.
@@ -392,6 +393,13 @@ impl World {
                 }
             }
         }
+        // Every live document was activated and not closed since, so it is a key of `nonces`.
+        let sum: usize = self
+            .nonces
+            .keys()
+            .map(|doc| self.router.pending_of(*doc))
+            .sum();
+        assert_eq!(sum, self.router.pending_count());
         Ok(())
     }
 }

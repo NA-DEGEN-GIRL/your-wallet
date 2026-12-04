@@ -18,7 +18,9 @@
 //!   generation than one already seen for the tab is refused.
 //! - **Requests.** The content→background messages of spec/05 §2.6 as JSON text, parsed with the
 //!   exact key sets of `shared.parseContentMessage` and the `REQUEST` limits. Per document token
-//!   bucket ([`RATE_PER_SECOND`], [`RATE_BURST`]), [`MAX_PENDING_PER_DOCUMENT`] and
+//!   bucket ([`RATE_PER_SECOND`], [`RATE_BURST`]; kept with the tab's newest generation, so a
+//!   reconnect or a page `disconnect` of the same document does not refill it — 2026-12-05 A4-3
+//!   review, spec/15 §18 101 (3)), [`MAX_PENDING_PER_DOCUMENT`] and
 //!   [`MAX_GLOBAL_PENDING`], the envelope v1 built here (spec/05 §6.1) and checked against the
 //!   `REQUEST` limits, then handed to the dispatcher ([`NativeLink::send`], in production
 //!   [`BrowserCore::handle_frame`]), which applies its own spec/05 §8.4 limits after these, as on
@@ -73,9 +75,15 @@ pub const NAVIGATED_REASON: &str = "document-pagehide";
 /// Dispatcher frames the inbox holds before it drops new ones (a dropped answer ends at its
 /// deadline; at most [`MAX_GLOBAL_PENDING`] answers can be due at once, the rest are events).
 pub const MAX_INBOX: usize = 8_192;
-/// Tabs whose newest generation is remembered (only an abusive relay comes near: the browser has
-/// at most 8 tabs, spec/15 §7.1). When full, tabs without an activation are forgotten.
+/// Tabs whose newest generation (and that document's token bucket) is remembered (only an
+/// abusive relay comes near: the browser has at most 8 tabs, spec/15 §7.1). When full, tabs
+/// without an activation are forgotten; at most [`MAX_ACTIVE_DOCUMENTS`] tabs have one, so that
+/// always makes room.
 pub const MAX_TRACKED_TABS: usize = 256;
+
+// Forgetting the tabs without an activation always frees a slot (2026-12-05 A4-3 review: the
+// "still full" refusal after it could never run and went).
+const _: () = assert!(MAX_ACTIVE_DOCUMENTS < MAX_TRACKED_TABS);
 
 /// A document: the tab and its document generation (spec/15 §7.5), both given by the relay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -258,11 +266,22 @@ struct Activation {
     origin: BrowserOrigin,
     /// In arrival order (= sequence order).
     pending: Vec<Record>,
+    last_used: u64,
+    created: u64,
+}
+
+/// What is remembered of a tab: its newest generation and that document's token bucket.
+///
+/// (2026-12-05 A4-3 review, spec/15 §7.6, §18 101 (3).) The bucket belongs to the document, not
+/// to its activation: on Android the bridge runs in the page's world, so the page itself can end
+/// an activation (`disconnect`) and connect again. Before, every activation started with a full
+/// bucket, so a page that reconnected in a loop sent any number of requests at one instant.
+/// A newer generation (a navigation) starts a full bucket, as a new document does on Windows.
+struct TabMemory {
+    generation: u64,
     /// Tokens × 1000.
     milli_tokens: u64,
     tokens_at: u64,
-    last_used: u64,
-    created: u64,
 }
 
 /// A page message after its key and value checks (`shared.parseContentMessage`).
@@ -293,7 +312,7 @@ pub struct DocumentRouter<L: NativeLink> {
     out_sequence: u64,
     docs: HashMap<DocKey, Activation>,
     by_nonce: HashMap<Id32, DocKey>,
-    tab_generation: HashMap<u64, u64>,
+    tabs: HashMap<u64, TabMemory>,
     pending_count: usize,
     use_counter: u64,
     created_counter: u64,
@@ -452,7 +471,7 @@ impl<L: NativeLink> DocumentRouter<L> {
             out_sequence: 0,
             docs: HashMap::new(),
             by_nonce: HashMap::new(),
-            tab_generation: HashMap::new(),
+            tabs: HashMap::new(),
             pending_count: 0,
             use_counter: 0,
             created_counter: 0,
@@ -527,7 +546,7 @@ impl<L: NativeLink> DocumentRouter<L> {
     /// otherwise its port is closed ([`PageOut::Closed`]). A live activation of the same document
     /// is replaced (its waiting requests are cancelled, as a closed port's), a live older
     /// generation of the tab ends with reason `document-pagehide`, and an older generation than
-    /// one seen for the tab is refused.
+    /// one seen for the tab is refused. A reconnect of the same document keeps its token bucket.
     pub fn connect(&mut self, doc: DocKey, origin: BrowserOrigin) -> bool {
         let connected = self.connect_inner(doc, origin);
         if !connected {
@@ -542,9 +561,9 @@ impl<L: NativeLink> DocumentRouter<L> {
             return false;
         }
         if self
-            .tab_generation
+            .tabs
             .get(&doc.tab)
-            .is_some_and(|seen| doc.generation < *seen)
+            .is_some_and(|seen| doc.generation < seen.generation)
         {
             return false;
         }
@@ -560,14 +579,10 @@ impl<L: NativeLink> DocumentRouter<L> {
         if self.docs.contains_key(&doc) {
             self.detach(doc, DEFAULT_DISCONNECT_REASON);
         }
-        if !self.tab_generation.contains_key(&doc.tab)
-            && self.tab_generation.len() >= MAX_TRACKED_TABS
-        {
+        if !self.tabs.contains_key(&doc.tab) && self.tabs.len() >= MAX_TRACKED_TABS {
+            // Leaves at most `MAX_ACTIVE_DOCUMENTS` (< `MAX_TRACKED_TABS`) tabs: always room.
             let live: Vec<u64> = self.docs.keys().map(|key| key.tab).collect();
-            self.tab_generation.retain(|tab, _| live.contains(tab));
-            if self.tab_generation.len() >= MAX_TRACKED_TABS {
-                return false;
-            }
+            self.tabs.retain(|tab, _| live.contains(tab));
         }
         let Some(nonce) = self.issue() else {
             return false;
@@ -582,8 +597,22 @@ impl<L: NativeLink> DocumentRouter<L> {
             self.by_nonce.remove(&nonce);
             return false;
         }
-        self.tab_generation.insert(doc.tab, doc.generation);
         let now = self.clock.now_ms();
+        // The same document keeps its bucket; a new tab or a newer generation starts full.
+        if self
+            .tabs
+            .get(&doc.tab)
+            .is_none_or(|seen| seen.generation != doc.generation)
+        {
+            self.tabs.insert(
+                doc.tab,
+                TabMemory {
+                    generation: doc.generation,
+                    milli_tokens: RATE_BURST * 1_000,
+                    tokens_at: now,
+                },
+            );
+        }
         self.use_counter = self.use_counter.saturating_add(1);
         self.created_counter = self.created_counter.saturating_add(1);
         self.docs.insert(
@@ -593,8 +622,6 @@ impl<L: NativeLink> DocumentRouter<L> {
                 channel,
                 origin,
                 pending: Vec::new(),
-                milli_tokens: RATE_BURST * 1_000,
-                tokens_at: now,
                 last_used: self.use_counter,
                 created: self.created_counter,
             },
@@ -748,11 +775,13 @@ impl<L: NativeLink> DocumentRouter<L> {
             self.respond(doc, id, Err(&ProviderError::Internal));
             return;
         }
-        // 3. Token bucket, then the pending limits.
+        // 3. Token bucket (the document's, kept across its reconnects; none = refused), then the
+        // pending limits.
         let allowed = self
-            .docs
-            .get_mut(&doc)
-            .is_some_and(|activation| Self::take_token(activation, now));
+            .tabs
+            .get_mut(&doc.tab)
+            .filter(|memory| memory.generation == doc.generation)
+            .is_some_and(|memory| Self::take_token(memory, now));
         if !allowed {
             self.respond(doc, id, Err(&ProviderError::RateLimited));
             return;
@@ -866,17 +895,17 @@ impl<L: NativeLink> DocumentRouter<L> {
     }
 
     /// `takeToken` in thousandths of a token (exact where the JS float is exact).
-    fn take_token(activation: &mut Activation, now: u64) -> bool {
-        let elapsed = now.saturating_sub(activation.tokens_at);
-        activation.milli_tokens = activation
+    fn take_token(memory: &mut TabMemory, now: u64) -> bool {
+        let elapsed = now.saturating_sub(memory.tokens_at);
+        memory.milli_tokens = memory
             .milli_tokens
             .saturating_add(elapsed.saturating_mul(RATE_PER_SECOND))
             .min(RATE_BURST * 1_000);
-        activation.tokens_at = now;
-        if activation.milli_tokens < 1_000 {
+        memory.tokens_at = now;
+        if memory.milli_tokens < 1_000 {
             return false;
         }
-        activation.milli_tokens -= 1_000;
+        memory.milli_tokens -= 1_000;
         true
     }
 

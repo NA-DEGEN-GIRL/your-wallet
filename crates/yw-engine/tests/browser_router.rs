@@ -9,6 +9,8 @@
 //! - The router over the real dispatcher ([`CoreLink`]): answers, approvals and their
 //!   cancellation by page cancel, deadline and navigation, origins only from `connect`, the
 //!   localhost toggle, events, generations, bounds.
+//! - (2026-12-05 A4-3 review) Reconnects of the same document: its token bucket carries on, its
+//!   waiting requests are cancelled.
 
 mod common;
 
@@ -1248,21 +1250,163 @@ fn generations_documents_and_tabs_stay_bounded() -> TestResult {
         },
         site.clone()
     ));
-    // Thousands of tabs: the tables stay within their bounds.
+    // Thousands of tabs: the tables stay within their bounds, and a full tab memory never
+    // refuses a new tab (forgetting the tabs without a document always makes room, since
+    // `MAX_ACTIVE_DOCUMENTS < MAX_TRACKED_TABS`; 2026-12-05 A4-3 review).
+    const { assert!(MAX_ACTIVE_DOCUMENTS < MAX_TRACKED_TABS) };
     for tab in 10..5_000 {
-        bench
-            .router
-            .connect(DocKey { tab, generation: 1 }, site.clone());
+        assert!(
+            bench
+                .router
+                .connect(DocKey { tab, generation: 1 }, site.clone())
+        );
         bench.router.take_out();
         assert!(bench.router.document_count() <= MAX_ACTIVE_DOCUMENTS);
     }
     assert_eq!(bench.router.document_count(), MAX_ACTIVE_DOCUMENTS);
-    let _ = MAX_TRACKED_TABS;
     // Disconnecting a tab ends its documents.
     bench
         .router
         .disconnect_tab(4_999, DEFAULT_DISCONNECT_REASON);
     assert_eq!(bench.router.document_count(), MAX_ACTIVE_DOCUMENTS - 1);
+    Ok(())
+}
+
+/// Sends `count` `eth_blockNumber` requests to `doc` at the current time, answering each one the
+/// dispatcher got; returns (requests the dispatcher got, `RATE_LIMITED` answers).
+fn burst(bench: &mut Bench, doc: DocKey, count: u64, answer: bool) -> TestResult<(u64, u64)> {
+    let limited = code(&ProviderError::RateLimited);
+    let (mut sent, mut refused) = (0, 0);
+    for _ in 0..count {
+        let nonce = bench.router.activation_of(doc).ok_or("no activation")?;
+        let id = bench.next_id;
+        bench.next_id += 1;
+        let origin = bench.origin.clone();
+        let message = request_message(&nonce, id, "eth_blockNumber", Value::Array(Vec::new()));
+        bench.router.receive(doc, &origin, &message);
+        let native = bench.link.take_tokens();
+        if native
+            .iter()
+            .any(|token| token.starts_with("native:request:"))
+        {
+            sent += 1;
+            if answer {
+                bench.respond(id, false)?;
+            }
+        }
+        for (_, kind, _, body) in page_view(bench.router.take_out())? {
+            if kind == "response" && body == limited {
+                refused += 1;
+            }
+        }
+    }
+    Ok((sent, refused))
+}
+
+fn disconnect_message(nonce: &Id32) -> Vec<u8> {
+    yw_json::to_vec(&json_object(vec![
+        ("namespace", json_str("your-wallet")),
+        ("version", Value::Number(Number::from_u64(1))),
+        ("kind", json_str("disconnect")),
+        ("activationNonce", json_str(&nonce.hex())),
+        ("reason", json_str("pagehide")),
+    ]))
+}
+
+/// (2026-12-05 A4-3 review, spec/15 §7.6, §18 101 (3).) The token bucket is the document's: a
+/// reconnect, a page `disconnect` + connect or a port close + connect of the same document at
+/// the same instant does not refill it; only time or a newer generation does.
+#[test]
+fn a_reconnect_keeps_the_documents_bucket() -> TestResult {
+    let mut bench = Bench::new()?;
+    let site = bench.origin.clone();
+    let doc = doc_key(1);
+    assert!(bench.router.connect(doc, site.clone()));
+    assert_eq!(burst(&mut bench, doc, 90, true)?, (RATE_BURST, 10));
+    // Reconnect of the live document.
+    assert!(bench.router.connect(doc, site.clone()));
+    assert_eq!(burst(&mut bench, doc, 1, true)?, (0, 1));
+    // The page ends its activation itself, then the bridge connects again.
+    let nonce = bench.router.activation_of(doc).ok_or("nonce")?;
+    bench
+        .router
+        .receive(doc, &site, &disconnect_message(&nonce));
+    assert_eq!(bench.router.activation_of(doc), None);
+    assert!(bench.router.connect(doc, site.clone()));
+    assert_eq!(burst(&mut bench, doc, 1, true)?, (0, 1));
+    // The port closes, then the bridge connects again.
+    bench.router.disconnect(doc, DEFAULT_DISCONNECT_REASON);
+    assert!(bench.router.connect(doc, site.clone()));
+    assert_eq!(burst(&mut bench, doc, 1, true)?, (0, 1));
+    // Time refills it: 25 ms = one token.
+    bench.clock.advance(25);
+    assert_eq!(burst(&mut bench, doc, 2, true)?, (1, 1));
+    // Another tab has its own; a newer generation of the tab is a new document with a full one.
+    assert!(bench.router.connect(doc_key(2), site.clone()));
+    assert_eq!(burst(&mut bench, doc_key(2), 1, true)?, (1, 0));
+    let next = DocKey {
+        tab: 1,
+        generation: 2,
+    };
+    assert!(bench.router.connect(next, site));
+    assert_eq!(burst(&mut bench, next, 81, true)?, (RATE_BURST, 1));
+    Ok(())
+}
+
+/// The reviewer's probe: ten rounds of connect + 90 requests on one document at one instant,
+/// every other round with a page `disconnect` first, reach the dispatcher at most `RATE_BURST`
+/// times (before the fix: 640).
+#[test]
+fn reconnect_rounds_cannot_pass_the_burst() -> TestResult {
+    let mut bench = Bench::new()?;
+    let site = bench.origin.clone();
+    let doc = doc_key(1);
+    let mut sent = 0;
+    for round in 0..10 {
+        if round % 2 == 1
+            && let Some(nonce) = bench.router.activation_of(doc)
+        {
+            bench
+                .router
+                .receive(doc, &site, &disconnect_message(&nonce));
+        }
+        assert!(bench.router.connect(doc, site.clone()));
+        sent += burst(&mut bench, doc, 90, false)?.0;
+    }
+    assert!(sent <= RATE_BURST, "{sent}");
+    assert_eq!(sent, u64::try_from(MAX_PENDING_PER_DOCUMENT)?);
+    Ok(())
+}
+
+/// (2026-12-05 A4-3 review, §18 101 (3).) A reconnect of the same document cancels its waiting
+/// requests at the dispatcher, gives a new nonce and leaves no pending count behind; the old
+/// activation's late answer is dropped.
+#[test]
+fn a_reconnect_of_the_same_document_cancels_its_requests() -> TestResult {
+    let mut bench = Bench::new()?;
+    let site = bench.origin.clone();
+    let doc = doc_key(1);
+    assert!(bench.router.connect(doc, site.clone()));
+    let first = bench.router.activation_of(doc).ok_or("nonce")?;
+    bench.router.take_out();
+    let (sent, _) = burst(&mut bench, doc, 2, false)?;
+    assert_eq!(sent, 2);
+    assert_eq!(bench.router.pending_count(), 2);
+    assert!(bench.router.connect(doc, site));
+    assert_eq!(
+        bench.link.take_tokens(),
+        vec![
+            "native:cancel:1:content-port-disconnect".to_owned(),
+            "native:cancel:2:content-port-disconnect".to_owned(),
+        ]
+    );
+    assert_eq!(bench.page_tokens()?, vec!["activated:1".to_owned()]);
+    let second = bench.router.activation_of(doc).ok_or("nonce")?;
+    assert_ne!(second, first);
+    assert_eq!(bench.router.pending_of(doc), 0);
+    assert_eq!(bench.router.pending_count(), 0);
+    bench.respond(1, false)?;
+    assert_eq!(bench.router.take_out(), Vec::new());
     Ok(())
 }
 
