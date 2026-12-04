@@ -99,6 +99,9 @@ pub struct BioUi {
     /// The meta was started afresh or taken from `.prev` (E-VLT-006): the next meta load writes
     /// "unknown" (spec/15 §6.4 (ㄷ); kept across a lock).
     pub(crate) meta_restart: bool,
+    /// The `켜기` of fingerprint unlock sent turns approval on too (`BioJob::Arm { confirm }`):
+    /// its `ConfirmSet` answers that, not a W03 of the approval card (2026-12-04 A5-5 review).
+    pub(crate) arm_confirm: bool,
 }
 
 /// Fixed texts of fingerprint unlock (spec/14 §5).
@@ -238,16 +241,20 @@ impl Wallet {
         self.secret_form(SecretFormOp::Busy(true));
         self.bio.waiting = Some(action);
         let job = match action {
-            BioAction::Enable => BioJob::Arm {
-                password,
-                texts: self.bio_texts(true),
+            BioAction::Enable => {
                 // Fingerprint approval comes on with it when it was never set (spec/15 §6.4,
                 // 2026-12-04 A5-5): an "off" or "unknown" the user has is left to them.
-                confirm: self
+                let confirm = self
                     .meta
                     .as_ref()
-                    .is_some_and(|meta| meta.bio_confirm == BioConfirm::Never),
-            },
+                    .is_some_and(|meta| meta.bio_confirm == BioConfirm::Never);
+                self.bio.arm_confirm = confirm;
+                BioJob::Arm {
+                    password,
+                    texts: self.bio_texts(true),
+                    confirm,
+                }
+            }
             BioAction::Disable => BioJob::Disable {
                 password: Some(password),
             },
@@ -377,6 +384,10 @@ impl Wallet {
             }
             BioOutcome::Enabled(result) => {
                 let shown = self.bio.waiting.take() == Some(BioAction::Enable);
+                // No `ConfirmSet` follows a refused seal.
+                if result.is_err() {
+                    self.bio.arm_confirm = false;
+                }
                 match result {
                     Ok(()) => {
                         self.close_secret();
@@ -463,6 +474,7 @@ impl Wallet {
             }
             _ => None,
         };
+        let from_arm = asked.is_none() && core::mem::take(&mut self.bio.arm_confirm);
         match (asked, result) {
             (_, Ok(on)) => {
                 self.bio_confirm_meta(if on { BioConfirm::On } else { BioConfirm::Off });
@@ -500,10 +512,23 @@ impl Wallet {
                     .to_owned(),
                 );
             }
-            // Turning unlock on could not turn approval on too: it stays as it was ("never").
-            (None, Err(_)) => {
+            // Turning unlock on could not turn approval on too. 2026-12-04 (A5-5 review, spec/15
+            // §6.4, §18 97 (5)): "off" is written, so only unlock is on as the notice says (the
+            // password was checked in that W03; no key is left, a refused one was deleted).
+            // Before, the meta stayed "never" while `bio.ywb` now existed, which reads as (ㄴ)
+            // "unknown" and blocked every approval.
+            (None, Err(_)) if from_arm => {
+                if self
+                    .meta
+                    .as_ref()
+                    .is_some_and(|meta| meta.bio_confirm == BioConfirm::Never)
+                {
+                    self.bio_confirm_meta(BioConfirm::Off);
+                }
                 self.info = Some(text::CONFIRM_NOT_WITH_UNLOCK.get(lang).to_owned());
             }
+            // An answer of a W03 that is gone (a lock in between): nothing changes.
+            (None, Err(_)) => {}
         }
         self.refresh();
     }

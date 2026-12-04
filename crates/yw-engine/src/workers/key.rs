@@ -1746,6 +1746,7 @@ impl KeyWorker {
         &mut self,
         kind: FileKind,
         use_prev: bool,
+        bio_unknown: bool,
     ) -> Result<SidecarMoves, SidecarRefusal> {
         if kind == FileKind::Vault {
             return Err(SidecarRefusal::Failed(ErrorCode::App009));
@@ -1786,7 +1787,38 @@ impl KeyWorker {
                 ),
             ],
         );
+        if bio_unknown && kind == FileKind::Meta {
+            self.meta_bio_unknown();
+        }
         Ok(moves)
+    }
+
+    /// After an E-VLT-006 meta choice (2026-12-04 A5-5 review, spec/15 §6.4 (ㄷ)): the meta it
+    /// produced (a fresh default or the restored `.prev`) is written with fingerprint approval
+    /// "unknown" right away, in this job, so a restart before the wallet's reload cannot read a
+    /// fresh meta as "never" (before: only the wallet's `meta_restart` in memory until the reload's
+    /// save). A read or write that fails is logged; the wallet's flag then writes it at the load.
+    fn meta_bio_unknown(&mut self) {
+        if self.is_alt() {
+            return;
+        }
+        let lang = self.lang;
+        let written = (|| {
+            let vault = self.vault.as_mut().ok_or(VaultError::InvalidState)?;
+            let (mut document, _) = Self::read_meta(vault, lang)?;
+            document.bio_confirm = crate::meta::BioConfirm::Unknown;
+            vault
+                .save_sidecar(FileKind::Meta, &document.to_json())
+                .map(|_| ())
+        })();
+        match written {
+            Ok(()) => logging::info("key", "meta.bio_confirm_unknown", &[]),
+            Err(error) => logging::warn(
+                "key",
+                "meta.bio_confirm_unknown_failed",
+                &[("code", Field::Code(crate::errors::vault_code(error)))],
+            ),
+        }
     }
 
     /// Runs one non-control job; journal jobs can report several outcomes (signing result,
@@ -2158,10 +2190,14 @@ impl KeyWorker {
                     .save_sidecar(FileKind::Meta, &document.to_json())
                     .map(|_| ())
             })()),
-            KeyJob::ResolveSidecar { kind, use_prev } => KeyOutcome::SidecarResolved {
+            KeyJob::ResolveSidecar {
                 kind,
                 use_prev,
-                result: self.resolve_sidecar(kind, use_prev),
+                bio_unknown,
+            } => KeyOutcome::SidecarResolved {
+                kind,
+                use_prev,
+                result: self.resolve_sidecar(kind, use_prev, bio_unknown),
             },
             KeyJob::DeriveAddresses { indices } => KeyOutcome::Addresses((|| {
                 let parsed: Vec<AccountIndex> = indices
@@ -2215,9 +2251,11 @@ impl KeyWorker {
                 // moves (as for a password change), so no fingerprint file of the old DEK is left
                 // next to the moved vault; a platform that refuses every reset (Android until
                 // A7-4) deletes nothing first. Before, the delete's result was not read and ran
-                // for a refused reset too.
+                // for a refused reset too. 2026-12-04 (A5-5 review): fingerprint approval's key
+                // goes too (`bio_before_reset`; before, it stayed and blocked the new wallet's
+                // first approval as "unknown").
                 let resets = self.platform.resets_wallet();
-                let bio_gone = !resets || self.bio_before_rewrap();
+                let bio_gone = !resets || self.bio_before_reset();
                 self.lock();
                 self.vault = None;
                 KeyOutcome::WalletReset(if bio_gone {
@@ -2754,6 +2792,55 @@ pub(crate) mod tests {
             worker.vault.as_ref().map(yw_core::vault::Vault::status),
             Some(VaultStatus::Locked)
         ));
+    }
+
+    /// 2026-12-04 (A5-5 review, spec/15 §6.4 (ㄷ)): an E-VLT-006 meta choice with `bio_unknown`
+    /// writes the meta it produced with fingerprint approval "unknown" before it answers, so a
+    /// load after a restart (no wallet flag left) reads "unknown"; without it (Windows) a fresh
+    /// meta reads "never" and a restored `.prev` keeps its own value.
+    #[test]
+    fn a_meta_choice_writes_unknown_before_it_answers() {
+        use crate::meta::BioConfirm;
+        use yw_core::vault::FileKind;
+
+        let load = |worker: &mut KeyWorker| match worker.handle(KeyJob::LoadMeta).pop() {
+            Some(KeyOutcome::Meta(Ok(loaded))) => loaded.meta.bio_confirm,
+            _ => unreachable!("meta"),
+        };
+        for use_prev in [false, true] {
+            for bio_unknown in [true, false] {
+                let (mut worker, _store, meta) = unlocked_worker("meta-choice");
+                // Two saves: `.prev` holds "off", the main file "on".
+                for state in [BioConfirm::Off, BioConfirm::On] {
+                    let mut document = meta.clone();
+                    document.bio_confirm = state;
+                    assert!(matches!(
+                        worker
+                            .handle(KeyJob::SaveMeta {
+                                meta: Box::new(document)
+                            })
+                            .pop(),
+                        Some(KeyOutcome::MetaSaved(Ok(())))
+                    ));
+                }
+                assert!(matches!(
+                    worker
+                        .handle(KeyJob::ResolveSidecar {
+                            kind: FileKind::Meta,
+                            use_prev,
+                            bio_unknown,
+                        })
+                        .pop(),
+                    Some(KeyOutcome::SidecarResolved { result: Ok(_), .. })
+                ));
+                let want = match (bio_unknown, use_prev) {
+                    (true, _) => BioConfirm::Unknown,
+                    (false, true) => BioConfirm::Off,
+                    (false, false) => BioConfirm::Never,
+                };
+                assert_eq!(load(&mut worker), want, "{use_prev} {bio_unknown}");
+            }
+        }
     }
 
     /// spec/10 §13 minimal EVM end to end on the key worker, with the APDU emulator as the card:

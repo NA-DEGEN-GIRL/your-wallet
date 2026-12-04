@@ -546,6 +546,11 @@ pub trait WalletTestExt {
     fn lock_epoch(&self) -> u64;
     /// The last press (`Wallet::last_press`, read-only).
     fn last_press(&self) -> Press;
+    /// A new view of the shown approval flow (`ApprovalFlow::set_view` with its own view: a new
+    /// `view_rev`) without the wallet's `confirm_abandon`, as a later change that forgot it would
+    /// do (2026-12-04 A5-5 review: the answer's own check must then refuse a waiting fingerprint
+    /// approval; `tests/approval_confirm.rs`).
+    fn quiet_view_change(&mut self);
 }
 
 impl WalletTestExt for Wallet {
@@ -1177,6 +1182,14 @@ impl WalletTestExt for Wallet {
 
     fn last_press(&self) -> Press {
         self.last_press
+    }
+
+    fn quiet_view_change(&mut self) {
+        let now = self.clock.now_ms();
+        if let Some(flow) = self.evm.approval.as_mut() {
+            let view = flow.view().clone();
+            flow.set_view(view, now);
+        }
     }
 }
 

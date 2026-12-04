@@ -118,8 +118,13 @@ final class BioKeys {
         }
     }
 
-    /** Fingerprint approval's key status: one byte, {@link BioFrame#confirmState} (2026-12-04 A5-5). */
-    static DeviceKeys.Answer confirmStatus() {
+    /**
+     * Fingerprint approval's key status: one byte, {@link BioFrame#confirmState} (2026-12-04 A5-5). 2026-12-04 (A5-5
+     * review): a present key whose init failed while the device is locked (setUnlockedDeviceRequired) answers
+     * "locked", which Rust reads as "back" for an "on" approval (before: "unknown", which blocked it and wrote
+     * "unknown"); the init's Keystore operation is aborted at once ({@code Mac.reset}), never left to be pruned.
+     */
+    static DeviceKeys.Answer confirmStatus(Context context) {
         boolean present = false;
         boolean invalidated = false;
         boolean failed = false;
@@ -129,10 +134,12 @@ final class BioKeys {
             if (present) {
                 Key key = store.getKey(CONFIRM_ALIAS, null);
                 if (key instanceof SecretKey) {
+                    Mac mac = Mac.getInstance(MAC);
                     try {
                         // Init only (no operation: a per-use key needs a fingerprint for that); an invalidated key
                         // refuses the init.
-                        Mac.getInstance(MAC).init(key);
+                        mac.init(key);
+                        abort(mac);
                     } catch (KeyPermanentlyInvalidatedException gone) {
                         invalidated = true;
                     }
@@ -143,7 +150,17 @@ final class BioKeys {
         } catch (Throwable error) {
             failed = true;
         }
-        return DeviceKeys.Answer.ok(new byte[] {(byte) BioFrame.confirmState(present, invalidated, failed)});
+        boolean locked = failed && present && deviceLocked(context);
+        return DeviceKeys.Answer.ok(new byte[] {(byte) BioFrame.confirmState(present, invalidated, failed, locked)});
+    }
+
+    /** Ends the Keystore operation an init began (the status reads only whether the init worked). */
+    private static void abort(Mac mac) {
+        try {
+            mac.reset();
+        } catch (Throwable ignored) {
+            // The status is known already; a leftover operation is pruned by the Keystore.
+        }
     }
 
     /** A new yw.confirm.v1 over any old one; the answer is its level byte (2026-12-04 A5-5). */

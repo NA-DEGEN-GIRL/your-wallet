@@ -99,14 +99,16 @@ pub fn status_of(answer: &[u8]) -> BioStatus {
 }
 
 /// The answer of [`Op::ConfirmStatus`] (2026-12-04 A5-5): 0 absent, 1 present and usable, 2
-/// present but invalidated (an enrolment changed, `KeyPermanentlyInvalidatedException`);
-/// anything else is unknown (fail closed: never "absent").
+/// present but invalidated (an enrolment changed, `KeyPermanentlyInvalidatedException`), 4
+/// present but not set up while the device is locked (2026-12-04 A5-5 review: "back" for an "on"
+/// approval, not unknown); anything else is unknown (fail closed: never "absent").
 #[must_use]
 pub const fn confirm_key_of(answer: &[u8]) -> ConfirmKey {
     match answer {
         [0] => ConfirmKey::Absent,
         [1] => ConfirmKey::Present,
         [2] => ConfirmKey::Invalid,
+        [4] => ConfirmKey::Locked,
         _ => ConfirmKey::Unknown,
     }
 }
@@ -558,14 +560,15 @@ mod tests {
     }
 
     /// Fingerprint approval's wire parts (2026-12-04 A5-5, spec/15 §6.4): the key's status byte
-    /// (anything but 0, 1, 2 is unknown, never absent), and the prompt's answer: success only as
+    /// (anything but 0, 1, 2 and, since the A5-5 review, 4 (locked) is unknown, never absent), and the prompt's answer: success only as
     /// level ‖ 32-byte MAC, every status as the unlock's branches.
     #[test]
     fn the_confirm_wire_parts() {
         assert_eq!(confirm_key_of(&[0]), ConfirmKey::Absent);
         assert_eq!(confirm_key_of(&[1]), ConfirmKey::Present);
         assert_eq!(confirm_key_of(&[2]), ConfirmKey::Invalid);
-        for bad in [&[3][..], &[], &[0, 0], &[1, 1]] {
+        assert_eq!(confirm_key_of(&[4]), ConfirmKey::Locked);
+        for bad in [&[3][..], &[5], &[], &[0, 0], &[1, 1], &[4, 4]] {
             assert_eq!(confirm_key_of(bad), ConfirmKey::Unknown, "{bad:?}");
         }
         let mut good = vec![1_u8];

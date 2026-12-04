@@ -121,12 +121,13 @@ final class BioFrame {
 
     /**
      * Fingerprint approval's key status byte (2026-12-04 A5-5, spec/15 §6.4): 0 absent, 1 present and usable, 2
-     * permanently invalidated (an enrolment changed), 3 when the Keystore could not tell (Rust reads it as unknown and
-     * blocks; never "absent").
+     * permanently invalidated (an enrolment changed), 4 present but not set up while the device is locked (2026-12-04
+     * A5-5 review: Rust reads it as "back" for an "on" approval, never as absent), 3 when the Keystore could not tell
+     * otherwise (Rust reads it as unknown and blocks; never "absent").
      */
-    static int confirmState(boolean present, boolean invalidated, boolean failed) {
+    static int confirmState(boolean present, boolean invalidated, boolean failed, boolean locked) {
         if (failed) {
-            return 3;
+            return present && locked ? 4 : 3;
         }
         if (!present) {
             return 0;

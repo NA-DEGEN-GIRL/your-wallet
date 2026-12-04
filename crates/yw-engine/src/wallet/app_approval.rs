@@ -1682,7 +1682,25 @@ impl Wallet {
         let now = self.clock.now_ms();
         let refused = match end {
             ConfirmEnd::Skip | ConfirmEnd::Confirmed => {
-                self.consume_and_sign();
+                // 2026-12-04 (A5-5 review, spec/03 §6.6, spec/15 §6.4): the freshness the click
+                // checked is checked again at the consume, since the prompt may have waited up to
+                // the expiry. A simulation older than 60 s by now is re-simulated as that click
+                // would have (`start_resimulation(true)`): the same content asks a new prompt for
+                // the replaced digest, a changed one asks a new click; nothing is signed on it.
+                // Before, the consume followed with no new check (a simulation ~118 s old).
+                let stale = self.evm.approval.as_ref().is_some_and(|flow| {
+                    flow.issued()
+                        .zip(flow.prepared())
+                        .is_some_and(|(request, prepared)| {
+                            needs_resimulation(&request.simulation, prepared.sim_received_ms, now)
+                        })
+                });
+                if stale {
+                    logging::info("app", "approval.confirm_resimulate", &[]);
+                    self.start_resimulation(true);
+                } else {
+                    self.consume_and_sign();
+                }
                 return;
             }
             ConfirmEnd::Back => None,

@@ -147,6 +147,11 @@ pub enum ConfirmKey {
     Invalid,
     /// The Keystore did not answer (fail closed: never read as absent).
     Unknown,
+    /// The key is there but its operation could not be set up while the device is locked
+    /// (`setUnlockedDeviceRequired`; 2026-12-04 A5-5 review): for "on" the approval goes back
+    /// (spec/15 §6.4 decided (2) (가), like `Device locked` at the prompt), never blocked; the
+    /// screen-off lock then rejects it. A present key otherwise.
+    Locked,
 }
 
 /// Why a fingerprint approval is blocked (spec/15 §6.4 (나); the password turns it off or makes
@@ -197,11 +202,16 @@ pub const fn confirm_gate(
             ConfirmEnd::Blocked(ConfirmBlock::KeyLost)
         }
         (BioConfirm::On, ConfirmKey::Unknown) => ConfirmEnd::Blocked(ConfirmBlock::Unavailable),
+        // 2026-12-04 (A5-5 review): the device locked while the status was read (an approve
+        // pressed as the screen goes off): back, not blocked (before: read as unknown, which wrote
+        // "unknown" and asked the password after a restart).
+        (BioConfirm::On, ConfirmKey::Locked) => ConfirmEnd::Back,
         (BioConfirm::Unknown, _) => ConfirmEnd::Unknown { write: false },
         // (ㄱ) no value or "off", but the key is there.
-        (BioConfirm::Off | BioConfirm::Never, ConfirmKey::Present | ConfirmKey::Invalid) => {
-            ConfirmEnd::Unknown { write: true }
-        }
+        (
+            BioConfirm::Off | BioConfirm::Never,
+            ConfirmKey::Present | ConfirmKey::Invalid | ConfirmKey::Locked,
+        ) => ConfirmEnd::Unknown { write: true },
         (BioConfirm::Off | BioConfirm::Never, ConfirmKey::Unknown) => {
             ConfirmEnd::Unknown { write: false }
         }
@@ -648,7 +658,9 @@ impl KeyWorker {
             None
         };
         if let Some(done) = confirm_gate(state, key, file) {
-            if done != ConfirmEnd::Skip {
+            if done == ConfirmEnd::Back {
+                logging::info("key", "bio.confirm_device_locked", &[]);
+            } else if done != ConfirmEnd::Skip {
                 logging::warn(
                     "key",
                     "bio.confirm_refused",
@@ -1182,6 +1194,31 @@ impl KeyWorker {
     pub(super) fn bio_before_rewrap(&mut self) -> bool {
         self.bio_lock();
         self.bio_drop()
+    }
+
+    /// Before a reset: [`Self::bio_before_rewrap`], then fingerprint approval's key
+    /// `yw.confirm.v1` (2026-12-04 A5-5 review, spec/15 §6.4): the new wallet's meta has no
+    /// value, and the old key would read as (ㄱ) "unknown" and block its first approval. A delete
+    /// that fails refuses the reset like the others. A password change keeps the key (it is no
+    /// key of the DEK).
+    pub(super) fn bio_before_reset(&mut self) -> bool {
+        if !self.bio_before_rewrap() {
+            return false;
+        }
+        let Some(platform) = self.platform.bio() else {
+            return true;
+        };
+        match platform.confirm_delete() {
+            Ok(()) => true,
+            Err(error) => {
+                logging::warn(
+                    "key",
+                    "bio.confirm_delete_failed",
+                    &[("error", Field::Word(storage_word(error)))],
+                );
+                false
+            }
+        }
     }
 }
 
@@ -1888,13 +1925,22 @@ mod tests {
             [KeyOutcome::WalletReset(Err(ResetError::Folder(_)))]
         ));
         assert_eq!(fake.with(|state| state.moved), Some(0));
-        // It goes: the file and the key first, then the move.
-        fake.with(|state| state.delete_fails = false);
+        // It goes: the file and the key first, then the move. 2026-12-04 (A5-5 review):
+        // fingerprint approval's key goes too, so the new wallet's first approval is not
+        // "unknown" (a refused reset above kept it).
+        fake.with(|state| {
+            state.delete_fails = false;
+            state.confirm = Some(true);
+        });
         assert!(matches!(
             reset(&mut worker).as_slice(),
             [KeyOutcome::WalletReset(Ok(_))]
         ));
-        assert!(fake.with(|state| state.file.is_none() && state.key.is_none()));
+        assert!(
+            fake.with(|state| state.file.is_none()
+                && state.key.is_none()
+                && state.confirm.is_none())
+        );
         assert_eq!(fake.with(|state| state.moved), Some(1));
     }
 
@@ -1975,7 +2021,8 @@ mod tests {
     /// The gate's whole table (spec/15 §6.4): only "on" with its key prompts; "off" without a
     /// key and "never" with nothing left skip; a key without a value, `bio.ywb` without a value
     /// and a Keystore that cannot answer are "unknown" (written only when the evidence is on the
-    /// device); "unknown" stays unknown; "on" without a usable key is blocked. Nothing that is
+    /// device); "unknown" stays unknown; "on" without a usable key is blocked; "on" with a key
+    /// the locked device would not set up goes back (2026-12-04 A5-5 review). Nothing that is
     /// not "off"/"never with nothing" ever skips.
     #[test]
     fn the_confirm_gate_table() {
@@ -1991,6 +2038,7 @@ mod tests {
             ConfirmKey::Present,
             ConfirmKey::Invalid,
             ConfirmKey::Unknown,
+            ConfirmKey::Locked,
         ];
         for state in states {
             for key in keys {
@@ -2004,10 +2052,11 @@ mod tests {
                         (BioConfirm::On, ConfirmKey::Unknown) => {
                             Some(Blocked(ConfirmBlock::Unavailable))
                         }
+                        (BioConfirm::On, ConfirmKey::Locked) => Some(ConfirmEnd::Back),
                         (BioConfirm::Unknown, _) | (_, ConfirmKey::Unknown) => {
                             Some(Unknown { write: false })
                         }
-                        (_, ConfirmKey::Present | ConfirmKey::Invalid) => {
+                        (_, ConfirmKey::Present | ConfirmKey::Invalid | ConfirmKey::Locked) => {
                             Some(Unknown { write: true })
                         }
                         (BioConfirm::Off, ConfirmKey::Absent) => Some(Skip),
@@ -2313,6 +2362,26 @@ mod tests {
             ]
         ));
         assert_eq!(fake.with(|state| state.confirm), Some(true));
+        // 2026-12-04 (A5-5 review): a key of a refused level is no approval: unlock is on, the
+        // approval's answer is a failure (the wallet writes "off" for it) and no key is left.
+        fake.with(|state| {
+            state.confirm = None;
+            state.confirm_level = KeyLevel::Unknown;
+        });
+        let out = arm_with(&mut worker, None);
+        assert!(matches!(
+            out.as_slice(),
+            [
+                KeyOutcome::Bio(BioOutcome::Enabled(Ok(()))),
+                KeyOutcome::Bio(BioOutcome::ConfirmSet(Err(BioRefusal::Failed)))
+            ]
+        ));
+        assert_eq!(fake.with(|state| state.confirm), None);
+        fake.with(|state| state.confirm_level = KeyLevel::Tee);
+        assert_eq!(
+            confirm_on(&mut worker, PASSWORD),
+            BioOutcome::ConfirmSet(Ok(true))
+        );
         assert_eq!(
             only(bio(
                 &mut worker,

@@ -265,7 +265,15 @@ impl Wallet {
         } else {
             text::MOVING_FILES.get(lang)
         }));
-        self.key(KeyJob::ResolveSidecar { kind, use_prev });
+        // 2026-12-04 (A5-5 review, spec/15 §6.4 (ㄷ)): the worker writes the meta it produces
+        // with fingerprint approval "unknown" before it answers, so a death before the reload
+        // cannot leave a fresh meta that reads as "never" (before: only `meta_restart` in memory).
+        let bio_unknown = self.services.biometrics && kind == FileKind::Meta;
+        self.key(KeyJob::ResolveSidecar {
+            kind,
+            use_prev,
+            bio_unknown,
+        });
     }
 
     /// `닫기` of the journal overlay: nothing changes; every send stops with one reason and
@@ -317,7 +325,9 @@ impl Wallet {
         } else {
             self.sidecar.meta_newer = false;
             // 2026-12-04 (A5-5, spec/15 §6.4 (ㄷ)): the meta started afresh or taken from
-            // `.prev` gets fingerprint approval's "unknown" when it loads (Android only).
+            // `.prev` gets fingerprint approval's "unknown" when it loads (Android only). Since
+            // the A5-5 review the worker already wrote it with the choice; this is the second
+            // layer for a write that failed there.
             if self.services.biometrics {
                 self.bio.meta_restart = true;
             }

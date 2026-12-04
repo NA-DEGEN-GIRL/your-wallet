@@ -203,6 +203,9 @@ pub enum KeyJob {
         kind: FileKind,
         /// `true` = use `.prev`.
         use_prev: bool,
+        /// The meta it produces says fingerprint approval is "unknown" before the answer
+        /// (2026-12-04 A5-5 review, spec/15 §6.4 (ㄷ); Android only, `false` on Windows).
+        bio_unknown: bool,
     },
     /// Addresses for derived indices (account add).
     DeriveAddresses {

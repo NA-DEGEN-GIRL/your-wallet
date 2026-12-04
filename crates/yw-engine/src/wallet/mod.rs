@@ -3303,9 +3303,12 @@ impl Wallet {
             if found < seen {
                 // 2026-12-04 (A5-5, spec/15 §6.4 (ㄹ)): after a rollback notice fingerprint
                 // approval is "unknown" (Android only; Windows has no such switch).
-                if self.services.biometrics && meta.bio_confirm != crate::meta::BioConfirm::Unknown
-                {
+                // 2026-12-04 (A5-5 review): once per incident: the pair is kept in the meta, and
+                // the same pair at a later unlock leaves the switch the password chose since
+                // (before, every unlock until the generation passed `seen` wrote "unknown" again).
+                if self.services.biometrics && meta.bio_confirm_rollback != Some((seen, found)) {
                     meta.bio_confirm = crate::meta::BioConfirm::Unknown;
+                    meta.bio_confirm_rollback = Some((seen, found));
                     changed = true;
                 }
                 self.guard.rollback = Some((seen, found));

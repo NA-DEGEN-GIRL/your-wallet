@@ -95,6 +95,15 @@ pub const BIO_UNLOCK_KEY: &str = "android_bio_unlock";
 /// document like every security key. Kept unread (as an unknown key) by earlier versions.
 pub const BIO_CONFIRM_KEY: &str = "android_bio_confirm";
 
+/// The optional top-level key of the last vault rollback notice that made fingerprint approval
+/// "unknown" (2026-12-04 A5-5 review, spec/02 §5.3, spec/15 §6.4 (ㄹ)): `[seen, found]`, the
+/// `vault_generation_seen` and the smaller `vault.ywv` generation of that notice. The same pair at
+/// a later unlock is the same incident: the switch the password chose since then stays (before,
+/// every unlock of a rolled-back vault wrote "unknown" again over the user's choice). Two u64 with
+/// `found < seen`; any other value rejects the document. Android only; kept unread (as an unknown
+/// key) by earlier versions.
+pub const BIO_CONFIRM_ROLLBACK_KEY: &str = "android_bio_confirm_rollback";
+
 /// Fingerprint approval's switch in the meta (spec/15 §6.4: three states and "never").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BioConfirm {
@@ -832,6 +841,10 @@ pub struct Meta {
     /// `android_bio_confirm` (optional key, 2026-12-04 A5-5, spec/15 §6.4): fingerprint approval
     /// ([`BIO_CONFIRM_KEY`]).
     pub bio_confirm: BioConfirm,
+    /// `android_bio_confirm_rollback` (optional key, 2026-12-04 A5-5 review, spec/15 §6.4 (ㄹ)):
+    /// the `(seen, found)` generations of the rollback notice that last made fingerprint approval
+    /// "unknown" ([`BIO_CONFIRM_ROLLBACK_KEY`]).
+    pub bio_confirm_rollback: Option<(u64, u64)>,
     /// Top-level keys this version does not know (a newer minor version's), in file order; written
     /// back after the known keys while the plaintext stays within 8 MiB (spec/04 §6.6).
     pub unknown: Vec<(String, Value)>,
@@ -883,6 +896,7 @@ impl Default for Meta {
             mnemonic_accounts: Box::default(),
             bio_unlock: false,
             bio_confirm: BioConfirm::Never,
+            bio_confirm_rollback: None,
             unknown: Vec::new(),
         }
     }
@@ -1457,6 +1471,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
                 && *key != BTC_ACCOUNT_VIEW_KEY
                 && *key != BIO_UNLOCK_KEY
                 && *key != BIO_CONFIRM_KEY
+                && *key != BIO_CONFIRM_ROLLBACK_KEY
         })
         .map(|(key, value)| (key.to_owned(), value.clone()))
         .collect();
@@ -1580,6 +1595,17 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         },
         Some(_) => return Err(MetaError),
     };
+    let bio_confirm_rollback = match object.get(BIO_CONFIRM_ROLLBACK_KEY) {
+        None => None,
+        Some(Value::Array(items)) => match items.as_slice() {
+            [seen, found] => match (u64_of(seen), u64_of(found)) {
+                (Some(seen), Some(found)) if found < seen => Some((seen, found)),
+                _ => return Err(MetaError),
+            },
+            _ => return Err(MetaError),
+        },
+        Some(_) => return Err(MetaError),
+    };
     // A view preference: an invalid value falls back to the default like `prefs`.
     let (token_view, token_view_reset) = match object.get(TOKEN_VIEW_KEY) {
         None => (TokenView::default(), false),
@@ -1636,6 +1662,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         mnemonic_accounts: Box::new(mnemonic_accounts),
         bio_unlock,
         bio_confirm,
+        bio_confirm_rollback,
         unknown,
     };
     // Names of accounts the document no longer has go (an earlier build removed the account).
@@ -1822,6 +1849,12 @@ impl Meta {
         }
         if let Some(word) = self.bio_confirm.word() {
             members.push((BIO_CONFIRM_KEY, Value::String(word.to_owned())));
+        }
+        if let Some((seen, found)) = self.bio_confirm_rollback {
+            members.push((
+                BIO_CONFIRM_ROLLBACK_KEY,
+                Value::Array(vec![json_u64(seen), json_u64(found)]),
+            ));
         }
         members
     }
@@ -3873,6 +3906,43 @@ mod tests {
                 let bad = text.replacen(&pair, &format!("\"android_bio_confirm\":{bad}"), 1);
                 assert!(parse(bad.as_bytes()).is_err(), "{bad}");
             }
+        }
+    }
+
+    /// 2026-12-04 A5-5 review (spec/02 §5.3, spec/15 §6.4 (ㄹ)): `android_bio_confirm_rollback`
+    /// is absent or `[seen, found]` with `found < seen`; it reads back; anything else rejects the
+    /// document.
+    #[test]
+    fn bio_confirm_rollback_key_is_a_rollback_pair_or_absent() {
+        let none = String::from_utf8(Meta::default().to_json()).unwrap();
+        assert!(!none.contains(super::BIO_CONFIRM_ROLLBACK_KEY));
+        assert_eq!(
+            parse(none.as_bytes()).unwrap().meta.bio_confirm_rollback,
+            None
+        );
+        let meta = Meta {
+            bio_confirm_rollback: Some((7, 3)),
+            ..Meta::default()
+        };
+        let text = String::from_utf8(meta.to_json()).unwrap();
+        let pair = "\"android_bio_confirm_rollback\":[7,3]";
+        assert!(text.contains(pair), "{text}");
+        let parsed = parse(text.as_bytes()).unwrap();
+        assert_eq!(parsed.meta.bio_confirm_rollback, Some((7, 3)));
+        assert!(parsed.meta.unknown.is_empty());
+        for bad in [
+            "[3,7]",
+            "[3,3]",
+            "[7]",
+            "[7,3,1]",
+            "[]",
+            "[\"7\",3]",
+            "7",
+            "null",
+            "{}",
+        ] {
+            let bad = text.replacen(pair, &format!("\"android_bio_confirm_rollback\":{bad}"), 1);
+            assert!(parse(bad.as_bytes()).is_err(), "{bad}");
         }
     }
 }

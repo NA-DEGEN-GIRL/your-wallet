@@ -1128,9 +1128,16 @@ public final class JvmTests {
         asOpen[1] = 10;
         check(!IoFrame.valid(asOpen), "a confirm's body read as an open");
         check(!IoFrame.valid(Arrays.copyOf(confirm, confirm.length - 1)), "a short confirm");
-        check(BioFrame.confirmState(false, false, false) == 0 && BioFrame.confirmState(true, false, false) == 1
-                && BioFrame.confirmState(true, true, false) == 2 && BioFrame.confirmState(true, false, true) == 3
-                && BioFrame.confirmState(false, false, true) == 3, "confirm states");
+        check(BioFrame.confirmState(false, false, false, false) == 0
+                && BioFrame.confirmState(true, false, false, false) == 1
+                && BioFrame.confirmState(true, true, false, false) == 2
+                && BioFrame.confirmState(true, false, true, false) == 3
+                && BioFrame.confirmState(false, false, true, false) == 3, "confirm states");
+        // 2026-12-04 A5-5 review: a present key the locked device would not set up is 4 ("back" in Rust), only for a
+        // failure of a present key; a lock alone changes nothing.
+        check(BioFrame.confirmState(true, false, true, true) == 4 && BioFrame.confirmState(false, false, true, true) == 3
+                && BioFrame.confirmState(true, false, false, true) == 1
+                && BioFrame.confirmState(true, true, false, true) == 2, "confirm state while locked");
         byte[] mac = new byte[32];
         Arrays.fill(mac, (byte) 7);
         byte[] answer = BioFrame.confirmAnswer(1, mac);

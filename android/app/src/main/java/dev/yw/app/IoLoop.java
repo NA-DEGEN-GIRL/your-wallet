@@ -121,7 +121,7 @@ final class IoLoop implements Runnable {
             } else if (IoFrame.op(frame) == IoFrame.OP_BIO_DELETE) {
                 answer = BioKeys.delete();
             } else if (IoFrame.op(frame) == IoFrame.OP_CONFIRM_STATUS) {
-                answer = BioKeys.confirmStatus();
+                answer = BioKeys.confirmStatus(context);
             } else if (IoFrame.op(frame) == IoFrame.OP_CONFIRM_MAKE) {
                 answer = BioKeys.confirmMake();
             } else if (IoFrame.op(frame) == IoFrame.OP_CONFIRM_DELETE) {

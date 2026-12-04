@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use yw_core::lang::Lang;
+use yw_core::secret::Zeroizing;
 use yw_core::vault::{FileKind, VaultStatus};
 use yw_engine::apikeys::ApiKeys;
 use yw_engine::app_store::{AppStore, SealedRead};
@@ -18,14 +19,17 @@ use yw_engine::form::PressInput;
 use yw_engine::meta::{BioConfirm, Meta};
 use yw_engine::screen::SettingsSection;
 use yw_engine::screen::facts::{PipeStatus, PlatformFlags, ScreenFacts};
-use yw_engine::secret::{SecretEffect, SecretKind};
+use yw_engine::secret::{SecretEffect, SecretKind, Submission};
 use yw_engine::services::Services;
 use yw_engine::settings::Settings;
 use yw_engine::testkit::WalletTestExt as _;
-use yw_engine::wallet::app_bio::text;
+use yw_engine::wallet::Purpose;
+use yw_engine::wallet::app_bio::{BioAction, text};
 use yw_engine::wallet::lock::LockReason;
 use yw_engine::wallet::{AppMode, Screen, Wallet};
-use yw_engine::workers::key::bio::{BioJob, BioOutcome, BioPeek, BioUnlockEnd, PasswordDue};
+use yw_engine::workers::key::bio::{
+    BioJob, BioOutcome, BioPeek, BioRefusal, BioUnlockEnd, PasswordDue,
+};
 
 /// A manual test clock.
 struct TestClock(AtomicU64);
@@ -588,7 +592,8 @@ fn a_restarted_meta_makes_fingerprint_approval_unknown() {
 }
 
 /// 2026-12-04 (A5-5, spec/15 §6.4 (ㄹ)): a vault rollback notice makes fingerprint approval
-/// "unknown" (saved with the meta); Windows changes nothing.
+/// "unknown" (saved with the meta), once per incident (A5-5 review: the password's later choice
+/// survives the next loads of the same notice); Windows changes nothing.
 #[test]
 fn a_rollback_notice_makes_fingerprint_approval_unknown() {
     for biometrics in [true, false] {
@@ -610,7 +615,56 @@ fn a_rollback_notice_makes_fingerprint_approval_unknown() {
         );
         if biometrics {
             assert!(saved_confirm(&jobs(&wallet)).contains(&BioConfirm::Unknown));
+        } else {
+            assert_eq!(
+                wallet
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.bio_confirm_rollback),
+                None,
+                "Windows writes no marker"
+            );
+            continue;
         }
+        // 2026-12-04 (A5-5 review): once per incident. The password chose "on" since; the same
+        // notice at the next loads (the meta as saved) leaves that choice.
+        assert_eq!(
+            wallet
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.bio_confirm_rollback),
+            Some((5, 1))
+        );
+        bio(&mut wallet, BioOutcome::ConfirmSet(Ok(true)));
+        let _ = jobs(&wallet);
+        for _ in 0..2 {
+            let Some(saved) = wallet.meta.clone() else {
+                unreachable!("a meta");
+            };
+            meta_loaded(&mut wallet, saved);
+            assert_eq!(
+                wallet.meta.as_ref().map(|meta| meta.bio_confirm),
+                Some(BioConfirm::On)
+            );
+            assert!(!saved_confirm(&jobs(&wallet)).contains(&BioConfirm::Unknown));
+        }
+        // Another incident (a newer generation seen, rolled back again) is "unknown" again.
+        let Some(mut newer) = wallet.meta.clone() else {
+            unreachable!("a meta");
+        };
+        newer.security.vault_generation_seen = 6;
+        meta_loaded(&mut wallet, newer);
+        assert_eq!(
+            wallet.meta.as_ref().map(|meta| meta.bio_confirm),
+            Some(BioConfirm::Unknown)
+        );
+        assert_eq!(
+            wallet
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.bio_confirm_rollback),
+            Some((6, 1))
+        );
     }
 }
 
@@ -662,4 +716,68 @@ fn the_fingerprint_approval_card_and_its_switch() {
     assert!(!drawn(&windows).contains("BioConfirm"));
     press(&mut windows, CorePress::BioConfirmOn);
     assert!(opened(&mut windows).is_empty());
+}
+
+/// 2026-12-04 (A5-5 review, spec/15 §6.4, §18 97 (5)): turning unlock on from "never" turns
+/// approval on too; when its key cannot be made, "off" is written, so only unlock is on, as the
+/// notice says: the reconcile that then finds `bio.ywb` reads no (ㄴ) "unknown" and the next
+/// approval is not blocked. A failure no W03 waits for (its W03 gone) changes nothing.
+#[test]
+fn unlock_on_without_its_approval_writes_off() {
+    let mut wallet = wallet(true);
+    unlocked(&mut wallet);
+    wallet.meta = Some(Meta::new_in(Lang::Ko));
+    press(&mut wallet, CorePress::BioOn);
+    assert_eq!(opened(&mut wallet), [SecretKind::ConfirmPassword]);
+    wallet.on_submit(
+        Purpose::Bio(BioAction::Enable),
+        Submission {
+            values: vec![Zeroizing::new(b"a password".to_vec())],
+            checkbox: false,
+        },
+    );
+    let queued = jobs(&wallet);
+    assert!(
+        queued
+            .iter()
+            .any(|job| matches!(job, KeyJob::Bio(BioJob::Arm { confirm: true, .. }))),
+        "{queued:?}"
+    );
+    bio(&mut wallet, BioOutcome::Prompting);
+    bio(&mut wallet, BioOutcome::Enabled(Ok(())));
+    bio(&mut wallet, BioOutcome::ConfirmSet(Err(BioRefusal::Failed)));
+    assert_eq!(
+        wallet
+            .meta
+            .as_ref()
+            .map(|meta| (meta.bio_unlock, meta.bio_confirm)),
+        Some((true, BioConfirm::Off))
+    );
+    assert_eq!(
+        wallet.info.as_deref(),
+        Some(text::CONFIRM_NOT_WITH_UNLOCK.get(Lang::Ko))
+    );
+    assert!(saved_confirm(&jobs(&wallet)).contains(&BioConfirm::Off));
+    bio(
+        &mut wallet,
+        BioOutcome::Peeked {
+            offer: BioPeek::Ready,
+            file: true,
+        },
+    );
+    assert_eq!(
+        wallet.meta.as_ref().map(|meta| meta.bio_confirm),
+        Some(BioConfirm::Off)
+    );
+    assert!(!saved_confirm(&jobs(&wallet)).contains(&BioConfirm::Unknown));
+    // A failure no W03 and no `켜기` waits for: nothing changes.
+    if let Some(meta) = wallet.meta.as_mut() {
+        meta.bio_confirm = BioConfirm::Unknown;
+    }
+    bio(&mut wallet, BioOutcome::ConfirmSet(Err(BioRefusal::Failed)));
+    assert_eq!(
+        wallet.meta.as_ref().map(|meta| meta.bio_confirm),
+        Some(BioConfirm::Unknown)
+    );
+    assert!(saved_confirm(&jobs(&wallet)).is_empty());
 }

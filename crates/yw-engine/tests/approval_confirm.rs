@@ -12,11 +12,16 @@
 //! meta; a display change, a lock, a reject or the expiry cancels the prompt and its late answer
 //! signs nothing.
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
 
 use yw_core::bip32::path::AccountIndex;
 use yw_core::evm::address::parse_address;
+use yw_core::evm::chain::SEPOLIA_GENESIS;
+use yw_core::evm::simulate::SIM_FRESHNESS_MS;
 use yw_core::hypercore::display::HcRecipient;
 use yw_core::hypercore::{HcAction, HcNetwork, HcPayload};
 use yw_core::lang::Lang;
@@ -29,18 +34,23 @@ use yw_engine::approval::interaction::{
     APPROVE_ARM_DELAY_MS, HIGH_RISK_HOLD_MS, InteractionEvent, PrepareState,
 };
 use yw_engine::cmd::Cmd;
-use yw_engine::events::{KeyJob, KeyOutcome, KeyResult, UiEvent};
+use yw_engine::events::{JournalView, KeyJob, KeyOutcome, KeyResult, UiEvent};
+use yw_engine::flow::evm::ChainCache;
+use yw_engine::flow::evm::prepare::prepare;
 use yw_engine::meta::{BioConfirm, Meta};
+use yw_engine::network::NetworkId;
 use yw_engine::services::Services;
 use yw_engine::settings::Settings;
 use yw_engine::testkit::{FlowTestExt, RecordingShell, Schedule, WalletTestExt as _};
-use yw_engine::wallet::app_evm::QueuedItem;
+use yw_engine::wallet::app_evm::{AppApproval, QueuedItem};
 use yw_engine::wallet::app_hypercore::HcApprovalItem;
 use yw_engine::wallet::approval_flow::ApprovalFlow;
 use yw_engine::wallet::lock::LockReason;
 use yw_engine::wallet::{AppMode, Wallet};
 use yw_engine::workers::key::bio::{BioJob, BioOutcome, ConfirmBlock, ConfirmEnd};
+use yw_engine::workers::rpc::RpcJob;
 use yw_platform::clock::Clock as _;
+use yw_platform::http::HttpsUrl;
 
 const ACCOUNT_A: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
 const ACCOUNT_B: &str = "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0";
@@ -101,6 +111,11 @@ impl Run {
     fn new(biometrics: bool, state: Option<BioConfirm>, schedule: Schedule) -> Self {
         let clock = Arc::new(TestClock(AtomicU64::new(T0)));
         let shared: Arc<dyn yw_platform::clock::Clock> = Arc::clone(&clock) as _;
+        // Never contacted: a preparation is answered here by the fake transport (the EVM test).
+        let mut apikeys = ApiKeys::default();
+        if let Ok(url) = HttpsUrl::parse("https://rpc.example.test/") {
+            apikeys.set_rpc(NetworkId::Eip155(11_155_111), &url);
+        }
         let mut wallet = Wallet::new(
             Box::new(NoFiles),
             Services {
@@ -112,7 +127,7 @@ impl Run {
             },
             true,
             Settings::default(),
-            ApiKeys::default(),
+            apikeys,
             shared,
             T0,
         );
@@ -176,6 +191,57 @@ impl Run {
             self.flow_session().gate.prepare,
             PrepareState::Ready(_)
         ));
+    }
+
+    /// Queues an app Sepolia send (account 0 of the public test phrase), answers its preparation
+    /// with the S2 `eth_simulateV1` fixture on the fake transport, at this clock, and shows it;
+    /// the RPC jobs the wallet sends after that come out of the returned channel.
+    #[expect(
+        clippy::unwrap_used,
+        reason = "test helper: fixed addresses, a scripted chain"
+    )]
+    fn evm_send(&mut self) -> Receiver<RpcJob> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.wallet.set_rpc_tx(tx);
+        self.wallet.evm.journal = Some(JournalView {
+            room: true,
+            sol_room: true,
+            ..JournalView::default()
+        });
+        let item = AppApproval {
+            chain_id: 11_155_111,
+            account: parse_address(ACCOUNT_A).unwrap(),
+            signer: EvmKeySource::Derived(AccountIndex::ZERO),
+            intent: common::evm::send_intent().unwrap(),
+            replace: None,
+        };
+        self.shell
+            .entry(&mut self.wallet, |wallet| wallet.enqueue_app(item));
+        let _ = self.shell.take_log();
+        let job = rx
+            .try_iter()
+            .find_map(|job| match job {
+                RpcJob::Prepare(job) => Some(job),
+                _ => None,
+            })
+            .unwrap();
+        let transport =
+            common::evm::fake(common::evm::world(11_155_111, SEPOLIA_GENESIS, Vec::new())).shared();
+        let result = prepare(
+            &transport,
+            &mut ChainCache::default(),
+            &job,
+            &*self.clock,
+            &|_| {},
+        );
+        self.shell
+            .entry(&mut self.wallet, |wallet| wallet.on_prepared(result));
+        let _ = self.shell.take_log();
+        assert!(matches!(
+            self.flow_session().gate.prepare,
+            PrepareState::Ready(_)
+        ));
+        rx
     }
 
     #[expect(clippy::unwrap_used, reason = "test helper: a flow is shown")]
@@ -594,5 +660,63 @@ fn two_queued_requests_never_share_an_ask() {
         assert_ne!(second_digest, first_digest, "{schedule:?}");
         run.answer(second, ConfirmEnd::Confirmed);
         assert_eq!(signs(&run.jobs()), 1, "{schedule:?}");
+    }
+}
+
+/// 2026-12-04 (A5-5 review): the answer counts only for the view it was asked for, by its own
+/// check: a new view that did not cancel the ask (`quiet_view_change`, what a later change that
+/// forgot `confirm_abandon` would do) makes the success sign nothing; the window stays.
+#[test]
+fn a_success_for_another_view_signs_nothing() {
+    for schedule in SCHEDULES {
+        let mut run = Run::new(true, Some(BioConfirm::On), schedule);
+        run.ask();
+        let _ = run.jobs();
+        run.approve();
+        let (id, _, _) = ask_of(&run.jobs()).unwrap_or_default();
+        let rev = run.view_rev();
+        run.wallet.quiet_view_change();
+        assert_ne!(run.view_rev(), rev, "{schedule:?}: a new view");
+        assert!(run.jobs().is_empty(), "{schedule:?}: no cancel was sent");
+        run.answer(id, ConfirmEnd::Confirmed);
+        assert_eq!(signs(&run.jobs()), 0, "{schedule:?}");
+        assert!(run.shown().is_some(), "{schedule:?}");
+    }
+}
+
+/// 2026-12-04 (A5-5 review, spec/03 §6.6, spec/15 §6.4): the freshness the click checked is
+/// checked again when the fingerprint answers. An EVM send simulated at the start: approved a few
+/// seconds later (fresh, no re-simulation, the prompt asked); a `Confirmed` within 60 s of the
+/// simulation signs once, one after it signs nothing and re-simulates instead (whose same content
+/// would ask a new prompt for the replaced digest).
+#[test]
+fn a_simulation_gone_stale_during_the_prompt_is_simulated_again() {
+    for schedule in SCHEDULES {
+        for (wait, stale) in [(1_000, false), (SIM_FRESHNESS_MS, true)] {
+            let mut run = Run::new(true, Some(BioConfirm::On), schedule);
+            let rpc = run.evm_send();
+            let _ = run.jobs();
+            run.approve();
+            assert!(
+                rpc.try_iter()
+                    .all(|job| !matches!(job, RpcJob::Resimulate(_))),
+                "{schedule:?}: fresh at the click"
+            );
+            let (id, _, _) = ask_of(&run.jobs()).unwrap_or_default();
+            assert_ne!(id, 0, "{schedule:?}");
+            run.at(run.now() + wait);
+            run.answer(id, ConfirmEnd::Confirmed);
+            let resimulated = rpc
+                .try_iter()
+                .filter(|job| matches!(job, RpcJob::Resimulate(_)))
+                .count();
+            assert_eq!(
+                signs(&run.jobs()),
+                usize::from(!stale),
+                "{schedule:?} {wait}"
+            );
+            assert_eq!(resimulated, usize::from(stale), "{schedule:?} {wait}");
+            assert!(run.shown().is_some() || !stale, "{schedule:?}");
+        }
     }
 }
