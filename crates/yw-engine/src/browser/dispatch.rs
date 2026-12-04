@@ -581,8 +581,20 @@ impl BrowserCore {
             state.virtual_conns.remove(&conn);
             (keys, state.pipe_count())
         };
-        if !cancelled.is_empty() {
-            let _ = self.sink.push(DappEvent::Closed(cancelled));
+        // A refused push (the dApp lane full, `DAPP_EVENT_CAP`) loses the whole batch: those
+        // requests stay in the wallet's queue, and an answer to them has nowhere to go. That is
+        // written down as a fixed event with the count only, so it can be seen (2026-12-05 A4-4
+        // review, spec/15 §18 10; before, the loss was silent, as a refused `Cancel` still is).
+        let count_cancelled = u64::try_from(cancelled.len()).unwrap_or(u64::MAX);
+        if !cancelled.is_empty() && !self.sink.push(DappEvent::Closed(cancelled)) {
+            logging::warn(
+                "browser",
+                "closed.dropped",
+                &[
+                    ("conn", Field::Num(conn)),
+                    ("count", Field::Num(count_cancelled)),
+                ],
+            );
         }
         let _ = self.sink.push(DappEvent::Connections(count));
     }

@@ -1,0 +1,396 @@
+//! A closed connection's requests, the wallet's half (2026-12-05 A4-4 review, spec/15 §18 10,
+//! spec/04 §3.7): `Wallet::cancel_closed` under both reply schedules of
+//! `testkit::RecordingShell` (`Immediate`: Windows, `Deferred`: Android). The requests come
+//! through the real dispatcher (`BrowserCore`, two connections), and the wallet is handed the
+//! `DappEvent::Closed` the dispatcher makes for connection A while both connections stay open in
+//! the dispatcher, so an answer the wallet sent to any of them would be recorded. No worker, no
+//! file, no network.
+//!
+//! What is pinned, for every layout (the shown request's id above the waiting ones, below them,
+//! the shown request on the other connection, a list of keys the queue does not hold): no
+//! approval window opens for a request of the closed connection, nothing is answered (each
+//! request ends `Cancelled`), the shown window closes only when it is the closed connection's,
+//! and the next window, if any, is the other connection's request. The dispatcher's own order is
+//! `browser_dispatch::r_d3_a_closed_connection_cancels_in_request_id_order`; each scenario ends
+//! by checking that the event it fed is the one the dispatcher sends when it really closes.
+
+mod common;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use common::browser::{Harness, NOW_UNIX, Recorder, RequestSpec, json, request_frame};
+use yw_core::evm::address::parse_address;
+use yw_core::evm::chain::SEPOLIA;
+use yw_core::lang::Lang;
+use yw_core::policy::{BrowserOrigin, ConnectedSite};
+use yw_core::vault::FileKind;
+use yw_engine::apikeys::ApiKeys;
+use yw_engine::app_store::{AppStore, SealedRead};
+use yw_engine::browser::envelope::{Id16, Id32};
+use yw_engine::browser::read::ReadContext;
+use yw_engine::browser::{ConnId, DappEvent, Outbound, RequestKey, VaultView};
+use yw_engine::meta::Meta;
+use yw_engine::services::Services;
+use yw_engine::settings::Settings;
+use yw_engine::testkit::{RecordingShell, Schedule};
+use yw_engine::wallet::app_browser::{BrowserUi, GrantWrite, SiteRows};
+use yw_engine::wallet::app_evm::QueuedItem;
+use yw_engine::wallet::approval_flow::ApprovalFlow;
+use yw_engine::wallet::{AppMode, Wallet};
+
+const SITE: &str = "https://app.example";
+const A0: &str = "0x9858effd232b4033e47d90003d41ec34ecaeda94";
+const T0: u64 = 1_000_000;
+const SCHEDULES: [Schedule; 2] = [Schedule::Immediate, Schedule::Deferred];
+
+struct TestClock(AtomicU64);
+
+impl yw_platform::clock::Clock for TestClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn now_unix_ms(&self) -> u64 {
+        NOW_UNIX + self.now_ms()
+    }
+
+    fn sleep_ms(&self, _ms: u64) {}
+}
+
+struct NoFiles;
+
+impl AppStore for NoFiles {
+    fn write_settings(&self, _json: &[u8]) -> bool {
+        true
+    }
+
+    fn read_sealed_keys(&self) -> SealedRead {
+        SealedRead::NotFound
+    }
+
+    fn write_sealed_keys(&self, _plain: &[u8]) -> bool {
+        true
+    }
+
+    fn vault_file_info(&self) -> Option<(u64, u64)> {
+        None
+    }
+
+    fn prev_exists(&self, _kind: FileKind) -> bool {
+        false
+    }
+
+    fn reset_candidates(&self, _include_settings: bool) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Which connection a request comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    /// The connection that closes.
+    A,
+    /// The other one, which stays.
+    B,
+}
+
+/// One scenario: the dispatcher with connections A and B, an unlocked wallet on it, the shell.
+struct Run {
+    h: Harness,
+    out_b: Recorder,
+    conn_b: ConnId,
+    sequence_b: u64,
+    wallet: Wallet,
+    shell: RecordingShell,
+}
+
+impl Run {
+    #[expect(clippy::unwrap_used, reason = "test setup: fixed origin and address")]
+    fn new(schedule: Schedule) -> Self {
+        let h = Harness::with(VaultView::Unlocked, &Settings::default());
+        let account = parse_address(A0).unwrap();
+        let origin = BrowserOrigin::parse(SITE).unwrap();
+        h.core
+            .upsert_grant(ConnectedSite::new(origin, vec![account], SEPOLIA, NOW_UNIX).unwrap());
+        let out_b = Recorder::default();
+        let conn_b = h.core.open_connection(Box::new(out_b.clone()));
+        let _ = h.sink.take();
+        let clock: Arc<dyn yw_platform::clock::Clock> = Arc::new(TestClock(AtomicU64::new(T0)));
+        let mut wallet = Wallet::new(
+            Box::new(NoFiles),
+            Services {
+                llm: Arc::new(|_endpoint| None),
+                walletconnect: None,
+                ua_platform: "test",
+                seen_all: false,
+                biometrics: false,
+            },
+            true,
+            Settings::default(),
+            ApiKeys::default(),
+            clock,
+            T0,
+        );
+        wallet.mode = AppMode::Unlocked {
+            alt_passphrase: false,
+        };
+        let mut meta = Meta::new_in(Lang::Ko);
+        meta.evm_accounts = vec![yw_engine::meta::Account {
+            index: 0,
+            label: "계정 1".to_owned(),
+            address: account.to_lower_hex(),
+            hidden: false,
+        }];
+        wallet.meta = Some(meta);
+        wallet.browser = Some(BrowserUi {
+            core: Arc::clone(&h.core),
+            reads: Arc::new(ReadContext::new(None)),
+            connections: 2,
+            waiters: HashMap::new(),
+            broadcasts: HashMap::new(),
+            sol_broadcasts: HashMap::new(),
+            dapp_unlock: false,
+            unlocked: true,
+            locking: false,
+            grant_write: GrantWrite::default(),
+            site_rows: SiteRows::default(),
+        });
+        Self {
+            h,
+            out_b,
+            conn_b,
+            sequence_b: 0,
+            wallet,
+            shell: RecordingShell::new(schedule),
+        }
+    }
+
+    /// A `personal_sign` with request id byte `request` from `from` (document 1), handed to the
+    /// wallet as its own entry; the first one is shown, the later ones wait.
+    #[expect(clippy::unwrap_used, reason = "test helper: one request per frame")]
+    fn ask(&mut self, from: Side, request: u8) {
+        let (conn, sequence) = match from {
+            Side::A => (self.h.conn, self.h.next_sequence()),
+            Side::B => {
+                self.sequence_b += 1;
+                (self.conn_b, self.sequence_b)
+            }
+        };
+        let frame = request_frame(&RequestSpec {
+            sequence,
+            request,
+            document: 1,
+            origin: SITE,
+            method: "personal_sign",
+            params: json(&format!(r#"["0x68656c6c6f","{A0}"]"#)),
+            route: "signing",
+            deadline: NOW_UNIX + 600_000,
+        });
+        self.h.core.handle_frame(conn, &frame);
+        let mut requests = self.h.sink.requests();
+        assert_eq!(
+            requests.len(),
+            1,
+            "{from:?} {request}: one approval request"
+        );
+        let site = requests.pop().unwrap();
+        self.shell.entry(&mut self.wallet, |wallet| {
+            wallet.on_dapp_event(DappEvent::Request(Box::new(site)));
+        });
+        let _ = self.shell.take_log();
+    }
+
+    fn key(&self, from: Side, request: u8) -> RequestKey {
+        let mut activation = [0_u8; 32];
+        activation[31] = 1;
+        RequestKey {
+            conn: match from {
+                Side::A => self.h.conn,
+                Side::B => self.conn_b,
+            },
+            activation: Id32(activation),
+            request: Id16([request; 16]),
+        }
+    }
+
+    /// The shown request's key and window id.
+    fn shown(&self) -> Option<(RequestKey, u64)> {
+        let key = self
+            .wallet
+            .evm
+            .queue
+            .shown()
+            .and_then(|item| match &item.payload {
+                QueuedItem::Site(site) => Some(site.reply.key()),
+                _ => None,
+            })?;
+        let id = self.wallet.evm.approval.as_ref().map(ApprovalFlow::shown)?;
+        Some((key, id.0))
+    }
+
+    /// Every site request the queue holds, shown or waiting.
+    fn queued(&self) -> Vec<RequestKey> {
+        let shown = self.shown().map(|(key, _)| key);
+        shown
+            .into_iter()
+            .chain(
+                self.wallet
+                    .evm
+                    .queue
+                    .waiting_payloads()
+                    .filter_map(|item| match item {
+                        QueuedItem::Site(site) => Some(site.reply.key()),
+                        _ => None,
+                    }),
+            )
+            .collect()
+    }
+
+    /// The `Closed` event for `keys`, in the dispatcher's order (`requestId`, then
+    /// `activationNonce`), as one entry; returns the shell model's log.
+    fn closed(&mut self, mut keys: Vec<RequestKey>) -> Vec<String> {
+        keys.sort_unstable_by_key(|key| (key.request, key.activation));
+        self.shell.entry(&mut self.wallet, |wallet| {
+            wallet.on_dapp_event(DappEvent::Closed(keys));
+        });
+        self.shell.take_log()
+    }
+
+    /// Responses sent to either connection since the last call.
+    fn responses(&self) -> usize {
+        self.h
+            .out
+            .take()
+            .into_iter()
+            .chain(self.out_b.take())
+            .filter(|outbound| matches!(outbound, Outbound::Response { .. }))
+            .count()
+    }
+}
+
+fn opens(log: &[String]) -> Vec<&String> {
+    log.iter()
+        .filter(|line| line.starts_with("open#"))
+        .collect()
+}
+
+fn closes(log: &[String]) -> Vec<&String> {
+    log.iter()
+        .filter(|line| line.starts_with("close#"))
+        .collect()
+}
+
+/// The shown request is the closed connection's: its window closes once, no window opens for
+/// another request of that connection, and the next window is B's request. `arrivals` are the
+/// request id bytes of A in arrival order (the first is shown); B's request 1 comes last.
+#[expect(clippy::unwrap_used, reason = "test helper: a request is shown")]
+fn shown_on_the_closed_connection(arrivals: &[u8]) {
+    for schedule in SCHEDULES {
+        let mut run = Run::new(schedule);
+        for request in arrivals {
+            run.ask(Side::A, *request);
+        }
+        run.ask(Side::B, 1);
+        let (shown_key, shown_id) = run.shown().unwrap();
+        assert_eq!(shown_key, run.key(Side::A, arrivals[0]), "{schedule:?}");
+        assert_eq!(run.queued().len(), arrivals.len() + 1, "{schedule:?}");
+        assert_eq!(run.responses(), 0, "{schedule:?}: nothing answered yet");
+        let keys: Vec<RequestKey> = arrivals.iter().map(|r| run.key(Side::A, *r)).collect();
+        let log = run.closed(keys.clone());
+        assert_eq!(
+            closes(&log),
+            vec![&format!("close#{shown_id}")],
+            "{schedule:?} {arrivals:?}: only the shown window closes, once: {log:?}"
+        );
+        let next = run.shown().unwrap();
+        assert_eq!(
+            next.0,
+            run.key(Side::B, 1),
+            "{schedule:?} {arrivals:?}: the next window is B's"
+        );
+        assert_eq!(
+            opens(&log),
+            vec![&format!("open#{}", next.1)],
+            "{schedule:?} {arrivals:?}: one open, for B's request only: {log:?}"
+        );
+        assert_eq!(run.queued(), vec![run.key(Side::B, 1)], "{schedule:?}");
+        assert_eq!(
+            run.responses(),
+            0,
+            "{schedule:?} {arrivals:?}: cancelled, nothing answered"
+        );
+        // The event fed is the one the dispatcher sends when the connection really closes.
+        run.h.core.close_connection(run.h.conn);
+        let mut sorted = keys;
+        sorted.sort_unstable_by_key(|key| (key.request, key.activation));
+        assert_eq!(
+            run.h.sink.take().first(),
+            Some(&DappEvent::Closed(sorted)),
+            "{schedule:?}"
+        );
+    }
+}
+
+/// (a) The shown request's id is above the waiting ones (it is last in the event already).
+#[test]
+fn closed_with_the_shown_id_above_the_waiting_ones() {
+    shown_on_the_closed_connection(&[9, 3, 5]);
+}
+
+/// (b) The shown request's id is below the waiting ones: the wallet moves it to the end. Before
+/// A4-4 its window closed first and request 7's opened and closed at once; with the shown key
+/// not moved last, its window would stay open while its request was gone.
+#[test]
+fn closed_with_the_shown_id_below_the_waiting_ones() {
+    shown_on_the_closed_connection(&[2, 7, 4]);
+}
+
+/// (c) The shown request is the other connection's: no window closes or opens, only the closed
+/// connection's waiting requests leave the queue.
+#[test]
+fn closed_while_the_other_connections_request_is_shown() {
+    for schedule in SCHEDULES {
+        let mut run = Run::new(schedule);
+        run.ask(Side::B, 4);
+        run.ask(Side::A, 2);
+        run.ask(Side::A, 8);
+        run.ask(Side::B, 6);
+        let shown = run.shown().unwrap();
+        assert_eq!(shown.0, run.key(Side::B, 4), "{schedule:?}");
+        let log = run.closed(vec![run.key(Side::A, 2), run.key(Side::A, 8)]);
+        assert!(opens(&log).is_empty(), "{schedule:?}: {log:?}");
+        assert!(closes(&log).is_empty(), "{schedule:?}: {log:?}");
+        assert_eq!(run.shown(), Some(shown), "{schedule:?}: the same window");
+        assert_eq!(
+            run.queued(),
+            vec![run.key(Side::B, 4), run.key(Side::B, 6)],
+            "{schedule:?}"
+        );
+        assert_eq!(
+            run.responses(),
+            0,
+            "{schedule:?}: cancelled, nothing answered"
+        );
+    }
+}
+
+/// (d) Keys the queue does not hold (requests already ended in the wallet): nothing changes —
+/// no window closes or opens, the queue is the same, nothing is answered.
+#[test]
+fn closed_with_keys_the_queue_does_not_hold() {
+    for schedule in SCHEDULES {
+        let mut run = Run::new(schedule);
+        run.ask(Side::B, 4);
+        run.ask(Side::B, 6);
+        let shown = run.shown().unwrap();
+        let before = run.queued();
+        let log = run.closed(vec![run.key(Side::A, 5), run.key(Side::A, 1)]);
+        assert!(opens(&log).is_empty(), "{schedule:?}: {log:?}");
+        assert!(closes(&log).is_empty(), "{schedule:?}: {log:?}");
+        assert_eq!(run.shown(), Some(shown), "{schedule:?}");
+        assert_eq!(run.queued(), before, "{schedule:?}");
+        assert_eq!(run.responses(), 0, "{schedule:?}");
+    }
+}
