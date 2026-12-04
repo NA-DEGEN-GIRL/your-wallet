@@ -10,21 +10,24 @@
 //! back returns to the approval with a fresh arm wait; blocked and unknown refuse the window and
 //! every later one until the password chooses (reject still works), and write "unknown" to the
 //! meta; a display change, a lock, a reject or the expiry cancels the prompt and its late answer
-//! signs nothing.
+//! signs nothing; so does a site's page cancel or grant revoke of the shown request
+//! (2026-12-05 android-a5 phase review).
 
 mod common;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 
 use yw_core::bip32::path::AccountIndex;
 use yw_core::evm::address::parse_address;
-use yw_core::evm::chain::SEPOLIA_GENESIS;
+use yw_core::evm::chain::{SEPOLIA, SEPOLIA_GENESIS};
 use yw_core::evm::simulate::SIM_FRESHNESS_MS;
 use yw_core::hypercore::display::HcRecipient;
 use yw_core::hypercore::{HcAction, HcNetwork, HcPayload};
 use yw_core::lang::Lang;
+use yw_core::policy::{BrowserOrigin, ConnectedSite, Method};
 use yw_core::vault::{EvmKeySource, FileKind};
 use yw_engine::apikeys::ApiKeys;
 use yw_engine::app_store::{AppStore, SealedRead};
@@ -33,8 +36,13 @@ use yw_engine::approval::flow::{ApprovalInput, ApprovalSignal, ShownId};
 use yw_engine::approval::interaction::{
     APPROVE_ARM_DELAY_MS, HIGH_RISK_HOLD_MS, InteractionEvent, PrepareState,
 };
+use yw_engine::browser::envelope::{Correlation, Id16, Id32};
+use yw_engine::browser::read::ReadContext;
+use yw_engine::browser::{BrowserCore, DappEvent, DappSink, Reply, SiteKind, SiteRequest};
 use yw_engine::cmd::Cmd;
-use yw_engine::events::{JournalView, KeyJob, KeyOutcome, KeyResult, UiEvent};
+use yw_engine::events::{
+    EventQueue, JournalView, KeyJob, KeyOutcome, KeyResult, MetaLoaded, UiEvent,
+};
 use yw_engine::flow::evm::ChainCache;
 use yw_engine::flow::evm::prepare::prepare;
 use yw_engine::meta::{BioConfirm, Meta};
@@ -42,6 +50,7 @@ use yw_engine::network::NetworkId;
 use yw_engine::services::Services;
 use yw_engine::settings::Settings;
 use yw_engine::testkit::{FlowTestExt, RecordingShell, Schedule, WalletTestExt as _};
+use yw_engine::wallet::app_browser::{BrowserUi, GrantWrite, SiteRows};
 use yw_engine::wallet::app_evm::{AppApproval, QueuedItem};
 use yw_engine::wallet::app_hypercore::HcApprovalItem;
 use yw_engine::wallet::approval_flow::ApprovalFlow;
@@ -244,6 +253,83 @@ impl Run {
         rx
     }
 
+    /// Queues a site's `personal_sign` for account 0 of the public test phrase (ready without a
+    /// worker) and shows it; returns the request (its reply key and origin).
+    #[expect(
+        clippy::unwrap_used,
+        reason = "test helper: a fixed origin and address, an empty queue"
+    )]
+    fn ask_site(&mut self) -> SiteRequest {
+        let account = parse_address(ACCOUNT_A).unwrap();
+        if let Some(meta) = self.wallet.meta.as_mut() {
+            meta.evm_accounts = vec![yw_engine::meta::Account {
+                index: 0,
+                label: "계정 1".to_owned(),
+                address: account.to_lower_hex(),
+                hidden: false,
+            }];
+        }
+        let origin = BrowserOrigin::parse("https://app.example").unwrap();
+        // The dispatcher with the site's grant for the account (no pipe, no connection).
+        let events = Arc::new(EventQueue::new(Box::new(|| {})));
+        let core = BrowserCore::new(
+            "abcdefghijklmnopabcdefghijklmnop",
+            events as Arc<dyn DappSink>,
+            Arc::clone(&self.wallet.clock),
+        );
+        core.upsert_grant(ConnectedSite::new(origin.clone(), vec![account], SEPOLIA, 0).unwrap());
+        self.wallet.browser = Some(BrowserUi {
+            core,
+            reads: Arc::new(ReadContext::new(None)),
+            connections: 0,
+            waiters: HashMap::new(),
+            broadcasts: HashMap::new(),
+            sol_broadcasts: HashMap::new(),
+            dapp_unlock: false,
+            unlocked: true,
+            locking: false,
+            grant_write: GrantWrite::default(),
+            site_rows: SiteRows::default(),
+        });
+        let request = SiteRequest {
+            reply: Reply {
+                conn: 1,
+                correlation: Correlation {
+                    session_id: Id32([1; 32]),
+                    sequence: 1,
+                    activation_nonce: Id32([2; 32]),
+                    request_id: Id16([3; 16]),
+                },
+            },
+            origin,
+            chain_id: SEPOLIA,
+            deadline_ms: u64::MAX,
+            method: Method::PersonalSign,
+            kind: SiteKind::PersonalSign {
+                account,
+                message: b"hi".to_vec(),
+            },
+            compat_mode: None,
+        };
+        let source = QueueSource::Site {
+            origin: request.origin.as_str().to_owned(),
+            deadline_ms: u64::MAX,
+        };
+        self.wallet
+            .evm
+            .queue
+            .enqueue(source, QueuedItem::Site(Box::new(request.clone())))
+            .unwrap();
+        self.shell
+            .entry(&mut self.wallet, Wallet::show_next_approval);
+        let _ = self.shell.take_log();
+        assert!(matches!(
+            self.flow_session().gate.prepare,
+            PrepareState::Ready(_)
+        ));
+        request
+    }
+
     #[expect(clippy::unwrap_used, reason = "test helper: a flow is shown")]
     fn flow_session(&self) -> &yw_engine::approval::interaction::ApprovalSession {
         self.wallet.evm.approval.as_ref().unwrap().session()
@@ -333,6 +419,25 @@ impl Run {
             wallet.worker_event(UiEvent::Key(Box::new(KeyResult {
                 epoch,
                 outcome: KeyOutcome::Bio(outcome),
+            })));
+        });
+        let _ = self.shell.take_log();
+    }
+
+    /// The key worker loaded `meta` (the unlock's meta load).
+    fn bio_meta_loaded(&mut self, meta: Meta) {
+        let epoch = self.wallet.lock_epoch();
+        self.shell.entry(&mut self.wallet, |wallet| {
+            wallet.worker_event(UiEvent::Key(Box::new(KeyResult {
+                epoch,
+                outcome: KeyOutcome::Meta(Ok(MetaLoaded {
+                    meta: Box::new(meta),
+                    mismatch: false,
+                    prefs_reset: false,
+                    has_mnemonic: true,
+                    zec_keys: Vec::new(),
+                    mnemonics: Vec::new(),
+                })),
             })));
         });
         let _ = self.shell.take_log();
@@ -558,6 +663,73 @@ fn blocked_and_unknown_refuse_until_the_password_chooses() {
     }
 }
 
+/// 2026-12-05 (android-a5 phase review, spec/15 §6.4): this run's block outlives a lock. A
+/// blocked or unknown answer whose "unknown" never reached the meta file (the save failed, or
+/// `Unknown { write: false }` wrote none), then a lock and an unlock that reload the old "on"
+/// meta: the next approval is still refused without a prompt and signs nothing, until the
+/// password chooses (`ConfirmSet`, on or off). Before, no test pinned that the lock keeps it.
+#[test]
+fn the_block_outlives_a_lock_whose_meta_still_says_on() {
+    for schedule in SCHEDULES {
+        for end in [
+            ConfirmEnd::Blocked(ConfirmBlock::KeyLost),
+            ConfirmEnd::Unknown { write: true },
+            ConfirmEnd::Unknown { write: false },
+        ] {
+            for choice in [true, false] {
+                let mut run = Run::new(true, Some(BioConfirm::On), schedule);
+                run.ask();
+                let _ = run.jobs();
+                run.approve();
+                let (id, _, _) = ask_of(&run.jobs()).unwrap_or_default();
+                run.answer(id, end);
+                // The meta save (if any) failed: the file still says "on".
+                assert_eq!(signs(&run.jobs()), 0, "{schedule:?} {end:?}");
+                run.shell.entry(&mut run.wallet, |wallet| {
+                    let present = wallet.lock_steps(LockReason::Manual);
+                    wallet.lock_after_wait(present);
+                });
+                let _ = run.shell.take_log();
+                run.shell.end_entry(&mut run.wallet);
+                assert!(run.shown().is_none(), "{schedule:?} {end:?}");
+                let _ = run.jobs();
+                // The unlock: the old meta loads again.
+                run.wallet.mode = AppMode::Unlocked {
+                    alt_passphrase: false,
+                };
+                let mut meta = Meta::new_in(Lang::Ko);
+                meta.bio_confirm = BioConfirm::On;
+                run.bio_meta_loaded(meta);
+                assert_eq!(run.meta_state(), Some(BioConfirm::On), "{schedule:?}");
+                let _ = run.jobs();
+                run.ask();
+                let _ = run.jobs();
+                run.approve();
+                let jobs = run.jobs();
+                assert!(
+                    jobs.is_empty(),
+                    "{schedule:?} {end:?}: still refused, no prompt: {:?}",
+                    names(&jobs)
+                );
+                assert!(run.flow_session().gate.submitting, "{schedule:?} {end:?}");
+                let _ = run.event(InteractionEvent::RejectActivated);
+                run.shell.end_entry(&mut run.wallet);
+                assert!(run.shown().is_none(), "{schedule:?} {end:?}: rejected");
+                // The password's choice clears it.
+                run.bio(BioOutcome::ConfirmSet(Ok(choice)));
+                let _ = run.jobs();
+                run.ask();
+                let _ = run.jobs();
+                run.approve();
+                assert!(
+                    ask_of(&run.jobs()).is_some(),
+                    "{schedule:?} {end:?} {choice}: asks again"
+                );
+            }
+        }
+    }
+}
+
 /// A display change (the window's display facts: a rotation, a resize) while the prompt is up
 /// cancels it and returns to the approval; the late success signs nothing.
 #[test]
@@ -621,6 +793,47 @@ fn a_reject_the_expiry_or_a_lock_cancels_the_prompt() {
                 "{schedule:?} {how}: {:?}",
                 names(&jobs)
             );
+            run.answer(id, ConfirmEnd::Confirmed);
+            assert_eq!(signs(&run.jobs()), 0, "{schedule:?} {how}");
+        }
+    }
+}
+
+/// 2026-12-05 (android-a5 phase review, spec/15 §6.4): a site's own end while the prompt is up —
+/// the page's cancel (4001) or the grant's revoke (S13 `연결 해제`, 4100) of the shown request —
+/// closes the window through `close_approval_window`, which cancels the prompt; the late success
+/// signs nothing. (The emulator rows wait for the in-app browser, spec/15 §17 'A5-5 부분'.)
+#[test]
+fn a_page_cancel_or_a_revoke_cancels_the_prompt() {
+    for schedule in SCHEDULES {
+        for how in ["cancel", "revoke"] {
+            let mut run = Run::new(true, Some(BioConfirm::On), schedule);
+            let request = run.ask_site();
+            let _ = run.jobs();
+            run.approve();
+            let (id, _, _) = ask_of(&run.jobs()).unwrap_or_default();
+            assert_ne!(id, 0, "{schedule:?} {how}");
+            run.shell.entry(&mut run.wallet, |wallet| {
+                if how == "cancel" {
+                    wallet.on_dapp_event(DappEvent::Cancel(request.reply.key()));
+                } else {
+                    wallet.disconnect_site(&request.origin);
+                }
+            });
+            let _ = run.shell.take_log();
+            run.shell.end_entry(&mut run.wallet);
+            assert!(run.shown().is_none(), "{schedule:?} {how}");
+            assert!(run.wallet.evm.queue.is_empty(), "{schedule:?} {how}");
+            let jobs = run.jobs();
+            assert!(
+                jobs.iter().any(|job| matches!(
+                    job,
+                    KeyJob::Bio(BioJob::ConfirmCancel { id: cancelled }) if *cancelled == id
+                )),
+                "{schedule:?} {how}: {:?}",
+                names(&jobs)
+            );
+            assert_eq!(signs(&jobs), 0, "{schedule:?} {how}");
             run.answer(id, ConfirmEnd::Confirmed);
             assert_eq!(signs(&run.jobs()), 0, "{schedule:?} {how}");
         }
