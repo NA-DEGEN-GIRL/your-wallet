@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
-  PERMISSIONS, QUERIES_ACTIONS, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkManifest, checkNetworkConfig, checkRuntime, configFiles, readExpected, resolvedRuntime,
-  zipEntries,
+  APP_COMPONENT_FACTORY, KOTLIN_TYPE, PERMISSIONS, QUERIES_ACTIONS, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkDex, checkManifest,
+  checkNetworkConfig, checkRuntime, configFiles, dexTables, readExpected, resolvedRuntime, zipEntries,
 } from "./check-android-deps.mjs";
 
 const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
@@ -27,7 +27,41 @@ function report(...lines) {
 
 test("an empty closure matches an empty list (A2, spec/15 §4.2)", () => {
   assert.deepEqual(checkRuntime(report("No dependencies"), "# comment only\n\n"), []);
-  assert.deepEqual(readExpected(readFileSync(join(root, "android/runtime-deps.txt"), "utf8")), []);
+});
+
+test("runtime-deps.txt is exactly androidx.webkit 1.18.0 and its Kotlin-free closure (2026-12-05 A4-2, spec/15 §4.2, §18 47·54)", () => {
+  // Before A4-2 the list was empty (A2, §18 42 N8). Changing it is adding a dependency (AGENTS.md rule 1).
+  const listed = readExpected(readFileSync(join(root, "android/runtime-deps.txt"), "utf8"));
+  assert.deepEqual(listed, [
+    "androidx.annotation:annotation-experimental:1.3.0",
+    "androidx.annotation:annotation-jvm:1.8.1",
+    "androidx.annotation:annotation:1.8.1",
+    "androidx.arch.core:core-common:2.0.0",
+    "androidx.collection:collection:1.0.0",
+    "androidx.core:core:1.1.0",
+    "androidx.lifecycle:lifecycle-common:2.0.0",
+    "androidx.lifecycle:lifecycle-runtime:2.0.0",
+    "androidx.versionedparcelable:versionedparcelable:1.1.0",
+    "androidx.webkit:webkit:1.18.0",
+    "org.jspecify:jspecify:1.0.0",
+  ]);
+  // One direct dependency; the Kotlin runtime stays out of every runtime classpath; the R8 rules that drop the Keep
+  // annotation class (and with it the last Kotlin names of the release dex) stay.
+  const gradle = readFileSync(join(root, "android/app/build.gradle"), "utf8");
+  assert.equal(gradle.match(/^\s*(implementation|api|runtimeOnly|compileOnly|annotationProcessor)\b.*$/gmu)?.join("\n"),
+    "    implementation 'androidx.webkit:webkit:1.18.0'");
+  assert.match(gradle, /configurations\.matching \{ it\.name\.endsWith\('RuntimeClasspath'\) \}\.configureEach \{\s+exclude group: 'org\.jetbrains\.kotlin'\s+\}/u);
+  assert.match(gradle, /ignoreFrom 'androidx\.annotation:annotation-jvm'/u);
+  const rules = readFileSync(join(root, "android/app/proguard-rules.pro"), "utf8").replace(/^#.*$/gmu, "");
+  assert.match(rules, /-keep @androidx\.annotation\.Keep class \* \{\*;\}/u);
+  assert.doesNotMatch(rules, /@interface androidx\.annotation\.Keep/u);
+  // Every listed artifact is pinned by the verification metadata (an exact trust or a sha256 component).
+  const metadata = readFileSync(join(root, "android/gradle/verification-metadata.xml"), "utf8");
+  for (const coordinate of listed) {
+    const [group, name, version] = coordinate.split(":");
+    const exact = `group="${group}" name="${name}" version="${version}"`;
+    assert.ok(metadata.includes(`<trusting ${exact}/>`) || metadata.includes(`<component ${exact}>`), coordinate);
+  }
 });
 
 test("the resolved closure must equal the list line by line", () => {
@@ -154,6 +188,78 @@ test("no dex names a class of the hostile test apps (2026-11-28 A5-1, spec/15 §
   const deflated = deflateRawSync(dirty);
   assert.deepEqual(checkApk(apk([base, { name: "classes.dex", data: deflated, method: 8 }]), ["arm64-v8a"]),
     [`classes.dex names a class of the hostile test apps (${TEST_APP_CLASS})`]);
+});
+
+/**
+ * A minimal dex (2026-12-05 A4-2): `strings` (sorted or not; the reader does not care), `types` naming strings by
+ * descriptor, `classes` naming types by descriptor; the header, string_ids, type_ids, class_defs and the string data.
+ */
+function dex({ strings = [], types = [], classes = [], version = "039" } = {}) {
+  const all = [...new Set([...strings, ...types, ...classes])];
+  const typeList = [...new Set([...types, ...classes])];
+  const header = 0x70;
+  const stringIds = header;
+  const typeIds = stringIds + all.length * 4;
+  const classDefs = typeIds + typeList.length * 4;
+  let dataAt = classDefs + classes.length * 32;
+  const out = Buffer.alloc(dataAt + all.reduce((sum, text) => sum + Buffer.byteLength(text) + 6, 0));
+  out.write(`dex\n${version}\0`, 0, "latin1");
+  out.writeUInt32LE(all.length, 0x38);
+  out.writeUInt32LE(all.length ? stringIds : 0, 0x3c);
+  out.writeUInt32LE(typeList.length, 0x40);
+  out.writeUInt32LE(typeList.length ? typeIds : 0, 0x44);
+  out.writeUInt32LE(classes.length, 0x60);
+  out.writeUInt32LE(classes.length ? classDefs : 0, 0x64);
+  all.forEach((text, index) => {
+    out.writeUInt32LE(dataAt, stringIds + index * 4);
+    const bytes = Buffer.from(text, "utf8");
+    out[dataAt] = text.length; // uleb128 of the UTF-16 length (short strings: one byte)
+    bytes.copy(out, dataAt + 1);
+    dataAt += bytes.length + 2;
+  });
+  typeList.forEach((descriptor, index) => out.writeUInt32LE(all.indexOf(descriptor), typeIds + index * 4));
+  classes.forEach((descriptor, index) => out.writeUInt32LE(typeList.indexOf(descriptor), classDefs + index * 32));
+  return out.subarray(0, dataAt);
+}
+
+test("the dex reader reads the string, type and class tables and refuses what it does not know (2026-12-05 A4-2)", () => {
+  const bytes = dex({ strings: ["hello"], types: ["Ljava/lang/Object;"], classes: ["Ldev/yw/app/App;"] });
+  assert.deepEqual(dexTables(bytes), {
+    strings: ["hello", "Ljava/lang/Object;", "Ldev/yw/app/App;"],
+    types: ["Ljava/lang/Object;", "Ldev/yw/app/App;"],
+    defined: ["Ldev/yw/app/App;"],
+  });
+  assert.throws(() => dexTables(Buffer.from("dex\n039\0")), /not a dex file/u);
+  assert.throws(() => dexTables(dex({ version: "041" })), /dex version 041 is not read/u);
+  const broken = Buffer.from(bytes);
+  broken.writeUInt32LE(0xffff_fff0, 0x3c);
+  assert.throws(() => dexTables(broken), /a table past the end/u);
+});
+
+test("no dex defines a Kotlin class and the release dex names none (2026-12-05 A4-2, spec/15 §4.2, §18 47·54·99 (5))", () => {
+  const base = { name: "lib/arm64-v8a/libyw.so", align: 16_384 };
+  const clean = dex({ types: ["Landroid/app/Activity;"], classes: ["Ldev/yw/app/MainActivity;", "Landroidx/webkit/WebViewCompat;"] });
+  const annotated = dex({ types: [`${KOTLIN_TYPE}Metadata;`, `${KOTLIN_TYPE}annotation/Retention;`], classes: ["La;"] });
+  const defining = dex({ classes: [`${KOTLIN_TYPE}Unit;`] });
+  const reflective = dex({ strings: ["kotlin.Unit"], classes: ["La;"] });
+  const signature = dex({ strings: [`Ljava/util/List<${KOTLIN_TYPE}Unit;>;`], classes: ["La;"] });
+  const check = (entries, variant) => checkDex(apk([base, ...entries]), variant);
+  assert.deepEqual(check([{ name: "classes.dex", data: clean }], "release"), { problems: [], dexes: 1, classes: 2 });
+  // Debug (no R8) keeps the annotation library's Kotlin annotations: allowed there, never in release.
+  assert.deepEqual(check([{ name: "classes.dex", data: clean }, { name: "classes2.dex", data: annotated }], "debug").problems, []);
+  assert.deepEqual(check([{ name: "classes2.dex", data: annotated, method: 8 }].map((entry) => ({ ...entry, data: deflateRawSync(entry.data) })), "release").problems,
+    [`classes2.dex names ${KOTLIN_TYPE}Metadata;`, `classes2.dex names ${KOTLIN_TYPE}annotation/Retention;`]);
+  for (const variant of ["debug", "release"]) {
+    assert.ok(check([{ name: "classes3.dex", data: defining }], variant).problems.includes(`classes3.dex defines ${KOTLIN_TYPE}Unit;`));
+  }
+  assert.deepEqual(check([{ name: "classes.dex", data: reflective }], "release").problems, ["classes.dex holds the Kotlin class name kotlin.Unit"]);
+  assert.deepEqual(check([{ name: "classes.dex", data: signature }], "release").problems, [`classes.dex names Ljava/util/List<${KOTLIN_TYPE}Unit;>;`]);
+  // Code only in classes*.dex; every dex readable; at least one read.
+  assert.deepEqual(check([{ name: "classes.dex", data: clean }, { name: "assets/x.dex", data: clean }], "debug").problems,
+    ["dex outside classes*.dex: assets/x.dex"]);
+  assert.deepEqual(check([{ name: "classes.dex", data: Buffer.from("dex\n041\0") }], "debug").problems,
+    ["classes.dex: not a dex file", "no classes.dex read"]);
+  assert.deepEqual(check([], "release").problems, ["no classes.dex read"]);
 });
 
 test("the APK has no place for a test CA (2026-11-26 A3-2, spec/15 §12)", () => {
@@ -398,6 +504,10 @@ test("extractNativeLibs, the WebView metrics opt-out and testOnly are checked (D
   assert.deepEqual(checkManifest(testOnly, "debug"), ["application is testOnly"]);
   const testOnlyFalse = manifest({ application: [`        A: ${NS}:testOnly(0x01010272)=false`] });
   assert.deepEqual(checkManifest(testOnlyFalse, "debug"), ["application is testOnly"]);
+  // 2026-12-05 A4-2: androidx.core's component factory, or none; never another one.
+  const factory = (name) => manifest({ application: [`        A: ${NS}:appComponentFactory(0x0101057a)="${name}" (Raw: "${name}")`] });
+  assert.deepEqual(checkManifest(factory(APP_COMPONENT_FACTORY), "release"), []);
+  assert.deepEqual(checkManifest(factory("dev.evil.Factory"), "release"), ["application appComponentFactory is dev.evil.Factory"]);
 });
 
 test("spec/15 §4.3 lists every trusted fingerprint of the verification metadata, once (N7, A2-3 review)", () => {
@@ -406,9 +516,10 @@ test("spec/15 §4.3 lists every trusted fingerprint of the verification metadata
     ...[...metadata.matchAll(/<trusted-key id="([0-9A-F]{40})"/gu)].map((match) => match[1]),
     ...[...metadata.matchAll(/<pgp value="([0-9A-F]{40})"/gu)].map((match) => match[1]),
   ]);
-  assert.equal(metadata.match(/<trusted-key id="[^"]*"/gu)?.length, 25);
+  // 2026-12-05 A4-2: 26 module trusts and 32 fingerprints (before, 25 and 31): androidx.annotation 1.8.1's Google subkey.
+  assert.equal(metadata.match(/<trusted-key id="[^"]*"/gu)?.length, 26);
   assert.equal(metadata.match(/<pgp value="[^"]*"/gu)?.length, 7);
-  assert.equal(trusted.size, 31);
+  assert.equal(trusted.size, 32);
   // Every trust is exact: no regex and no group-wide trust (spec/15 §4.3).
   assert.doesNotMatch(metadata, /regex="true"/u);
   for (const match of metadata.matchAll(/<trusting ([^>]*)\/>/gu)) assert.match(match[1], /group="[^"]+" name="[^"]+" version="[^"]+"/u);

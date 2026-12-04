@@ -20,6 +20,15 @@ android {
         release {
             minifyEnabled = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // 2026-12-05 A4-2 (§4.2, §18 47·54·99 (5)): annotation-jvm's consumer rules are replaced by the same rules in
+            // proguard-rules.pro without `-keep,allowobfuscation @interface androidx.annotation.Keep`. That one line kept
+            // the Kotlin-compiled Keep annotation class, whose own annotations were the only Kotlin names left in the
+            // release dex (kotlin.Metadata, kotlin.annotation.Retention/Target). Without it no release dex names Lkotlin/.
+            optimization {
+                keepRules {
+                    ignoreFrom 'androidx.annotation:annotation-jvm'
+                }
+            }
             // §4.3: no META-INF/version-control-info.textproto (the build PC's repository revision) in the APK.
             vcsInfo { include = false }
         }
@@ -51,10 +60,20 @@ android {
     }
 }
 
+// 2026-12-05 A4-2 (§4.2, §18 47 (나)·54): the Kotlin runtime (org.jetbrains.kotlin, which androidx.annotation 1.8.1
+// brings, and org.jetbrains:annotations through it) is in no runtime classpath, so neither APK carries it; the compile
+// classpaths keep it so javac sees the libraries' API as published. check-android-deps.mjs dex proves per build that no
+// dex defines an Lkotlin/ class and that the release dex names none.
+configurations.matching { it.name.endsWith('RuntimeClasspath') }.configureEach {
+    exclude group: 'org.jetbrains.kotlin'
+}
+
 dependencyLocking { lockAllConfigurations() }
 
 dependencies {
-    // None in A2 (§4.2, runtime-deps.txt). androidx.webkit joins in A4 (§18 42 N8, §18 47).
+    // §4.2: the one runtime library (in-app browser, §7.2). Its resolved closure is android/runtime-deps.txt, exactly 11
+    // artifacts (2026-12-05 A4-2; before, none: A2 had no runtime library, §18 42 N8).
+    implementation 'androidx.webkit:webkit:1.18.0'
 }
 
 // Java unit tests without a test library (§18 42 N15): the platform-neutral classes (no android.* import; javac

@@ -320,6 +320,8 @@ foreach ($one in $Variants) {
     Invoke-Native "zipalign ($one)" $zipalign @("-P", "16", "-f", "4", $unsigned, $aligned)
     Invoke-Native "zipalign check ($one)" $zipalign @("-c", "-P", "16", "4", $aligned)
     Invoke-Native "check-android-deps apk ($one)" "node" @((Join-Path $RepoRoot "scripts\check-android-deps.mjs"), "apk", $aligned, ($BuiltAbis -join ","))
+    # 2026-12-05 A4-2 ([15] §4.2, §18 47·54·99 (5)): 어느 dex도 Lkotlin/ 클래스를 정의하지 않고, release dex는 Kotlin 이름을 하나도 담지 않는다.
+    Invoke-Native "check-android-deps dex ($one)" "node" @((Join-Path $RepoRoot "scripts\check-android-deps.mjs"), "dex", $aligned, $one)
     $tree = Join-Path $AndroidDir "app\build\yw-manifest-tree-$one.txt"
     $dump = @(& (Join-Path $BuildTools "aapt2.exe") dump xmltree --file AndroidManifest.xml $aligned)
     if ($LASTEXITCODE -ne 0) { Stop-Build "aapt2 dump xmltree $one (exit $LASTEXITCODE)" }

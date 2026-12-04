@@ -8,6 +8,10 @@
 //     lib/<abi>/libyw.so가 정확히 그 ABI들에 하나씩, 압축 없이(stored) 데이터 오프셋이 16 384의 배수(§13 5); 다른 .so 없음;
 //     META-INF/version-control-info.textproto(빌드 PC 저장소의 판, §4.3) 없음; Kotlin 런타임의 흔적(kotlin/, *.kotlin_module) 없음;
 //     (2026-11-28 A5-1) 어느 classes*.dex에도 시험용 적대 앱(android/testapps, 패키지 dev.yw.lab)의 클래스 이름이 없음.
+//   node scripts/check-android-deps.mjs dex <정렬한 APK> <release|debug>  (2026-12-05 A4-2, [15] §4.2, §18 47·54·99 (5))
+//     dex를 직접 읽는다(문자열·형·클래스 표; Windows의 dexdump는 APK 안의 dex를 열지 못했다). classes*.dex 밖의 dex, 읽지
+//     못하는 dex(모르는 판 포함)는 실패; 어느 변형이든 Lkotlin/ 클래스를 정의하면 실패; release는 Lkotlin/을 담은 문자열
+//     (형 — 곧 코드·주석·Signature의 참조)과 "kotlin."으로 시작하는 문자열(리플렉션 이름)이 하나라도 있으면 실패.
 //   node scripts/check-android-deps.mjs manifest <aapt2 dump xmltree 출력> <release|debug>
 //     권한 요청이 정확히 PERMISSIONS(2026-11-26 A3-2: INTERNET 하나; 전에는 하나도 없었다, §12, §18 42 N16; 2026-11-28 A5-1:
 //     HIDE_OVERLAY_WINDOWS를 더해 둘, §8.2; 2026-12-04 A5-4: USE_BIOMETRIC, §6.1; 2026-12-04 A5-6: DETECT_SCREEN_CAPTURE·
@@ -15,7 +19,8 @@
 //     띠에 앱 이름을 쓰려고; package·provider·다른 동작은 실패) — QUERY_ALL_PACKAGES는 권한 목록이 막는다;
 //     networkSecurityConfig가 있다; 백업·기기 이전 끔(§5.1); 모든 구성 요소는 exported="false"이고 런처 Activity 하나만
 //     true(§13); release는 debuggable이 아니다. 창 Activity(비밀·승인, 2026-11-28 A3-10, §8.4·§9.1)는 하나씩 있고
-//     최근 앱에서 빠지며 앱과 다른 작업 친화성을 가진다.
+//     최근 앱에서 빠지며 앱과 다른 작업 친화성을 가진다. (2026-12-05 A4-2) appComponentFactory는 없거나 androidx.core의
+//     CoreComponentFactory뿐이다.
 //   node scripts/check-android-deps.mjs nscfiles <aapt2 dump resources 출력> <매니페스트 xmltree>  (2026-11-26 A3-2)
 //     매니페스트의 networkSecurityConfig가 가리키는 xml/network_security_config의 파일 둘(기본, v36)을 찍는다 — release는
 //     리소스 경로를 줄이므로(res/8G.xml 꼴) 이름이 아니라 리소스 표로 찾는다. raw 리소스 형식이 있으면 실패.
@@ -168,6 +173,111 @@ export function checkApk(bytes, abis) {
   return problems;
 }
 
+/**
+ * The Kotlin runtime's type descriptor prefix (2026-12-05 A4-2, spec/15 §4.2, §18 47 (나)·54·99 (5)): org.jetbrains.kotlin
+ * is excluded from every runtime classpath, so no dex may define such a class, and the release dex may not name one at all
+ * (no code reference and, since A4-2's R8 rule, no annotation reference either).
+ */
+export const KOTLIN_TYPE = "Lkotlin/";
+/** The dex versions the reader knows (2026-12-05 A4-2): 041 and later are containers of several dexes, not read here. */
+const DEX_VERSIONS = new Set(["035", "037", "038", "039"]);
+
+function uleb128(buffer, at) {
+  let value = 0;
+  let shift = 0;
+  for (let index = 0; index < 5; index += 1) {
+    const byte = buffer[at + index];
+    if (byte === undefined) throw new Error("string data past the end");
+    value += (byte & 0x7f) * 2 ** shift;
+    if ((byte & 0x80) === 0) return { value, next: at + index + 1 };
+    shift += 7;
+  }
+  throw new Error("uleb128 longer than 5 bytes");
+}
+
+/**
+ * The string, type and class tables of one dex file (2026-12-05 A4-2): `{ strings, types, defined }` — every string of
+ * string_ids, every type descriptor of type_ids and the descriptor of every class_def. Throws on a malformed or unknown
+ * dex (the caller counts that as a failure: fail closed).
+ */
+export function dexTables(bytes) {
+  const buffer = Buffer.from(bytes);
+  if (buffer.length < 0x70 || buffer.toString("latin1", 0, 4) !== "dex\n" || buffer[7] !== 0) throw new Error("not a dex file");
+  const version = buffer.toString("latin1", 4, 7);
+  if (!DEX_VERSIONS.has(version)) throw new Error(`dex version ${version} is not read`);
+  const table = (sizeAt, entry) => {
+    const size = buffer.readUInt32LE(sizeAt);
+    const offset = buffer.readUInt32LE(sizeAt + 4);
+    if (size > 0 && (offset < 0x70 || offset + size * entry > buffer.length)) throw new Error("a table past the end");
+    return { size, offset };
+  };
+  const stringIds = table(0x38, 4);
+  const typeIds = table(0x40, 4);
+  const classDefs = table(0x60, 32);
+  const strings = [];
+  for (let index = 0; index < stringIds.size; index += 1) {
+    const dataAt = buffer.readUInt32LE(stringIds.offset + index * 4);
+    if (dataAt >= buffer.length) throw new Error("a string past the end");
+    const { next } = uleb128(buffer, dataAt);
+    const end = buffer.indexOf(0, next);
+    if (end === -1) throw new Error("an unterminated string");
+    strings.push(buffer.toString("utf8", next, end));
+  }
+  const types = [];
+  for (let index = 0; index < typeIds.size; index += 1) {
+    const descriptor = strings[buffer.readUInt32LE(typeIds.offset + index * 4)];
+    if (descriptor === undefined) throw new Error("a type names no string");
+    types.push(descriptor);
+  }
+  const defined = [];
+  for (let index = 0; index < classDefs.size; index += 1) {
+    const descriptor = types[buffer.readUInt32LE(classDefs.offset + index * 32)];
+    if (descriptor === undefined) throw new Error("a class names no type");
+    defined.push(descriptor);
+  }
+  return { strings, types, defined };
+}
+
+/**
+ * The dex check of one aligned APK (2026-12-05 A4-2, spec/15 §4.2, §18 47 (나)·54·99 (5)): code is only in
+ * classes*.dex (any other .dex fails); every dex is read (an unreadable one fails); no dex defines a Kotlin class
+ * (debug and release); the release dexes hold no string with `Lkotlin/` at all — no type, so no code reference, no
+ * annotation, no Signature — and no Kotlin class name for reflection (`kotlin.` at a string's start). Returns
+ * `{ problems, dexes, classes }`.
+ */
+export function checkDex(bytes, variant) {
+  const problems = [];
+  const buffer = Buffer.from(bytes);
+  let dexes = 0;
+  let classes = 0;
+  for (const entry of zipEntries(buffer)) {
+    if (!entry.name.endsWith(".dex")) continue;
+    if (!/^classes\d*\.dex$/u.test(entry.name)) {
+      problems.push(`dex outside classes*.dex: ${entry.name}`);
+      continue;
+    }
+    let tables;
+    try {
+      tables = dexTables(entryBytes(buffer, entry));
+    } catch (error) {
+      problems.push(`${entry.name}: ${error.message}`);
+      continue;
+    }
+    dexes += 1;
+    classes += tables.defined.length;
+    for (const descriptor of tables.defined) {
+      if (descriptor.startsWith(KOTLIN_TYPE)) problems.push(`${entry.name} defines ${descriptor}`);
+    }
+    if (variant !== "release") continue;
+    for (const text of tables.strings) {
+      if (text.includes(KOTLIN_TYPE)) problems.push(`${entry.name} names ${text}`);
+      else if (text.startsWith("kotlin.")) problems.push(`${entry.name} holds the Kotlin class name ${text}`);
+    }
+  }
+  if (dexes === 0) problems.push("no classes.dex read");
+  return { problems, dexes, classes };
+}
+
 /** The element tree of an `aapt2 dump xmltree` text: { name, attributes: Map, children, line }. */
 export function manifestTree(text) {
   const root = { name: "#root", attributes: new Map(), children: [], indent: -1 };
@@ -223,6 +333,8 @@ export const QUERIES_ACTIONS = ["android.accessibilityservice.AccessibilityServi
  * it in and it leaves no task of its own in the recent apps.
  */
 export const WINDOW_ACTIVITIES = ["dev.yw.app.SecretActivity", "dev.yw.app.ApprovalActivity"];
+/** The one component factory a library may merge in (2026-12-05 A4-2: androidx.core 1.1.0's, spec/15 §4.2). */
+export const APP_COMPONENT_FACTORY = "androidx.core.app.CoreComponentFactory";
 
 function isLauncher(element) {
   let main = false;
@@ -262,6 +374,10 @@ export function checkManifest(text, variant) {
   if (!application.attributes.has("dataExtractionRules")) problems.push("application has no dataExtractionRules");
   if (!application.attributes.has("networkSecurityConfig")) problems.push("application has no networkSecurityConfig");
   if (application.attributes.has("testOnly")) problems.push("application is testOnly");
+  // 2026-12-05 A4-2 (spec/15 §4.2): androidx.core 1.1.0's manifest merges this factory in (it instantiates every component
+  // as the platform's does, unwrapping only its own CompatWrapped); no other factory may come with a library.
+  const factory = application.attributes.get("appComponentFactory");
+  if (factory !== undefined && factory !== APP_COMPONENT_FACTORY) problems.push(`application appComponentFactory is ${factory}`);
   const debuggable = application.attributes.get("debuggable");
   if (variant === "release" && debuggable !== undefined && debuggable !== "false") problems.push("release build is debuggable");
   let exported = 0;
@@ -426,10 +542,17 @@ function main(argv) {
     problems = checkRuntime(readFileSync(rest[0], "utf8"), readFileSync(rest[1], "utf8"));
   } else if (mode === "apk" && rest.length === 2) {
     problems = checkApk(readFileSync(rest[0]), rest[1].split(",").filter((abi) => abi !== ""));
+  } else if (mode === "dex" && rest.length === 2 && ["release", "debug"].includes(rest[1])) {
+    const found = checkDex(readFileSync(rest[0]), rest[1]);
+    problems = found.problems;
+    if (problems.length === 0) {
+      process.stdout.write(`check-android-deps dex: OK (${rest[1]}: ${found.dexes} dex, ${found.classes} classes, no ${KOTLIN_TYPE} class${rest[1] === "release" ? ", no Kotlin name" : ""})\n`);
+      return 0;
+    }
   } else if (mode === "manifest" && rest.length === 2 && ["release", "debug"].includes(rest[1])) {
     problems = checkManifest(readFileSync(rest[0], "utf8"), rest[1]);
   } else {
-    process.stderr.write("usage: check-android-deps.mjs runtime <report> <list> | apk <apk> <abis> | manifest <tree> <release|debug> | nscfiles <resources> <manifest tree> | nsc <tree> <tree-v36>\n");
+    process.stderr.write("usage: check-android-deps.mjs runtime <report> <list> | apk <apk> <abis> | dex <apk> <release|debug> | manifest <tree> <release|debug> | nscfiles <resources> <manifest tree> | nsc <tree> <tree-v36>\n");
     return 2;
   }
   if (problems.length > 0) {
