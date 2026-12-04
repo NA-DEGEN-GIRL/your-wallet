@@ -557,12 +557,18 @@ impl BrowserCore {
 
     /// A connection ended: its pending approvals are cancelled without a response, its reads'
     /// results are dropped and its documents leave the table (spec/05 §4.8, §8.3).
+    ///
+    /// The cancelled approvals go to the UI as one [`DappEvent::Closed`] in request-id order
+    /// (`requestId`, then `activationNonce`), so the wallet cancels the waiting ones first and
+    /// the shown one last (2026-12-05 A4-4, spec/15 §18 10, 주인 위임 결정(2026-11-24): before,
+    /// one `Cancel` per request in the hash map's order, so when the shown request went first the
+    /// next waiting request's approval window opened and closed at once, in about half the runs).
     pub fn close_connection(&self, conn: ConnId) {
         let (cancelled, count) = {
             let mut state = self.lock();
             state.conns.remove(&conn);
             state.documents.retain(|_, (_, owner)| *owner != conn);
-            let keys: Vec<RequestKey> = state
+            let mut keys: Vec<RequestKey> = state
                 .approvals
                 .keys()
                 .filter(|key| key.conn == conn)
@@ -571,11 +577,12 @@ impl BrowserCore {
             for key in &keys {
                 state.approvals.remove(key);
             }
+            keys.sort_unstable_by_key(|key| (key.request, key.activation));
             state.virtual_conns.remove(&conn);
             (keys, state.pipe_count())
         };
-        for key in cancelled {
-            let _ = self.sink.push(DappEvent::Cancel(key));
+        if !cancelled.is_empty() {
+            let _ = self.sink.push(DappEvent::Closed(cancelled));
         }
         let _ = self.sink.push(DappEvent::Connections(count));
     }

@@ -2858,20 +2858,14 @@ fn cancel_while_shown() -> Vec<String> {
         .map(|browser| Arc::clone(&browser.core))
         .unwrap();
     core.close_connection(outlet.conn);
-    // The dispatcher cancels a closed connection's requests in its hash map's order, which
-    // differs between runs (2026-11-20, S4 B7: found by this module's `effects` column; the
-    // windowed line is the same for either order). The App gets them here in request order
-    // (`requestId` bytes), so the effects are stable: request 2 (shown) ends, request 3 opens
-    // and ends. This sort stands in for the dispatcher's order until the owner decides whether
-    // `close_connection` should cancel in a stable order (2026-11-20, S4 B7 review: spec/15 §18
-    // open question 10). In production, when the shown request is cancelled first, the next
-    // queued request's approval window opens and is closed at once.
-    let mut events: Vec<UiEvent> = outlet.events.drain();
-    events.sort_by_key(|event| match event {
-        UiEvent::Dapp(yw_engine::browser::DappEvent::Cancel(key)) => (0, key.request.0),
-        _ => (1, [0; 16]),
-    });
-    for event in events {
+    // The dispatcher's own order (2026-12-05 A4-4, spec/15 §18 10): one `Closed` event in
+    // request-id order, and the wallet cancels the waiting request 3 first and the shown
+    // request 2 last, so request 3's window never opens. Before, the dispatcher cancelled in its
+    // hash map's order, which differed between runs (2026-11-20, S4 B7: found by this module's
+    // `effects` column; the windowed line is the same for either order), and this scenario
+    // sorted the `Cancel` events by request id to stand in for a stable order: request 2 (shown)
+    // ended, request 3 opened and ended (`close#2,open#3,rebuilt#3x3,close#3`).
+    for event in outlet.events.drain() {
         if let UiEvent::Dapp(event) = event {
             fx.app().on_dapp_event(event);
         }

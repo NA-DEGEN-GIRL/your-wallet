@@ -279,7 +279,7 @@ revoke_chain_deleted_while_shown first | store of the request shown before=Rejec
 cancel_while_shown shown-2-waiting | t=+1000 | win open status=Pending prep=ready risk=std | gate ready=+0 ack=false sel=- submitting=false fg=true deadline=+120000 | status-text - | store Pending | queue len=3 shown=personal_sign | rpc - | key - | dapp - | banners - | info - | card - | effects open#1,rebuilt#1x3,bar#1x2
 cancel_while_shown page-cancel | t=+1000 | win open status=Pending prep=ready risk=std | gate ready=+1000 ack=false sel=- submitting=false fg=false deadline=+121000 | status-text - | store Pending | queue len=2 shown=personal_sign | rpc - | key - | dapp - | banners - | info - | card - | effects close#1,open#2,rebuilt#2x3
 cancel_while_shown first | store of the request shown before=Rejected
-cancel_while_shown connection-closed | t=+1000 | win closed | store Rejected | queue len=0 shown=- | rpc - | key - | dapp - | banners - | info - | card - | effects close#2,open#3,rebuilt#3x3,close#3
+cancel_while_shown connection-closed | t=+1000 | win closed | store Rejected | queue len=0 shown=- | rpc - | key - | dapp - | banners - | info - | card - | effects close#2
 cancel_while_shown second | store of the request shown before=Rejected
 grant_evm_message tick | t=+0 | win open status=Pending prep=ready risk=std | gate ready=+0 ack=false sel=- submitting=false fg=true deadline=+120000 | status-text - | store Pending | queue len=1 shown=personal_sign | rpc - | key - | dapp - | banners - | info - | card - | effects open#1,rebuilt#1x3,bar#1
 grant_evm_message click | t=+1000 | win closed | store Consumed | queue len=0 shown=- | rpc - | key SignMessage | dapp - | banners - | info - | card - | effects bar#1,close#1

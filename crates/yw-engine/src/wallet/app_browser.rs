@@ -597,6 +597,7 @@ impl Wallet {
         match event {
             DappEvent::Request(site) => self.on_site_request(*site),
             DappEvent::Cancel(key) => self.cancel_site(key),
+            DappEvent::Closed(keys) => self.cancel_closed(keys),
             DappEvent::GrantChanged { origin, change } => {
                 self.persist_grant_change(&origin, change);
             }
@@ -831,22 +832,40 @@ impl Wallet {
         }
     }
 
+    /// A closed connection's requests (request-id order, [`DappEvent::Closed`]): the waiting ones
+    /// are cancelled first in that order, the shown one last, so the queue's next window opens
+    /// only for another connection's request (2026-12-05 A4-4, spec/15 §18 10, spec/04 §3.7;
+    /// before, the dispatcher's hash-map order could cancel the shown one first, and the next
+    /// waiting request of the same connection opened its window only to close it at once).
+    /// The last key goes through [`Self::cancel_site`] (the one call that may open the next
+    /// window, at the end of this fn: spec/04 §1.3, source check S5); the ones before it are not
+    /// shown, so they only leave the queue, and that last call's card-step check and repaint
+    /// cover them too.
+    fn cancel_closed(&mut self, keys: Vec<RequestKey>) {
+        let shown = self.evm.queue.shown().and_then(|item| match &item.payload {
+            QueuedItem::Site(site) => Some(site.reply.key()),
+            _ => None,
+        });
+        let (last, first): (Vec<RequestKey>, Vec<RequestKey>) =
+            keys.into_iter().partition(|key| Some(*key) == shown);
+        let mut ordered: Vec<RequestKey> = first.into_iter().chain(last).collect();
+        let Some(final_key) = ordered.pop() else {
+            return;
+        };
+        for key in ordered {
+            self.drop_queued_site(key);
+        }
+        self.cancel_site(final_key);
+    }
+
     fn cancel_site(&mut self, key: RequestKey) {
-        let matches =
-            |item: &QueuedItem| matches!(item, QueuedItem::Site(site) if site.reply.key() == key);
-        let shown = self
-            .evm
-            .queue
-            .shown()
-            .is_some_and(|item| matches(&item.payload));
+        let shown = self.evm.queue.shown().is_some_and(
+            |item| matches!(&item.payload, QueuedItem::Site(site) if site.reply.key() == key),
+        );
         if shown {
             self.close_approval_window();
         }
-        if let Some(id) = self.evm.queue.find(matches)
-            && let Some((item, outcome)) = self.evm.queue.cancel(id)
-        {
-            self.approval_finished(&item.payload, outcome);
-        }
+        self.drop_queued_site(key);
         // An approved request still waiting for its YubiKey PIN ends too (4001, nothing signed;
         // spec/10 §9.2, 2026-11-13). 2026-11-20 (S4 P9): after the next window's open is answered
         // when one is asked for (`AfterOpen`; before, right after `show_next_approval` returned).
@@ -855,6 +874,20 @@ impl Wallet {
         } else {
             self.card_site_check();
             self.refresh();
+        }
+    }
+
+    /// Takes the site request `key` out of the queue, if it is there, as `Cancelled` (no
+    /// answer); its window, if shown, is the caller's (2026-12-05 A4-4: was inline in
+    /// [`Self::cancel_site`]).
+    fn drop_queued_site(&mut self, key: RequestKey) {
+        if let Some(id) = self
+            .evm
+            .queue
+            .find(|item| matches!(item, QueuedItem::Site(site) if site.reply.key() == key))
+            && let Some((item, outcome)) = self.evm.queue.cancel(id)
+        {
+            self.approval_finished(&item.payload, outcome);
         }
     }
 

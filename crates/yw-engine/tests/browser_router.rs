@@ -833,9 +833,11 @@ fn page_cancel_deadline_and_navigation_cancel_the_dispatcher() -> TestResult {
     let cancelled = |events: Vec<DappEvent>| -> Vec<Id32> {
         events
             .into_iter()
-            .filter_map(|event| match event {
-                DappEvent::Cancel(key) => Some(key.activation),
-                _ => None,
+            .flat_map(|event| match event {
+                DappEvent::Cancel(key) => vec![key.activation],
+                // A navigation closes the old document's connection (2026-12-05 A4-4).
+                DappEvent::Closed(keys) => keys.into_iter().map(|key| key.activation).collect(),
+                _ => Vec::new(),
             })
             .collect()
     };

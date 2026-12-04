@@ -284,6 +284,62 @@ fn r_d3_reads_finish_while_an_approval_waits_and_cancel_is_silent() -> TestResul
     Ok(())
 }
 
+/// spec/15 §18 10 (2026-12-05 A4-4): a closed connection's approval-class requests reach the UI
+/// as one `Closed` event in request-id order (`requestId`, then `activationNonce`), whatever
+/// order they came in and whatever the hash map's order; its reads are not in it, nothing is
+/// answered, and later answers are dropped. Before, one `Cancel` per request in the hash map's
+/// order.
+#[test]
+fn r_d3_a_closed_connection_cancels_in_request_id_order() {
+    let mut h = Harness::with(VaultView::Locked, &Settings::default());
+    let params = json(&format!(r#"["0x68656c6c6f","{A0}"]"#));
+    // (request id byte, document byte), in arrival order.
+    for (request, document) in [(7_u8, 1_u8), (3, 2), (9, 1), (3, 1), (5, 2)] {
+        let frame = request_frame(&RequestSpec {
+            sequence: h.next_sequence(),
+            request,
+            document,
+            origin: SITE,
+            method: "personal_sign",
+            params: params.clone(),
+            route: "signing",
+            deadline: NOW_UNIX + 600_000,
+        });
+        h.raw(&frame);
+    }
+    let _ = h.send(SITE, 1, "eth_blockNumber", json("[]"));
+    let requests = h.sink.requests();
+    assert_eq!(requests.len(), 5);
+    h.core.close_connection(h.conn);
+    let key = |request: u8, document: u8| yw_engine::browser::RequestKey {
+        conn: h.conn,
+        activation: activation(document),
+        request: yw_engine::browser::envelope::Id16([request; 16]),
+    };
+    let events = h.sink.take();
+    assert_eq!(
+        events.first(),
+        Some(&DappEvent::Closed(vec![
+            key(3, 1),
+            key(3, 2),
+            key(5, 2),
+            key(7, 1),
+            key(9, 1),
+        ]))
+    );
+    assert!(matches!(events.as_slice(), [_, DappEvent::Connections(0)]));
+    for request in &requests {
+        assert!(!h.core.respond(&request.reply, Ok(Value::Null)));
+    }
+    assert!(h.responses().is_empty());
+    // A connection with nothing pending sends no `Closed`.
+    let mut idle = Harness::new();
+    let _ = idle.send(SITE, 1, "eth_chainId", json("[]"));
+    let _ = idle.out.take();
+    idle.core.close_connection(idle.conn);
+    assert_eq!(idle.sink.take(), vec![DappEvent::Connections(0)]);
+}
+
 #[test]
 fn r_d3_deadlines_and_queue_outcomes() -> TestResult {
     // Read deadline: 60 s after receipt.

@@ -460,6 +460,11 @@ pub enum DappEvent {
     /// An approval-class request was cancelled (extension cancel or connection closed): close
     /// its window or drop it from the queue, no response.
     Cancel(RequestKey),
+    /// A connection closed with these approval-class requests pending, in request-id order: each
+    /// is cancelled like [`DappEvent::Cancel`], the waiting ones first in this order and the
+    /// shown one last, so no next window opens only to close (2026-12-05 A4-4, spec/15 §18 10;
+    /// never empty).
+    Closed(Vec<RequestKey>),
     /// Persist a grant change.
     GrantChanged {
         /// Origin.

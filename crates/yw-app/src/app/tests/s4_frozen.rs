@@ -913,7 +913,17 @@ const ENDED: [&str; 69] = [
 /// (recorded twice with different `TMP`, byte-equal; every other golden line byte-equal). No
 /// frozen test body and no line of `frozen-tests.txt` or `frozen-helpers.txt` changed, so
 /// [`CLOSED_DIGEST`] stays. No rule names the word.
-const PLANNED: [&str; 2] = ["A3-0c", "A3-6"];
+/// 2026-12-05 (A4-4; spec/15 §18 10, 62, 40 (1), 주인 위임 결정(2026-11-24) and (2026-11-26)):
+/// 2 → 3, `A4-4`, the stable cancel order of a closed connection: the dispatcher hands its
+/// requests over as one `Closed` event in request-id order and the wallet cancels the waiting
+/// ones first and the shown one last, so the golden line `cancel_while_shown connection-closed`
+/// of `s4_flow/headless.txt` changed its effects from `close#2,open#3,rebuilt#3x3,close#3` to
+/// `close#2` (recorded twice with different `TMP`, byte-equal; every other golden line, and the
+/// windowed `lifecycle.txt` line, which has no effects column, byte-equal). No frozen test body
+/// and no line of `frozen-tests.txt` or `frozen-helpers.txt` changed (the windowed driver
+/// `cancel_while_shown` hands every event over as before), so [`CLOSED_DIGEST`] stays. No rule
+/// names the word.
+const PLANNED: [&str; 3] = ["A3-0c", "A3-6", "A4-4"];
 
 /// The commit-list rules of `frozen-helpers.txt` at S5's end (the source checks S1–S3,
 /// [`SOURCE_CHECKS`]): the only rules that may name a word of [`ENDED`] (2026-11-24, S5 final

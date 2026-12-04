@@ -1060,7 +1060,7 @@ pub fn allow_set_foreground_window(pid: u32) -> bool;
 연결마다 스레드 2개:
 
 - **reader**: `read_frame` → §6.2 처리 → 디스패처로 넘김. 프레이밍 오류(길이 0·초과·절단)나 EOF면 연결을 닫는다(그 연결만).
-- **writer**: `mpsc::Receiver<Outbound>`에서 꺼내 송신 `sequence`를 붙여 인코딩하고 `write_frame`. 연결이 닫히면 그 연결의 pending(큐·창 포함)을 모두 응답 없이 취소한다.
+- **writer**: `mpsc::Receiver<Outbound>`에서 꺼내 송신 `sequence`를 붙여 인코딩하고 `write_frame`. 연결이 닫히면 그 연결의 pending(큐·창 포함)을 모두 응답 없이 취소한다(2026-12-05 A4-4, [15] §18 10: 승인류는 요청 번호 순의 이벤트 하나로 UI에 넘기고, 앱은 대기 중인 것을 먼저, 표시 중인 것을 마지막에 취소한다 — [04] §3.7; 전에는 요청마다 해시 맵 순서).
 
 ### 8.4 디스패처 동시성과 한도 (yw-app)
 ```rust
