@@ -371,6 +371,14 @@ impl KeyWorker {
         }
     }
 
+    /// Deletes a `bio.ywb` that is no file of its kind (no envelope, no `YWB2`) with its key and
+    /// says so (2026-12-04 A5-4 review: before, this drop wrote no line, so a fingerprint unlock
+    /// that vanished this way left nothing to find in the log).
+    fn bio_drop_damaged(&self) {
+        self.bio_drop();
+        logging::warn("key", "bio.file_damaged", &[]);
+    }
+
     /// Ends a prompt that is up (a lock, a new prompt): its ticket goes, so its answer is
     /// dropped, and the platform closes it.
     pub(super) fn bio_lock(&mut self) {
@@ -392,7 +400,7 @@ impl KeyWorker {
             Ok(BioRead::Bytes(bytes)) => Some(bytes),
             Ok(BioRead::Absent) => None,
             Ok(BioRead::Damaged) => {
-                self.bio_drop();
+                self.bio_drop_damaged();
                 None
             }
             Err(error) => {
@@ -439,7 +447,7 @@ impl KeyWorker {
             Ok(Some(due)) => (BioPeek::Due(due), true),
             // A file that is no `bio.ywb` never opens: gone now, not at the next touch.
             Err(_) => {
-                self.bio_drop();
+                self.bio_drop_damaged();
                 (BioPeek::Off, false)
             }
         }
@@ -711,7 +719,7 @@ impl KeyWorker {
             Ok(BioRead::Bytes(bytes)) => bytes,
             Ok(BioRead::Absent) => return,
             Ok(BioRead::Damaged) => {
-                self.bio_drop();
+                self.bio_drop_damaged();
                 return;
             }
             Err(error) => {
@@ -751,7 +759,8 @@ impl KeyWorker {
     }
 
     /// Before a password change's rotation or a reset: the file and the key go first; `false`
-    /// when they could not (the change is refused then).
+    /// when they could not (the change, and since the 2026-12-04 A5-4 review the reset too, is
+    /// refused then).
     pub(super) fn bio_before_rewrap(&mut self) -> bool {
         self.bio_lock();
         self.bio_drop()
@@ -803,6 +812,9 @@ mod tests {
         cancelled: Vec<u64>,
         software_ok: bool,
         delete_fails: bool,
+        /// Resets that moved the files; `None`: the platform refuses every reset
+        /// (`KeyPlatform::resets_wallet`), which moves nothing.
+        moved: Option<usize>,
     }
 
     #[derive(Clone)]
@@ -822,6 +834,7 @@ mod tests {
                 cancelled: Vec::new(),
                 software_ok: true,
                 delete_fails: false,
+                moved: Some(0),
             })))
         }
 
@@ -920,7 +933,16 @@ mod tests {
             include_settings: bool,
             lang: Lang,
         ) -> Result<ResetReport, ResetError> {
+            if !self.resets_wallet() {
+                return Err(ResetError::Folder(StorageError::Io(9)));
+            }
+            self.1
+                .with(|state| state.moved = state.moved.map(|moved| moved + 1));
             self.0.move_wallet_files(dir, stamp, include_settings, lang)
+        }
+
+        fn resets_wallet(&self) -> bool {
+            self.1.with(|state| state.moved.is_some())
         }
 
         fn bio(&self) -> Option<&dyn BioPlatform> {
@@ -1364,6 +1386,53 @@ mod tests {
             [KeyOutcome::PasswordChanged(Ok(_))]
         ));
         assert!(fake.with(|state| state.file.is_none() && state.key.is_none()));
+    }
+
+    /// 2026-12-04 (A5-4 review): the reset deletes the file and the key first and is refused,
+    /// moving nothing, when it cannot; a platform that refuses every reset deletes nothing.
+    #[test]
+    fn a_reset_deletes_first_and_is_refused_when_it_cannot() {
+        let reset = |worker: &mut KeyWorker| {
+            worker.handle(KeyJob::ResetWallet {
+                stamp: "20261204T000000Z".to_owned(),
+                include_settings: false,
+                lang: Lang::Ko,
+            })
+        };
+        // A platform that refuses the reset: the file and the key stay.
+        let (mut refused, fake) = worker();
+        assert_eq!(
+            arm(&mut refused, &fake, KeyLevel::Tee),
+            BioOutcome::Enabled(Ok(()))
+        );
+        fake.with(|state| state.moved = None);
+        assert!(matches!(
+            reset(&mut refused).as_slice(),
+            [KeyOutcome::WalletReset(Err(ResetError::Folder(
+                StorageError::Io(9)
+            )))]
+        ));
+        assert!(fake.with(|state| state.file.is_some() && state.key.is_some()));
+        // A delete that fails: refused before anything moves.
+        let (mut worker, fake) = worker();
+        assert_eq!(
+            arm(&mut worker, &fake, KeyLevel::Tee),
+            BioOutcome::Enabled(Ok(()))
+        );
+        fake.with(|state| state.delete_fails = true);
+        assert!(matches!(
+            reset(&mut worker).as_slice(),
+            [KeyOutcome::WalletReset(Err(ResetError::Folder(_)))]
+        ));
+        assert_eq!(fake.with(|state| state.moved), Some(0));
+        // It goes: the file and the key first, then the move.
+        fake.with(|state| state.delete_fails = false);
+        assert!(matches!(
+            reset(&mut worker).as_slice(),
+            [KeyOutcome::WalletReset(Ok(_))]
+        ));
+        assert!(fake.with(|state| state.file.is_none() && state.key.is_none()));
+        assert_eq!(fake.with(|state| state.moved), Some(1));
     }
 
     /// Without a platform (Windows) every job says "unavailable" and nothing runs.

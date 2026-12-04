@@ -23,6 +23,7 @@ use yw_engine::services::Services;
 use yw_engine::settings::Settings;
 use yw_engine::testkit::WalletTestExt as _;
 use yw_engine::wallet::app_bio::text;
+use yw_engine::wallet::lock::LockReason;
 use yw_engine::wallet::{AppMode, Screen, Wallet};
 use yw_engine::workers::key::bio::{BioJob, BioOutcome, BioPeek, BioUnlockEnd, PasswordDue};
 
@@ -382,6 +383,66 @@ fn the_meta_and_the_file_follow_each_other() {
     wallet.meta = Some(meta);
     press(&mut wallet, CorePress::BioOff);
     assert_eq!(opened(&mut wallet), [SecretKind::ConfirmPassword]);
+}
+
+/// 2026-12-04 (A5-4 review): a fingerprint unlock, then a lock whose `Load` never answers (it
+/// lost the race with the device lock): the lock screen asks again when it comes to the front
+/// and draws the button for a ready answer; while hidden, or while a prompt is up, it does not
+/// ask. Windows (no `biometrics`) never asks.
+#[test]
+fn the_lock_screen_asks_again_at_the_front() {
+    let mut wallet = wallet(true);
+    loaded_locked(&mut wallet);
+    bio(
+        &mut wallet,
+        BioOutcome::Peeked {
+            offer: BioPeek::Ready,
+            file: true,
+        },
+    );
+    let _ = jobs(&wallet);
+    press(&mut wallet, CorePress::BioUnlock);
+    assert!(matches!(
+        jobs(&wallet).as_slice(),
+        [KeyJob::Bio(BioJob::Unlock { .. })]
+    ));
+    answer(
+        &mut wallet,
+        KeyOutcome::Status(Ok(VaultStatus::Unlocked {
+            alt_passphrase: false,
+        })),
+    );
+    assert!(matches!(wallet.mode, AppMode::Unlocked { .. }));
+    let vault_present = wallet.lock_steps(LockReason::ScreenOff);
+    wallet.lock_after_wait(vault_present);
+    let _ = opened(&mut wallet);
+    let _ = jobs(&wallet);
+    // No `Loaded` comes: the old offer went with the lock, so no button.
+    assert_eq!(wallet.mode, AppMode::Locked);
+    assert!(!drawn(&wallet).contains("BioUnlock"));
+    wallet.on_cmd(Cmd::MainHidden(true));
+    assert!(jobs(&wallet).is_empty(), "hidden: nothing asked");
+    wallet.on_cmd(Cmd::MainHidden(false));
+    assert!(jobs(&wallet).iter().any(is_peek), "the front asks again");
+    bio(
+        &mut wallet,
+        BioOutcome::Peeked {
+            offer: BioPeek::Ready,
+            file: true,
+        },
+    );
+    assert!(drawn(&wallet).contains("BioUnlock"));
+    // A prompt that is up is not asked over.
+    press(&mut wallet, CorePress::BioUnlock);
+    let _ = jobs(&wallet);
+    wallet.on_cmd(Cmd::MainHidden(false));
+    assert!(jobs(&wallet).is_empty(), "a prompt is up");
+    // Windows: never.
+    let mut windows = self::wallet(false);
+    loaded_locked(&mut windows);
+    let _ = jobs(&windows);
+    windows.on_cmd(Cmd::MainHidden(false));
+    assert!(jobs(&windows).is_empty());
 }
 
 /// A fingerprint answer from before a lock is dropped like every other key result.

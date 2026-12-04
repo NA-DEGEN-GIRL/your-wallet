@@ -1675,4 +1675,74 @@ mod tests {
         }
         assert_eq!(kept, ["Lock", "Load", "Unlock"]);
     }
+
+    /// 2026-12-04 (A5-4 review, spec/15 §6.2): the lock screen's fingerprint jobs (`Peek`, the
+    /// `지문으로 잠금 해제` press) queued at the lock's epoch or later survive that lock like a
+    /// typed `Unlock`; one from before it, a prompt's answer of any epoch, turning it on or off
+    /// are cancelled, and what they report carries no bio key (only a name).
+    #[test]
+    fn a_lock_keeps_only_the_lock_screens_fingerprint_jobs() {
+        use crate::workers::key::bio::{BioFail, BioJob, BioKey, BioReply, BioTexts};
+        let texts = || BioTexts {
+            title: "t".to_owned(),
+            subtitle: "s".to_owned(),
+            cancel: "c".to_owned(),
+        };
+        let answer = || BioJob::Answer {
+            ticket: 1,
+            answer: Ok(BioReply::Opened(BioKey::from_answer(&[3; 32]).unwrap())),
+        };
+        let queue = super::KeyQueue::default();
+        queue.push(1, KeyJob::Bio(BioJob::Peek));
+        queue.push(1, KeyJob::Bio(BioJob::Unlock { texts: texts() }));
+        queue.push(1, KeyJob::Bio(answer()));
+        queue.push(2, KeyJob::Lock);
+        queue.push(2, KeyJob::Bio(BioJob::Peek));
+        queue.push(2, KeyJob::Bio(BioJob::Unlock { texts: texts() }));
+        queue.push(2, KeyJob::Bio(answer()));
+        queue.push(
+            3,
+            KeyJob::Bio(BioJob::Answer {
+                ticket: 2,
+                answer: Err(BioFail::Back),
+            }),
+        );
+        queue.push(
+            2,
+            KeyJob::Bio(BioJob::Arm {
+                password: yw_core::secret::Zeroizing::new(b"p".to_vec()),
+                texts: texts(),
+            }),
+        );
+        queue.push(2, KeyJob::Bio(BioJob::Disable { password: None }));
+        let cancelled = queue.cancel_pending(2);
+        let names: Vec<(u64, &str)> = cancelled
+            .iter()
+            .map(|(epoch, job)| (*epoch, job.name()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (1, "BioPeek"),
+                (1, "BioUnlock"),
+                (1, "BioAnswer"),
+                (2, "BioAnswer"),
+                (3, "BioAnswer"),
+                (2, "BioArm"),
+                (2, "BioDisable"),
+            ]
+        );
+        for (_, job) in cancelled {
+            let name = job.name();
+            assert!(matches!(
+                job.cancelled_outcome(),
+                KeyOutcome::Cancelled(said, super::KeyJobError::Locked) if said == name
+            ));
+        }
+        let mut kept = Vec::new();
+        while !queue.is_empty() {
+            kept.extend(queue.pop().map(|(epoch, job)| (epoch, job.name())));
+        }
+        assert_eq!(kept, [(2, "Lock"), (2, "BioPeek"), (2, "BioUnlock")]);
+    }
 }

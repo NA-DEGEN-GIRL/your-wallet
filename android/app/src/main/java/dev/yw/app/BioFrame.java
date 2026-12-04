@@ -98,6 +98,20 @@ final class BioFrame {
         }
     }
 
+    /**
+     * The answer status of a key or cipher step that threw (not a lost or invalidated key, which is KEY_MISSING, nor a
+     * GCM refusal, CRYPTO_FAILED): DEVICE_LOCKED while the device is locked (yw.bio.v1 needs an unlocked device; Rust
+     * reads it as "back", spec/15 §6.2 — S07 keeps its button), else KEY_FAILED for setting up a seal and BIO_BLOCKED
+     * otherwise (2026-12-04 A5-4 review: before, a locked device was blocked too, so a screen turned off before the
+     * prompt was drawn gave the "too many tries" line and W02).
+     */
+    static int failure(boolean deviceLocked, boolean sealSetup) {
+        if (deviceLocked) {
+            return IoFrame.DEVICE_LOCKED;
+        }
+        return sealSetup ? IoFrame.KEY_FAILED : IoFrame.BIO_BLOCKED;
+    }
+
     /** The level byte for KeyInfo.getSecurityLevel(): 0 software, 1 TEE, 2 StrongBox, 3 for an unknown level. */
     static int levelByte(int securityLevel) {
         return securityLevel >= 0 && securityLevel <= 2 ? securityLevel : 3;

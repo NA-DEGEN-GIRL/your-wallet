@@ -44,6 +44,8 @@ import javax.crypto.spec.GCMParameterSpec;
  * the CryptoObject finished; anything else is BIO_BLOCKED. The negative button, error 5 (canceled) and 10 (user
  * canceled) are BIO_BACK; a lockout (7, 9) and every other error are BIO_BLOCKED; a key that is gone or permanently
  * invalidated is KEY_MISSING and a wrapped key it does not open CRYPTO_FAILED (Rust deletes bio.ywb and the key then).
+ * A key or cipher setup that fails before the prompt while the device is locked is DEVICE_LOCKED ("back" in Rust;
+ * 2026-12-04 A5-4 review, {@link BioFrame#failure}); a failure after a success stays BIO_BLOCKED.
  * The frame (which holds the plain bio key of a seal) and every answer are zeroed after use. No fixed text: the
  * prompt's three texts come from Rust (spec/15 §3.3). Below API 30 nothing is offered (fail closed).
  */
@@ -160,6 +162,16 @@ final class BioKeys {
         }
     }
 
+    /** Whether the device is locked now (as DeviceKeys reads it); false when it cannot be told. */
+    private static boolean deviceLocked(Context context) {
+        try {
+            android.app.KeyguardManager keyguard = context.getSystemService(android.app.KeyguardManager.class);
+            return keyguard != null && keyguard.isDeviceLocked();
+        } catch (Throwable error) {
+            return false;
+        }
+    }
+
     private static KeyStore store() throws Exception {
         KeyStore store = KeyStore.getInstance(STORE);
         store.load(null);
@@ -198,7 +210,7 @@ final class BioKeys {
             return;
         } catch (Throwable error) {
             Arrays.fill(frame, (byte) 0);
-            answer(id, seal ? IoFrame.KEY_FAILED : IoFrame.BIO_BLOCKED, null);
+            answer(id, BioFrame.failure(deviceLocked(context), seal), null);
             return;
         }
         int keyLevel = level;
@@ -288,6 +300,8 @@ final class BioKeys {
         } catch (javax.crypto.AEADBadTagException wrong) {
             status = IoFrame.CRYPTO_FAILED;
         } catch (Throwable error) {
+            // A failure after a success stays blocked even on a locked device (spec/15 §6.4 decided
+            // (2), A5-2 review); only the setup before the prompt is "back" then (prepare).
             status = IoFrame.BIO_BLOCKED;
         } finally {
             Arrays.fill(frame, (byte) 0);

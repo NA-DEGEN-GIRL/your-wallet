@@ -2211,15 +2211,23 @@ impl KeyWorker {
                 // No unlock: the files are moved as they are. Every vault write runs on this
                 // thread, so nothing writes them while (or after) they move. Fingerprint unlock's
                 // file and key go first (2026-12-04 A5-4, spec/15 §6.3; nothing on Windows).
-                self.bio_before_rewrap();
+                // 2026-12-04 (A5-4 review): a delete that fails refuses the reset before anything
+                // moves (as for a password change), so no fingerprint file of the old DEK is left
+                // next to the moved vault; a platform that refuses every reset (Android until
+                // A7-4) deletes nothing first. Before, the delete's result was not read and ran
+                // for a refused reset too.
+                let resets = self.platform.resets_wallet();
+                let bio_gone = !resets || self.bio_before_rewrap();
                 self.lock();
                 self.vault = None;
-                KeyOutcome::WalletReset(self.platform.move_wallet_files(
-                    &self.dir,
-                    &stamp,
-                    include_settings,
-                    lang,
-                ))
+                KeyOutcome::WalletReset(if bio_gone {
+                    self.platform
+                        .move_wallet_files(&self.dir, &stamp, include_settings, lang)
+                } else {
+                    Err(crate::wallet_files::ResetError::Folder(
+                        yw_core::error::StorageError::Io(0),
+                    ))
+                })
             }
             KeyJob::YubiKey(job) => self.yubikey_job(job),
             KeyJob::Mnemonics(job) => self.mnemonic_job(job),

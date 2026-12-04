@@ -253,9 +253,15 @@ struct State {
 
 impl State {
     fn count(&self, lane: Lane) -> usize {
+        // 2026-12-04 (A5-4 review): a prompt already ended (cancelled, its answer waiting for its
+        // waiter thread to take it) holds no place: the next prompt, asked right after the cancel,
+        // was refused `Busy` until that thread woke. Before, every entry of the lane counted.
         self.waiting
             .values()
-            .filter(|entry| entry.lane == lane)
+            .filter(|entry| {
+                entry.lane == lane
+                    && (lane != Lane::Prompt || matches!(entry.answer, Answer::Waiting))
+            })
             .count()
     }
 }
@@ -403,6 +409,21 @@ impl IoBroker {
             self.queued.notify_one();
         }
         self.answered.notify_all();
+    }
+
+    /// Ends the prompt `id` that no thread will wait for (2026-12-04 A5-4 review: its waiter
+    /// could not be started): as [`Self::cancel_prompt`], and the entry goes at once instead of
+    /// staying for a waiter that never comes.
+    pub fn forget_prompt(&self, id: u64) {
+        self.cancel_prompt(id);
+        if let Ok(mut state) = self.lock()
+            && state
+                .waiting
+                .get(&id)
+                .is_some_and(|entry| entry.lane == Lane::Prompt)
+        {
+            state.waiting.remove(&id);
+        }
     }
 
     /// Queues a request of `lane` and returns its id (the caller holds the lock).
@@ -614,12 +635,16 @@ impl IoBroker {
     /// Java never saw it, so no answer would ever come, and four such losses would have closed the
     /// HTTP lane for the life of the process. Any other frame is left as before (a Keystore
     /// request ends at its deadline; a lost cancel leaves the request to Java's own timeouts and
-    /// repeated disconnects; a UI frame is gone).
+    /// repeated disconnects; a UI frame is gone). 2026-12-04 (A5-4 review): a fingerprint prompt
+    /// (ops 9, 10) is answered [`status::BIO_BLOCKED`] at once the same way — Java never showed it,
+    /// so it would have held the one prompt place until its 3-minute deadline.
     pub fn undelivered(&self, frame: &[u8]) {
-        if let Some((op, _kind, id, _body)) = parse_frame(frame)
-            && op == Op::Http.number()
-        {
-            self.complete(id, status::OTHER, Zeroizing::new(Vec::new()));
+        if let Some((op, _kind, id, _body)) = parse_frame(frame) {
+            if op == Op::Http.number() {
+                self.complete(id, status::OTHER, Zeroizing::new(Vec::new()));
+            } else if op == Op::BioSeal.number() || op == Op::BioOpen.number() {
+                self.complete(id, status::BIO_BLOCKED, Zeroizing::new(Vec::new()));
+            }
         }
     }
 
@@ -786,6 +811,46 @@ mod tests {
             "an untaken prompt is simply gone"
         );
         assert_eq!(broker.waiting(), 0);
+    }
+
+    /// 2026-12-04 (A5-4 review): a cancelled prompt holds no place, so the next one is taken at
+    /// once even before the cancelled one's waiter woke; a prompt no thread waits for is forgotten
+    /// whole; a prompt frame `next` could not hand to Java ends blocked at once.
+    #[test]
+    fn a_cancelled_or_lost_prompt_frees_the_prompt_place() {
+        let broker = Arc::new(IoBroker::new());
+        let first = broker.submit_prompt(Op::BioOpen, &[1; 60], 32).unwrap();
+        broker.take(LONG).unwrap();
+        broker.cancel_prompt(first);
+        // The first's waiter has not run: its entry is still there, ended.
+        assert_eq!(broker.waiting(), 1);
+        let second = broker.submit_prompt(Op::BioOpen, &[1; 60], 32).unwrap();
+        assert_eq!(
+            broker.wait_prompt(first, LONG).map(|_| ()),
+            Err(IoError::Status(super::PROMPT_CANCELLED))
+        );
+        // No waiter for the second: forgotten, nothing left, the place free.
+        broker.forget_prompt(second);
+        assert_eq!(broker.waiting(), 0);
+        let third = broker.submit_prompt(Op::BioSeal, &[2; 40], 61).unwrap();
+        // Java gets the first's cancel and the third's frame; the second was never taken, so
+        // nothing of it.
+        let mut frames = Vec::new();
+        while let Some(frame) = broker.take(SHORT) {
+            frames.push(parse_frame(&frame).map(|(op, _, id, _)| (op, id)).unwrap());
+        }
+        assert_eq!(
+            frames,
+            [(Op::Cancel.number(), first), (Op::BioSeal.number(), third)]
+        );
+        // The third's frame could not be handed to Java: blocked at once, the place free.
+        broker.undelivered(&super::frame_of(Op::BioSeal, 0, third, &[2; 40]));
+        assert_eq!(
+            broker.wait_prompt(third, SHORT).map(|_| ()),
+            Err(IoError::Status(status::BIO_BLOCKED))
+        );
+        assert_eq!(broker.waiting(), 0);
+        assert!(broker.submit_prompt(Op::BioOpen, &[1; 60], 32).is_ok());
     }
 
     #[test]

@@ -200,6 +200,14 @@ pub trait KeyPlatform: Send {
         lang: Lang,
     ) -> Result<ResetReport, ResetError>;
 
+    /// Whether [`Self::move_wallet_files`] may move anything (2026-12-04 A5-4 review): `false`
+    /// on a platform whose reset is refused as a whole (Android until A7-4), so the reset deletes
+    /// nothing either — no fingerprint file or key goes for a reset that will not happen. The
+    /// default (Windows) is `true`.
+    fn resets_wallet(&self) -> bool {
+        true
+    }
+
     /// The fingerprint parts (`bio.ywb`, `yw.bio.v1`, the prompt; spec/15 §6, 2026-12-04 A5-4).
     /// The default (Windows, every test platform but the fingerprint tests') has none: the
     /// fingerprint jobs answer "unavailable" and nothing else changes.

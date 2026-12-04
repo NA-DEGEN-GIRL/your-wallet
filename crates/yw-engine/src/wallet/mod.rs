@@ -1569,6 +1569,15 @@ impl Wallet {
         // The recovery-phrase flows: words typed for "복구 단어 추가 가져오기" (wiped on drop),
         // the preview, the quiz, the removal warning.
         self.mn = crate::wallet::app_mnemonics::MnUi::default();
+        // 2026-12-04 (A5-4 review, spec/15 §6.2): fingerprint unlock's screen state goes with the
+        // lock (a prompt the lock cancelled, a `켜기`/`끄기` whose job the lock cancelled, the old
+        // offer); the lock screen asks again (`Loaded`, the next front). Only the start's "W02
+        // after the answer" stays. Before, a successful fingerprint unlock left `prompting` set
+        // and a lock whose `Load` failed kept S07 without its button. Nothing on Windows.
+        self.bio = crate::wallet::app_bio::BioUi {
+            unlock_after_peek: self.bio.unlock_after_peek,
+            ..crate::wallet::app_bio::BioUi::default()
+        };
         self.rpc_import = crate::wallet::app_rpc_plan::RpcImportUi::default();
         self.passphrase_session = false;
         self.recover_return = None;
@@ -2240,6 +2249,9 @@ impl Wallet {
                     self.payload_damaged = false;
                     self.unlock_failed = false;
                     self.recover_return = None;
+                    // 2026-12-04 (A5-4 review): a fingerprint unlock ends here, not with
+                    // `UnlockEnded`, so its prompt is over (before, `prompting` stayed set).
+                    self.bio.prompting = false;
                     if let Some(from) = recovering {
                         self.info = Some(Self::recovered_text(
                             self.settings.language,
@@ -3418,7 +3430,18 @@ impl Wallet {
             Cmd::Tick { now_ms, part } => self.timer_part(now_ms, part),
             // The main window was hidden, minimized, shown or restored (2026-11-21, S4 W3,
             // critique B-10): the wallet's mirror, read by the polling ticks.
-            Cmd::MainHidden(hidden) => self.main_hidden = hidden,
+            Cmd::MainHidden(hidden) => {
+                self.main_hidden = hidden;
+                // 2026-12-04 (A5-4 review, spec/15 §6.2): the lock screen asks fingerprint unlock
+                // again each time it comes to the front (Android `life front`): a lock whose
+                // `Load` or `Peek` lost the race with the device lock (the device key refuses
+                // while the device is locked, §5.2) would otherwise keep S07 without its button
+                // until the next lock. Not while a prompt is up; nothing on Windows (no
+                // `Services::biometrics`).
+                if !hidden && self.mode == AppMode::Locked && !self.bio.prompting {
+                    self.bio_ask();
+                }
+            }
             // The shell's named steps (2026-11-24, spec/15 §11.4 S5-9; before, the shell called
             // these wallet fns itself, each listed in `SHELL_WALLET_CALLS`).
             Cmd::Main(step) => self.main_step(step),

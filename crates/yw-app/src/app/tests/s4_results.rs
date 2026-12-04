@@ -8382,6 +8382,10 @@ fn fns_naming<'a>(src: &'a Src, pattern: &str) -> Vec<(String, &'a str)> {
 /// only by the on-request windowed `ui::tour_forms` (`main_hidden_follows_the_window`), not by
 /// the gate; before, this note said `ui::tour_forms` checked the shown window, which it did not.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fn per B-10 place; 2026-12-04 (A5-4 review) the arm's fingerprint re-ask"
+)]
 fn the_main_hidden_mirror_changes_where_the_window_does() {
     let files: Vec<Src> = production_code()
         .into_iter()
@@ -8490,9 +8494,18 @@ fn the_main_hidden_mirror_changes_where_the_window_does() {
         writers.extend(named(src, "self.main_hidden ="));
     }
     assert_eq!(writers, ["on_cmd"]);
+    // 2026-12-04 (A5-4 review, spec/15 §6.2): the arm writes the mirror first, then has the lock
+    // screen ask fingerprint unlock again at the front (before: `=> self.main_hidden = hidden,`).
+    let on_cmd = body_of("on_cmd");
     assert!(
-        body_of("on_cmd").contains("Cmd::MainHidden(hidden)=>self.main_hidden=hidden,"),
+        on_cmd.contains("Cmd::MainHidden(hidden)=>{self.main_hidden=hidden;"),
         "the Cmd's arm"
+    );
+    assert!(
+        on_cmd.contains(
+            "if!hidden&&self.mode==AppMode::Locked&&!self.bio.prompting{self.bio_ask();}}"
+        ),
+        "the arm's fingerprint re-ask"
     );
 }
 

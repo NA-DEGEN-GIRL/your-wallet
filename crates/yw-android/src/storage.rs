@@ -174,6 +174,12 @@ where
         Err(ResetError::Folder(StorageError::Io(RESET_REFUSED)))
     }
 
+    /// The reset is refused as a whole (above), so it deletes no fingerprint file or key first
+    /// (2026-12-04 A5-4 review; A7-4 turns this on with the reset).
+    fn resets_wallet(&self) -> bool {
+        false
+    }
+
     fn bio(&self) -> Option<&dyn BioPlatform> {
         self.bio.as_deref()
     }

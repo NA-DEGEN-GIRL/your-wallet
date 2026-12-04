@@ -293,8 +293,14 @@ where
                 }
             });
         if waiter.is_err() {
+            // 2026-12-04 (A5-4 review): no thread will take the answer, so the broker forgets the
+            // prompt at once (and Java closes it if it took it) and its pair goes; before, the
+            // cancelled entry kept the one prompt place for the life of the process.
             logging::warn("key", "bio.waiter_failed", &[]);
-            self.cancel(ticket);
+            if let Ok(mut prompts) = self.prompts.lock() {
+                prompts.retain(|(_, other)| *other != id);
+            }
+            self.broker.forget_prompt(id);
             return false;
         }
         true

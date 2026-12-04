@@ -1093,6 +1093,10 @@ public final class JvmTests {
         for (int code : new int[] {1, 2, 3, 4, 7, 8, 9, 11, 12, 14, 15}) {
             check(BioFrame.errorStatus(code) == IoFrame.BIO_BLOCKED, "blocked " + code);
         }
+        // 2026-12-04 A5-4 review: a setup that failed on a locked device is "back" (DEVICE_LOCKED), else as before.
+        check(BioFrame.failure(true, true) == IoFrame.DEVICE_LOCKED && BioFrame.failure(true, false) == IoFrame.DEVICE_LOCKED
+                && BioFrame.failure(false, true) == IoFrame.KEY_FAILED
+                && BioFrame.failure(false, false) == IoFrame.BIO_BLOCKED, "setup failures");
         check(BioFrame.levelByte(0) == 0 && BioFrame.levelByte(1) == 1 && BioFrame.levelByte(2) == 2
                 && BioFrame.levelByte(-1) == 3 && BioFrame.levelByte(-2) == 3 && BioFrame.levelByte(3) == 3, "levels");
     }
