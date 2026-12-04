@@ -231,6 +231,8 @@ test("the dex reader reads the string, type and class tables and refuses what it
   });
   assert.throws(() => dexTables(Buffer.from("dex\n039\0")), /not a dex file/u);
   assert.throws(() => dexTables(dex({ version: "041" })), /dex version 041 is not read/u);
+  // 2026-12-05 A4-2 review: 040 is refused too (fail closed), as the spec now says.
+  assert.throws(() => dexTables(dex({ version: "040" })), /dex version 040 is not read/u);
   const broken = Buffer.from(bytes);
   broken.writeUInt32LE(0xffff_fff0, 0x3c);
   assert.throws(() => dexTables(broken), /a table past the end/u);

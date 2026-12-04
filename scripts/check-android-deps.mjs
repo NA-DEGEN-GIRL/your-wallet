@@ -179,7 +179,10 @@ export function checkApk(bytes, abis) {
  * (no code reference and, since A4-2's R8 rule, no annotation reference either).
  */
 export const KOTLIN_TYPE = "Lkotlin/";
-/** The dex versions the reader knows (2026-12-05 A4-2): 041 and later are containers of several dexes, not read here. */
+/**
+ * The dex versions the reader knows (2026-12-05 A4-2): 040 and later are refused (041 and later are containers of
+ * several dexes; 040 is not read either, fail closed). (2026-12-05 A4-2 review: the comment said only 041 and later.)
+ */
 const DEX_VERSIONS = new Set(["035", "037", "038", "039"]);
 
 function uleb128(buffer, at) {
