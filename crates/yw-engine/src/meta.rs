@@ -89,6 +89,41 @@ pub const JOURNAL_RESET_KEY: &str = "journal_reset_at";
 /// earlier versions.
 pub const BIO_UNLOCK_KEY: &str = "android_bio_unlock";
 
+/// The optional top-level key of fingerprint approval (2026-12-04 A5-5, spec/02 §5.3, spec/15
+/// §6.4): `"on"`, `"off"` or `"unknown"` ([`BioConfirm`]); absent only while it was never on
+/// (Android only; the Keystore key `yw.confirm.v1` holds the rest). Any other value rejects the
+/// document like every security key. Kept unread (as an unknown key) by earlier versions.
+pub const BIO_CONFIRM_KEY: &str = "android_bio_confirm";
+
+/// Fingerprint approval's switch in the meta (spec/15 §6.4: three states and "never").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BioConfirm {
+    /// No value: never turned on (the key is not written). Not "off": with `yw.confirm.v1` or
+    /// `bio.ywb` present it reads as [`Self::Unknown`] (spec/15 §6.4 (ㄱ), (ㄴ)).
+    #[default]
+    Never,
+    /// On: every approval asks for a fingerprint bound to its digest.
+    On,
+    /// Off, chosen with the password.
+    Off,
+    /// Not known (a fresh or restored meta, a rollback, a key without a value): approvals are
+    /// blocked until the password chooses on or off.
+    Unknown,
+}
+
+impl BioConfirm {
+    /// The value written (`None`: the key is left out).
+    #[must_use]
+    pub const fn word(self) -> Option<&'static str> {
+        match self {
+            Self::Never => None,
+            Self::On => Some("on"),
+            Self::Off => Some("off"),
+            Self::Unknown => Some("unknown"),
+        }
+    }
+}
+
 /// The optional top-level key of the address-book favorites (spec/02 §5.3, spec/04 §2.10):
 /// `[{"chain": "evm"|"sol"|"btc", "address": string}]` naming `address_book` entries, in the
 /// order they were starred. A view preference kept apart from the entries because earlier
@@ -794,6 +829,9 @@ pub struct Meta {
     /// `android_bio_unlock` (optional key, 2026-12-04 A5-4, spec/15 §6.2): fingerprint unlock is
     /// on ([`BIO_UNLOCK_KEY`]).
     pub bio_unlock: bool,
+    /// `android_bio_confirm` (optional key, 2026-12-04 A5-5, spec/15 §6.4): fingerprint approval
+    /// ([`BIO_CONFIRM_KEY`]).
+    pub bio_confirm: BioConfirm,
     /// Top-level keys this version does not know (a newer minor version's), in file order; written
     /// back after the known keys while the plaintext stays within 8 MiB (spec/04 §6.6).
     pub unknown: Vec<(String, Value)>,
@@ -844,6 +882,7 @@ impl Default for Meta {
             zcash: Box::default(),
             mnemonic_accounts: Box::default(),
             bio_unlock: false,
+            bio_confirm: BioConfirm::Never,
             unknown: Vec::new(),
         }
     }
@@ -1417,6 +1456,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
                 && *key != HW_CARD_NAMES_KEY
                 && *key != BTC_ACCOUNT_VIEW_KEY
                 && *key != BIO_UNLOCK_KEY
+                && *key != BIO_CONFIRM_KEY
         })
         .map(|(key, value)| (key.to_owned(), value.clone()))
         .collect();
@@ -1530,6 +1570,16 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         Some(Value::Bool(true)) => true,
         Some(_) => return Err(MetaError),
     };
+    let bio_confirm = match object.get(BIO_CONFIRM_KEY) {
+        None => BioConfirm::Never,
+        Some(Value::String(word)) => match word.as_str() {
+            "on" => BioConfirm::On,
+            "off" => BioConfirm::Off,
+            "unknown" => BioConfirm::Unknown,
+            _ => return Err(MetaError),
+        },
+        Some(_) => return Err(MetaError),
+    };
     // A view preference: an invalid value falls back to the default like `prefs`.
     let (token_view, token_view_reset) = match object.get(TOKEN_VIEW_KEY) {
         None => (TokenView::default(), false),
@@ -1585,6 +1635,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         zcash: Box::new(zcash),
         mnemonic_accounts: Box::new(mnemonic_accounts),
         bio_unlock,
+        bio_confirm,
         unknown,
     };
     // Names of accounts the document no longer has go (an earlier build removed the account).
@@ -1768,6 +1819,9 @@ impl Meta {
         }
         if self.bio_unlock {
             members.push((BIO_UNLOCK_KEY, Value::Bool(true)));
+        }
+        if let Some(word) = self.bio_confirm.word() {
+            members.push((BIO_CONFIRM_KEY, Value::String(word.to_owned())));
         }
         members
     }
@@ -3775,6 +3829,50 @@ mod tests {
                 1,
             );
             assert!(parse(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    /// 2026-12-04 A5-5 (spec/02 §5.3, spec/15 §6.4): `android_bio_confirm` is `"on"`, `"off"` or
+    /// `"unknown"`, absent only for "never"; each reads back; any other value rejects the document
+    /// (a meta is never read as "never" or "off" by a value it cannot read).
+    #[test]
+    fn bio_confirm_key_is_one_of_three_words_or_absent() {
+        use super::BioConfirm;
+        let never = Meta::default();
+        let text = String::from_utf8(never.to_json()).unwrap();
+        assert!(!text.contains(super::BIO_CONFIRM_KEY));
+        assert_eq!(
+            parse(text.as_bytes()).unwrap().meta.bio_confirm,
+            BioConfirm::Never
+        );
+        for (state, word) in [
+            (BioConfirm::On, "on"),
+            (BioConfirm::Off, "off"),
+            (BioConfirm::Unknown, "unknown"),
+        ] {
+            let meta = Meta {
+                bio_confirm: state,
+                ..Meta::default()
+            };
+            let text = String::from_utf8(meta.to_json()).unwrap();
+            let pair = format!("\"android_bio_confirm\":\"{word}\"");
+            assert!(text.contains(&pair), "{text}");
+            let parsed = parse(text.as_bytes()).unwrap();
+            assert_eq!(parsed.meta.bio_confirm, state);
+            assert!(parsed.meta.unknown.is_empty());
+            for bad in [
+                "true",
+                "false",
+                "\"ON\"",
+                "\"never\"",
+                "\"\"",
+                "null",
+                "1",
+                "{}",
+            ] {
+                let bad = text.replacen(&pair, &format!("\"android_bio_confirm\":{bad}"), 1);
+                assert!(parse(bad.as_bytes()).is_err(), "{bad}");
+            }
         }
     }
 }

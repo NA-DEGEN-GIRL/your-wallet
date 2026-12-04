@@ -1,0 +1,598 @@
+//! Fingerprint approval, the wallet's half (2026-12-04 A5-5, spec/15 §6.4, spec/04 §3.4 note):
+//! the shell-confirm step right before the consume, under both reply schedules of
+//! `testkit::RecordingShell` (`Immediate`: Windows, `Deferred`: Android). The wallet alone with
+//! the recording shell's model and the key worker's answers fed in by hand: no worker, no file,
+//! no Keystore, no network. The worker's own table is `workers::key::bio`'s unit tests.
+//!
+//! What is pinned: without the platform's fingerprint service (Windows) the consume follows the
+//! approve at once, as before; with it nothing is signed before the worker's `Confirmed` (or
+//! `Skip`) for the ask still waiting, for the window, digest and view it was asked for, once;
+//! back returns to the approval with a fresh arm wait; blocked and unknown refuse the window and
+//! every later one until the password chooses (reject still works), and write "unknown" to the
+//! meta; a display change, a lock, a reject or the expiry cancels the prompt and its late answer
+//! signs nothing.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use yw_core::bip32::path::AccountIndex;
+use yw_core::evm::address::parse_address;
+use yw_core::hypercore::display::HcRecipient;
+use yw_core::hypercore::{HcAction, HcNetwork, HcPayload};
+use yw_core::lang::Lang;
+use yw_core::vault::{EvmKeySource, FileKind};
+use yw_engine::apikeys::ApiKeys;
+use yw_engine::app_store::{AppStore, SealedRead};
+use yw_engine::approval::QueueSource;
+use yw_engine::approval::flow::{ApprovalInput, ApprovalSignal, ShownId};
+use yw_engine::approval::interaction::{
+    APPROVE_ARM_DELAY_MS, HIGH_RISK_HOLD_MS, InteractionEvent, PrepareState,
+};
+use yw_engine::cmd::Cmd;
+use yw_engine::events::{KeyJob, KeyOutcome, KeyResult, UiEvent};
+use yw_engine::meta::{BioConfirm, Meta};
+use yw_engine::services::Services;
+use yw_engine::settings::Settings;
+use yw_engine::testkit::{FlowTestExt, RecordingShell, Schedule, WalletTestExt as _};
+use yw_engine::wallet::app_evm::QueuedItem;
+use yw_engine::wallet::app_hypercore::HcApprovalItem;
+use yw_engine::wallet::approval_flow::ApprovalFlow;
+use yw_engine::wallet::lock::LockReason;
+use yw_engine::wallet::{AppMode, Wallet};
+use yw_engine::workers::key::bio::{BioJob, BioOutcome, ConfirmBlock, ConfirmEnd};
+use yw_platform::clock::Clock as _;
+
+const ACCOUNT_A: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
+const ACCOUNT_B: &str = "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0";
+const T0: u64 = 1_000_000;
+
+struct TestClock(AtomicU64);
+
+impl yw_platform::clock::Clock for TestClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn now_unix_ms(&self) -> u64 {
+        1_800_000_000_000 + self.now_ms()
+    }
+
+    fn sleep_ms(&self, _ms: u64) {}
+}
+
+struct NoFiles;
+
+impl AppStore for NoFiles {
+    fn write_settings(&self, _json: &[u8]) -> bool {
+        true
+    }
+
+    fn read_sealed_keys(&self) -> SealedRead {
+        SealedRead::NotFound
+    }
+
+    fn write_sealed_keys(&self, _plain: &[u8]) -> bool {
+        true
+    }
+
+    fn vault_file_info(&self) -> Option<(u64, u64)> {
+        None
+    }
+
+    fn prev_exists(&self, _kind: FileKind) -> bool {
+        false
+    }
+
+    fn reset_candidates(&self, _include_settings: bool) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// One scenario's wallet, shell and clock.
+struct Run {
+    wallet: Wallet,
+    shell: RecordingShell,
+    clock: Arc<TestClock>,
+}
+
+impl Run {
+    /// An unlocked wallet with or without the fingerprint service and fingerprint approval in
+    /// `state` (`None`: no meta loaded).
+    fn new(biometrics: bool, state: Option<BioConfirm>, schedule: Schedule) -> Self {
+        let clock = Arc::new(TestClock(AtomicU64::new(T0)));
+        let shared: Arc<dyn yw_platform::clock::Clock> = Arc::clone(&clock) as _;
+        let mut wallet = Wallet::new(
+            Box::new(NoFiles),
+            Services {
+                llm: Arc::new(|_endpoint| None),
+                walletconnect: None,
+                ua_platform: "test",
+                seen_all: false,
+                biometrics,
+            },
+            true,
+            Settings::default(),
+            ApiKeys::default(),
+            shared,
+            T0,
+        );
+        wallet.mode = AppMode::Unlocked {
+            alt_passphrase: false,
+        };
+        wallet.meta = state.map(|state| {
+            let mut meta = Meta::new_in(Lang::Ko);
+            meta.bio_confirm = state;
+            meta
+        });
+        Self {
+            wallet,
+            shell: RecordingShell::new(schedule),
+            clock,
+        }
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
+    fn at(&self, ms: u64) {
+        self.clock.0.store(ms, Ordering::SeqCst);
+    }
+
+    /// Queues an app `HyperCore` transfer (ready without a worker) and shows it.
+    #[expect(
+        clippy::unwrap_used,
+        reason = "test helper: fixed addresses, an empty queue"
+    )]
+    fn ask(&mut self) {
+        let action = HcAction::new(
+            HcNetwork::Testnet,
+            self.wallet.clock.now_unix_ms(),
+            HcPayload::UsdSend {
+                destination: parse_address(ACCOUNT_B).unwrap(),
+                amount: "1".to_owned(),
+            },
+        );
+        let item = QueuedItem::HyperCore(Box::new(HcApprovalItem {
+            action,
+            account: parse_address(ACCOUNT_A).unwrap(),
+            signer: EvmKeySource::Derived(AccountIndex::ZERO),
+            token: None,
+            recipient: HcRecipient {
+                notes: Vec::new(),
+                look_alike: false,
+                not_in_book: true,
+            },
+        }));
+        self.wallet
+            .evm
+            .queue
+            .enqueue(QueueSource::App, item)
+            .unwrap();
+        self.shell
+            .entry(&mut self.wallet, Wallet::show_next_approval);
+        let _ = self.shell.take_log();
+        assert!(matches!(
+            self.flow_session().gate.prepare,
+            PrepareState::Ready(_)
+        ));
+    }
+
+    #[expect(clippy::unwrap_used, reason = "test helper: a flow is shown")]
+    fn flow_session(&self) -> &yw_engine::approval::interaction::ApprovalSession {
+        self.wallet.evm.approval.as_ref().unwrap().session()
+    }
+
+    fn shown(&self) -> Option<ShownId> {
+        self.wallet.evm.approval.as_ref().map(ApprovalFlow::shown)
+    }
+
+    fn view_rev(&self) -> Option<u64> {
+        self.wallet.evm.approval.as_ref().map(FlowTestExt::view_rev)
+    }
+
+    /// One input of the shown window (or of `shown`) as its own entry.
+    fn send_to(&mut self, shown: ShownId, signal: ApprovalSignal) -> Vec<String> {
+        self.shell.entry(&mut self.wallet, |wallet| {
+            wallet.on_cmd(Cmd::Approval(ApprovalInput {
+                shown,
+                foreground: true,
+                signal,
+            }));
+        });
+        self.shell.take_log()
+    }
+
+    #[expect(clippy::unwrap_used, reason = "test helper: a flow is shown")]
+    fn send(&mut self, signal: ApprovalSignal) -> Vec<String> {
+        let shown = self.shown().unwrap();
+        self.send_to(shown, signal)
+    }
+
+    fn event(&mut self, event: InteractionEvent) -> Vec<String> {
+        self.send(ApprovalSignal::Event(event))
+    }
+
+    /// The window is armed (its delay over, the box ticked when asked), then a full approve: a
+    /// pointer press held for the High hold and released (enough for every level).
+    fn approve(&mut self) {
+        let start = self.now().max(self.flow_session().gate.ready_at_ms) + APPROVE_ARM_DELAY_MS;
+        self.at(start);
+        let _ = self.event(InteractionEvent::Tick);
+        if self.flow_session().ack_missing() {
+            let _ = self.send(ApprovalSignal::ToggleAck);
+        }
+        let start = start + APPROVE_ARM_DELAY_MS + 10;
+        self.at(start);
+        let _ = self.event(InteractionEvent::Tick);
+        let _ = self.event(InteractionEvent::PointerPressed {
+            inside: true,
+            click_through: false,
+            physical_down: true,
+        });
+        self.at(start + HIGH_RISK_HOLD_MS + 50);
+        let _ = self.event(InteractionEvent::Tick);
+        let _ = self.event(InteractionEvent::PointerReleased {
+            physical_down: false,
+        });
+        self.shell.end_entry(&mut self.wallet);
+    }
+
+    /// The jobs queued for the key worker since the last call (by name, with the confirm asks).
+    fn jobs(&self) -> Vec<KeyJob> {
+        let mut out = Vec::new();
+        while !self.wallet.key_queue.is_empty() {
+            if let Some((_, job)) = self.wallet.key_queue.pop() {
+                out.push(job);
+            }
+        }
+        out
+    }
+
+    /// The worker answered fingerprint approval `id` with `end`, in the wallet's epoch.
+    fn answer(&mut self, id: u64, end: ConfirmEnd) {
+        let epoch = self.wallet.lock_epoch();
+        self.shell.entry(&mut self.wallet, |wallet| {
+            wallet.worker_event(UiEvent::Key(Box::new(KeyResult {
+                epoch,
+                outcome: KeyOutcome::Bio(BioOutcome::Confirm { id, end }),
+            })));
+        });
+        let _ = self.shell.take_log();
+    }
+
+    fn bio(&mut self, outcome: BioOutcome) {
+        let epoch = self.wallet.lock_epoch();
+        self.shell.entry(&mut self.wallet, |wallet| {
+            wallet.worker_event(UiEvent::Key(Box::new(KeyResult {
+                epoch,
+                outcome: KeyOutcome::Bio(outcome),
+            })));
+        });
+        let _ = self.shell.take_log();
+    }
+
+    fn meta_state(&self) -> Option<BioConfirm> {
+        self.wallet.meta.as_ref().map(|meta| meta.bio_confirm)
+    }
+}
+
+fn names(jobs: &[KeyJob]) -> Vec<&'static str> {
+    jobs.iter().map(KeyJob::name).collect()
+}
+
+/// The one confirm ask in `jobs`: its id, digest and state.
+fn ask_of(jobs: &[KeyJob]) -> Option<(u64, [u8; 32], BioConfirm)> {
+    match jobs {
+        [
+            KeyJob::Bio(BioJob::Confirm {
+                id, digest, state, ..
+            }),
+        ] => Some((*id, *digest, *state)),
+        _ => None,
+    }
+}
+
+/// The jobs a sign queues: anything that is no fingerprint or meta job.
+fn signs(jobs: &[KeyJob]) -> usize {
+    jobs.iter()
+        .filter(|job| !matches!(job, KeyJob::Bio(_) | KeyJob::SaveMeta { .. }))
+        .count()
+}
+
+const SCHEDULES: [Schedule; 2] = [Schedule::Immediate, Schedule::Deferred];
+
+/// Windows (no fingerprint service), whatever the meta says: the approve consumes at once and
+/// asks nothing (no behaviour change).
+#[test]
+fn without_the_service_the_consume_follows_at_once() {
+    for schedule in SCHEDULES {
+        for state in [None, Some(BioConfirm::On), Some(BioConfirm::Unknown)] {
+            let mut run = Run::new(false, state, schedule);
+            run.ask();
+            let _ = run.jobs();
+            run.approve();
+            let jobs = run.jobs();
+            assert!(
+                jobs.iter().all(|job| !matches!(job, KeyJob::Bio(_))),
+                "{schedule:?} {state:?}: {:?}",
+                names(&jobs)
+            );
+            assert_eq!(
+                signs(&jobs),
+                1,
+                "{schedule:?} {state:?}: {:?}",
+                names(&jobs)
+            );
+        }
+    }
+}
+
+/// With the service: the approve asks the worker (the meta's state, the issued digest) and signs
+/// nothing; the window stays and cannot approve again; an answer of another ask, a second answer
+/// and an answer after the flow ended sign nothing; the ask's own `Confirmed` signs once. `Skip`
+/// (the worker found it off) signs the same way. Same under both schedules.
+#[test]
+fn only_the_asks_own_answer_signs_once() {
+    for schedule in SCHEDULES {
+        for (state, end) in [
+            (BioConfirm::On, ConfirmEnd::Confirmed),
+            (BioConfirm::Never, ConfirmEnd::Skip),
+            (BioConfirm::Off, ConfirmEnd::Skip),
+        ] {
+            let mut run = Run::new(true, Some(state), schedule);
+            run.ask();
+            let _ = run.jobs();
+            run.approve();
+            let jobs = run.jobs();
+            let (id, digest, asked) = ask_of(&jobs).unwrap_or_default();
+            assert_ne!(id, 0, "{schedule:?}: {:?}", names(&jobs));
+            assert_eq!(asked, state);
+            assert_ne!(digest, [0; 32]);
+            assert!(run.shown().is_some(), "{schedule:?}: the window stays");
+            assert!(run.flow_session().gate.submitting, "{schedule:?}");
+            // A second approve while it waits asks nothing.
+            run.approve();
+            assert!(run.jobs().is_empty(), "{schedule:?}: one ask at a time");
+            // Another ask's answer.
+            run.answer(id + 1, ConfirmEnd::Confirmed);
+            assert!(run.jobs().is_empty(), "{schedule:?}: another ask");
+            run.answer(id, end);
+            let jobs = run.jobs();
+            assert_eq!(signs(&jobs), 1, "{schedule:?}: {:?}", names(&jobs));
+            // The same answer again: nothing.
+            run.answer(id, ConfirmEnd::Confirmed);
+            assert_eq!(
+                signs(&run.jobs()),
+                0,
+                "{schedule:?}: a success is used once"
+            );
+        }
+    }
+}
+
+/// A meta not loaded asks as "unknown" (the worker blocks it).
+#[test]
+fn no_meta_asks_as_unknown() {
+    let mut run = Run::new(true, None, Schedule::Deferred);
+    run.ask();
+    let _ = run.jobs();
+    run.approve();
+    assert!(matches!(
+        ask_of(&run.jobs()),
+        Some((_, _, BioConfirm::Unknown))
+    ));
+}
+
+/// Back (a cancel at the prompt): no sign, the approval is back with the arm delay restarted and
+/// the box kept; a new approve asks again with a new number, and the old ask's late success
+/// signs nothing.
+#[test]
+fn back_returns_to_the_approval_with_a_fresh_arm_wait() {
+    for schedule in SCHEDULES {
+        let mut run = Run::new(true, Some(BioConfirm::On), schedule);
+        run.ask();
+        let _ = run.jobs();
+        run.approve();
+        let (first, _, _) = ask_of(&run.jobs()).unwrap_or_default();
+        let back_at = run.now() + 30;
+        run.at(back_at);
+        run.answer(first, ConfirmEnd::Back);
+        assert!(run.jobs().is_empty(), "{schedule:?}");
+        let session = run.flow_session();
+        assert!(!session.gate.submitting, "{schedule:?}");
+        assert_eq!(session.gate.ready_at_ms, back_at, "{schedule:?}");
+        assert!(
+            !session.approve_ready(back_at),
+            "{schedule:?}: a fresh wait"
+        );
+        run.approve();
+        let (second, _, _) = ask_of(&run.jobs()).unwrap_or_default();
+        assert_ne!(second, first, "{schedule:?}");
+        run.answer(first, ConfirmEnd::Confirmed);
+        assert_eq!(signs(&run.jobs()), 0, "{schedule:?}: the old ask");
+        run.answer(second, ConfirmEnd::Confirmed);
+        assert_eq!(signs(&run.jobs()), 1, "{schedule:?}");
+    }
+}
+
+/// Blocked (a lost key, a failure) and unknown: no sign, the window cannot approve but rejects;
+/// "unknown" is written to the meta (for unknown only when the worker says the evidence is on
+/// the device); every later approval of this run is refused without a prompt; only the
+/// password's choice (`ConfirmSet`) lets approvals ask again. The feature never turns itself off.
+#[test]
+fn blocked_and_unknown_refuse_until_the_password_chooses() {
+    for schedule in SCHEDULES {
+        for (end, written) in [
+            (ConfirmEnd::Blocked(ConfirmBlock::KeyLost), true),
+            (ConfirmEnd::Blocked(ConfirmBlock::Failed), true),
+            (ConfirmEnd::Blocked(ConfirmBlock::Unavailable), true),
+            (ConfirmEnd::Unknown { write: true }, true),
+            (ConfirmEnd::Unknown { write: false }, false),
+        ] {
+            let mut run = Run::new(true, Some(BioConfirm::On), schedule);
+            run.ask();
+            let _ = run.jobs();
+            run.approve();
+            let (id, _, _) = ask_of(&run.jobs()).unwrap_or_default();
+            run.answer(id, end);
+            let jobs = run.jobs();
+            assert_eq!(signs(&jobs), 0, "{schedule:?} {end:?}");
+            let saved = jobs.iter().any(|job| {
+                matches!(job, KeyJob::SaveMeta { meta } if meta.bio_confirm == BioConfirm::Unknown)
+            });
+            assert_eq!(saved, written, "{schedule:?} {end:?}");
+            let expected = if written {
+                BioConfirm::Unknown
+            } else {
+                BioConfirm::On
+            };
+            assert_eq!(run.meta_state(), Some(expected), "{schedule:?} {end:?}");
+            assert_ne!(
+                run.meta_state(),
+                Some(BioConfirm::Off),
+                "never off by itself"
+            );
+            let now = run.now() + 10 * APPROVE_ARM_DELAY_MS;
+            run.at(now);
+            let _ = run.event(InteractionEvent::Tick);
+            assert!(run.flow_session().gate.submitting, "{schedule:?} {end:?}");
+            assert!(
+                !run.flow_session().approve_ready(now),
+                "{schedule:?} {end:?}"
+            );
+            run.approve();
+            assert!(
+                run.jobs().is_empty(),
+                "{schedule:?} {end:?}: refused, no prompt"
+            );
+            // Reject still works.
+            let _ = run.event(InteractionEvent::RejectActivated);
+            run.shell.end_entry(&mut run.wallet);
+            assert!(run.shown().is_none(), "{schedule:?} {end:?}: rejected");
+            // The next approval is refused without asking.
+            run.ask();
+            let _ = run.jobs();
+            run.approve();
+            assert!(run.jobs().is_empty(), "{schedule:?} {end:?}: still blocked");
+            // The password's choice (Settings: turned on again) clears it.
+            run.bio(BioOutcome::ConfirmSet(Ok(true)));
+            assert_eq!(run.meta_state(), Some(BioConfirm::On), "{schedule:?}");
+            let _ = run.jobs();
+            let _ = run.event(InteractionEvent::RejectActivated);
+            run.shell.end_entry(&mut run.wallet);
+            run.ask();
+            let _ = run.jobs();
+            run.approve();
+            assert!(
+                ask_of(&run.jobs()).is_some(),
+                "{schedule:?} {end:?}: asks again"
+            );
+        }
+    }
+}
+
+/// A display change (the window's display facts: a rotation, a resize) while the prompt is up
+/// cancels it and returns to the approval; the late success signs nothing.
+#[test]
+fn a_display_change_cancels_the_prompt() {
+    for schedule in SCHEDULES {
+        let mut run = Run::new(true, Some(BioConfirm::On), schedule);
+        run.ask();
+        let _ = run.jobs();
+        run.approve();
+        let (id, _, _) = ask_of(&run.jobs()).unwrap_or_default();
+        let rev = run.view_rev();
+        let _ = run.send(ApprovalSignal::Metrics { mono_columns: 60 });
+        assert_ne!(run.view_rev(), rev, "{schedule:?}: a new view");
+        let jobs = run.jobs();
+        assert!(
+            matches!(jobs.as_slice(), [KeyJob::Bio(BioJob::ConfirmCancel { id: cancelled })] if *cancelled == id),
+            "{schedule:?}: {:?}",
+            names(&jobs)
+        );
+        assert!(!run.flow_session().gate.submitting, "{schedule:?}: back");
+        run.answer(id, ConfirmEnd::Confirmed);
+        assert_eq!(signs(&run.jobs()), 0, "{schedule:?}");
+    }
+}
+
+/// A reject, the expiry and a lock while the prompt is up each end the flow and cancel the
+/// prompt; the late success signs nothing (a lock also drops it by its epoch).
+#[test]
+fn a_reject_the_expiry_or_a_lock_cancels_the_prompt() {
+    for schedule in SCHEDULES {
+        for how in ["reject", "expiry", "lock"] {
+            let mut run = Run::new(true, Some(BioConfirm::On), schedule);
+            run.ask();
+            let _ = run.jobs();
+            run.approve();
+            let (id, _, _) = ask_of(&run.jobs()).unwrap_or_default();
+            match how {
+                "reject" => {
+                    let _ = run.event(InteractionEvent::RejectActivated);
+                }
+                "expiry" => {
+                    run.at(run.flow_session().gate.deadline_ms + 1);
+                    let _ = run.event(InteractionEvent::Tick);
+                }
+                _ => {
+                    run.shell.entry(&mut run.wallet, |wallet| {
+                        let present = wallet.lock_steps(LockReason::Manual);
+                        wallet.lock_after_wait(present);
+                    });
+                    let _ = run.shell.take_log();
+                }
+            }
+            run.shell.end_entry(&mut run.wallet);
+            assert!(run.shown().is_none(), "{schedule:?} {how}");
+            let jobs = run.jobs();
+            assert!(
+                jobs.iter().any(|job| matches!(
+                    job,
+                    KeyJob::Bio(BioJob::ConfirmCancel { id: cancelled }) if *cancelled == id
+                )),
+                "{schedule:?} {how}: {:?}",
+                names(&jobs)
+            );
+            run.answer(id, ConfirmEnd::Confirmed);
+            assert_eq!(signs(&run.jobs()), 0, "{schedule:?} {how}");
+        }
+    }
+}
+
+/// Two requests queued: the first's ask belongs to the first window only; after it is rejected
+/// the second window's approve asks anew, and the first ask's late success signs nothing for it.
+#[test]
+fn two_queued_requests_never_share_an_ask() {
+    for schedule in SCHEDULES {
+        let mut run = Run::new(true, Some(BioConfirm::On), schedule);
+        run.ask();
+        let first_shown = run.shown();
+        // The second request waits in the queue.
+        run.ask();
+        assert_eq!(run.shown(), first_shown, "{schedule:?}");
+        assert_eq!(
+            run.wallet.evm.queue.len(),
+            2,
+            "{schedule:?}: the shown one and the waiting one"
+        );
+        let _ = run.jobs();
+        run.approve();
+        let (first, first_digest, _) = ask_of(&run.jobs()).unwrap_or_default();
+        let _ = run.event(InteractionEvent::RejectActivated);
+        run.shell.end_entry(&mut run.wallet);
+        let _ = run.jobs();
+        assert!(run.shown().is_some(), "{schedule:?}: the second is shown");
+        assert_ne!(run.shown(), first_shown, "{schedule:?}");
+        let _ = run.jobs();
+        run.answer(first, ConfirmEnd::Confirmed);
+        assert_eq!(signs(&run.jobs()), 0, "{schedule:?}: the first ask");
+        run.approve();
+        let (second, second_digest, _) = ask_of(&run.jobs()).unwrap_or_default();
+        assert_ne!(second, first, "{schedule:?}");
+        assert_ne!(second_digest, first_digest, "{schedule:?}");
+        run.answer(second, ConfirmEnd::Confirmed);
+        assert_eq!(signs(&run.jobs()), 1, "{schedule:?}");
+    }
+}

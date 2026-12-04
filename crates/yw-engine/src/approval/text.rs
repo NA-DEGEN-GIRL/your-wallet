@@ -36,6 +36,15 @@ yw_core::texts! {
     SIM_CHANGED_STEP = ". 다시 확인하세요" / ". Check again";
     SIM_RESIM_FAILED = "다시 실행한 시뮬레이션이 성공하지 못했습니다" / "The re-run simulation did not succeed";
     SIM_RESIM_FAILED_STEP = ". 경고를 확인하고 다시 승인하세요." / ". Check the warnings and approve again.";
+    // Fingerprint approval (2026-12-04 A5-5, spec/15 §6.4; Android only).
+    CONFIRM_WAIT = "지문으로 확인하세요 (시스템 지문 화면)"
+        / "Confirm with your fingerprint (system fingerprint screen)";
+    CONFIRM_BACK = "지문 확인을 취소했습니다. 승인하려면 잠시 뒤 다시 승인을 누르세요."
+        / "The fingerprint check was cancelled. To approve, press Approve again in a moment.";
+    CONFIRM_BLOCKED = "지문 승인을 할 수 없습니다(지문이 바뀌었거나, 시도가 너무 많았거나, 오류). 이 요청은 거부하고 설정 → 보안 → 지문 승인에서 지갑 비밀번호로 다시 켜거나 끄세요."
+        / "Fingerprint approval cannot be used (a fingerprint changed, too many tries, or an error). Reject this request, then turn fingerprint approval on again or off with the wallet password in Settings → Security.";
+    CONFIRM_UNKNOWN = "지문 승인이 켜져 있는지 알 수 없습니다. 이 요청은 거부하고 설정 → 보안 → 지문 승인에서 지갑 비밀번호로 켜거나 끄세요."
+        / "It is not known whether fingerprint approval is on. Reject this request, then turn fingerprint approval on or off with the wallet password in Settings → Security.";
     ARM_WAIT = "잠시 뒤 버튼이 켜집니다 (실수 클릭을 막는 1초 대기)"
         / "The button turns on in a moment (a 1 s wait against accidental clicks)";
     ARM_WAIT_BACKGROUND = "이 창을 클릭해 앞으로 가져오면 1초 뒤 버튼이 켜집니다"

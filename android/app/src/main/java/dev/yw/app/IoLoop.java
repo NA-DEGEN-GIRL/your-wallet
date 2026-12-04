@@ -23,6 +23,9 @@ import java.util.Arrays;
  * <p>2026-12-04 A5-4 (spec/15 §6.1-§6.3): a fingerprint prompt (ops 9, 10) is handed to {@link BioKeys}, which owns the
  * frame from here and answers when the person acted; this thread never waits for a person (correction 24). A cancel
  * (op 6) also closes the prompt of its id. The fingerprint status and the key's delete (ops 7, 8) are served here.
+ *
+ * <p>2026-12-04 A5-5 (spec/15 §6.4): fingerprint approval's prompt (op 14) goes to {@link BioKeys} the same way; its
+ * key's status, make and delete (ops 11-13) are served here.
  */
 final class IoLoop implements Runnable {
     /** How long one next call waits. */
@@ -77,7 +80,8 @@ final class IoLoop implements Runnable {
             return;
         }
         if (IoFrame.valid(frame)
-                && (IoFrame.op(frame) == IoFrame.OP_BIO_SEAL || IoFrame.op(frame) == IoFrame.OP_BIO_OPEN)) {
+                && (IoFrame.op(frame) == IoFrame.OP_BIO_SEAL || IoFrame.op(frame) == IoFrame.OP_BIO_OPEN
+                        || IoFrame.op(frame) == IoFrame.OP_CONFIRM)) {
             try {
                 BioKeys.start(context, frame);
             } catch (Throwable notRun) {
@@ -116,6 +120,12 @@ final class IoLoop implements Runnable {
                 answer = BioKeys.status(context);
             } else if (IoFrame.op(frame) == IoFrame.OP_BIO_DELETE) {
                 answer = BioKeys.delete();
+            } else if (IoFrame.op(frame) == IoFrame.OP_CONFIRM_STATUS) {
+                answer = BioKeys.confirmStatus();
+            } else if (IoFrame.op(frame) == IoFrame.OP_CONFIRM_MAKE) {
+                answer = BioKeys.confirmMake();
+            } else if (IoFrame.op(frame) == IoFrame.OP_CONFIRM_DELETE) {
+                answer = BioKeys.confirmDelete();
             } else {
                 answer = DeviceKeys.Answer.of(IoFrame.BAD_REQUEST);
             }

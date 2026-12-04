@@ -1355,6 +1355,10 @@
 | SIM_CHANGED_STEP | . 다시 확인하세요 | . Check again |
 | SIM_RESIM_FAILED | 다시 실행한 시뮬레이션이 성공하지 못했습니다 | The re-run simulation did not succeed |
 | SIM_RESIM_FAILED_STEP | . 경고를 확인하고 다시 승인하세요. | . Check the warnings and approve again. |
+| CONFIRM_WAIT | 지문으로 확인하세요 (시스템 지문 화면) | Confirm with your fingerprint (system fingerprint screen) |
+| CONFIRM_BACK | 지문 확인을 취소했습니다. 승인하려면 잠시 뒤 다시 승인을 누르세요. | The fingerprint check was cancelled. To approve, press Approve again in a moment. |
+| CONFIRM_BLOCKED | 지문 승인을 할 수 없습니다(지문이 바뀌었거나, 시도가 너무 많았거나, 오류). 이 요청은 거부하고 설정 → 보안 → 지문 승인에서 지갑 비밀번호로 다시 켜거나 끄세요. | Fingerprint approval cannot be used (a fingerprint changed, too many tries, or an error). Reject this request, then turn fingerprint approval on again or off with the wallet password in Settings → Security. |
+| CONFIRM_UNKNOWN | 지문 승인이 켜져 있는지 알 수 없습니다. 이 요청은 거부하고 설정 → 보안 → 지문 승인에서 지갑 비밀번호로 켜거나 끄세요. | It is not known whether fingerprint approval is on. Reject this request, then turn fingerprint approval on or off with the wallet password in Settings → Security. |
 | ARM_WAIT | 잠시 뒤 버튼이 켜집니다 (실수 클릭을 막는 1초 대기) | The button turns on in a moment (a 1 s wait against accidental clicks) |
 | ARM_WAIT_BACKGROUND | 이 창을 클릭해 앞으로 가져오면 1초 뒤 버튼이 켜집니다 | Click this window to bring it to the front; the button turns on 1 s later |
 | ACK_FIRST | 경고를 읽고 아래 '위 경고를 모두 확인했습니다'에 체크하세요 | Read the warnings and tick 'I have read all the warnings above' below |
@@ -1611,6 +1615,7 @@
 | APP_MORE | {0} 외 {1}개 | {0} and {1} more |
 | BAND_OVERLAY | 다른 앱이 화면 위에 있습니다. 가려진 동안의 누름은 받지 않습니다 | Another app is on top of the screen. Touches while it covers this window are ignored. |
 | BAND_COVERED | 다른 앱의 창이 이 창을 덮고 있을 수 있습니다. 덮인 자리의 누름은 이 창에 오지 않고 그 앱이 받을 수 있으니, 그 창을 닫고 입력하세요 | Another app's window may be covering this window. Taps on the covered part do not reach this window and may go to that app, so close it before you type. |
+
 <!-- catalogue: yw_engine::received::btc::text -->
 
 | 이름 | 한국어 | English |
@@ -2078,6 +2083,14 @@
 | BIO_STATE_UNAVAILABLE | 상태: 이 기기에서 쓸 수 없음 | Status: not available on this device |
 | BIO_ON | 켜기 | Turn on |
 | BIO_OFF | 끄기 | Turn off |
+| CONFIRM_TITLE | 지문 승인 | Fingerprint approval |
+| CONFIRM_HELP | 켜면 승인 화면의 승인 뒤에 지문을 한 번 더 확인합니다. 다른 앱이나 연결된 컴퓨터가 대신 누른 승인은 지문 없이 서명되지 않습니다. 지문 잠금 해제를 켜면 함께 켜지고, 따로 켜고 끌 수 있습니다. 켜고 끌 때마다 비밀번호를 묻습니다. 지문을 추가하거나 지우면 확인할 수 없게 되어 승인이 막히고, 비밀번호로 다시 켜거나 끄면 이어집니다. | When on, Approve on the approval screen asks for a fingerprint once more. An approval pressed by another app or a connected computer is not signed without the fingerprint. It is turned on with fingerprint unlock and can be turned on or off on its own. Turning it on or off asks for the password. When a fingerprint is added or removed it can no longer be checked and approvals are blocked until it is turned on again or off with the password. |
+| CONFIRM_RISK | 주의: 지문은 잠든 사이나 강요로 대어질 수 있습니다. 걱정되면 지문 승인은 켜고 지문 잠금 해제는 끄세요. | Caution: a fingerprint can be taken while you sleep or under coercion. If that worries you, keep fingerprint approval on and fingerprint unlock off. |
+| CONFIRM_STATE_ON | 상태: 켜짐 | Status: on |
+| CONFIRM_STATE_OFF | 상태: 꺼짐 | Status: off |
+| CONFIRM_STATE_UNKNOWN | 상태: 확인할 수 없음 — 비밀번호로 다시 켜거나 끌 때까지 승인이 막힙니다 | Status: cannot be checked — approvals are blocked until it is turned on again or off with the password |
+| CONFIRM_STATE_BLOCKED | 지문 확인을 할 수 없어 승인이 막혔습니다. 비밀번호로 다시 켜거나 끄세요. | The fingerprint could not be checked, so approvals are blocked. Turn it on again or off with the password. |
+| CONFIRM_RENEW | 다시 켜기 | Turn on again |
 | PASSWORD_TITLE | 비밀번호 | Password |
 | PASSWORD_HELP | 이 PC에서 지갑을 열 때 쓰는 비밀번호입니다. 바꿔도 복구 단어와 주소는 그대로입니다. | The password that opens the wallet on this PC. Changing it keeps the recovery words and addresses. |
 | T_PASSWORD_OLD_COPIES | 비밀번호를 바꾸면 지갑의 암호화 키도 새로 만듭니다. 그래서 바꾼 뒤에 더하거나 고친 내용(새 복구 단어·가져온 키, 계정 이름·주소록·기록)은 예전 사본과 예전 비밀번호로 열 수 없습니다. 2026-11-13 이전 버전에서 바꾼 비밀번호는 키를 그대로 두었으니, 그때 바꿨다면 지금 한 번 더 바꾸세요. 하지만 바꾸기 전에 만든 지갑 파일 사본(백업해 둔 vault.ywv, vault.ywv.corrupt-… 등)은 예전 비밀번호로 계속 열리고, 그 안에 이미 있던 복구 단어·개인키는 그대로 드러납니다. 예전 비밀번호가 약했다면 그런 사본은 나중에라도 오프라인으로 풀릴 수 있습니다. 예전 비밀번호와 사본이 함께 샜을 수 있다면 사본을 지우고, 새 복구 단어로 따로 만든 새 지갑으로 자산을 옮기세요. | Changing the password also renews the wallet's encryption key. So what you add or change afterwards (new recovery words, imported keys, account names, address book, records) cannot be opened with old copies and the old password. Versions before 2026-11-13 kept the key on a password change, so if you changed it then, change it once more now. Wallet file copies made before the change (a backed-up vault.ywv, vault.ywv.corrupt-… etc.) still open with the old password and reveal the recovery words and private keys they already hold. If the old password was weak, such copies may be cracked offline even later. If the old password and a copy may have leaked together, delete the copy and move your assets to a new wallet created separately with new recovery words. |
@@ -3406,6 +3419,13 @@
 | DUE_BACKWARDS | 기기 시간이 이상해 비밀번호가 필요합니다. | The device time looks wrong, so the password is needed. |
 | BLOCKED | 지문을 지금 쓸 수 없습니다(시도가 너무 많았거나 오류). 비밀번호를 입력하세요. | The fingerprint cannot be used now (too many tries or an error). Enter the password. |
 | DROPPED | 지문이 바뀌었거나 지문 파일이 맞지 않아 지문 잠금 해제를 지웠습니다. 비밀번호를 입력하세요. | A fingerprint changed or its file no longer fits, so fingerprint unlock was removed. Enter the password. |
+| PROMPT_CONFIRM_TITLE | 지문으로 승인 | Approve with fingerprint |
+| PROMPT_CONFIRM_SUBTITLE | 승인 창에 보이는 요청을 승인하려면 등록된 지문을 대세요. | Touch the sensor with an enrolled finger to approve the request shown in the approval window. |
+| CONFIRM_ENABLED | 지문 승인을 켰습니다. 승인할 때마다 지문을 한 번 더 확인합니다. | Fingerprint approval is on. Every approval asks for a fingerprint once more. |
+| CONFIRM_DISABLED | 지문 승인을 껐습니다. 승인 키를 지웠습니다. | Fingerprint approval is off. Its key was deleted. |
+| CONFIRM_DELETE_FAILED | 지문 승인은 꺼졌지만 승인 키를 지우지 못했습니다. 다음 승인은 막히므로 설정 → 보안에서 비밀번호로 다시 끄세요. | Fingerprint approval is off, but its key could not be deleted. The next approval is blocked: turn it off again with the password in Settings → Security. |
+| CONFIRM_FAILED | 지문 승인을 켜지 못했습니다(승인 키를 만들지 못했습니다). | Fingerprint approval could not be turned on (its key could not be made). |
+| CONFIRM_NOT_WITH_UNLOCK | 지문 잠금 해제는 켰지만 지문 승인은 켜지 못했습니다. 설정 → 보안에서 따로 켤 수 있습니다. | Fingerprint unlock is on, but fingerprint approval could not be turned on. You can turn it on in Settings → Security. |
 
 <!-- catalogue: yw_engine::wallet::app_book::text -->
 

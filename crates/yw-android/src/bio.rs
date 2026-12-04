@@ -19,6 +19,14 @@
 //!   closed). A software Keystore key is taken only in a test build ([`crate::device::TEST_BUILD`]:
 //!   the emulator); a release build takes the TEE or `StrongBox` only.
 //!
+//! - Fingerprint approval (2026-12-04 A5-5, spec/15 §6.4): its key `yw.confirm.v1` (HMAC-SHA256,
+//!   per-use authentication, `BIOMETRIC_STRONG` only, invalidated by enrolment, unlocked device
+//!   required) is read, made and deleted on the Keystore lane ([`Op::ConfirmStatus`],
+//!   [`Op::ConfirmMake`], [`Op::ConfirmDelete`]); its prompt ([`Op::ConfirmPrompt`]) carries
+//!   the approval digest, and Java answers success only with the MAC its fresh `CryptoObject`
+//!   computed after a strong fingerprint (level ‖ 32 bytes; the MAC itself is never used, its
+//!   length is the proof the key worked).
+//!
 //! Platform-neutral but for the boot facts (`boot_facts`, Android only); the Windows gate tests
 //! the rest over an in-memory `Files` and a Java stand-in.
 
@@ -35,7 +43,7 @@ use yw_engine::events::{KeyJob, KeyQueue};
 use yw_engine::logging::{self, Field};
 use yw_engine::workers::key::bio::{
     BioFail, BioJob, BioPlatform, BioPrompt, BioRead, BioReply, BioStatus, BioTexts, BootFacts,
-    KeyLevel,
+    ConfirmKey, KeyLevel,
 };
 use yw_platform::files::{Files, FsError};
 
@@ -58,6 +66,8 @@ pub const PROMPT_TIMEOUT: Duration = Duration::from_mins(3);
 const SEAL_ANSWER: usize = 1 + WRAPPED_KEY_LEN;
 /// The answer of [`Op::BioOpen`]: the bio key.
 const OPEN_ANSWER: usize = 32;
+/// The answer of [`Op::ConfirmPrompt`] (2026-12-04 A5-5): the key's level and the MAC.
+const CONFIRM_ANSWER: usize = 1 + 32;
 
 /// The prompt's texts as the frame carries them (module doc); `None` when one is too long.
 #[must_use]
@@ -85,6 +95,19 @@ pub fn status_of(answer: &[u8]) -> BioStatus {
         // Unknown, unusable, a key whose presence the Keystore could not tell: fail closed
         // (never "key: false", which would delete a file that may still work).
         _ => BioStatus::Unsupported,
+    }
+}
+
+/// The answer of [`Op::ConfirmStatus`] (2026-12-04 A5-5): 0 absent, 1 present and usable, 2
+/// present but invalidated (an enrolment changed, `KeyPermanentlyInvalidatedException`);
+/// anything else is unknown (fail closed: never "absent").
+#[must_use]
+pub const fn confirm_key_of(answer: &[u8]) -> ConfirmKey {
+    match answer {
+        [0] => ConfirmKey::Absent,
+        [1] => ConfirmKey::Present,
+        [2] => ConfirmKey::Invalid,
+        _ => ConfirmKey::Unknown,
     }
 }
 
@@ -118,6 +141,13 @@ pub fn answer_of(
             (Op::BioOpen, key) if key.len() == OPEN_ANSWER => BioKey::from_answer(key)
                 .map(BioReply::Opened)
                 .ok_or(BioFail::Blocked),
+            // 2026-12-04 A5-5: Java sends this only after its fresh CryptoObject's Mac computed
+            // the digest's MAC after a strong fingerprint; the MAC is not used.
+            (Op::ConfirmPrompt, [level, _mac @ ..]) if body.len() == CONFIRM_ANSWER => {
+                Ok(BioReply::Confirmed {
+                    level: level_of(*level),
+                })
+            }
             _ => Err(BioFail::Blocked),
         },
         Err(IoError::Status(PROMPT_CANCELLED)) => return None,
@@ -191,6 +221,13 @@ where
         }
     }
 
+    fn io(error: IoError) -> StorageError {
+        StorageError::Io(match error {
+            IoError::Status(code) => u32::try_from(code).unwrap_or(0),
+            _ => 0,
+        })
+    }
+
     fn measured(&self) -> bool {
         (self.sdk)().is_some_and(|sdk| MEASURED_SDKS.contains(&sdk))
     }
@@ -252,18 +289,40 @@ where
         self.broker
             .request(Op::BioDelete, 0, &[], KEY_TIMEOUT)
             .map(|_| ())
-            .map_err(|error| {
-                StorageError::Io(match error {
-                    IoError::Status(code) => u32::try_from(code).unwrap_or(0),
-                    _ => 0,
-                })
-            })
+            .map_err(Self::io)
+    }
+
+    fn confirm_key(&self) -> ConfirmKey {
+        match self.broker.request(Op::ConfirmStatus, 0, &[], KEY_TIMEOUT) {
+            Ok(answer) => confirm_key_of(&answer),
+            Err(_) => ConfirmKey::Unknown,
+        }
+    }
+
+    fn confirm_make(&self) -> Result<KeyLevel, StorageError> {
+        match self.broker.request(Op::ConfirmMake, 0, &[], KEY_TIMEOUT) {
+            Ok(answer) => match answer.as_slice() {
+                [level] => Ok(level_of(*level)),
+                _ => Err(StorageError::Io(0)),
+            },
+            Err(error) => Err(Self::io(error)),
+        }
+    }
+
+    fn confirm_delete(&self) -> Result<(), StorageError> {
+        self.broker
+            .request(Op::ConfirmDelete, 0, &[], KEY_TIMEOUT)
+            .map(|_| ())
+            .map_err(Self::io)
     }
 
     fn prompt(&self, ticket: u64, epoch: u64, request: BioPrompt<'_>) -> bool {
         let (op, head, texts, limit) = match request {
             BioPrompt::Seal { key, texts } => (Op::BioSeal, &key.expose()[..], texts, SEAL_ANSWER),
             BioPrompt::Open { wrapped, texts } => (Op::BioOpen, &wrapped[..], texts, OPEN_ANSWER),
+            BioPrompt::Confirm { digest, texts } => {
+                (Op::ConfirmPrompt, &digest[..], texts, CONFIRM_ANSWER)
+            }
         };
         let Some(encoded) = encode_texts(texts) else {
             return false;
@@ -387,10 +446,10 @@ mod tests {
     use yw_engine::events::{KeyJob, KeyQueue};
     use yw_engine::workers::key::bio::{
         BioFail, BioJob, BioPlatform, BioPrompt, BioRead, BioReply, BioStatus, BioTexts, BootFacts,
-        KeyLevel,
+        ConfirmKey, DIGEST_LEN, KeyLevel,
     };
 
-    use super::{AndroidBio, answer_of, encode_texts, status_of};
+    use super::{AndroidBio, answer_of, confirm_key_of, encode_texts, status_of};
     use crate::io_request::{IoBroker, IoError, Op, PROMPT_CANCELLED, parse_frame, status};
     use crate::sealed_files::SealedFiles;
     use crate::sealed_files::testing::{FakeKey, MemFiles};
@@ -495,6 +554,125 @@ mod tests {
                 wrapped: [9, ..],
                 level: KeyLevel::StrongBox
             }))
+        ));
+    }
+
+    /// Fingerprint approval's wire parts (2026-12-04 A5-5, spec/15 §6.4): the key's status byte
+    /// (anything but 0, 1, 2 is unknown, never absent), and the prompt's answer: success only as
+    /// level ‖ 32-byte MAC, every status as the unlock's branches.
+    #[test]
+    fn the_confirm_wire_parts() {
+        assert_eq!(confirm_key_of(&[0]), ConfirmKey::Absent);
+        assert_eq!(confirm_key_of(&[1]), ConfirmKey::Present);
+        assert_eq!(confirm_key_of(&[2]), ConfirmKey::Invalid);
+        for bad in [&[3][..], &[], &[0, 0], &[1, 1]] {
+            assert_eq!(confirm_key_of(bad), ConfirmKey::Unknown, "{bad:?}");
+        }
+        let mut good = vec![1_u8];
+        good.extend_from_slice(&[7; 32]);
+        assert!(matches!(
+            answer_of(Op::ConfirmPrompt, Ok(Zeroizing::new(good))),
+            Some(Ok(BioReply::Confirmed {
+                level: KeyLevel::Tee
+            }))
+        ));
+        for bad in [vec![], vec![1], vec![1; 32], vec![1; 34]] {
+            assert!(
+                matches!(
+                    answer_of(Op::ConfirmPrompt, Ok(Zeroizing::new(bad.clone()))),
+                    Some(Err(BioFail::Blocked))
+                ),
+                "{}",
+                bad.len()
+            );
+        }
+        // An open's or a seal's answer is never a confirmation.
+        let mut seal = vec![1_u8];
+        seal.extend_from_slice(&[9; 32]);
+        assert!(!matches!(
+            answer_of(Op::BioOpen, Ok(Zeroizing::new(seal))),
+            Some(Ok(BioReply::Confirmed { .. }))
+        ));
+        let fail = |code| answer_of(Op::ConfirmPrompt, Err(IoError::Status(code))).map(Result::err);
+        assert_eq!(fail(status::KEY_MISSING), Some(Some(BioFail::KeyLost)));
+        assert_eq!(fail(status::CRYPTO_FAILED), Some(Some(BioFail::KeyLost)));
+        assert_eq!(fail(status::BIO_BACK), Some(Some(BioFail::Back)));
+        assert_eq!(fail(status::DEVICE_LOCKED), Some(Some(BioFail::Back)));
+        assert_eq!(fail(status::BIO_BLOCKED), Some(Some(BioFail::Blocked)));
+        assert_eq!(fail(status::OTHER), Some(Some(BioFail::Blocked)));
+        assert_eq!(fail(PROMPT_CANCELLED), None);
+    }
+
+    /// The confirm key's status, make and delete are Keystore-lane requests with no body; a Java
+    /// error reads as unknown (status) or an error (make, delete); the prompt carries the digest
+    /// and its texts and answers through the key queue like the others.
+    #[test]
+    fn the_confirm_key_and_its_prompt() {
+        let files = MemFiles::default();
+        let (bio, broker, queue) = platform(&files, api37);
+        let java = std::thread::spawn(move || {
+            let mut ops = Vec::new();
+            for answer in [
+                (status::OK, vec![1]),
+                (status::OTHER, vec![]),
+                (status::OK, vec![2]),
+                (status::OK, vec![1, 2]),
+                (status::OK, vec![]),
+                (status::KEY_FAILED, vec![]),
+            ] {
+                let frame = broker.take(Duration::from_secs(5)).unwrap();
+                let (op, _, id, body) = parse_frame(&frame).unwrap();
+                assert!(body.is_empty());
+                ops.push(op);
+                broker.complete(id, answer.0, Zeroizing::new(answer.1));
+            }
+            ops
+        });
+        assert_eq!(bio.confirm_key(), ConfirmKey::Present);
+        assert_eq!(bio.confirm_key(), ConfirmKey::Unknown);
+        assert_eq!(bio.confirm_make().unwrap(), KeyLevel::StrongBox);
+        assert!(bio.confirm_make().is_err());
+        bio.confirm_delete().unwrap();
+        assert!(bio.confirm_delete().is_err());
+        assert_eq!(
+            java.join().unwrap(),
+            [
+                Op::ConfirmStatus.number(),
+                Op::ConfirmStatus.number(),
+                Op::ConfirmMake.number(),
+                Op::ConfirmMake.number(),
+                Op::ConfirmDelete.number(),
+                Op::ConfirmDelete.number(),
+            ]
+        );
+        let digest = [0x5a_u8; DIGEST_LEN];
+        let texts = texts();
+        assert!(bio.prompt(
+            3,
+            9,
+            BioPrompt::Confirm {
+                digest: &digest,
+                texts: &texts
+            }
+        ));
+        let frame = broker.take(Duration::from_secs(5)).unwrap();
+        let (op, _, id, body) = parse_frame(&frame).unwrap();
+        assert_eq!(op, Op::ConfirmPrompt.number());
+        assert_eq!(&body[..DIGEST_LEN], &digest[..]);
+        assert_eq!(&body[DIGEST_LEN..], &encode_texts(&texts).unwrap()[..]);
+        let mut answer = vec![1_u8];
+        answer.extend_from_slice(&[4; 32]);
+        broker.complete(id, status::OK, Zeroizing::new(answer));
+        let (epoch, job) = queue.pop().unwrap();
+        assert_eq!(epoch, 9);
+        assert!(matches!(
+            job,
+            KeyJob::Bio(BioJob::Answer {
+                ticket: 3,
+                answer: Ok(BioReply::Confirmed {
+                    level: KeyLevel::Tee
+                })
+            })
         ));
     }
 

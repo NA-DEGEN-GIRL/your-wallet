@@ -22,6 +22,7 @@ public final class JvmTests {
         run("I/O frames are read as Rust writes them", JvmTests::ioFrames);
         run("I/O statuses and kind strings are Rust's", JvmTests::ioConstants);
         run("fingerprint prompt frames are the bytes Rust writes, read strictly", JvmTests::bioFrames);
+        run("fingerprint approval frames and answers are the bytes Rust writes and reads", JvmTests::confirmFrames);
         run("HTTP requests and answers are the bytes Rust writes and reads", JvmTests::httpFrames);
         run("memory facts are the bytes Rust parses", JvmTests::memoryFacts);
         run("only the create request may make the device key", JvmTests::createFrame);
@@ -1099,6 +1100,43 @@ public final class JvmTests {
                 && BioFrame.failure(false, false) == IoFrame.BIO_BLOCKED, "setup failures");
         check(BioFrame.levelByte(0) == 0 && BioFrame.levelByte(1) == 1 && BioFrame.levelByte(2) == 2
                 && BioFrame.levelByte(-1) == 3 && BioFrame.levelByte(-2) == 3 && BioFrame.levelByte(3) == 3, "levels");
+    }
+
+    /** 2026-12-04 A5-5 (spec/15 §6.4): yw-android bio::tests::the_confirm_wire_parts and io_request's op numbers. */
+    private static void confirmFrames() {
+        check(IoFrame.OP_CONFIRM_STATUS == 11 && IoFrame.OP_CONFIRM_MAKE == 12 && IoFrame.OP_CONFIRM_DELETE == 13
+                && IoFrame.OP_CONFIRM == 14 && IoFrame.DIGEST_LEN == 32, "op numbers");
+        for (int op : new int[] {11, 12, 13}) {
+            byte[] plain = {0x01, (byte) op, 0x00, 0x05, 0, 0, 0, 0, 0, 0, 0};
+            check(IoFrame.valid(plain), "op " + op);
+            check(!IoFrame.valid(Arrays.copyOf(plain, IoFrame.HEADER + 1)), "op " + op + " with a body");
+            byte[] kind = plain.clone();
+            kind[2] = 1;
+            check(!IoFrame.valid(kind), "op " + op + " with a kind");
+        }
+        byte[] texts = {1, 0, 't', 1, 0, 's', 1, 0, 'c'};
+        byte[] confirm = new byte[IoFrame.HEADER + IoFrame.DIGEST_LEN + texts.length];
+        confirm[0] = 0x01;
+        confirm[1] = 14;
+        confirm[3] = 3;
+        Arrays.fill(confirm, IoFrame.HEADER, IoFrame.HEADER + IoFrame.DIGEST_LEN, (byte) 0x5a);
+        System.arraycopy(texts, 0, confirm, IoFrame.HEADER + IoFrame.DIGEST_LEN, texts.length);
+        String[] read = BioFrame.texts(confirm);
+        check(read != null && read[0].equals("t") && read[1].equals("s") && read[2].equals("c"), "confirm texts");
+        check(IoFrame.valid(confirm) && IoFrame.id(confirm) == 3, "confirm request");
+        byte[] asOpen = confirm.clone();
+        asOpen[1] = 10;
+        check(!IoFrame.valid(asOpen), "a confirm's body read as an open");
+        check(!IoFrame.valid(Arrays.copyOf(confirm, confirm.length - 1)), "a short confirm");
+        check(BioFrame.confirmState(false, false, false) == 0 && BioFrame.confirmState(true, false, false) == 1
+                && BioFrame.confirmState(true, true, false) == 2 && BioFrame.confirmState(true, false, true) == 3
+                && BioFrame.confirmState(false, false, true) == 3, "confirm states");
+        byte[] mac = new byte[32];
+        Arrays.fill(mac, (byte) 7);
+        byte[] answer = BioFrame.confirmAnswer(1, mac);
+        check(answer != null && answer.length == 33 && answer[0] == 1 && answer[32] == 7, "confirm answer");
+        check(BioFrame.confirmAnswer(1, null) == null && BioFrame.confirmAnswer(1, new byte[31]) == null
+                && BioFrame.confirmAnswer(1, new byte[33]) == null, "no answer without a 32-byte MAC");
     }
 
     private static void createFrame() {

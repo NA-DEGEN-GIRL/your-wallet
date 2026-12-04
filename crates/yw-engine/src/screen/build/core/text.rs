@@ -512,6 +512,26 @@ yw_core::texts! {
     BIO_ON = "켜기" / "Turn on";
     /// `끄기`.
     BIO_OFF = "끄기" / "Turn off";
+    /// The fingerprint approval card (2026-12-04 A5-5, spec/15 §6.4; Android only).
+    CONFIRM_TITLE = "지문 승인" / "Fingerprint approval";
+    /// Its help.
+    CONFIRM_HELP = "켜면 승인 화면의 승인 뒤에 지문을 한 번 더 확인합니다. 다른 앱이나 연결된 컴퓨터가 대신 누른 승인은 지문 없이 서명되지 않습니다. 지문 잠금 해제를 켜면 함께 켜지고, 따로 켜고 끌 수 있습니다. 켜고 끌 때마다 비밀번호를 묻습니다. 지문을 추가하거나 지우면 확인할 수 없게 되어 승인이 막히고, 비밀번호로 다시 켜거나 끄면 이어집니다."
+        / "When on, Approve on the approval screen asks for a fingerprint once more. An approval pressed by another app or a connected computer is not signed without the fingerprint. It is turned on with fingerprint unlock and can be turned on or off on its own. Turning it on or off asks for the password. When a fingerprint is added or removed it can no longer be checked and approvals are blocked until it is turned on again or off with the password.";
+    /// Its risk note.
+    CONFIRM_RISK = "주의: 지문은 잠든 사이나 강요로 대어질 수 있습니다. 걱정되면 지문 승인은 켜고 지문 잠금 해제는 끄세요."
+        / "Caution: a fingerprint can be taken while you sleep or under coercion. If that worries you, keep fingerprint approval on and fingerprint unlock off.";
+    /// State: on.
+    CONFIRM_STATE_ON = "상태: 켜짐" / "Status: on";
+    /// State: off or never on.
+    CONFIRM_STATE_OFF = "상태: 꺼짐" / "Status: off";
+    /// State: unknown, approvals are blocked.
+    CONFIRM_STATE_UNKNOWN = "상태: 확인할 수 없음 — 비밀번호로 다시 켜거나 끌 때까지 승인이 막힙니다"
+        / "Status: cannot be checked — approvals are blocked until it is turned on again or off with the password";
+    /// Note: blocked in this run.
+    CONFIRM_STATE_BLOCKED = "지문 확인을 할 수 없어 승인이 막혔습니다. 비밀번호로 다시 켜거나 끄세요."
+        / "The fingerprint could not be checked, so approvals are blocked. Turn it on again or off with the password.";
+    /// `다시 켜기`.
+    CONFIRM_RENEW = "다시 켜기" / "Turn on again";
     /// Password card.
     PASSWORD_TITLE = "비밀번호" / "Password";
     /// Password card help.

@@ -122,6 +122,16 @@ pub enum Op {
     /// After a fingerprint, unwrap 60 bytes with `yw.bio.v1` (prompt lane; body: wrapped ‖ texts;
     /// answer: the 32-byte bio key).
     BioOpen,
+    /// Fingerprint approval's key `yw.confirm.v1` (2026-12-04 A5-5, spec/15 §6.4; body: none;
+    /// answer: 1 byte, `crate::bio::confirm_key_of`).
+    ConfirmStatus,
+    /// Make a new `yw.confirm.v1`, replacing one there (body: none; answer: its level byte).
+    ConfirmMake,
+    /// Delete `yw.confirm.v1` (body: none; answer: none).
+    ConfirmDelete,
+    /// After a fingerprint, the MAC of the 32-byte approval digest with `yw.confirm.v1` (prompt
+    /// lane; body: digest ‖ texts; answer: level ‖ 32-byte MAC, never used but its length).
+    ConfirmPrompt,
 }
 
 impl Op {
@@ -139,6 +149,10 @@ impl Op {
             Self::BioDelete => 8,
             Self::BioSeal => 9,
             Self::BioOpen => 10,
+            Self::ConfirmStatus => 11,
+            Self::ConfirmMake => 12,
+            Self::ConfirmDelete => 13,
+            Self::ConfirmPrompt => 14,
         }
     }
 }
@@ -334,7 +348,10 @@ impl IoBroker {
         body: &[u8],
         timeout: Duration,
     ) -> Result<Zeroizing<Vec<u8>>, IoError> {
-        if matches!(op, Op::Http | Op::Cancel | Op::BioSeal | Op::BioOpen) {
+        if matches!(
+            op,
+            Op::Http | Op::Cancel | Op::BioSeal | Op::BioOpen | Op::ConfirmPrompt
+        ) {
             // 2026-11-26 A3-2: the HTTP lane has its own entry; a cancel is never requested.
             // 2026-12-04 A5-4: neither is a prompt, which is never waited for here.
             return Err(IoError::Busy);
@@ -359,7 +376,8 @@ impl IoBroker {
         self.queue_and_wait(Lane::Http, Op::Http, 0, body, answer_max, timeout)
     }
 
-    /// Queues one fingerprint prompt (`op` [`Op::BioSeal`] or [`Op::BioOpen`]) and returns its
+    /// Queues one fingerprint prompt (`op` [`Op::BioSeal`], [`Op::BioOpen`] or, since 2026-12-04 A5-5,
+    /// [`Op::ConfirmPrompt`]) and returns its
     /// id at once (2026-12-04 A5-4, module doc): its answer is read by [`Self::wait_prompt`] (at
     /// most `limit` bytes), never by the caller.
     ///
@@ -367,7 +385,7 @@ impl IoBroker {
     ///
     /// [`IoError::Busy`] for another op or a prompt already waiting, [`IoError::Poisoned`].
     pub fn submit_prompt(&self, op: Op, body: &[u8], limit: usize) -> Result<u64, IoError> {
-        if !matches!(op, Op::BioSeal | Op::BioOpen) {
+        if !matches!(op, Op::BioSeal | Op::BioOpen | Op::ConfirmPrompt) {
             return Err(IoError::Busy);
         }
         let mut state = self.lock()?;
@@ -636,13 +654,16 @@ impl IoBroker {
     /// HTTP lane for the life of the process. Any other frame is left as before (a Keystore
     /// request ends at its deadline; a lost cancel leaves the request to Java's own timeouts and
     /// repeated disconnects; a UI frame is gone). 2026-12-04 (A5-4 review): a fingerprint prompt
-    /// (ops 9, 10) is answered [`status::BIO_BLOCKED`] at once the same way — Java never showed it,
+    /// (ops 9, 10; since 2026-12-04 A5-5 also 14) is answered [`status::BIO_BLOCKED`] at once the same way — Java never showed it,
     /// so it would have held the one prompt place until its 3-minute deadline.
     pub fn undelivered(&self, frame: &[u8]) {
         if let Some((op, _kind, id, _body)) = parse_frame(frame) {
             if op == Op::Http.number() {
                 self.complete(id, status::OTHER, Zeroizing::new(Vec::new()));
-            } else if op == Op::BioSeal.number() || op == Op::BioOpen.number() {
+            } else if op == Op::BioSeal.number()
+                || op == Op::BioOpen.number()
+                || op == Op::ConfirmPrompt.number()
+            {
                 self.complete(id, status::BIO_BLOCKED, Zeroizing::new(Vec::new()));
             }
         }
@@ -847,6 +868,19 @@ mod tests {
         broker.undelivered(&super::frame_of(Op::BioSeal, 0, third, &[2; 40]));
         assert_eq!(
             broker.wait_prompt(third, SHORT).map(|_| ()),
+            Err(IoError::Status(status::BIO_BLOCKED))
+        );
+        // 2026-12-04 A5-5: fingerprint approval's prompt is a prompt like the others.
+        assert_eq!(
+            broker.request(Op::ConfirmPrompt, 0, &[], SHORT).map(|_| ()),
+            Err(IoError::Busy)
+        );
+        let fourth = broker
+            .submit_prompt(Op::ConfirmPrompt, &[5; 40], 33)
+            .unwrap();
+        broker.undelivered(&super::frame_of(Op::ConfirmPrompt, 0, fourth, &[5; 40]));
+        assert_eq!(
+            broker.wait_prompt(fourth, SHORT).map(|_| ()),
             Err(IoError::Status(status::BIO_BLOCKED))
         );
         assert_eq!(broker.waiting(), 0);

@@ -1627,6 +1627,54 @@ impl super::Screen<'_> {
             Ctl::button(CorePress::BioOn, text::BIO_ON.get(lang)).enabled(unlocked && can)
         }]));
         items.push(Item::CardEnd);
+        self.confirm_card(unlocked, items);
+    }
+
+    /// Settings → 보안 `지문 승인` (2026-12-04 A5-5, spec/15 §6.4; Android only): on, off or
+    /// unknown (§6.4: unknown blocks like on until the password turns it on again or off).
+    fn confirm_card(&self, unlocked: bool, items: &mut Vec<Item>) {
+        use crate::meta::BioConfirm;
+        let lang = self.settings.language;
+        let state = self
+            .meta
+            .as_ref()
+            .map_or(BioConfirm::Unknown, |meta| meta.bio_confirm);
+        items.push(Item::CardStart(Some(
+            text::CONFIRM_TITLE.get(lang).to_owned(),
+        )));
+        items.push(Item::Help(text::CONFIRM_HELP.get(lang).to_owned()));
+        items.push(Item::Help(text::CONFIRM_RISK.get(lang).to_owned()));
+        items.push(Item::Text(
+            match state {
+                BioConfirm::On => text::CONFIRM_STATE_ON,
+                BioConfirm::Off | BioConfirm::Never => text::CONFIRM_STATE_OFF,
+                BioConfirm::Unknown => text::CONFIRM_STATE_UNKNOWN,
+            }
+            .get(lang)
+            .to_owned(),
+        ));
+        let blocked = self.bio.confirm_blocked || state == BioConfirm::Unknown;
+        if self.bio.confirm_blocked && state != BioConfirm::Unknown {
+            items.push(Item::Muted(
+                text::CONFIRM_STATE_BLOCKED.get(lang).to_owned(),
+            ));
+        }
+        let mut row = Vec::new();
+        if state != BioConfirm::On || blocked {
+            let label = if blocked {
+                text::CONFIRM_RENEW
+            } else {
+                text::BIO_ON
+            };
+            row.push(Ctl::button(CorePress::BioConfirmOn, label.get(lang)).enabled(unlocked));
+        }
+        if state != BioConfirm::Off && state != BioConfirm::Never || blocked {
+            row.push(
+                Ctl::button(CorePress::BioConfirmOff, text::BIO_OFF.get(lang)).enabled(unlocked),
+            );
+        }
+        items.push(Item::Row(row));
+        items.push(Item::CardEnd);
     }
 
     fn security_section(&self, items: &mut Vec<Item>) {

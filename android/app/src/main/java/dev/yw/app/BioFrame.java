@@ -28,13 +28,20 @@ final class BioFrame {
 
     private BioFrame() {}
 
-    /** The length of the head before the texts: the key of a seal, the wrapped key of an open, -1 for another op. */
+    /**
+     * The length of the head before the texts: the key of a seal, the wrapped key of an open, the approval digest of a
+     * confirm (2026-12-04 A5-5), -1 for another op.
+     */
     static int head(int op) {
         if (op == IoFrame.OP_BIO_SEAL) {
             return IoFrame.KEY_LEN;
         }
         if (op == IoFrame.OP_BIO_OPEN) {
             return IoFrame.WRAPPED_LEN;
+        }
+        if (op == IoFrame.OP_CONFIRM) {
+            // 2026-12-04 A5-5: fingerprint approval's digest.
+            return IoFrame.DIGEST_LEN;
         }
         return -1;
     }
@@ -110,6 +117,35 @@ final class BioFrame {
             return IoFrame.DEVICE_LOCKED;
         }
         return sealSetup ? IoFrame.KEY_FAILED : IoFrame.BIO_BLOCKED;
+    }
+
+    /**
+     * Fingerprint approval's key status byte (2026-12-04 A5-5, spec/15 §6.4): 0 absent, 1 present and usable, 2
+     * permanently invalidated (an enrolment changed), 3 when the Keystore could not tell (Rust reads it as unknown and
+     * blocks; never "absent").
+     */
+    static int confirmState(boolean present, boolean invalidated, boolean failed) {
+        if (failed) {
+            return 3;
+        }
+        if (!present) {
+            return 0;
+        }
+        return invalidated ? 2 : 1;
+    }
+
+    /**
+     * Fingerprint approval's answer body after a success (2026-12-04 A5-5): level ‖ the 32-byte MAC the CryptoObject's
+     * Mac computed, or null when the MAC is not 32 bytes (Rust then reads no confirmation).
+     */
+    static byte[] confirmAnswer(int level, byte[] mac) {
+        if (mac == null || mac.length != IoFrame.DIGEST_LEN) {
+            return null;
+        }
+        byte[] out = new byte[1 + IoFrame.DIGEST_LEN];
+        out[0] = (byte) level;
+        System.arraycopy(mac, 0, out, 1, IoFrame.DIGEST_LEN);
+        return out;
     }
 
     /** The level byte for KeyInfo.getSecurityLevel(): 0 software, 1 TEE, 2 StrongBox, 3 for an unknown level. */

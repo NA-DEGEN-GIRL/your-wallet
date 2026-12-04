@@ -38,10 +38,13 @@ use crate::flow::evm::prepare::{
     PrepareJob, PrepareOutcome, PrepareResult, Prepared, ResimJob, ResimKind, ResimResult,
 };
 use crate::logging::{self, Field};
+use crate::meta::BioConfirm;
 use crate::wallet::Wallet;
+use crate::wallet::app_bio::ConfirmAsk;
 use crate::wallet::app_evm::{AppApproval, QueuedItem};
 use crate::wallet::app_llm::log_request;
 use crate::wallet::approval_flow::{AiFlow, AiReserved, ApprovalFlow};
+use crate::workers::key::bio::{BioJob, ConfirmEnd};
 use crate::workers::rpc::RpcJob;
 
 const SKIP_BLOCKED: Text = text::AI_SKIP_BLOCKED;
@@ -1247,6 +1250,8 @@ impl Wallet {
         // `Effect::Approval(Close)`, whose executor arm (`close_approval_shell`) then drops the AI
         // body, stops the timer, destroys the panel and the window and raises the main window, in
         // that order (were inline here).
+        // 2026-12-04 (A5-5, spec/15 §6.4): a fingerprint approval of this window ends with it.
+        self.confirm_abandon();
         if let Some(mut flow) = self.evm.approval.take() {
             if let Some(request) = flow.issued() {
                 self.evm.store.reject(request.id);
@@ -1509,7 +1514,7 @@ impl Wallet {
             flow.resim_replaced(request.clone(), prepared);
         }
         if click && kind == ResimKind::Same {
-            self.consume_and_sign();
+            self.consume_or_confirm();
             return;
         }
         if let Some(flow) = self.evm.approval.as_mut() {
@@ -1587,7 +1592,7 @@ impl Wallet {
         };
         if flow.prepared().is_none() {
             flow.begin_submit();
-            self.consume_and_sign();
+            self.consume_or_confirm();
             return;
         }
         flow.begin_submit();
@@ -1598,7 +1603,129 @@ impl Wallet {
         if needs_resimulation(&request.simulation, received, now) {
             self.start_resimulation(true);
         } else {
+            self.consume_or_confirm();
+        }
+    }
+
+    /// The step right before the consume (2026-12-04 A5-5, spec/15 §6.4, spec/04 §3.4 note): the
+    /// gate passed and a re-simulation kept the content. Without the shell's fingerprint service
+    /// (Windows) the consume follows at once, as before. On Android the key worker decides with
+    /// the meta's switch (`BioJob::Confirm`: skip, prompt, blocked or unknown); its answer comes
+    /// back through [`Self::on_confirm_end`], which takes it only for this window, digest and
+    /// view. A run blocked before asks nothing and stays blocked.
+    fn consume_or_confirm(&mut self) {
+        if !self.services.biometrics {
             self.consume_and_sign();
+            return;
+        }
+        let now = self.clock.now_ms();
+        // A meta not loaded is "unknown" (fail closed).
+        let state = self
+            .meta
+            .as_ref()
+            .map_or(BioConfirm::Unknown, |meta| meta.bio_confirm);
+        let blocked = self.bio.confirm_blocked;
+        let Some(flow) = self.evm.approval.as_mut() else {
+            return;
+        };
+        let Some(digest) = flow.issued().map(|request| request.digest) else {
+            return;
+        };
+        let shown = flow.shown();
+        if blocked {
+            flow.confirm_refused(false, now);
+            self.emit(Effect::Approval(ApprovalEffect::RepaintBar { shown }));
+            return;
+        }
+        let view_rev = flow.view_rev();
+        let lang = flow.lang();
+        flow.confirm_asked(now);
+        self.bio.confirm_seq = self.bio.confirm_seq.wrapping_add(1).max(1);
+        let id = self.bio.confirm_seq;
+        self.bio.confirm = Some(ConfirmAsk {
+            id,
+            shown,
+            digest,
+            view_rev,
+        });
+        self.emit(Effect::Approval(ApprovalEffect::RepaintBar { shown }));
+        self.key(KeyJob::Bio(BioJob::Confirm {
+            id,
+            digest,
+            state,
+            texts: Self::bio_confirm_texts(lang),
+        }));
+    }
+
+    /// Fingerprint approval's answer (2026-12-04 A5-5, spec/15 §6.4): taken only for the ask still
+    /// waiting, and only while the window, the issued digest and the view it was asked for are the
+    /// ones shown (anything else was cancelled with its prompt and is dropped here). Skip and
+    /// confirmed consume; back returns to the approval with the arm delay again; blocked and
+    /// unknown refuse this window and every approval of this run until the password chooses, and
+    /// write "unknown" to the meta when blocked or when the evidence is on the device.
+    pub(crate) fn on_confirm_end(&mut self, id: u64, end: ConfirmEnd) {
+        let Some(ask) = self.bio.confirm.filter(|ask| ask.id == id) else {
+            return;
+        };
+        self.bio.confirm = None;
+        let current = self.evm.approval.as_ref().map(|flow| {
+            (
+                flow.shown(),
+                flow.issued().map(|request| request.digest),
+                flow.view_rev(),
+            )
+        });
+        if current != Some((ask.shown, Some(ask.digest), ask.view_rev)) {
+            logging::warn("app", "approval.confirm_stale", &[]);
+            return;
+        }
+        let now = self.clock.now_ms();
+        let refused = match end {
+            ConfirmEnd::Skip | ConfirmEnd::Confirmed => {
+                self.consume_and_sign();
+                return;
+            }
+            ConfirmEnd::Back => None,
+            ConfirmEnd::Blocked(_) => Some((false, true)),
+            ConfirmEnd::Unknown { write } => Some((true, write)),
+        };
+        if let Some((_, write)) = refused {
+            self.bio.confirm_blocked = true;
+            if write {
+                self.bio_confirm_meta(BioConfirm::Unknown);
+            }
+        }
+        if let Some(flow) = self.evm.approval.as_mut() {
+            match refused {
+                None => flow.confirm_back(now),
+                Some((unknown, _)) => flow.confirm_refused(unknown, now),
+            }
+        }
+        self.emit(Effect::Approval(ApprovalEffect::RepaintBar {
+            shown: ask.shown,
+        }));
+    }
+
+    /// The fingerprint approval waiting is over before its answer (2026-12-04 A5-5): its prompt
+    /// closes (`BioJob::ConfirmCancel`) and its answer will be dropped; while its window is still
+    /// shown (a new view: a display change, a rebuild) the approval is back with the arm delay.
+    /// Nothing while none waits (always on Windows).
+    fn confirm_abandon(&mut self) {
+        let Some(ask) = self.bio.confirm.take() else {
+            return;
+        };
+        self.key(KeyJob::Bio(BioJob::ConfirmCancel { id: ask.id }));
+        let now = self.clock.now_ms();
+        if let Some(flow) = self
+            .evm
+            .approval
+            .as_mut()
+            .filter(|flow| flow.shown() == ask.shown)
+        {
+            flow.confirm_back(now);
+            self.emit(Effect::Approval(ApprovalEffect::RepaintBar {
+                shown: ask.shown,
+            }));
         }
     }
 
@@ -2302,6 +2429,7 @@ impl Wallet {
                 connect_view.testnet = testnet;
                 connect_view.chain = chain_badge;
                 flow.set_view(connect_view, now);
+                self.confirm_abandon();
                 // A connect window has no AI body (spec/06 §3.1), so `Rebuilt` invalidates the
                 // window and the panel only, as before.
                 self.emit(Effect::Approval(ApprovalEffect::Rebuilt {
@@ -2367,6 +2495,9 @@ impl Wallet {
                     return;
                 }
                 flow.set_view(view, now);
+                // 2026-12-04 (A5-5, spec/15 §6.4): a new view ends a fingerprint approval asked
+                // from the one before (its prompt closes; the approval is back with the arm delay).
+                self.confirm_abandon();
                 // The risk level or the acknowledgement may have changed (held_for_ack): the AI
                 // body is invalidated too.
                 self.emit(Effect::Approval(ApprovalEffect::Rebuilt {

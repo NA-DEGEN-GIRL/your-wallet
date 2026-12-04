@@ -729,6 +729,44 @@ impl ApprovalFlow {
         self.resim_click = false;
     }
 
+    // ----- fingerprint approval (2026-12-04 A5-5, spec/15 §6.4; Android only) ------------------
+
+    /// The approval passed its gate (and its re-simulation kept the content): a fingerprint is
+    /// asked for before the consume. The status says so; a fresh interaction, so `거부`, Escape
+    /// and the expiry still end the window while the system prompt is up (as after a dispatched
+    /// re-simulation); `submitting` stays set (C1: no second approval meanwhile).
+    pub(crate) fn confirm_asked(&mut self, now: u64) {
+        self.status = Some(text::CONFIRM_WAIT.get(self.lang).to_owned());
+        let _ = self.session.restart_interaction(now);
+    }
+
+    /// The prompt ended without a fingerprint ((가) back, spec/15 §6.4 decided (2)): back to the
+    /// approval, not a rejection. The window lost its focus to the system prompt, so the arm delay
+    /// starts again (spec/15 §8.4); the checkbox stays.
+    pub(crate) fn confirm_back(&mut self, now: u64) {
+        self.status = Some(text::CONFIRM_BACK.get(self.lang).to_owned());
+        self.session.gate.submitting = false;
+        let _ = self.session.restart_interaction(now);
+        self.session.restart_arm_delay(now);
+    }
+
+    /// Blocked or unknown ((나), spec/15 §6.4, §18 73): the status says why and what to do; this
+    /// window stays unapprovable (`submitting` stays set) and only `거부`, Escape or the expiry end
+    /// it.
+    pub(crate) fn confirm_refused(&mut self, unknown: bool, now: u64) {
+        self.status = Some(
+            if unknown {
+                text::CONFIRM_UNKNOWN
+            } else {
+                text::CONFIRM_BLOCKED
+            }
+            .get(self.lang)
+            .to_owned(),
+        );
+        self.session.gate.submitting = true;
+        let _ = self.session.restart_interaction(now);
+    }
+
     /// The re-simulated request is shown (no click, or not `Same`): the status says what changed,
     /// then the content is replaced (a new approval).
     pub(crate) fn resim_shown(&mut self, kind: ResimKind, request: ApprovalRequest, now: u64) {

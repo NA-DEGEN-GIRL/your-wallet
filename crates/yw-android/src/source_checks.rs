@@ -225,7 +225,8 @@ fn only_the_create_request_makes_the_device_key() {
 /// `BioKeys` deletes and makes it (turning it on makes a new one over the old, turning it off
 /// deletes it), and only it, by its own constant. Collects the lines that name a delete, a key
 /// spec, a key generation or the constant; the other `refused` words and the device-key aliases
-/// are refused there.
+/// are refused there. 2026-12-04 (A5-5, spec/15 §6.4): and fingerprint approval's `yw.confirm.v1`,
+/// by its own constant `CONFIRM_ALIAS` (made over the old one, deleted when turned off).
 fn bio_key_line(line: &str, refused: &[&str], bio: &mut Vec<String>) {
     if [
         "deleteEntry",
@@ -256,6 +257,7 @@ fn bio_key_line(line: &str, refused: &[&str], bio: &mut Vec<String>) {
 /// `IoFrame.java` and the pinned `DeviceKeys.java` lines, and `make` refuses a 0 right after
 /// `nextNumber`; before, only `deleteEntry` and the builder line were checked.
 #[test]
+#[expect(clippy::too_many_lines, reason = "one pinned list per Java key")]
 fn no_device_key_is_deleted_or_made_over() {
     const REFUSED: [&str; 5] = [
         "deleteEntry",
@@ -276,7 +278,7 @@ fn no_device_key_is_deleted_or_made_over() {
         let text = std::fs::read_to_string(&path).unwrap();
         read += 1;
         for line in code_lines(&text) {
-            if line.contains("\"yw.bio") {
+            if line.contains("\"yw.bio") || line.contains("\"yw.confirm") {
                 assert_eq!(name, "BioKeys.java", "{line}");
             }
             if name == "BioKeys.java" {
@@ -305,12 +307,17 @@ fn no_device_key_is_deleted_or_made_over() {
         bio,
         [
             "static final String ALIAS = \"yw.bio.v1\";",
+            "static final String CONFIRM_ALIAS = \"yw.confirm.v1\";",
             "store.deleteEntry(ALIAS);",
+            "store.deleteEntry(CONFIRM_ALIAS);",
+            "store.deleteEntry(CONFIRM_ALIAS);",
+            "KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(CONFIRM_ALIAS, KeyProperties.PURPOSE_SIGN)",
+            "return generator.generateKey();",
             "store.deleteEntry(ALIAS);",
             "KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(ALIAS,",
             "return generator.generateKey();",
         ],
-        "BioKeys names only yw.bio.v1"
+        "BioKeys names only yw.bio.v1 and yw.confirm.v1"
     );
     assert_eq!(builders.len(), 1, "{builders:?}");
     assert_eq!(builders[0].0, "DeviceKeys.java");

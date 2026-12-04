@@ -13,9 +13,9 @@ use yw_engine::apikeys::ApiKeys;
 use yw_engine::app_store::{AppStore, SealedRead};
 use yw_engine::cmd::{Cmd, CorePress, Press};
 use yw_engine::effect::Effect;
-use yw_engine::events::{KeyJob, KeyOutcome, KeyResult, UiEvent};
+use yw_engine::events::{KeyJob, KeyOutcome, KeyResult, MetaLoaded, SidecarMoves, UiEvent};
 use yw_engine::form::PressInput;
-use yw_engine::meta::Meta;
+use yw_engine::meta::{BioConfirm, Meta};
 use yw_engine::screen::SettingsSection;
 use yw_engine::screen::facts::{PipeStatus, PlatformFlags, ScreenFacts};
 use yw_engine::secret::{SecretEffect, SecretKind};
@@ -111,11 +111,44 @@ impl ScreenFacts for Facts {
     }
 }
 
+/// A vault file one generation old (2026-12-04 A5-5: the rollback notice's store).
+struct OldVault;
+
+impl AppStore for OldVault {
+    fn write_settings(&self, _json: &[u8]) -> bool {
+        true
+    }
+
+    fn read_sealed_keys(&self) -> SealedRead {
+        SealedRead::NotFound
+    }
+
+    fn write_sealed_keys(&self, _plain: &[u8]) -> bool {
+        true
+    }
+
+    fn vault_file_info(&self) -> Option<(u64, u64)> {
+        Some((1, 0))
+    }
+
+    fn prev_exists(&self, _kind: FileKind) -> bool {
+        false
+    }
+
+    fn reset_candidates(&self, _include_settings: bool) -> Vec<String> {
+        Vec::new()
+    }
+}
+
 /// A wallet at its start, with or without the platform's fingerprint service.
 fn wallet(biometrics: bool) -> Wallet {
+    wallet_on(Box::new(NoFiles), biometrics)
+}
+
+fn wallet_on(store: Box<dyn AppStore>, biometrics: bool) -> Wallet {
     let clock = Arc::new(TestClock(AtomicU64::new(1_000_000)));
     Wallet::new(
-        Box::new(NoFiles),
+        store,
         Services {
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
@@ -336,10 +369,24 @@ fn the_meta_and_the_file_follow_each_other() {
             file: true,
         },
     );
-    assert!(matches!(
-        jobs(&wallet).as_slice(),
-        [KeyJob::Bio(BioJob::Disable { password: None })]
-    ));
+    // 2026-12-04 (A5-5, spec/15 §6.4 (ㄴ), §18 96 (5)): fingerprint approval's "no value" with the
+    // file there is "unknown", saved ahead of the delete (the same queue), and kept after it.
+    let queued = jobs(&wallet);
+    assert!(
+        matches!(
+            queued.as_slice(),
+            [
+                KeyJob::SaveMeta { meta },
+                KeyJob::Bio(BioJob::Disable { password: None })
+            ] if meta.bio_confirm == BioConfirm::Unknown
+        ),
+        "{queued:?}"
+    );
+    bio(&mut wallet, BioOutcome::Disabled(Ok(())));
+    assert_eq!(
+        wallet.meta.as_ref().map(|meta| meta.bio_confirm),
+        Some(BioConfirm::Unknown)
+    );
     let shown = drawn(&wallet);
     assert!(shown.contains("BioOn") && !shown.contains("BioOff"));
     press(&mut wallet, CorePress::BioOn);
@@ -459,4 +506,160 @@ fn an_answer_from_before_a_lock_is_dropped() {
         }),
     })));
     assert!(!drawn(&wallet).contains("BioUnlock"));
+}
+
+/// The key worker loaded `meta`.
+fn meta_loaded(wallet: &mut Wallet, meta: Meta) {
+    answer(
+        wallet,
+        KeyOutcome::Meta(Ok(MetaLoaded {
+            meta: Box::new(meta),
+            mismatch: false,
+            prefs_reset: false,
+            has_mnemonic: true,
+            zec_keys: Vec::new(),
+            mnemonics: Vec::new(),
+        })),
+    );
+}
+
+fn unlocked(wallet: &mut Wallet) {
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.screen = Screen::Settings(SettingsSection::Security);
+}
+
+fn saved_confirm(jobs: &[KeyJob]) -> Vec<BioConfirm> {
+    jobs.iter()
+        .filter_map(|job| match job {
+            KeyJob::SaveMeta { meta } => Some(meta.bio_confirm),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 2026-12-04 (A5-5, spec/15 §6.4 (ㄷ)): a meta an E-VLT-006 choice started afresh or took from
+/// `.prev` makes fingerprint approval "unknown" when it loads, whatever it says, and saves it;
+/// Windows changes nothing.
+#[test]
+fn a_restarted_meta_makes_fingerprint_approval_unknown() {
+    for use_prev in [false, true] {
+        for biometrics in [true, false] {
+            let mut wallet = wallet(biometrics);
+            unlocked(&mut wallet);
+            let mut meta = Meta::new_in(Lang::Ko);
+            meta.bio_confirm = BioConfirm::Off;
+            wallet.meta = Some(meta.clone());
+            answer(
+                &mut wallet,
+                KeyOutcome::SidecarResolved {
+                    kind: FileKind::Meta,
+                    use_prev,
+                    result: Ok(SidecarMoves::default()),
+                },
+            );
+            let _ = jobs(&wallet);
+            meta_loaded(&mut wallet, meta.clone());
+            let expected = if biometrics {
+                BioConfirm::Unknown
+            } else {
+                BioConfirm::Off
+            };
+            assert_eq!(
+                wallet.meta.as_ref().map(|meta| meta.bio_confirm),
+                Some(expected),
+                "{use_prev} {biometrics}"
+            );
+            let saved = saved_confirm(&jobs(&wallet));
+            assert_eq!(
+                saved.contains(&BioConfirm::Unknown),
+                biometrics,
+                "{saved:?}"
+            );
+            // The next load (no choice in between) keeps what the meta says.
+            meta_loaded(&mut wallet, meta.clone());
+            assert_eq!(
+                wallet.meta.as_ref().map(|meta| meta.bio_confirm),
+                Some(BioConfirm::Off)
+            );
+        }
+    }
+}
+
+/// 2026-12-04 (A5-5, spec/15 §6.4 (ㄹ)): a vault rollback notice makes fingerprint approval
+/// "unknown" (saved with the meta); Windows changes nothing.
+#[test]
+fn a_rollback_notice_makes_fingerprint_approval_unknown() {
+    for biometrics in [true, false] {
+        let mut wallet = wallet_on(Box::new(OldVault), biometrics);
+        unlocked(&mut wallet);
+        let mut meta = Meta::new_in(Lang::Ko);
+        meta.bio_confirm = BioConfirm::On;
+        meta.security.vault_generation_seen = 5;
+        meta_loaded(&mut wallet, meta);
+        let expected = if biometrics {
+            BioConfirm::Unknown
+        } else {
+            BioConfirm::On
+        };
+        assert_eq!(
+            wallet.meta.as_ref().map(|meta| meta.bio_confirm),
+            Some(expected),
+            "{biometrics}"
+        );
+        if biometrics {
+            assert!(saved_confirm(&jobs(&wallet)).contains(&BioConfirm::Unknown));
+        }
+    }
+}
+
+/// 2026-12-04 (A5-5, spec/15 §6.4): Settings → 보안 `지문 승인`: the card's buttons by state
+/// (unknown offers both, each through W03); turning it off writes "off" before the key's delete
+/// (same queue), turning it on writes "on" after the key was made; a failed delete says so.
+#[test]
+fn the_fingerprint_approval_card_and_its_switch() {
+    let mut wallet = wallet(true);
+    unlocked(&mut wallet);
+    for (state, on, off) in [
+        (BioConfirm::Never, true, false),
+        (BioConfirm::Off, true, false),
+        (BioConfirm::On, false, true),
+        (BioConfirm::Unknown, true, true),
+    ] {
+        let mut meta = Meta::new_in(Lang::Ko);
+        meta.bio_confirm = state;
+        wallet.meta = Some(meta);
+        let shown = drawn(&wallet);
+        assert_eq!(shown.contains("BioConfirmOn"), on, "{state:?}");
+        assert_eq!(shown.contains("BioConfirmOff"), off, "{state:?}");
+    }
+    press(&mut wallet, CorePress::BioConfirmOff);
+    assert_eq!(opened(&mut wallet), [SecretKind::ConfirmPassword]);
+    // The worker checked the password of "off".
+    bio(&mut wallet, BioOutcome::ConfirmSet(Ok(false)));
+    let queued = jobs(&wallet);
+    assert!(
+        matches!(
+            queued.as_slice(),
+            [KeyJob::SaveMeta { meta }, KeyJob::Bio(BioJob::ConfirmDelete)]
+                if meta.bio_confirm == BioConfirm::Off
+        ),
+        "{queued:?}"
+    );
+    bio(&mut wallet, BioOutcome::ConfirmDeleted(false));
+    assert_eq!(
+        wallet.info.as_deref(),
+        Some(text::CONFIRM_DELETE_FAILED.get(Lang::Ko))
+    );
+    // The worker made the key of "on".
+    bio(&mut wallet, BioOutcome::ConfirmSet(Ok(true)));
+    assert_eq!(saved_confirm(&jobs(&wallet)), [BioConfirm::On]);
+    // Windows draws no card.
+    let mut windows = self::wallet(false);
+    unlocked(&mut windows);
+    windows.meta = Some(Meta::new_in(Lang::Ko));
+    assert!(!drawn(&windows).contains("BioConfirm"));
+    press(&mut windows, CorePress::BioConfirmOn);
+    assert!(opened(&mut windows).is_empty());
 }

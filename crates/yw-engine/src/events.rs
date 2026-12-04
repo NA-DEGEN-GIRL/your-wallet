@@ -1679,7 +1679,8 @@ mod tests {
     /// 2026-12-04 (A5-4 review, spec/15 §6.2): the lock screen's fingerprint jobs (`Peek`, the
     /// `지문으로 잠금 해제` press) queued at the lock's epoch or later survive that lock like a
     /// typed `Unlock`; one from before it, a prompt's answer of any epoch, turning it on or off
-    /// are cancelled, and what they report carries no bio key (only a name).
+    /// are cancelled, and what they report carries no bio key (only a name). 2026-12-04 (A5-5):
+    /// so are fingerprint approval's jobs (the lock closes every approval window).
     #[test]
     fn a_lock_keeps_only_the_lock_screens_fingerprint_jobs() {
         use crate::workers::key::bio::{BioFail, BioJob, BioKey, BioReply, BioTexts};
@@ -1712,9 +1713,28 @@ mod tests {
             KeyJob::Bio(BioJob::Arm {
                 password: yw_core::secret::Zeroizing::new(b"p".to_vec()),
                 texts: texts(),
+                confirm: true,
             }),
         );
         queue.push(2, KeyJob::Bio(BioJob::Disable { password: None }));
+        // 2026-12-04 A5-5: a fingerprint approval's jobs belong to the session the lock ends.
+        queue.push(
+            2,
+            KeyJob::Bio(BioJob::Confirm {
+                id: 1,
+                digest: [1; 32],
+                state: crate::meta::BioConfirm::On,
+                texts: texts(),
+            }),
+        );
+        queue.push(2, KeyJob::Bio(BioJob::ConfirmCancel { id: 1 }));
+        queue.push(
+            2,
+            KeyJob::Bio(BioJob::ConfirmOn {
+                password: yw_core::secret::Zeroizing::new(b"p".to_vec()),
+            }),
+        );
+        queue.push(2, KeyJob::Bio(BioJob::ConfirmDelete));
         let cancelled = queue.cancel_pending(2);
         let names: Vec<(u64, &str)> = cancelled
             .iter()
@@ -1730,6 +1750,10 @@ mod tests {
                 (3, "BioAnswer"),
                 (2, "BioArm"),
                 (2, "BioDisable"),
+                (2, "BioConfirm"),
+                (2, "BioConfirmCancel"),
+                (2, "BioConfirmOn"),
+                (2, "BioConfirmDelete"),
             ]
         );
         for (_, job) in cancelled {

@@ -28,6 +28,18 @@
 //!   rotation starts; it is refused when the delete fails) and the reset delete the file and the
 //!   key. A meta that says off while a file is there deletes them too (the wallet asks with
 //!   [`BioJob::Disable`] and no password).
+//!
+//! Fingerprint approval (spec/15 §6.4; 2026-12-04 A5-5): the Keystore key `yw.confirm.v1`
+//! (HMAC-SHA256, per-use `BIOMETRIC_STRONG`, invalidated by enrolment, unlocked device required)
+//! wraps nothing. [`BioJob::Confirm`] runs right before an approval's `consume`: the meta's
+//! three-state switch, the key's state and `bio.ywb` decide first ([`confirm_gate`]); only an
+//! "on" with its key starts a prompt ([`BioPrompt::Confirm`]) whose success is the MAC over that
+//! approval's digest computed with a fresh operation ([`BioReply::Confirmed`]). Everything else
+//! that is not "off" ends blocked or unknown, never in a consume (the wallet decides what to show
+//! and binds the answer to the window, digest and view it asked for). Turning it on makes a new
+//! key after the password ([`BioJob::ConfirmOn`], or with [`BioJob::Arm`]'s `confirm`); turning it
+//! off checks the password ([`BioJob::ConfirmOff`]), the wallet writes "off", then
+//! [`BioJob::ConfirmDelete`] deletes the key (a death in between reads as "unknown").
 
 use core::fmt;
 use std::path::Path;
@@ -43,6 +55,10 @@ use super::platform::KdfRuns;
 use super::{KeyWorker, password};
 use crate::events::KeyOutcome;
 use crate::logging::{self, Field};
+use crate::meta::BioConfirm;
+
+/// The length of an approval digest a confirmation prompt is bound to (spec/03 §11.4).
+pub const DIGEST_LEN: usize = 32;
 
 /// The prompt's texts, from the engine's catalogue in the app language (Java holds no fixed text,
 /// spec/15 §3.3). Not secret.
@@ -110,6 +126,93 @@ pub enum BioPrompt<'a> {
         /// The prompt's texts.
         texts: &'a BioTexts,
     },
+    /// Fingerprint approval (2026-12-04 A5-5, spec/15 §6.4): after a fingerprint, the MAC of
+    /// `digest` with a fresh `yw.confirm.v1` operation (the MAC itself is not used).
+    Confirm {
+        /// The approval digest the prompt is for.
+        digest: &'a [u8; DIGEST_LEN],
+        /// The prompt's texts.
+        texts: &'a BioTexts,
+    },
+}
+
+/// What the Keystore says of `yw.confirm.v1` (2026-12-04 A5-5, spec/15 §6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmKey {
+    /// No such key.
+    Absent,
+    /// The key is there and its operation can be set up.
+    Present,
+    /// The key is there but permanently invalidated (a finger added, every finger removed).
+    Invalid,
+    /// The Keystore did not answer (fail closed: never read as absent).
+    Unknown,
+}
+
+/// Why a fingerprint approval is blocked (spec/15 §6.4 (나); the password turns it off or makes
+/// the key again).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmBlock {
+    /// `yw.confirm.v1` is missing or invalidated.
+    KeyLost,
+    /// The prompt failed: a lockout that arrived, another error, a success that was no
+    /// fingerprint or whose operation failed, a key of a refused level, no answer in time.
+    Failed,
+    /// The device cannot ask now (an unmeasured version, no strong fingerprint, no answer).
+    Unavailable,
+}
+
+/// How a fingerprint approval ended (spec/15 §6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmEnd {
+    /// Off (or never on, with nothing of it left): the approval goes on as without it.
+    Skip,
+    /// A strong fingerprint and the MAC over the digest asked for.
+    Confirmed,
+    /// (가) back to the approval window, the arm delay again (the negative button, error 5 or
+    /// 10, the device locked).
+    Back,
+    /// (나) blocked.
+    Blocked(ConfirmBlock),
+    /// The switch is not known (spec/15 §6.4 (ㄱ)–(ㄹ)): blocked like "on"; the meta gets
+    /// "unknown" when `write`.
+    Unknown {
+        /// The evidence is on the device (a key or `bio.ywb` without a value): write it down.
+        write: bool,
+    },
+}
+
+/// What fingerprint approval does before any prompt (2026-12-04 A5-5, spec/15 §6.4; pure,
+/// table-tested): `None` starts the prompt (on, with its key), anything else ends here. `file`:
+/// `bio.ywb` exists (`None`: it could not be read).
+#[must_use]
+pub const fn confirm_gate(
+    state: BioConfirm,
+    key: ConfirmKey,
+    file: Option<bool>,
+) -> Option<ConfirmEnd> {
+    Some(match (state, key) {
+        (BioConfirm::On, ConfirmKey::Present) => return None,
+        (BioConfirm::On, ConfirmKey::Absent | ConfirmKey::Invalid) => {
+            ConfirmEnd::Blocked(ConfirmBlock::KeyLost)
+        }
+        (BioConfirm::On, ConfirmKey::Unknown) => ConfirmEnd::Blocked(ConfirmBlock::Unavailable),
+        (BioConfirm::Unknown, _) => ConfirmEnd::Unknown { write: false },
+        // (ㄱ) no value or "off", but the key is there.
+        (BioConfirm::Off | BioConfirm::Never, ConfirmKey::Present | ConfirmKey::Invalid) => {
+            ConfirmEnd::Unknown { write: true }
+        }
+        (BioConfirm::Off | BioConfirm::Never, ConfirmKey::Unknown) => {
+            ConfirmEnd::Unknown { write: false }
+        }
+        (BioConfirm::Off, ConfirmKey::Absent) => ConfirmEnd::Skip,
+        // (ㄴ) no value, but `bio.ywb` is there; all three absent is "never on".
+        (BioConfirm::Never, ConfirmKey::Absent) => match file {
+            Some(false) => ConfirmEnd::Skip,
+            Some(true) => ConfirmEnd::Unknown { write: true },
+            None => ConfirmEnd::Unknown { write: false },
+        },
+    })
 }
 
 /// Where the Keystore made `yw.bio.v1` (spec/15 §6.1 (3)).
@@ -136,6 +239,12 @@ pub enum BioReply {
     },
     /// [`BioPrompt::Open`]: the bio key.
     Opened(BioKey),
+    /// [`BioPrompt::Confirm`]: the MAC was computed after a fingerprint (2026-12-04 A5-5); the
+    /// level of `yw.confirm.v1`.
+    Confirmed {
+        /// Where the key lives.
+        level: KeyLevel,
+    },
 }
 
 impl fmt::Debug for BioReply {
@@ -143,6 +252,7 @@ impl fmt::Debug for BioReply {
         match self {
             Self::Sealed { level, .. } => write!(formatter, "Sealed({level:?})"),
             Self::Opened(_) => formatter.write_str("Opened(..)"),
+            Self::Confirmed { level } => write!(formatter, "Confirmed({level:?})"),
         }
     }
 }
@@ -192,6 +302,20 @@ pub trait BioPlatform: Send {
     /// Whether a key at `level` may be used (spec/15 §6.1 (3): the TEE or `StrongBox`; a
     /// software key only in a test build).
     fn level_ok(&self, level: KeyLevel) -> bool;
+    /// What the Keystore says of `yw.confirm.v1` (2026-12-04 A5-5).
+    fn confirm_key(&self) -> ConfirmKey;
+    /// Makes a new `yw.confirm.v1` over any old one and returns its level.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError`] when no key was made.
+    fn confirm_make(&self) -> Result<KeyLevel, StorageError>;
+    /// Deletes `yw.confirm.v1` (already absent is fine).
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError`] when it could not be deleted.
+    fn confirm_delete(&self) -> Result<(), StorageError>;
 }
 
 /// A fingerprint job of the key worker.
@@ -209,7 +333,41 @@ pub enum BioJob {
         password: Zeroizing<Vec<u8>>,
         /// The prompt's texts.
         texts: BioTexts,
+        /// Fingerprint approval is on with it by default (2026-12-04 A5-5, spec/15 §6.4): after
+        /// the seal, `yw.confirm.v1` is made too ([`BioOutcome::ConfirmSet`] follows).
+        confirm: bool,
     },
+    /// Fingerprint approval for the approval `id` (2026-12-04 A5-5, spec/15 §6.4): the gate, then
+    /// the prompt bound to `digest`; [`BioOutcome::Confirm`] or [`BioOutcome::ConfirmPrompting`].
+    Confirm {
+        /// The wallet's number of this ask.
+        id: u64,
+        /// The issued request's approval digest.
+        digest: [u8; DIGEST_LEN],
+        /// The meta's switch.
+        state: BioConfirm,
+        /// The prompt's texts.
+        texts: BioTexts,
+    },
+    /// The ask `id` is over (its window closed, its view or digest changed): its prompt closes and
+    /// its answer is dropped. Nothing for another id.
+    ConfirmCancel {
+        /// The wallet's number of the ask.
+        id: u64,
+    },
+    /// Turn fingerprint approval on, or make its key again: the password (W03), then a new key.
+    ConfirmOn {
+        /// The wallet password.
+        password: Zeroizing<Vec<u8>>,
+    },
+    /// Turn it off: the password only (the wallet writes "off", then asks
+    /// [`Self::ConfirmDelete`]).
+    ConfirmOff {
+        /// The wallet password.
+        password: Zeroizing<Vec<u8>>,
+    },
+    /// Delete `yw.confirm.v1` (after the meta says "off").
+    ConfirmDelete,
     /// Turn it off: delete the file and the key; with the password when the user asked (W03),
     /// without when the meta says off and a file was left.
     Disable {
@@ -234,6 +392,11 @@ impl BioJob {
             Self::Unlock { .. } => "BioUnlock",
             Self::Arm { .. } => "BioArm",
             Self::Disable { .. } => "BioDisable",
+            Self::Confirm { .. } => "BioConfirm",
+            Self::ConfirmCancel { .. } => "BioConfirmCancel",
+            Self::ConfirmOn { .. } => "BioConfirmOn",
+            Self::ConfirmOff { .. } => "BioConfirmOff",
+            Self::ConfirmDelete => "BioConfirmDelete",
             Self::Answer { .. } => "BioAnswer",
         }
     }
@@ -308,24 +471,47 @@ pub enum BioOutcome {
     Disabled(Result<(), VaultError>),
     /// A fingerprint unlock ended without unlocking (an unlock is `KeyOutcome::Status`).
     UnlockEnded(BioUnlockEnd),
+    /// Fingerprint approval `id` has its prompt up (2026-12-04 A5-5).
+    ConfirmPrompting {
+        /// The wallet's number of the ask.
+        id: u64,
+    },
+    /// Fingerprint approval `id` ended.
+    Confirm {
+        /// The wallet's number of the ask.
+        id: u64,
+        /// How.
+        end: ConfirmEnd,
+    },
+    /// Turning fingerprint approval on (`Ok(true)`: the key was made) or the password of turning
+    /// it off (`Ok(false)`: checked), or why not (nothing changed).
+    ConfirmSet(Result<bool, BioRefusal>),
+    /// `yw.confirm.v1` was deleted (`false`: it could not be).
+    ConfirmDeleted(bool),
 }
 
 /// What the worker holds while a prompt is up.
 pub(super) enum BioPending {
-    /// Turning on: the bio key and the password for `seal_bio` (wiped on drop).
+    /// Turning on: the bio key and the password for `seal_bio` (wiped on drop); `confirm`: make
+    /// `yw.confirm.v1` after the seal.
     Seal {
         ticket: u64,
         key: BioKey,
         password: Zeroizing<Vec<u8>>,
+        confirm: bool,
     },
     /// Unlocking.
     Open { ticket: u64 },
+    /// Fingerprint approval of the wallet's ask `id`.
+    Confirm { ticket: u64, id: u64 },
 }
 
 impl BioPending {
     const fn ticket(&self) -> u64 {
         match self {
-            Self::Seal { ticket, .. } | Self::Open { ticket } => *ticket,
+            Self::Seal { ticket, .. } | Self::Open { ticket } | Self::Confirm { ticket, .. } => {
+                *ticket
+            }
         }
     }
 }
@@ -338,6 +524,19 @@ fn storage_word(error: StorageError) -> &'static str {
     crate::errors::storage_name(error)
 }
 
+/// A log word for a confirmation's end (names only, D28).
+const fn confirm_word(end: ConfirmEnd) -> &'static str {
+    match end {
+        ConfirmEnd::Skip => "skip",
+        ConfirmEnd::Confirmed => "confirmed",
+        ConfirmEnd::Back => "back",
+        ConfirmEnd::Blocked(ConfirmBlock::KeyLost) => "key_lost",
+        ConfirmEnd::Blocked(ConfirmBlock::Failed) => "failed",
+        ConfirmEnd::Blocked(ConfirmBlock::Unavailable) => "unavailable",
+        ConfirmEnd::Unknown { .. } => "unknown",
+    }
+}
+
 impl KeyWorker {
     /// Runs one fingerprint job (module doc).
     pub(super) fn bio_job(&mut self, job: BioJob) -> Vec<KeyOutcome> {
@@ -347,10 +546,162 @@ impl KeyWorker {
                 one(BioOutcome::Peeked { offer, file })
             }
             BioJob::Unlock { texts } => self.bio_unlock(&texts),
-            BioJob::Arm { password, texts } => self.bio_arm(password, &texts),
+            BioJob::Arm {
+                password,
+                texts,
+                confirm,
+            } => self.bio_arm(password, &texts, confirm),
             BioJob::Disable { password } => one(BioOutcome::Disabled(self.bio_disable(password))),
+            BioJob::Confirm {
+                id,
+                digest,
+                state,
+                texts,
+            } => self.bio_confirm(id, &digest, state, &texts),
+            BioJob::ConfirmCancel { id } => {
+                if matches!(
+                    self.bio_pending,
+                    Some(BioPending::Confirm { id: pending, .. }) if pending == id
+                ) {
+                    self.bio_lock();
+                }
+                Vec::new()
+            }
+            BioJob::ConfirmOn { password } => {
+                one(BioOutcome::ConfirmSet(self.confirm_on(&password)))
+            }
+            BioJob::ConfirmOff { password } => one(BioOutcome::ConfirmSet(
+                self.bio_password(&password)
+                    .map(|()| false)
+                    .map_err(BioRefusal::Vault),
+            )),
+            BioJob::ConfirmDelete => {
+                let deleted = self
+                    .platform
+                    .bio()
+                    .is_none_or(|platform| platform.confirm_delete().is_ok());
+                if deleted {
+                    logging::info("key", "bio.confirm_deleted", &[]);
+                } else {
+                    logging::warn("key", "bio.confirm_delete_failed", &[]);
+                }
+                one(BioOutcome::ConfirmDeleted(deleted))
+            }
             BioJob::Answer { ticket, answer } => self.bio_answer(ticket, answer),
         }
+    }
+
+    /// Checks the wallet password (Argon2 once, under the platform's leave).
+    fn bio_password(&mut self, bytes: &[u8]) -> Result<(), VaultError> {
+        let password = password(bytes).map_err(|_| VaultError::UnlockFailed)?;
+        let _kdf = self.kdf(KdfRuns::One)?;
+        self.vault()?.check_password(&password)
+    }
+
+    /// Ends a prompt that is up before a new one of this worker (an unlock, turning unlock on):
+    /// a fingerprint approval's ask gets its "back" (its window shows the approval again; it can
+    /// only be up while a window is shown, so this is a race the user cannot normally make).
+    fn bio_preempt(&mut self) -> Vec<KeyOutcome> {
+        let id = match &self.bio_pending {
+            Some(BioPending::Confirm { id, .. }) => Some(*id),
+            _ => None,
+        };
+        self.bio_lock();
+        id.map_or_else(Vec::new, |id| {
+            one(BioOutcome::Confirm {
+                id,
+                end: ConfirmEnd::Back,
+            })
+        })
+    }
+
+    /// Fingerprint approval (module doc; spec/15 §6.4).
+    fn bio_confirm(
+        &mut self,
+        id: u64,
+        digest: &[u8; DIGEST_LEN],
+        state: BioConfirm,
+        texts: &BioTexts,
+    ) -> Vec<KeyOutcome> {
+        let end = |end: ConfirmEnd| one(BioOutcome::Confirm { id, end });
+        match &self.bio_pending {
+            // An older ask's prompt: its window is gone or showed something else (the wallet
+            // cancels it then); this ask takes the prompt.
+            Some(BioPending::Confirm { .. }) => self.bio_lock(),
+            // Turning unlock on is waiting for its fingerprint: this approval goes back to its
+            // window (asked again after that prompt).
+            Some(_) => return end(ConfirmEnd::Back),
+            None => {}
+        }
+        let Some(platform) = self.platform.bio() else {
+            return end(ConfirmEnd::Blocked(ConfirmBlock::Unavailable));
+        };
+        let key = platform.confirm_key();
+        // `bio.ywb` matters only for "never" with no key (spec/15 §6.4 (ㄴ)).
+        let file = if state == BioConfirm::Never && key == ConfirmKey::Absent {
+            match platform.read(&self.dir) {
+                Ok(BioRead::Absent) => Some(false),
+                Ok(BioRead::Bytes(_) | BioRead::Damaged) => Some(true),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        if let Some(done) = confirm_gate(state, key, file) {
+            if done != ConfirmEnd::Skip {
+                logging::warn(
+                    "key",
+                    "bio.confirm_refused",
+                    &[("why", Field::Word(confirm_word(done)))],
+                );
+            }
+            return end(done);
+        }
+        if !matches!(platform.status(), BioStatus::Ready { .. }) {
+            logging::warn("key", "bio.confirm_unavailable", &[]);
+            return end(ConfirmEnd::Blocked(ConfirmBlock::Unavailable));
+        }
+        self.bio_ticket = self.bio_ticket.wrapping_add(1).max(1);
+        let ticket = self.bio_ticket;
+        if !platform.prompt(ticket, self.epoch, BioPrompt::Confirm { digest, texts }) {
+            return end(ConfirmEnd::Blocked(ConfirmBlock::Failed));
+        }
+        self.bio_pending = Some(BioPending::Confirm { ticket, id });
+        one(BioOutcome::ConfirmPrompting { id })
+    }
+
+    /// Turning fingerprint approval on (or making its key again): the password, then the key.
+    fn confirm_on(&mut self, bytes: &[u8]) -> Result<bool, BioRefusal> {
+        self.bio_password(bytes).map_err(BioRefusal::Vault)?;
+        self.confirm_make().map(|()| true)
+    }
+
+    /// A new `yw.confirm.v1` of an allowed level (a refused one is deleted again).
+    fn confirm_make(&self) -> Result<(), BioRefusal> {
+        let platform = self
+            .platform
+            .bio()
+            .ok_or(BioRefusal::Unavailable(BioPeek::Unavailable))?;
+        match platform.status() {
+            BioStatus::Ready { .. } => {}
+            BioStatus::NotEnrolled => return Err(BioRefusal::Unavailable(BioPeek::NotEnrolled)),
+            BioStatus::Unsupported => return Err(BioRefusal::Unavailable(BioPeek::Unavailable)),
+        }
+        let level = platform.confirm_make().map_err(|error| {
+            logging::warn(
+                "key",
+                "bio.confirm_make_failed",
+                &[("error", Field::Word(storage_word(error)))],
+            );
+            BioRefusal::Failed
+        })?;
+        if !platform.level_ok(level) {
+            logging::warn("key", "bio.key_level_refused", &[]);
+            let _ = platform.confirm_delete();
+            return Err(BioRefusal::Failed);
+        }
+        logging::info("key", "bio.confirm_made", &[]);
+        Ok(())
     }
 
     /// Deletes `bio.ywb` and the key (`true` when both are gone; logged otherwise).
@@ -454,7 +805,12 @@ impl KeyWorker {
     }
 
     fn bio_unlock(&mut self, texts: &BioTexts) -> Vec<KeyOutcome> {
-        self.bio_lock();
+        let mut out = self.bio_preempt();
+        out.extend(self.bio_unlock_start(texts));
+        out
+    }
+
+    fn bio_unlock_start(&mut self, texts: &BioTexts) -> Vec<KeyOutcome> {
         if self.vault.as_ref().map(Vault::status) != Some(VaultStatus::Locked) {
             return one(BioOutcome::UnlockEnded(BioUnlockEnd::Unavailable));
         }
@@ -490,8 +846,23 @@ impl KeyWorker {
         one(BioOutcome::Prompting)
     }
 
-    fn bio_arm(&mut self, bytes: Zeroizing<Vec<u8>>, texts: &BioTexts) -> Vec<KeyOutcome> {
-        self.bio_lock();
+    fn bio_arm(
+        &mut self,
+        bytes: Zeroizing<Vec<u8>>,
+        texts: &BioTexts,
+        confirm: bool,
+    ) -> Vec<KeyOutcome> {
+        let mut out = self.bio_preempt();
+        out.extend(self.bio_arm_start(bytes, texts, confirm));
+        out
+    }
+
+    fn bio_arm_start(
+        &mut self,
+        bytes: Zeroizing<Vec<u8>>,
+        texts: &BioTexts,
+        confirm: bool,
+    ) -> Vec<KeyOutcome> {
         let checked = (|| {
             let password = password(&bytes).map_err(|_| VaultError::UnlockFailed)?;
             let _kdf = self.kdf(KdfRuns::One)?;
@@ -534,6 +905,7 @@ impl KeyWorker {
             ticket,
             key,
             password: bytes,
+            confirm,
         });
         one(BioOutcome::Prompting)
     }
@@ -544,7 +916,11 @@ impl KeyWorker {
             let _kdf = self.kdf(KdfRuns::One)?;
             self.vault()?.check_password(&password)?;
         }
-        self.bio_lock();
+        // An unlock prompt goes with its file; a fingerprint approval's prompt does not need it
+        // (2026-12-04 A5-5: `yw.confirm.v1` is another key).
+        if !matches!(self.bio_pending, Some(BioPending::Confirm { .. })) {
+            self.bio_lock();
+        }
         if self.bio_drop() {
             Ok(())
         } else {
@@ -558,17 +934,59 @@ impl KeyWorker {
             return Vec::new();
         }
         match self.bio_pending.take() {
-            Some(BioPending::Seal { key, password, .. }) => {
+            Some(BioPending::Seal {
+                key,
+                password,
+                confirm,
+                ..
+            }) => {
                 let reply = match answer {
                     Ok(BioReply::Sealed { wrapped, level }) => Ok((wrapped, level)),
-                    Ok(BioReply::Opened(_)) | Err(BioFail::Blocked | BioFail::KeyLost) => {
-                        Err(BioRefusal::Failed)
-                    }
+                    Ok(BioReply::Opened(_) | BioReply::Confirmed { .. })
+                    | Err(BioFail::Blocked | BioFail::KeyLost) => Err(BioRefusal::Failed),
                     Err(BioFail::Back) => Err(BioRefusal::Cancelled),
                 };
-                one(BioOutcome::Enabled(self.bio_seal(&key, &password, reply)))
+                let sealed = self.bio_seal(&key, &password, reply);
+                let mut out = one(BioOutcome::Enabled(sealed));
+                // Fingerprint approval comes on with it (spec/15 §6.4): its key after the seal;
+                // the password was checked twice for the seal.
+                if confirm && sealed.is_ok() {
+                    out.push(KeyOutcome::Bio(BioOutcome::ConfirmSet(
+                        self.confirm_make().map(|()| true),
+                    )));
+                }
+                out
             }
             Some(BioPending::Open { .. }) => self.bio_open(answer),
+            Some(BioPending::Confirm { id, .. }) => {
+                let end = match answer {
+                    Ok(BioReply::Confirmed { level }) => {
+                        if self
+                            .platform
+                            .bio()
+                            .is_some_and(|platform| platform.level_ok(level))
+                        {
+                            logging::info("key", "bio.confirmed", &[]);
+                            ConfirmEnd::Confirmed
+                        } else {
+                            ConfirmEnd::Blocked(ConfirmBlock::Failed)
+                        }
+                    }
+                    Ok(BioReply::Sealed { .. } | BioReply::Opened(_)) | Err(BioFail::Blocked) => {
+                        ConfirmEnd::Blocked(ConfirmBlock::Failed)
+                    }
+                    Err(BioFail::KeyLost) => ConfirmEnd::Blocked(ConfirmBlock::KeyLost),
+                    Err(BioFail::Back) => ConfirmEnd::Back,
+                };
+                if matches!(end, ConfirmEnd::Blocked(_)) {
+                    logging::warn(
+                        "key",
+                        "bio.confirm_refused",
+                        &[("why", Field::Word(confirm_word(end)))],
+                    );
+                }
+                one(BioOutcome::Confirm { id, end })
+            }
             None => Vec::new(),
         }
     }
@@ -626,7 +1044,7 @@ impl KeyWorker {
     fn bio_open(&mut self, answer: Result<BioReply, BioFail>) -> Vec<KeyOutcome> {
         let key = match answer {
             Ok(BioReply::Opened(key)) => key,
-            Ok(BioReply::Sealed { .. }) | Err(BioFail::Blocked) => {
+            Ok(BioReply::Sealed { .. } | BioReply::Confirmed { .. }) | Err(BioFail::Blocked) => {
                 return one(BioOutcome::UnlockEnded(BioUnlockEnd::Blocked));
             }
             Err(BioFail::Back) => return one(BioOutcome::UnlockEnded(BioUnlockEnd::Back)),
@@ -782,10 +1200,11 @@ mod tests {
     use super::super::platform::{KeyDeps, KeyPlatform, WalletStore};
     use super::{
         BioFail, BioJob, BioOutcome, BioPeek, BioPlatform, BioPrompt, BioRead, BioRefusal,
-        BioReply, BioStatus, BioTexts, BioUnlockEnd, BootFacts, KeyLevel, PasswordDue,
-        WRAPPED_KEY_LEN,
+        BioReply, BioStatus, BioTexts, BioUnlockEnd, BootFacts, ConfirmBlock, ConfirmEnd,
+        ConfirmKey, KeyLevel, PasswordDue, WRAPPED_KEY_LEN, confirm_gate,
     };
     use crate::events::{KeyJob, KeyOutcome};
+    use crate::meta::BioConfirm;
     use crate::wallet_files::{ResetError, ResetReport};
 
     const PASSWORD: &str = "bio test password";
@@ -799,9 +1218,15 @@ mod tests {
         Seal(u64, [u8; 32]),
         /// An open of these wrapped bytes.
         Open(u64, [u8; WRAPPED_KEY_LEN]),
+        /// A fingerprint approval of this digest.
+        Confirm(u64, [u8; 32]),
     }
 
     /// The fake device: `bio.ywb`, the Keystore key, the sensor, the clock.
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "independent fake-device switches"
+    )]
     struct State {
         file: Option<Vec<u8>>,
         /// The bio key the Keystore key unwraps `WRAPPED` to (`None`: no `yw.bio.v1`).
@@ -812,6 +1237,12 @@ mod tests {
         cancelled: Vec<u64>,
         software_ok: bool,
         delete_fails: bool,
+        /// `yw.confirm.v1`: `None` absent, `Some(true)` usable, `Some(false)` invalidated.
+        confirm: Option<bool>,
+        /// The Keystore does not answer about `yw.confirm.v1`.
+        confirm_mute: bool,
+        /// The level a new `yw.confirm.v1` gets.
+        confirm_level: KeyLevel,
         /// Resets that moved the files; `None`: the platform refuses every reset
         /// (`KeyPlatform::resets_wallet`), which moves nothing.
         moved: Option<usize>,
@@ -834,6 +1265,9 @@ mod tests {
                 cancelled: Vec::new(),
                 software_ok: true,
                 delete_fails: false,
+                confirm: None,
+                confirm_mute: false,
+                confirm_level: KeyLevel::Tee,
                 moved: Some(0),
             })))
         }
@@ -897,6 +1331,7 @@ mod tests {
                         Asked::Seal(ticket, *key.expose())
                     }
                     BioPrompt::Open { wrapped, .. } => Asked::Open(ticket, *wrapped),
+                    BioPrompt::Confirm { digest, .. } => Asked::Confirm(ticket, *digest),
                 });
             });
             true
@@ -912,6 +1347,32 @@ mod tests {
                 KeyLevel::Software => self.with(|state| state.software_ok),
                 KeyLevel::Unknown => false,
             }
+        }
+
+        fn confirm_key(&self) -> ConfirmKey {
+            self.with(|state| match (state.confirm_mute, state.confirm) {
+                (true, _) => ConfirmKey::Unknown,
+                (false, None) => ConfirmKey::Absent,
+                (false, Some(true)) => ConfirmKey::Present,
+                (false, Some(false)) => ConfirmKey::Invalid,
+            })
+        }
+
+        fn confirm_make(&self) -> Result<KeyLevel, StorageError> {
+            self.with(|state| {
+                state.confirm = Some(true);
+                Ok(state.confirm_level)
+            })
+        }
+
+        fn confirm_delete(&self) -> Result<(), StorageError> {
+            self.with(|state| {
+                if state.delete_fails {
+                    return Err(StorageError::Io(5));
+                }
+                state.confirm = None;
+                Ok(())
+            })
         }
     }
 
@@ -1006,6 +1467,7 @@ mod tests {
             BioJob::Arm {
                 password: bytes(PASSWORD),
                 texts: texts(),
+                confirm: false,
             },
         );
         assert_eq!(only(out), BioOutcome::Prompting);
@@ -1074,6 +1536,7 @@ mod tests {
             BioJob::Arm {
                 password: bytes("not the password"),
                 texts: texts(),
+                confirm: false,
             },
         );
         assert_eq!(
@@ -1453,5 +1916,442 @@ mod tests {
             only(bio(&mut worker, BioJob::Unlock { texts: texts() })),
             BioOutcome::UnlockEnded(BioUnlockEnd::Unavailable)
         );
+        // 2026-12-04 A5-5: a fingerprint approval without a platform is blocked, never skipped.
+        assert_eq!(
+            only(confirm(&mut worker, 1, BioConfirm::Never)),
+            BioOutcome::Confirm {
+                id: 1,
+                end: ConfirmEnd::Blocked(ConfirmBlock::Unavailable)
+            }
+        );
+    }
+
+    // ----- fingerprint approval (2026-12-04 A5-5, spec/15 §6.4) -----------------------------
+
+    const DIGEST: [u8; 32] = [0x5a; 32];
+
+    fn confirm(worker: &mut KeyWorker, id: u64, state: BioConfirm) -> Vec<KeyOutcome> {
+        bio(
+            worker,
+            BioJob::Confirm {
+                id,
+                digest: DIGEST,
+                state,
+                texts: texts(),
+            },
+        )
+    }
+
+    fn confirm_on(worker: &mut KeyWorker, password: &str) -> BioOutcome {
+        only(bio(
+            worker,
+            BioJob::ConfirmOn {
+                password: bytes(password),
+            },
+        ))
+    }
+
+    /// Starts an "on" confirmation and returns its prompt's ticket (the digest is the one asked).
+    fn start_confirm(worker: &mut KeyWorker, fake: &FakeBio, id: u64) -> u64 {
+        assert_eq!(
+            only(confirm(worker, id, BioConfirm::On)),
+            BioOutcome::ConfirmPrompting { id }
+        );
+        let Some(Asked::Confirm(ticket, digest)) = fake.last() else {
+            unreachable!("no confirmation prompt");
+        };
+        assert_eq!(digest, DIGEST);
+        ticket
+    }
+
+    fn answer(
+        worker: &mut KeyWorker,
+        ticket: u64,
+        answer: Result<BioReply, BioFail>,
+    ) -> Vec<KeyOutcome> {
+        bio(worker, BioJob::Answer { ticket, answer })
+    }
+
+    /// The gate's whole table (spec/15 §6.4): only "on" with its key prompts; "off" without a
+    /// key and "never" with nothing left skip; a key without a value, `bio.ywb` without a value
+    /// and a Keystore that cannot answer are "unknown" (written only when the evidence is on the
+    /// device); "unknown" stays unknown; "on" without a usable key is blocked. Nothing that is
+    /// not "off"/"never with nothing" ever skips.
+    #[test]
+    fn the_confirm_gate_table() {
+        use ConfirmEnd::{Blocked, Skip, Unknown};
+        let states = [
+            BioConfirm::Never,
+            BioConfirm::On,
+            BioConfirm::Off,
+            BioConfirm::Unknown,
+        ];
+        let keys = [
+            ConfirmKey::Absent,
+            ConfirmKey::Present,
+            ConfirmKey::Invalid,
+            ConfirmKey::Unknown,
+        ];
+        for state in states {
+            for key in keys {
+                for file in [None, Some(false), Some(true)] {
+                    let got = confirm_gate(state, key, file);
+                    let want = match (state, key) {
+                        (BioConfirm::On, ConfirmKey::Present) => None,
+                        (BioConfirm::On, ConfirmKey::Absent | ConfirmKey::Invalid) => {
+                            Some(Blocked(ConfirmBlock::KeyLost))
+                        }
+                        (BioConfirm::On, ConfirmKey::Unknown) => {
+                            Some(Blocked(ConfirmBlock::Unavailable))
+                        }
+                        (BioConfirm::Unknown, _) | (_, ConfirmKey::Unknown) => {
+                            Some(Unknown { write: false })
+                        }
+                        (_, ConfirmKey::Present | ConfirmKey::Invalid) => {
+                            Some(Unknown { write: true })
+                        }
+                        (BioConfirm::Off, ConfirmKey::Absent) => Some(Skip),
+                        (_, ConfirmKey::Absent) => Some(match file {
+                            Some(false) => Skip,
+                            Some(true) => Unknown { write: true },
+                            None => Unknown { write: false },
+                        }),
+                    };
+                    assert_eq!(got, want, "{state:?} {key:?} {file:?}");
+                    if got == Some(Skip) {
+                        assert!(
+                            state == BioConfirm::Off && key == ConfirmKey::Absent
+                                || state == BioConfirm::Never
+                                    && key == ConfirmKey::Absent
+                                    && file == Some(false),
+                            "{state:?} {key:?} {file:?} skipped"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Turning it on asks the password and makes the key; an "on" approval prompts with its own
+    /// digest and counts only a fingerprint whose MAC was computed with a key of an allowed level;
+    /// a second answer of the same ticket does nothing; back, blocked and a lost key end so; a
+    /// finger enrolled (the key invalid) blocks with no prompt and never turns it off.
+    #[test]
+    fn a_confirmation_counts_only_its_own_fresh_success() {
+        let (mut worker, fake) = worker();
+        assert_eq!(
+            confirm_on(&mut worker, "not the password"),
+            BioOutcome::ConfirmSet(Err(BioRefusal::Vault(VaultError::UnlockFailed)))
+        );
+        assert_eq!(fake.with(|state| state.confirm), None);
+        assert_eq!(
+            confirm_on(&mut worker, PASSWORD),
+            BioOutcome::ConfirmSet(Ok(true))
+        );
+        assert_eq!(fake.with(|state| state.confirm), Some(true));
+        let ticket = start_confirm(&mut worker, &fake, 7);
+        assert_eq!(
+            only(answer(
+                &mut worker,
+                ticket,
+                Ok(BioReply::Confirmed {
+                    level: KeyLevel::Tee
+                })
+            )),
+            BioOutcome::Confirm {
+                id: 7,
+                end: ConfirmEnd::Confirmed
+            }
+        );
+        // The same success again: no prompt holds that ticket.
+        assert!(
+            answer(
+                &mut worker,
+                ticket,
+                Ok(BioReply::Confirmed {
+                    level: KeyLevel::Tee
+                })
+            )
+            .is_empty()
+        );
+        fake.with(|state| state.software_ok = false);
+        for (reply, end) in [
+            (Err(BioFail::Back), ConfirmEnd::Back),
+            (
+                Err(BioFail::Blocked),
+                ConfirmEnd::Blocked(ConfirmBlock::Failed),
+            ),
+            (
+                Err(BioFail::KeyLost),
+                ConfirmEnd::Blocked(ConfirmBlock::KeyLost),
+            ),
+            (
+                Ok(BioReply::Confirmed {
+                    level: KeyLevel::Software,
+                }),
+                ConfirmEnd::Blocked(ConfirmBlock::Failed),
+            ),
+            (
+                Ok(BioReply::Confirmed {
+                    level: KeyLevel::Unknown,
+                }),
+                ConfirmEnd::Blocked(ConfirmBlock::Failed),
+            ),
+            (
+                Ok(BioReply::Sealed {
+                    wrapped: WRAPPED,
+                    level: KeyLevel::Tee,
+                }),
+                ConfirmEnd::Blocked(ConfirmBlock::Failed),
+            ),
+        ] {
+            let ticket = start_confirm(&mut worker, &fake, 8);
+            assert_eq!(
+                only(answer(&mut worker, ticket, reply)),
+                BioOutcome::Confirm { id: 8, end }
+            );
+        }
+        // A finger enrolled: the key is invalid; blocked with no prompt, the key is not deleted
+        // and nothing is turned off.
+        fake.with(|state| state.confirm = Some(false));
+        let asked = fake.with(|state| state.asked.len());
+        assert_eq!(
+            only(confirm(&mut worker, 9, BioConfirm::On)),
+            BioOutcome::Confirm {
+                id: 9,
+                end: ConfirmEnd::Blocked(ConfirmBlock::KeyLost)
+            }
+        );
+        assert_eq!(fake.with(|state| state.asked.len()), asked);
+        assert_eq!(fake.with(|state| state.confirm), Some(false));
+        // The password makes the key again and the next approval prompts.
+        assert_eq!(
+            confirm_on(&mut worker, PASSWORD),
+            BioOutcome::ConfirmSet(Ok(true))
+        );
+        start_confirm(&mut worker, &fake, 10);
+        // A key of a refused level is not kept.
+        fake.with(|state| state.confirm_level = KeyLevel::Software);
+        assert_eq!(
+            confirm_on(&mut worker, PASSWORD),
+            BioOutcome::ConfirmSet(Err(BioRefusal::Failed))
+        );
+        assert_eq!(fake.with(|state| state.confirm), None);
+    }
+
+    /// The states without a prompt: "off" and "never" with nothing left skip; a key without a
+    /// value (ㄱ), `bio.ywb` without a value (ㄴ) and a Keystore that cannot answer are unknown;
+    /// "on" with no key is blocked; the device that cannot ask blocks an "on".
+    #[test]
+    fn a_confirmation_without_a_prompt() {
+        let (mut worker, fake) = worker();
+        let end = |worker: &mut KeyWorker, state| match only(confirm(worker, 3, state)) {
+            BioOutcome::Confirm { id: 3, end } => end,
+            other => unreachable!("{other:?}"),
+        };
+        assert_eq!(end(&mut worker, BioConfirm::Never), ConfirmEnd::Skip);
+        assert_eq!(end(&mut worker, BioConfirm::Off), ConfirmEnd::Skip);
+        assert_eq!(
+            end(&mut worker, BioConfirm::On),
+            ConfirmEnd::Blocked(ConfirmBlock::KeyLost)
+        );
+        assert_eq!(
+            end(&mut worker, BioConfirm::Unknown),
+            ConfirmEnd::Unknown { write: false }
+        );
+        // (ㄴ): fingerprint unlock's file without a value.
+        assert_eq!(
+            arm(&mut worker, &fake, KeyLevel::Tee),
+            BioOutcome::Enabled(Ok(()))
+        );
+        assert_eq!(
+            end(&mut worker, BioConfirm::Never),
+            ConfirmEnd::Unknown { write: true }
+        );
+        assert_eq!(end(&mut worker, BioConfirm::Off), ConfirmEnd::Skip);
+        // (ㄱ): the key without a value or with "off".
+        fake.with(|state| state.confirm = Some(true));
+        for state in [BioConfirm::Never, BioConfirm::Off] {
+            assert_eq!(end(&mut worker, state), ConfirmEnd::Unknown { write: true });
+        }
+        // The Keystore cannot say.
+        fake.with(|state| state.confirm_mute = true);
+        assert_eq!(
+            end(&mut worker, BioConfirm::On),
+            ConfirmEnd::Blocked(ConfirmBlock::Unavailable)
+        );
+        assert_eq!(
+            end(&mut worker, BioConfirm::Off),
+            ConfirmEnd::Unknown { write: false }
+        );
+        fake.with(|state| state.confirm_mute = false);
+        // No strong fingerprint enrolled: "on" is blocked before any prompt.
+        fake.with(|state| state.enrolled = false);
+        assert_eq!(
+            end(&mut worker, BioConfirm::On),
+            ConfirmEnd::Blocked(ConfirmBlock::Unavailable)
+        );
+        assert!(fake.with(|state| {
+            state
+                .asked
+                .iter()
+                .all(|asked| !matches!(asked, Asked::Confirm(..)))
+        }));
+    }
+
+    /// A lock cancels the prompt and drops its late success; a cancel of the ask drops it, a
+    /// cancel of another ask does not; a newer ask takes the prompt (the older one's answer is
+    /// dropped); a fingerprint unlock or turning unlock on gives a pending ask its "back".
+    #[test]
+    fn a_lock_or_a_cancel_drops_the_confirmation() {
+        let (mut worker, fake) = worker();
+        assert_eq!(
+            confirm_on(&mut worker, PASSWORD),
+            BioOutcome::ConfirmSet(Ok(true))
+        );
+        let success = || {
+            Ok(BioReply::Confirmed {
+                level: KeyLevel::Tee,
+            })
+        };
+        let ticket = start_confirm(&mut worker, &fake, 1);
+        worker.lock();
+        assert_eq!(fake.with(|state| state.cancelled.clone()), vec![ticket]);
+        assert!(answer(&mut worker, ticket, success()).is_empty());
+        assert!(unlocked(&worker.handle(KeyJob::Unlock {
+            password: bytes(PASSWORD)
+        })));
+        let ticket = start_confirm(&mut worker, &fake, 2);
+        assert!(bio(&mut worker, BioJob::ConfirmCancel { id: 1 }).is_empty());
+        assert!(bio(&mut worker, BioJob::ConfirmCancel { id: 2 }).is_empty());
+        assert!(fake.with(|state| state.cancelled.contains(&ticket)));
+        assert!(answer(&mut worker, ticket, success()).is_empty());
+        let older = start_confirm(&mut worker, &fake, 3);
+        let newer = start_confirm(&mut worker, &fake, 4);
+        assert!(answer(&mut worker, older, success()).is_empty());
+        assert_eq!(
+            only(answer(&mut worker, newer, success())),
+            BioOutcome::Confirm {
+                id: 4,
+                end: ConfirmEnd::Confirmed
+            }
+        );
+        // Turning unlock on while an ask's prompt is up: the ask goes back first.
+        start_confirm(&mut worker, &fake, 5);
+        let out = bio(
+            &mut worker,
+            BioJob::Arm {
+                password: bytes(PASSWORD),
+                texts: texts(),
+                confirm: false,
+            },
+        );
+        assert!(matches!(
+            out.as_slice(),
+            [
+                KeyOutcome::Bio(BioOutcome::Confirm {
+                    id: 5,
+                    end: ConfirmEnd::Back
+                }),
+                KeyOutcome::Bio(BioOutcome::Prompting)
+            ]
+        ));
+        // And an ask while that seal prompt is up goes back without a prompt.
+        assert_eq!(
+            only(confirm(&mut worker, 6, BioConfirm::On)),
+            BioOutcome::Confirm {
+                id: 6,
+                end: ConfirmEnd::Back
+            }
+        );
+    }
+
+    /// Turning unlock on with `confirm` makes `yw.confirm.v1` after the seal (approval on by
+    /// default); a cancelled seal makes none. Turning approval off checks the password only; the
+    /// delete is its own job, after the wallet wrote "off".
+    #[test]
+    fn arm_with_confirm_and_turning_it_off() {
+        let (mut worker, fake) = worker();
+        let arm_with = |worker: &mut KeyWorker, fail: Option<BioFail>| {
+            assert_eq!(
+                only(bio(
+                    worker,
+                    BioJob::Arm {
+                        password: bytes(PASSWORD),
+                        texts: texts(),
+                        confirm: true,
+                    }
+                )),
+                BioOutcome::Prompting
+            );
+            let Some(Asked::Seal(ticket, _)) = fake.last() else {
+                unreachable!("no seal prompt");
+            };
+            answer(
+                worker,
+                ticket,
+                fail.map_or(
+                    Ok(BioReply::Sealed {
+                        wrapped: WRAPPED,
+                        level: KeyLevel::Tee,
+                    }),
+                    Err,
+                ),
+            )
+        };
+        assert_eq!(
+            only(arm_with(&mut worker, Some(BioFail::Back))),
+            BioOutcome::Enabled(Err(BioRefusal::Cancelled))
+        );
+        assert_eq!(fake.with(|state| state.confirm), None);
+        let out = arm_with(&mut worker, None);
+        assert!(matches!(
+            out.as_slice(),
+            [
+                KeyOutcome::Bio(BioOutcome::Enabled(Ok(()))),
+                KeyOutcome::Bio(BioOutcome::ConfirmSet(Ok(true)))
+            ]
+        ));
+        assert_eq!(fake.with(|state| state.confirm), Some(true));
+        assert_eq!(
+            only(bio(
+                &mut worker,
+                BioJob::ConfirmOff {
+                    password: bytes("wrong password!!")
+                }
+            )),
+            BioOutcome::ConfirmSet(Err(BioRefusal::Vault(VaultError::UnlockFailed)))
+        );
+        assert_eq!(
+            only(bio(
+                &mut worker,
+                BioJob::ConfirmOff {
+                    password: bytes(PASSWORD)
+                }
+            )),
+            BioOutcome::ConfirmSet(Ok(false))
+        );
+        // The password alone deletes nothing.
+        assert_eq!(fake.with(|state| state.confirm), Some(true));
+        assert_eq!(
+            only(bio(&mut worker, BioJob::ConfirmDelete)),
+            BioOutcome::ConfirmDeleted(true)
+        );
+        assert_eq!(fake.with(|state| state.confirm), None);
+        // Turning unlock off leaves approval's key alone.
+        assert_eq!(
+            confirm_on(&mut worker, PASSWORD),
+            BioOutcome::ConfirmSet(Ok(true))
+        );
+        assert_eq!(
+            only(bio(
+                &mut worker,
+                BioJob::Disable {
+                    password: Some(bytes(PASSWORD))
+                }
+            )),
+            BioOutcome::Disabled(Ok(()))
+        );
+        assert_eq!(fake.with(|state| state.confirm), Some(true));
     }
 }

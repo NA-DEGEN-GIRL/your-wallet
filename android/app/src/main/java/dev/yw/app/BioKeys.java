@@ -19,6 +19,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
+import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
@@ -48,9 +49,20 @@ import javax.crypto.spec.GCMParameterSpec;
  * 2026-12-04 A5-4 review, {@link BioFrame#failure}); a failure after a success stays BIO_BLOCKED.
  * The frame (which holds the plain bio key of a seal) and every answer are zeroed after use. No fixed text: the
  * prompt's three texts come from Rust (spec/15 §3.3). Below API 30 nothing is offered (fail closed).
+ *
+ * <p>2026-12-04 A5-5 (spec/15 §6.4): fingerprint approval's key yw.confirm.v1, HMAC-SHA256 ({@code PURPOSE_SIGN}) with
+ * the same rules (per-use strong-biometric authentication, invalidated by enrolment, unlocked device, StrongBox then the
+ * TEE). Its status ({@link IoFrame#OP_CONFIRM_STATUS}: absent, present, invalidated, unknown), make and delete are
+ * served on the I/O thread; its prompt ({@link IoFrame#OP_CONFIRM}) runs like the others with a fresh {@code Mac} as the
+ * CryptoObject, made for that prompt only. A success counts only when it was a biometric, the CryptoObject's Mac is that
+ * Mac and its MAC of the frame's approval digest was computed right then (the answer is level ‖ MAC; Rust uses only its
+ * length); the Mac is never kept after it (spec/15 §6.4 decided (1)). It wraps nothing (no DEK, no bio key).
  */
 final class BioKeys {
     static final String ALIAS = "yw.bio.v1";
+    /** Fingerprint approval's key (2026-12-04 A5-5). */
+    static final String CONFIRM_ALIAS = "yw.confirm.v1";
+    private static final String MAC = "HmacSHA256";
     private static final String STORE = "AndroidKeyStore";
     private static final String TRANSFORM = "AES/GCM/NoPadding";
     private static final int TAG_BITS = 128;
@@ -101,6 +113,71 @@ final class BioKeys {
                 store.deleteEntry(ALIAS);
             }
             return store.containsAlias(ALIAS) ? DeviceKeys.Answer.of(IoFrame.KEY_FAILED) : DeviceKeys.Answer.of(IoFrame.OK);
+        } catch (Throwable error) {
+            return DeviceKeys.Answer.of(IoFrame.KEY_FAILED);
+        }
+    }
+
+    /** Fingerprint approval's key status: one byte, {@link BioFrame#confirmState} (2026-12-04 A5-5). */
+    static DeviceKeys.Answer confirmStatus() {
+        boolean present = false;
+        boolean invalidated = false;
+        boolean failed = false;
+        try {
+            KeyStore store = store();
+            present = store.containsAlias(CONFIRM_ALIAS);
+            if (present) {
+                Key key = store.getKey(CONFIRM_ALIAS, null);
+                if (key instanceof SecretKey) {
+                    try {
+                        // Init only (no operation: a per-use key needs a fingerprint for that); an invalidated key
+                        // refuses the init.
+                        Mac.getInstance(MAC).init(key);
+                    } catch (KeyPermanentlyInvalidatedException gone) {
+                        invalidated = true;
+                    }
+                } else {
+                    failed = true;
+                }
+            }
+        } catch (Throwable error) {
+            failed = true;
+        }
+        return DeviceKeys.Answer.ok(new byte[] {(byte) BioFrame.confirmState(present, invalidated, failed)});
+    }
+
+    /** A new yw.confirm.v1 over any old one; the answer is its level byte (2026-12-04 A5-5). */
+    static DeviceKeys.Answer confirmMake() {
+        if (Build.VERSION.SDK_INT < 30) {
+            return DeviceKeys.Answer.of(IoFrame.KEY_FAILED);
+        }
+        try {
+            KeyStore store = store();
+            if (store.containsAlias(CONFIRM_ALIAS)) {
+                store.deleteEntry(CONFIRM_ALIAS);
+            }
+            SecretKey key;
+            try {
+                key = generateConfirm(true);
+            } catch (StrongBoxUnavailableException none) {
+                key = generateConfirm(false);
+            }
+            return DeviceKeys.Answer.ok(new byte[] {(byte) levelOf(key)});
+        } catch (Throwable error) {
+            return DeviceKeys.Answer.of(IoFrame.KEY_FAILED);
+        }
+    }
+
+    /** Deletes yw.confirm.v1 (already gone is fine; 2026-12-04 A5-5). */
+    static DeviceKeys.Answer confirmDelete() {
+        try {
+            KeyStore store = store();
+            if (store.containsAlias(CONFIRM_ALIAS)) {
+                store.deleteEntry(CONFIRM_ALIAS);
+            }
+            return store.containsAlias(CONFIRM_ALIAS)
+                    ? DeviceKeys.Answer.of(IoFrame.KEY_FAILED)
+                    : DeviceKeys.Answer.of(IoFrame.OK);
         } catch (Throwable error) {
             return DeviceKeys.Answer.of(IoFrame.KEY_FAILED);
         }
@@ -178,17 +255,30 @@ final class BioKeys {
         return store;
     }
 
-    /** On {@link #WORKER}: the key and the cipher, then the prompt on the main thread. */
+    /** On {@link #WORKER}: the key and the cipher (or, for a confirm, the Mac), then the prompt on the main thread. */
     private static void prepare(Context context, byte[] frame, long id, String[] texts) {
         boolean seal = IoFrame.op(frame) == IoFrame.OP_BIO_SEAL;
-        Cipher cipher;
+        boolean confirm = IoFrame.op(frame) == IoFrame.OP_CONFIRM;
+        Cipher cipher = null;
+        Mac mac = null;
         int level = 3;
         try {
             if (!live(id)) {
                 Arrays.fill(frame, (byte) 0);
                 return;
             }
-            if (seal) {
+            if (confirm) {
+                // 2026-12-04 A5-5: a fresh Mac for this prompt only (spec/15 §6.4 decided (1)).
+                Key key = store().getKey(CONFIRM_ALIAS, null);
+                if (!(key instanceof SecretKey)) {
+                    Arrays.fill(frame, (byte) 0);
+                    answer(id, IoFrame.KEY_MISSING, null);
+                    return;
+                }
+                level = levelOf((SecretKey) key);
+                mac = Mac.getInstance(MAC);
+                mac.init(key);
+            } else if (seal) {
                 SecretKey key = make();
                 level = levelOf(key);
                 cipher = Cipher.getInstance(TRANSFORM);
@@ -214,12 +304,15 @@ final class BioKeys {
             return;
         }
         int keyLevel = level;
+        Cipher theCipher = cipher;
+        Mac theMac = mac;
         Executor main = context.getMainExecutor();
-        main.execute(() -> show(context, frame, id, texts, cipher, seal, keyLevel));
+        main.execute(() -> show(context, frame, id, texts, theCipher, theMac, seal, keyLevel));
     }
 
-    /** On the main thread: the system prompt. */
-    private static void show(Context context, byte[] frame, long id, String[] texts, Cipher cipher, boolean seal, int level) {
+    /** On the main thread: the system prompt (exactly one of cipher and mac is set). */
+    private static void show(Context context, byte[] frame, long id, String[] texts, Cipher cipher, Mac mac,
+            boolean seal, int level) {
         CancellationSignal cancel;
         synchronized (LOCK) {
             cancel = current == id ? signal : null;
@@ -240,20 +333,29 @@ final class BioKeys {
                     .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                     .setConfirmationRequired(true)
                     .build();
-            prompt.authenticate(new BiometricPrompt.CryptoObject(cipher), cancel, main,
+            BiometricPrompt.CryptoObject crypto = mac != null
+                    ? new BiometricPrompt.CryptoObject(mac)
+                    : new BiometricPrompt.CryptoObject(cipher);
+            prompt.authenticate(crypto, cancel, main,
                     new BiometricPrompt.AuthenticationCallback() {
                         @Override
                         public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
                             boolean biometric = result != null
                                     && result.getAuthenticationType() == BiometricPrompt.AUTHENTICATION_RESULT_TYPE_BIOMETRIC
                                     && result.getCryptoObject() != null
-                                    && result.getCryptoObject().getCipher() == cipher;
+                                    && (mac != null
+                                            ? result.getCryptoObject().getMac() == mac
+                                            : result.getCryptoObject().getCipher() == cipher);
                             if (!biometric) {
                                 Arrays.fill(frame, (byte) 0);
                                 answer(id, IoFrame.BIO_BLOCKED, null);
                                 return;
                             }
-                            WORKER.execute(() -> finish(frame, id, cipher, seal, level));
+                            if (mac != null) {
+                                WORKER.execute(() -> finishConfirm(frame, id, mac, level));
+                            } else {
+                                WORKER.execute(() -> finish(frame, id, cipher, seal, level));
+                            }
                         }
 
                         @Override
@@ -311,6 +413,46 @@ final class BioKeys {
             out = null;
         }
         answer(id, status, out);
+    }
+
+    /**
+     * On {@link #WORKER} after a fingerprint (2026-12-04 A5-5): the MAC of the frame's approval digest with the
+     * prompt's own Mac, used once and dropped; the answer is level ‖ MAC, or BIO_BLOCKED when it was not computed (or
+     * the prompt was cancelled meanwhile: a lock wins, nothing is answered then).
+     */
+    private static void finishConfirm(byte[] frame, long id, Mac mac, int level) {
+        byte[] out = null;
+        int status;
+        if (!live(id)) {
+            Arrays.fill(frame, (byte) 0);
+            return;
+        }
+        try {
+            mac.update(frame, IoFrame.HEADER, IoFrame.DIGEST_LEN);
+            byte[] tag = mac.doFinal();
+            out = BioFrame.confirmAnswer(level, tag);
+            Arrays.fill(tag, (byte) 0);
+            status = out != null ? IoFrame.OK : IoFrame.BIO_BLOCKED;
+        } catch (Throwable error) {
+            // A failure after a success is blocked (spec/15 §6.4 decided (2)).
+            status = IoFrame.BIO_BLOCKED;
+        } finally {
+            Arrays.fill(frame, (byte) 0);
+        }
+        answer(id, status, out);
+    }
+
+    /** A new yw.confirm.v1 (2026-12-04 A5-5): HMAC-SHA256, the same authentication rules as yw.bio.v1. */
+    private static SecretKey generateConfirm(boolean strongBox) throws Exception {
+        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, STORE);
+        KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(CONFIRM_ALIAS, KeyProperties.PURPOSE_SIGN)
+                .setUserAuthenticationRequired(true)
+                .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+                .setInvalidatedByBiometricEnrollment(true)
+                .setUnlockedDeviceRequired(true)
+                .setIsStrongBoxBacked(strongBox);
+        generator.init(spec.build());
+        return generator.generateKey();
     }
 
     /** A new yw.bio.v1 over any old one: StrongBox first, then the TEE. */

@@ -316,6 +316,11 @@ impl Wallet {
             self.notice(notice, Tone::Warn);
         } else {
             self.sidecar.meta_newer = false;
+            // 2026-12-04 (A5-5, spec/15 §6.4 (ㄷ)): the meta started afresh or taken from
+            // `.prev` gets fingerprint approval's "unknown" when it loads (Android only).
+            if self.services.biometrics {
+                self.bio.meta_restart = true;
+            }
             self.notice(notice, Tone::Info);
         }
         self.evm.journal = None;

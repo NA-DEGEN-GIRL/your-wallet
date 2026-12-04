@@ -1574,8 +1574,14 @@ impl Wallet {
         // offer); the lock screen asks again (`Loaded`, the next front). Only the start's "W02
         // after the answer" stays. Before, a successful fingerprint unlock left `prompting` set
         // and a lock whose `Load` failed kept S07 without its button. Nothing on Windows.
+        // 2026-12-04 (A5-5, spec/15 §6.4): fingerprint approval's ask goes too (the lock closed
+        // its window and the worker its prompt); its numbering, this run's block and the meta's
+        // pending "unknown" stay.
         self.bio = crate::wallet::app_bio::BioUi {
             unlock_after_peek: self.bio.unlock_after_peek,
+            confirm_seq: self.bio.confirm_seq,
+            confirm_blocked: self.bio.confirm_blocked,
+            meta_restart: self.bio.meta_restart,
             ..crate::wallet::app_bio::BioUi::default()
         };
         self.rpc_import = crate::wallet::app_rpc_plan::RpcImportUi::default();
@@ -2143,6 +2149,9 @@ impl Wallet {
                 // Review M1/L15/L17: compare settings.json with the snapshot in the meta.
                 self.verify_settings();
                 self.hardware_accounts_reloaded(hardware);
+                // 2026-12-04 (A5-5, spec/15 §6.4 (ㄷ)): a meta an E-VLT-006 choice started afresh
+                // or took from `.prev` says "unknown" for fingerprint approval first.
+                self.bio_meta_loaded();
                 // 2026-12-04 (A5-4, spec/15 §6.2): the fingerprint file follows the meta's switch
                 // and the switch a file that is gone (`on_bio_outcome`); nothing on Windows.
                 self.bio_ask();
@@ -3292,6 +3301,13 @@ impl Wallet {
         if let Some((found, _)) = file {
             let seen = meta.security.vault_generation_seen;
             if found < seen {
+                // 2026-12-04 (A5-5, spec/15 §6.4 (ㄹ)): after a rollback notice fingerprint
+                // approval is "unknown" (Android only; Windows has no such switch).
+                if self.services.biometrics && meta.bio_confirm != crate::meta::BioConfirm::Unknown
+                {
+                    meta.bio_confirm = crate::meta::BioConfirm::Unknown;
+                    changed = true;
+                }
                 self.guard.rollback = Some((seen, found));
                 self.banner(
                     None,
@@ -3698,7 +3714,11 @@ impl Wallet {
                 self.open_input(SecretKind::Mnemonic, Purpose::ImportMnemonic, false);
             }
             CorePress::Unlock => self.open_input(SecretKind::Unlock, Purpose::Unlock, false),
-            CorePress::BioUnlock | CorePress::BioOn | CorePress::BioOff => {
+            CorePress::BioUnlock
+            | CorePress::BioOn
+            | CorePress::BioOff
+            | CorePress::BioConfirmOn
+            | CorePress::BioConfirmOff => {
                 self.on_bio_press(press);
             }
             CorePress::BackupCheck => self.open_input(

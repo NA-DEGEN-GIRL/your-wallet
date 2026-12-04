@@ -47,6 +47,19 @@ final class IoFrame {
     static final int OP_BIO_SEAL = 9;
     /** After a fingerprint, the unwrap of the bio key (body: wrapped ‖ texts). */
     static final int OP_BIO_OPEN = 10;
+    /**
+     * Fingerprint approval's key yw.confirm.v1 (2026-12-04 A5-5, spec/15 §6.4; kind 0, no body; answer: one byte,
+     * {@link BioKeys#confirmStatus}).
+     */
+    static final int OP_CONFIRM_STATUS = 11;
+    /** A new yw.confirm.v1 over any old one (kind 0, no body; answer: its level byte). */
+    static final int OP_CONFIRM_MAKE = 12;
+    /** Delete yw.confirm.v1 (kind 0, no body, no answer body). */
+    static final int OP_CONFIRM_DELETE = 13;
+    /** After a fingerprint, the MAC of the approval digest with yw.confirm.v1 (body: digest ‖ texts, {@link BioFrame}). */
+    static final int OP_CONFIRM = 14;
+    /** The approval digest of {@link #OP_CONFIRM} (2026-12-04 A5-5). */
+    static final int DIGEST_LEN = 32;
 
     /** A file key. */
     static final int KEY_LEN = 32;
@@ -229,9 +242,13 @@ final class IoFrame {
             case OP_CANCEL:
             case OP_BIO_STATUS:
             case OP_BIO_DELETE:
+            case OP_CONFIRM_STATUS:
+            case OP_CONFIRM_MAKE:
+            case OP_CONFIRM_DELETE:
                 return body == 0 && kind(frame) == 0;
             case OP_BIO_SEAL:
             case OP_BIO_OPEN:
+            case OP_CONFIRM:
                 return BioFrame.texts(frame) != null;
             default:
                 return false;

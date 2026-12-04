@@ -42,6 +42,11 @@ pub enum CorePress {
     BioOn,
     /// Settings → 보안 `지문 잠금 해제` `끄기` (Android only).
     BioOff,
+    /// Settings → 보안 `지문 승인` `켜기` (2026-12-04 A5-5, spec/15 §6.4; Android only): also
+    /// makes its key again after a block.
+    BioConfirmOn,
+    /// Settings → 보안 `지문 승인` `끄기` (Android only).
+    BioConfirmOff,
     /// S04 `복구 단어 보고 백업 확인`.
     BackupCheck,
     /// `잠금`.

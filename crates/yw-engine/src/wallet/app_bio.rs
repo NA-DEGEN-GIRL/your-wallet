@@ -10,25 +10,53 @@
 //!   the file follow the meta (off with a file: the file and key are deleted) and the meta follow
 //!   a file that is gone (on without a file: off, with a notice).
 //! - A password change turns it off (the worker deletes the file and key first).
+//!
+//! Fingerprint approval (spec/15 §6.4; 2026-12-04 A5-5): Settings → 보안 `지문 승인` with
+//! `켜기`/`끄기` behind W03 (the meta's `android_bio_confirm`: on, off, unknown or absent);
+//! turning unlock on turns it on too when it was never set. The approval flow asks the worker
+//! right before the consume (`Wallet::consume_or_confirm`, `app_approval.rs`) and takes the
+//! answer only for the window, digest and view it asked for. Blocked and unknown write "unknown"
+//! (when the evidence is on the device) and keep this run's approvals blocked until the password
+//! turns it on (a new key) or off; nothing ever turns it off by itself.
 
 use yw_core::secret::Zeroizing;
 
+use crate::approval::flow::ShownId;
 use crate::cmd::CorePress;
 use crate::events::KeyJob;
+use crate::meta::BioConfirm;
 use crate::screen::Tone;
 use crate::secret::{SecretFormOp, SecretKind};
 use crate::wallet::{AppMode, Purpose, Wallet};
 use crate::workers::key::bio::{
-    BioJob, BioOutcome, BioPeek, BioRefusal, BioTexts, BioUnlockEnd, PasswordDue,
+    BioJob, BioOutcome, BioPeek, BioRefusal, BioTexts, BioUnlockEnd, DIGEST_LEN, PasswordDue,
 };
 
-/// What a W03 of fingerprint unlock is for.
+/// What a W03 of fingerprint unlock or approval is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BioAction {
     /// `켜기`.
     Enable,
     /// `끄기`.
     Disable,
+    /// Fingerprint approval `켜기` (or making its key again; 2026-12-04 A5-5).
+    ConfirmOn,
+    /// Fingerprint approval `끄기`.
+    ConfirmOff,
+}
+
+/// A fingerprint approval asked for (2026-12-04 A5-5): its answer counts only while this window,
+/// digest and view are the ones shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ConfirmAsk {
+    /// The wallet's number of the ask (the worker's answer names it).
+    pub(crate) id: u64,
+    /// The approval window it is for.
+    pub(crate) shown: ShownId,
+    /// The issued request's digest.
+    pub(crate) digest: [u8; DIGEST_LEN],
+    /// The view drawn when it was asked.
+    pub(crate) view_rev: u64,
 }
 
 /// Why the lock screen asks for the password (a line under its buttons).
@@ -44,6 +72,10 @@ pub enum BioNote {
 
 /// The fingerprint state the screens read.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the fingerprint screens (2026-12-04 A5-5)"
+)]
 pub struct BioUi {
     /// The worker's last answer to `BioJob::Peek` (`None`: not asked in this state).
     pub(crate) offer: Option<BioPeek>,
@@ -57,6 +89,16 @@ pub struct BioUi {
     pub(crate) unlock_after_peek: bool,
     /// The W03 job sent (its answer closes W03).
     pub(crate) waiting: Option<BioAction>,
+    /// The fingerprint approval waiting for the worker (2026-12-04 A5-5).
+    pub(crate) confirm: Option<ConfirmAsk>,
+    /// The last ask's number (kept across a lock).
+    pub(crate) confirm_seq: u64,
+    /// A fingerprint approval was blocked or unknown in this run: every approval stays blocked
+    /// until the password turns it on or off (kept across a lock).
+    pub(crate) confirm_blocked: bool,
+    /// The meta was started afresh or taken from `.prev` (E-VLT-006): the next meta load writes
+    /// "unknown" (spec/15 §6.4 (ㄷ); kept across a lock).
+    pub(crate) meta_restart: bool,
 }
 
 /// Fixed texts of fingerprint unlock (spec/14 §5).
@@ -107,6 +149,26 @@ pub mod text {
         /// S07's line: the file was dropped.
         DROPPED = "지문이 바뀌었거나 지문 파일이 맞지 않아 지문 잠금 해제를 지웠습니다. 비밀번호를 입력하세요."
             / "A fingerprint changed or its file no longer fits, so fingerprint unlock was removed. Enter the password.";
+        /// Fingerprint approval's prompt title (2026-12-04 A5-5, spec/15 §6.4).
+        PROMPT_CONFIRM_TITLE = "지문으로 승인" / "Approve with fingerprint";
+        /// Its line.
+        PROMPT_CONFIRM_SUBTITLE = "승인 창에 보이는 요청을 승인하려면 등록된 지문을 대세요."
+            / "Touch the sensor with an enrolled finger to approve the request shown in the approval window.";
+        /// The notice after turning fingerprint approval on.
+        CONFIRM_ENABLED = "지문 승인을 켰습니다. 승인할 때마다 지문을 한 번 더 확인합니다."
+            / "Fingerprint approval is on. Every approval asks for a fingerprint once more.";
+        /// The notice after turning it off.
+        CONFIRM_DISABLED = "지문 승인을 껐습니다. 승인 키를 지웠습니다."
+            / "Fingerprint approval is off. Its key was deleted.";
+        /// The notice when its key could not be deleted.
+        CONFIRM_DELETE_FAILED = "지문 승인은 꺼졌지만 승인 키를 지우지 못했습니다. 다음 승인은 막히므로 설정 → 보안에서 비밀번호로 다시 끄세요."
+            / "Fingerprint approval is off, but its key could not be deleted. The next approval is blocked: turn it off again with the password in Settings → Security.";
+        /// The notice when turning it on failed.
+        CONFIRM_FAILED = "지문 승인을 켜지 못했습니다(승인 키를 만들지 못했습니다)."
+            / "Fingerprint approval could not be turned on (its key could not be made).";
+        /// The notice when turning unlock on could not turn approval on too.
+        CONFIRM_NOT_WITH_UNLOCK = "지문 잠금 해제는 켰지만 지문 승인은 켜지 못했습니다. 설정 → 보안에서 따로 켤 수 있습니다."
+            / "Fingerprint unlock is on, but fingerprint approval could not be turned on. You can turn it on in Settings → Security.";
     }
 }
 
@@ -153,13 +215,17 @@ impl Wallet {
                 self.key(KeyJob::Bio(BioJob::Unlock { texts }));
                 self.refresh();
             }
-            CorePress::BioOn | CorePress::BioOff
+            CorePress::BioOn
+            | CorePress::BioOff
+            | CorePress::BioConfirmOn
+            | CorePress::BioConfirmOff
                 if matches!(self.mode, AppMode::Unlocked { .. }) =>
             {
-                let action = if press == CorePress::BioOn {
-                    BioAction::Enable
-                } else {
-                    BioAction::Disable
+                let action = match press {
+                    CorePress::BioOn => BioAction::Enable,
+                    CorePress::BioOff => BioAction::Disable,
+                    CorePress::BioConfirmOn => BioAction::ConfirmOn,
+                    _ => BioAction::ConfirmOff,
                 };
                 self.open_input(SecretKind::ConfirmPassword, Purpose::Bio(action), false);
             }
@@ -175,12 +241,47 @@ impl Wallet {
             BioAction::Enable => BioJob::Arm {
                 password,
                 texts: self.bio_texts(true),
+                // Fingerprint approval comes on with it when it was never set (spec/15 §6.4,
+                // 2026-12-04 A5-5): an "off" or "unknown" the user has is left to them.
+                confirm: self
+                    .meta
+                    .as_ref()
+                    .is_some_and(|meta| meta.bio_confirm == BioConfirm::Never),
             },
             BioAction::Disable => BioJob::Disable {
                 password: Some(password),
             },
+            BioAction::ConfirmOn => BioJob::ConfirmOn { password },
+            BioAction::ConfirmOff => BioJob::ConfirmOff { password },
         };
         self.key(KeyJob::Bio(job));
+    }
+
+    /// Fingerprint approval's prompt texts in the approval window's language.
+    pub(crate) fn bio_confirm_texts(lang: yw_core::lang::Lang) -> BioTexts {
+        BioTexts {
+            title: text::PROMPT_CONFIRM_TITLE.get(lang).to_owned(),
+            subtitle: text::PROMPT_CONFIRM_SUBTITLE.get(lang).to_owned(),
+            cancel: text::PROMPT_CANCEL.get(lang).to_owned(),
+        }
+    }
+
+    /// Sets fingerprint approval's switch in the meta and saves it (only when it changes).
+    pub(crate) fn bio_confirm_meta(&mut self, state: BioConfirm) {
+        if let Some(meta) = self.meta.as_mut()
+            && meta.bio_confirm != state
+        {
+            meta.bio_confirm = state;
+            self.save_meta();
+        }
+    }
+
+    /// A meta was loaded (2026-12-04 A5-5, spec/15 §6.4 (ㄷ)): one started afresh or taken from
+    /// `.prev` by an E-VLT-006 choice gets "unknown" before anything reads it (Android only).
+    pub(crate) fn bio_meta_loaded(&mut self) {
+        if self.services.biometrics && core::mem::take(&mut self.bio.meta_restart) {
+            self.bio_confirm_meta(BioConfirm::Unknown);
+        }
     }
 
     /// Sets the meta's switch and saves it (only when it changes).
@@ -227,6 +328,18 @@ impl Wallet {
                     }
                     AppMode::Unlocked { .. } | AppMode::BackupPending => {
                         self.bio.note = None;
+                        // 2026-12-04 (A5-5, spec/15 §6.4 (ㄴ), §18 96 (5)): fingerprint
+                        // approval's "no value" with `bio.ywb` there is "unknown", written
+                        // before the reconcile below may delete that file (its save is queued
+                        // ahead of the delete on the key worker), and the delete never undoes it.
+                        if file
+                            && self
+                                .meta
+                                .as_ref()
+                                .is_some_and(|meta| meta.bio_confirm == BioConfirm::Never)
+                        {
+                            self.bio_confirm_meta(BioConfirm::Unknown);
+                        }
                         let meta_on = self.meta.as_ref().map(|meta| meta.bio_unlock);
                         match meta_on {
                             // Off in the meta but a file is there: it goes with its key.
@@ -252,6 +365,15 @@ impl Wallet {
                     self.close_secret();
                 }
                 self.refresh();
+            }
+            BioOutcome::ConfirmPrompting { .. } => {}
+            BioOutcome::Confirm { id, end } => self.on_confirm_end(id, end),
+            BioOutcome::ConfirmSet(result) => self.on_confirm_set(result, now),
+            BioOutcome::ConfirmDeleted(deleted) => {
+                if !deleted {
+                    self.info = Some(text::CONFIRM_DELETE_FAILED.get(lang).to_owned());
+                    self.refresh();
+                }
             }
             BioOutcome::Enabled(result) => {
                 let shown = self.bio.waiting.take() == Some(BioAction::Enable);
@@ -326,6 +448,64 @@ impl Wallet {
                 self.refresh();
             }
         }
+    }
+
+    /// `BioOutcome::ConfirmSet` (2026-12-04 A5-5): turning fingerprint approval on (the key is
+    /// made, then "on" is written), the password of turning it off ("off" is written, then the key
+    /// is deleted: a death in between reads as "unknown"), or the approval that came on with
+    /// fingerprint unlock. Either choice clears this run's block.
+    fn on_confirm_set(&mut self, result: Result<bool, BioRefusal>, now: u64) {
+        let lang = self.settings.language;
+        let asked = match self.bio.waiting {
+            Some(action @ (BioAction::ConfirmOn | BioAction::ConfirmOff)) => {
+                self.bio.waiting = None;
+                Some(action)
+            }
+            _ => None,
+        };
+        match (asked, result) {
+            (_, Ok(on)) => {
+                self.bio_confirm_meta(if on { BioConfirm::On } else { BioConfirm::Off });
+                if !on {
+                    self.key(KeyJob::Bio(BioJob::ConfirmDelete));
+                }
+                self.bio.confirm_blocked = false;
+                if asked.is_some() {
+                    self.close_secret();
+                    self.info = Some(
+                        if on {
+                            text::CONFIRM_ENABLED
+                        } else {
+                            text::CONFIRM_DISABLED
+                        }
+                        .get(lang)
+                        .to_owned(),
+                    );
+                }
+            }
+            (Some(_), Err(BioRefusal::Vault(error))) if self.secret_open() => {
+                self.password_failure(error, now);
+            }
+            (Some(_), Err(refusal)) => {
+                self.close_secret();
+                self.info = Some(
+                    match refusal {
+                        BioRefusal::Unavailable(BioPeek::NotEnrolled) => text::NOT_ENROLLED,
+                        BioRefusal::Unavailable(_) => text::UNAVAILABLE,
+                        BioRefusal::Vault(_) | BioRefusal::Failed | BioRefusal::Cancelled => {
+                            text::CONFIRM_FAILED
+                        }
+                    }
+                    .get(lang)
+                    .to_owned(),
+                );
+            }
+            // Turning unlock on could not turn approval on too: it stays as it was ("never").
+            (None, Err(_)) => {
+                self.info = Some(text::CONFIRM_NOT_WITH_UNLOCK.get(lang).to_owned());
+            }
+        }
+        self.refresh();
     }
 
     /// The lock screen's fingerprint line (`None`: nothing to say).

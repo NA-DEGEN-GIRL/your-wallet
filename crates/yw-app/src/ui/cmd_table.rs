@@ -461,7 +461,13 @@ mod tests {
         use yw_engine::cmd::CorePress;
         let controls = ControlSet::default();
         let ids = every_id();
-        for press in [CorePress::BioUnlock, CorePress::BioOn, CorePress::BioOff] {
+        for press in [
+            CorePress::BioUnlock,
+            CorePress::BioOn,
+            CorePress::BioOff,
+            CorePress::BioConfirmOn,
+            CorePress::BioConfirmOff,
+        ] {
             let id = id_of(Press::Core(press));
             assert!(!ids.contains(&id), "{press:?} has a Windows control id");
             assert_eq!(press_of(id, &controls), None, "{press:?}");
@@ -471,7 +477,11 @@ mod tests {
                 !matches!(
                     press_of(id, &controls),
                     Some(Press::Core(
-                        CorePress::BioUnlock | CorePress::BioOn | CorePress::BioOff
+                        CorePress::BioUnlock
+                            | CorePress::BioOn
+                            | CorePress::BioOff
+                            | CorePress::BioConfirmOn
+                            | CorePress::BioConfirmOff
                     ))
                 ),
                 "{id}"

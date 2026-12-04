@@ -227,6 +227,11 @@ pub mod ids {
     pub const BIO_ON: u16 = 16_791;
     /// Settings → 보안 지문 `끄기` (Android only, above).
     pub const BIO_OFF: u16 = 16_792;
+    /// Settings → 보안 지문 승인 `켜기`/`다시 켜기` (2026-12-04 A5-5, spec/15 §6.4; Android
+    /// only, as above).
+    pub const BIO_CONFIRM_ON: u16 = 16_793;
+    /// Settings → 보안 지문 승인 `끄기` (Android only, as above).
+    pub const BIO_CONFIRM_OFF: u16 = 16_794;
 
     /// Every fixed id of this module (`ui::command_ids` checks them against all ranges).
     pub const FIXED: &[u16] = &[
@@ -531,6 +536,8 @@ pub mod ids {
             CorePress::BioUnlock => BIO_UNLOCK,
             CorePress::BioOn => BIO_ON,
             CorePress::BioOff => BIO_OFF,
+            CorePress::BioConfirmOn => BIO_CONFIRM_ON,
+            CorePress::BioConfirmOff => BIO_CONFIRM_OFF,
             CorePress::Network(Row(row)) => NETWORK_BASE.wrapping_add(row),
             CorePress::Account(Row(row)) => ACCOUNT_BASE.wrapping_add(row),
             CorePress::RpcRowOpen(Row(row)) => RPC_ROW_OPEN_BASE.wrapping_add(row),
