@@ -62,6 +62,11 @@ android {
             jniLibs.srcDirs = ['build/rustJniLibs']
             assets.srcDirs = ['build/bridgeAssets']
         }
+        // 2026-12-05 A4-5 review: the variant source sets merge no assets folder of their own either (src/debug/assets and
+        // src/release/assets were merged before), so build/bridgeAssets is literally the one; check-android-deps.mjs apk
+        // still refuses any other assets/ entry (a library's included).
+        debug { assets.srcDirs = [] }
+        release { assets.srcDirs = [] }
     }
 }
 

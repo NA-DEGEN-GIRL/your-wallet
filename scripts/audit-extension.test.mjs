@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -307,4 +307,70 @@ test("no other script or page file, and no copy of an extension file, under andr
     await put(repoRoot, "android/app/build/bridgeAssets/yw-bridge.js", await readFile(path.resolve("extension/src/shared.js")));
     assert.ok(await auditAndroidBridge(repoRoot) > 0);
   });
+});
+
+// 2026-12-05 A4-5 review: the parts of the bridge audit no test broke before.
+test("the bridge audit refuses an oversized asset, a renamed install function and a symbolic link under android/", async () => {
+  await withBridgeRepo(async (repoRoot) => {
+    const file = path.join(repoRoot, "android/bridge/bridge.js");
+    const source = await readFile(file, "utf8");
+    await writeFile(file, source.replace("  bridge.announce();\n", `  bridge.announce();\n  // ${"x".repeat(80 * 1024)}\n`));
+    await assert.rejects(auditAndroidBridge(repoRoot), /exceeds 192 KiB/u);
+  });
+  await withBridgeRepo(async (repoRoot) => {
+    const file = path.join(repoRoot, "extension/src/content-core.js");
+    await writeFile(file, (await readFile(file, "utf8")).replaceAll("installYourWalletContentCore", "installContentCoreRenamed"));
+    await assert.rejects(auditAndroidBridge(repoRoot), /content-core\.js no longer names installYourWalletContentCore/u);
+  });
+  await withBridgeRepo(async (repoRoot) => {
+    await mkdir(path.join(repoRoot, "elsewhere"), { recursive: true });
+    await mkdir(path.join(repoRoot, "android/app/src"), { recursive: true });
+    // A junction needs no privilege on Windows; elsewhere a directory symbolic link.
+    await symlink(path.join(repoRoot, "elsewhere"), path.join(repoRoot, "android/app/src/linked"), process.platform === "win32" ? "junction" : "dir");
+    await assert.rejects(auditAndroidBridge(repoRoot), /android\/app\/src\/linked is a symbolic link/u);
+  });
+});
+
+test("only Gradle's own output folders are skipped, and a copy is found by its lines too", async () => {
+  // A folder named build (or .gradle, .cxx, .idea) anywhere else is audited like any other.
+  for (const file of ["android/app/src/debug/assets/build/x.js", "android/bridge/build/x.js", "android/testapps/probe/.gradle/x.js",
+    "android/app/src/main/.cxx/x.html", "android/.idea/x.ts", "android/app/src/main/assets/x.wasm", "android/app/src/main/assets/x.tsx"]) {
+    await withBridgeRepo(async (repoRoot) => {
+      await put(repoRoot, file, "\n");
+      await assert.rejects(auditAndroidBridge(repoRoot), /the page bridge is the only script under android/u, file);
+    });
+  }
+  // A copy under a nested build folder, or with its install function renamed, in a file that is not a script.
+  await withBridgeRepo(async (repoRoot) => {
+    await put(repoRoot, "android/app/src/debug/assets/build/copy.txt", await readFile(path.resolve("extension/src/shared.js")));
+    await assert.rejects(auditAndroidBridge(repoRoot), /holds a copy of an extension file \(installYourWalletShared\)/u);
+  });
+  for (const [include, name] of [["extension/src/shared.js", "installYourWalletShared"],
+    ["extension/src/content-core.js", "installYourWalletContentCore"], ["extension/src/provider-main.js", "installYourWalletProvider"]]) {
+    await withBridgeRepo(async (repoRoot) => {
+      const renamed = (await readFile(path.resolve(include), "utf8")).replaceAll(name, "installSomethingElse");
+      await put(repoRoot, "android/app/src/main/res/values/copy.txt", renamed);
+      await assert.rejects(auditAndroidBridge(repoRoot), new RegExp(`holds a copy of ${include.replaceAll(".", "\\.")} \\(one of its lines\\)`, "u"), include);
+    });
+    // A part of the file is enough (a quarter from its middle).
+    await withBridgeRepo(async (repoRoot) => {
+      const text = await readFile(path.resolve(include), "utf8");
+      await put(repoRoot, "android/app/proguard-copy.txt", text.slice(Math.floor(text.length * 0.4), Math.floor(text.length * 0.65)));
+      await assert.rejects(auditAndroidBridge(repoRoot), /holds a copy of .* \(one of its lines\)/u, include);
+    });
+  }
+  // The exact output folders stay skipped.
+  for (const folder of ["android/build", "android/app/build", "android/.gradle", "android/.kotlin"]) {
+    await withBridgeRepo(async (repoRoot) => {
+      await put(repoRoot, `${folder}/x/yw-bridge.js`, await readFile(path.resolve("extension/src/shared.js")));
+      assert.ok(await auditAndroidBridge(repoRoot) > 0, folder);
+    });
+  }
+});
+
+test("the gate's audit-ext step audits the Android bridge (--repo-root .)", async () => {
+  const check = await readFile(path.resolve("scripts/check.ps1"), "utf8");
+  const lines = check.split(/\r?\n/u).filter((line) => line.startsWith("Invoke-Step \"audit-ext\""));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^Invoke-Step "audit-ext" 28 "node" @\("scripts\/audit-extension\.mjs", "check", "--extension-root", "extension", "--repo-root", "\."\)/u);
 });

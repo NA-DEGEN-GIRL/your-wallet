@@ -9,7 +9,8 @@
 //     META-INF/version-control-info.textproto(빌드 PC 저장소의 판, §4.3) 없음; Kotlin 런타임의 흔적(kotlin/, *.kotlin_module) 없음;
 //     (2026-11-28 A5-1) 어느 classes*.dex에도 시험용 적대 앱(android/testapps, 패키지 dev.yw.lab)의 클래스 이름이 없음.
 //     (2026-12-05 A4-5, [15] §7.2·§13) 페이지 브리지 자산 assets/yw-bridge.js가 정확히 하나이고 지금의 extension/src와
-//     android/bridge/bridge.js로 새로 만든 것(scripts/android-bridge.mjs)과 바이트까지 같음; assets/ 밖·안 어디에도 다른 스크립트·페이지 없음.
+//     android/bridge/bridge.js로 새로 만든 것(scripts/android-bridge.mjs)과 바이트까지 같음; assets/에는 그것 하나뿐, assets/ 밖에도
+//     다른 스크립트·페이지(SCRIPT_FILE: .js .mjs .cjs .jsx .ts .tsx .mts .cts .wasm .html .htm .xhtml .svg) 없음(2026-12-05 A4-5 검토).
 //   node scripts/check-android-deps.mjs dex <정렬한 APK> <release|debug>  (2026-12-05 A4-2, [15] §4.2, §18 47·54·99 (5))
 //     dex를 직접 읽는다(문자열·형·클래스 표; Windows의 dexdump는 APK 안의 dex를 열지 못했다). classes*.dex 밖의 dex, 읽지
 //     못하는 dex(모르는 판 포함)는 실패; 어느 변형이든 Lkotlin/ 클래스를 정의하면 실패; release는 Lkotlin/을 담은 문자열
@@ -33,7 +34,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
-import { ASSET_ENTRY, assembleBridge } from "./android-bridge.mjs";
+import { ASSET_ENTRY, SCRIPT_FILE, assembleBridge } from "./android-bridge.mjs";
 
 /** The coordinates `group:name:version` of the expected-list file (comments and blank lines skipped). */
 export function readExpected(text) {
@@ -144,28 +145,25 @@ function entryBytes(buffer, entry) {
   throw new Error(`${entry.name}: unknown compression method ${entry.method}`);
 }
 
-/** Script and page files: only the page bridge asset may be one (2026-12-05 A4-5, spec/15 §7.2, §13). */
-const SCRIPT_ENTRY = /\.(?:js|mjs|cjs|html?|xhtml|svg)$/iu;
-
 /**
- * Problems of an aligned APK. `bridge` is the page bridge asset made now from the sources (scripts/android-bridge.mjs);
- * when given, the APK must hold exactly that asset (2026-12-05 A4-5). Script and page files other than it are refused
- * either way.
+ * Problems of an aligned APK. `bridge` is the page bridge asset made now from the sources (scripts/android-bridge.mjs,
+ * by default a fresh assembly, so no caller can skip the comparison; 2026-12-05 A4-5 review — before, it was optional
+ * and only the CLI passed it): the APK must hold exactly that asset, assets/ nothing else, and no other script or page
+ * file anywhere (2026-12-05 A4-5, spec/15 §7.2, §13).
  */
-export function checkApk(bytes, abis, bridge = null) {
+export function checkApk(bytes, abis, bridge = assembleBridge().bytes) {
   const problems = [];
   const entries = zipEntries(bytes);
   const buffer = Buffer.from(bytes);
   for (const { name } of entries) {
-    if (SCRIPT_ENTRY.test(name) && name !== ASSET_ENTRY) problems.push(`unexpected script or page file: ${name}`);
+    if (name.startsWith("assets/") && name !== ASSET_ENTRY) problems.push(`unexpected asset: ${name}`);
+    else if (SCRIPT_FILE.test(name) && name !== ASSET_ENTRY) problems.push(`unexpected script or page file: ${name}`);
   }
-  if (bridge !== null) {
-    const assets = entries.filter(({ name }) => name === ASSET_ENTRY);
-    if (assets.length !== 1) {
-      problems.push(`${ASSET_ENTRY} is present ${assets.length} times (exactly once expected)`);
-    } else if (Buffer.compare(entryBytes(buffer, assets[0]), Buffer.from(bridge)) !== 0) {
-      problems.push(`${ASSET_ENTRY} differs from scripts/android-bridge.mjs's assembly of the current sources (a stale or edited copy)`);
-    }
+  const assets = entries.filter(({ name }) => name === ASSET_ENTRY);
+  if (assets.length !== 1) {
+    problems.push(`${ASSET_ENTRY} is present ${assets.length} times (exactly once expected)`);
+  } else if (Buffer.compare(entryBytes(buffer, assets[0]), Buffer.from(bridge)) !== 0) {
+    problems.push(`${ASSET_ENTRY} differs from scripts/android-bridge.mjs's assembly of the current sources (a stale or edited copy)`);
   }
   for (const entry of entries.filter(({ name }) => /^classes\d*\.dex$/u.test(name))) {
     if (entryBytes(buffer, entry).includes(Buffer.from(TEST_APP_CLASS, "ascii"))) {
@@ -566,7 +564,7 @@ function main(argv) {
   } else if (mode === "runtime" && rest.length === 2) {
     problems = checkRuntime(readFileSync(rest[0], "utf8"), readFileSync(rest[1], "utf8"));
   } else if (mode === "apk" && rest.length === 2) {
-    problems = checkApk(readFileSync(rest[0]), rest[1].split(",").filter((abi) => abi !== ""), assembleBridge().bytes);
+    problems = checkApk(readFileSync(rest[0]), rest[1].split(",").filter((abi) => abi !== ""));
   } else if (mode === "dex" && rest.length === 2 && ["release", "debug"].includes(rest[1])) {
     const found = checkDex(readFileSync(rest[0]), rest[1]);
     problems = found.problems;

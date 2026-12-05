@@ -19,6 +19,11 @@ export const ASSET_ENTRY = "assets/yw-bridge.js";
 export const COMPAT_TOKEN = "__YW_COMPAT_MODES__";
 /** The jsObjectName of the app's addWebMessageListener object. */
 export const LISTENER_NAME = "__yourWalletAndroid";
+/**
+ * Script and page files (2026-12-05 A4-5 review: one list for scripts/audit-extension.mjs under android/ and for
+ * scripts/check-android-deps.mjs apk outside assets/, where assets/ itself holds the one asset only).
+ */
+export const SCRIPT_FILE = /\.(?:js|mjs|cjs|jsx|ts|tsx|mts|cts|wasm|html?|xhtml|svg)$/iu;
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const INCLUDE_LINE = /^[ \t]*\/\/ @yw-include ([^\s]+)[ \t]*$/u;

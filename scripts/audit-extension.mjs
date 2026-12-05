@@ -2,7 +2,7 @@ import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { ASSET_ENTRY, BRIDGE_SOURCE, BridgeAssemblyError, INCLUDES, assembleBridge } from "./android-bridge.mjs";
+import { ASSET_ENTRY, BRIDGE_SOURCE, BridgeAssemblyError, INCLUDES, SCRIPT_FILE, assembleBridge } from "./android-bridge.mjs";
 import { extensionIdFromKey } from "./extension-key.mjs";
 import { readPng } from "./lib/png.mjs";
 import { decodeUtf8, parseStrictJson } from "./lib/strict-json.mjs";
@@ -63,17 +63,23 @@ const FORBIDDEN_SOURCE_PATTERNS = [
 
 // spec/15 §7.2, §13 (2026-12-05 A4-5): the Android page bridge gets the same static audit as the extension source, both
 // its source android/bridge/bridge.js and the assembled asset (scripts/android-bridge.mjs, bridge.js with the three
-// extension files in it). Under android/ (build outputs and Gradle's own folders skipped) bridge.js is the only script
-// or page file, and no file holds a second copy of an extension file: each one's install function is named by that
-// file alone (the assembled asset exists only in a build folder).
-const ANDROID_SKIPPED_DIRECTORIES = new Set(["build", ".gradle", ".cxx", ".idea"]);
-const ANDROID_SCRIPT_FILE = /\.(?:js|mjs|cjs|jsx|ts|html?|xhtml|svg)$/iu;
+// extension files in it). Under android/ (only Gradle's own output folders skipped) bridge.js is the only script or page
+// file, and no file holds a second copy of an extension file: neither its install function's name nor any of its sample
+// lines (the assembled asset exists only in a build folder).
+// 2026-12-05 A4-5 review: the skipped folders are these exact paths under android/ (before, any folder named build,
+// .gradle, .cxx or .idea at any depth, so android/app/src/debug/assets/build/x.js escaped the audit), the script list is
+// the APK check's (SCRIPT_FILE), and a copy is also found by sample lines, not only by the install function's name.
+const ANDROID_SKIPPED_PATHS = new Set(["build", "app/build", ".gradle", ".kotlin"]);
 const MAX_ANDROID_BRIDGE_BYTES = 192 * 1024;
 const EXTENSION_INSTALL_NAMES = Object.freeze({
   "extension/src/shared.js": "installYourWalletShared",
   "extension/src/content-core.js": "installYourWalletContentCore",
   "extension/src/provider-main.js": "installYourWalletProvider"
 });
+// Sample lines of an extension file: trimmed lines of at least this length that occur once in the three files, at most
+// this many per file, evenly spaced.
+const COPY_SAMPLE_MIN_LENGTH = 60;
+const COPY_SAMPLES_PER_FILE = 24;
 
 export class ExtensionAuditError extends Error {
   constructor(message) {
@@ -344,7 +350,7 @@ async function androidFiles(directory, relative, files) {
     const child = relative === "" ? entry.name : `${relative}/${entry.name}`;
     if (entry.isSymbolicLink()) fail(`android/${child} is a symbolic link`);
     if (entry.isDirectory()) {
-      if (!ANDROID_SKIPPED_DIRECTORIES.has(entry.name)) await androidFiles(path.join(directory, entry.name), child, files);
+      if (!ANDROID_SKIPPED_PATHS.has(child)) await androidFiles(path.join(directory, entry.name), child, files);
     } else if (entry.isFile()) {
       files.push(child);
     } else {
@@ -352,6 +358,24 @@ async function androidFiles(directory, relative, files) {
     }
   }
   return files;
+}
+
+/** Each extension file's sample lines (see COPY_SAMPLE_MIN_LENGTH); a file under android/ that holds one is a copy. */
+export function copySamples(sources) {
+  const seen = new Map();
+  const candidates = new Map();
+  for (const [relativePath, text] of sources) {
+    const lines = text.split("\n").map((line) => line.trim()).filter((line) => line.length >= COPY_SAMPLE_MIN_LENGTH);
+    candidates.set(relativePath, lines);
+    for (const line of lines) seen.set(line, (seen.get(line) ?? 0) + 1);
+  }
+  const samples = new Map();
+  for (const [relativePath, lines] of candidates) {
+    const unique = lines.filter((line) => seen.get(line) === 1);
+    const step = Math.max(1, Math.floor(unique.length / COPY_SAMPLES_PER_FILE));
+    samples.set(relativePath, unique.filter((_line, index) => index % step === 0).slice(0, COPY_SAMPLES_PER_FILE));
+  }
+  return samples;
 }
 
 // spec/15 §7.2, §13 (2026-12-05 A4-5). Returns the assembled asset's size.
@@ -375,12 +399,21 @@ export async function auditAndroidBridge(repoRoot) {
   for (const relativePath of INCLUDES) {
     if (!asset.text.includes(`function ${EXTENSION_INSTALL_NAMES[relativePath]}(`)) fail(`${relativePath} no longer names ${EXTENSION_INSTALL_NAMES[relativePath]}`);
   }
+  const samples = copySamples(asset.sources);
+  for (const relativePath of INCLUDES) {
+    if (samples.get(relativePath).length < 8) fail(`${relativePath} has too few sample lines to find a copy of it`);
+  }
   const bridgeRelative = BRIDGE_SOURCE.slice("android/".length);
   for (const relative of await androidFiles(androidRoot, "", [])) {
-    if (relative !== bridgeRelative && ANDROID_SCRIPT_FILE.test(relative)) fail(`android/${relative}: the page bridge is the only script under android/`);
+    if (relative !== bridgeRelative && SCRIPT_FILE.test(relative)) fail(`android/${relative}: the page bridge is the only script under android/`);
     const bytes = await readFile(path.join(androidRoot, ...relative.split("/")));
     for (const name of Object.values(EXTENSION_INSTALL_NAMES)) {
       if (bytes.includes(Buffer.from(name, "utf8"))) fail(`android/${relative} holds a copy of an extension file (${name}); it is assembled at build time only`);
+    }
+    for (const [relativePath, lines] of samples) {
+      if (lines.some((line) => bytes.includes(Buffer.from(line, "utf8")))) {
+        fail(`android/${relative} holds a copy of ${relativePath} (one of its lines); it is assembled at build time only`);
+      }
     }
   }
   return asset.bytes.length;

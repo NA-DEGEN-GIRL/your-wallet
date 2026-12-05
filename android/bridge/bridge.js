@@ -11,19 +11,34 @@
 // same provider-main.js, but in the page's own JS world (WebView has no isolated world, spec/15 §7.4), so nothing here
 // is a boundary and nothing here is secret: the page can read the channel and activation nonces and call the app's
 // listener object itself. The boundary is :browser and the engine: the origin is WebView's sourceOrigin, never anything
-// this script sends (it sends no origin, tab or frame at all), and the router reads each message by exact key sets.
+// this script sends. The bridge's own code adds no origin, tab or frame, but the page can still make it send any string
+// (JSON.stringify asks a toJSON the page put on Object.prototype, 2026-12-05 A4-5 review), so :browser, doc_host and the
+// router are the filters: each reads every message by its exact key set.
 (function startYourWalletAndroidPage(pageRoot) {
   "use strict";
 
-  // Top frame only (spec/15 §7.4, spec/05 §2.4): a frame installs nothing, not even a listener. Its listener object is
-  // still there (WebView injects it into every frame under the rule `*`), and :browser drops what it sends
-  // (isMainFrame false, spec/15 §7.2 A4-1 (3)).
+  // The jsObjectName :browser gives addWebMessageListener.
+  const LISTENER_NAME = "__yourWalletAndroid";
+
+  // Where the bridge does not install, the listener object is taken off the global too (2026-12-05 A4-5 review): no bridge
+  // code holds it there, so a frame or an unsupported page is left with no channel at all. Defence in depth only: what a
+  // frame or such a page sends is dropped by :browser anyway (isMainFrame false or a refused sourceOrigin, spec/15 §7.2
+  // A4-1 (3)). A listener object that is not configurable stays, as below.
+  function dropListener() {
+    try {
+      delete pageRoot[LISTENER_NAME];
+    } catch (_error) {
+      // Not configurable on this WebView.
+    }
+  }
+
+  // Top frame only (spec/15 §7.4, spec/05 §2.4): a frame installs nothing, not even a listener (WebView injects the
+  // listener object into every frame under the rule `*`).
   if (pageRoot.top !== pageRoot) {
+    dropListener();
     return;
   }
 
-  // The jsObjectName :browser gives addWebMessageListener.
-  const LISTENER_NAME = "__yourWalletAndroid";
   // :browser replaces this token, the only one in the asset, when it registers the script: three words joined by ",",
   // the EVM, Solana and Bitcoin compatibility modes of spec/05 §2.12–§2.13, fixed for that WebView's life (a mode change
   // applies to tabs opened after it). Anything else, the token itself included, is `off` for all three.
@@ -32,11 +47,13 @@
   const listener = pageRoot[LISTENER_NAME];
   if (listener === null || typeof listener !== "object"
     || typeof listener.postMessage !== "function" || typeof listener.addEventListener !== "function") {
+    dropListener();
     return;
   }
 
   // Captured now, before any script of this document runs; a page that later replaces these changes only what its own
-  // provider and bridge do, which it could do by calling the listener object itself.
+  // provider and bridge do, which it could do by calling the listener object itself. (JSON.stringify still asks the
+  // values' toJSON, which the page can add to Object.prototype: the page chooses the text, never its origin.)
   const postToApp = listener.postMessage.bind(listener);
   const listenToApp = listener.addEventListener.bind(listener);
   const postToWindow = pageRoot.postMessage.bind(pageRoot);
@@ -63,15 +80,12 @@
   // script cannot know the toggle, spec/15 §7.2 A4-1 (2), (4)). A convenience only: the page's location can differ from
   // its sourceOrigin (a CSP sandbox document), and :browser and the engine decide.
   if (!shared || !contentCore || !shared.isSupportedPageUrl(pageRoot.location.href)) {
+    dropListener();
     return;
   }
   // The page cannot reach the listener object through the global any more (hygiene: what it could send is what this
-  // bridge sends, and :browser and the router check every message anyway).
-  try {
-    delete pageRoot[LISTENER_NAME];
-  } catch (_error) {
-    // Not configurable on this WebView: the page keeps a reference, as above.
-  }
+  // bridge sends, and :browser and the router check every message anyway). Not configurable: the page keeps a reference.
+  dropListener();
 
   const targetOrigin = pageRoot.location.origin;
   const header = () => ({ namespace: shared.NAMESPACE, version: shared.PROTOCOL_VERSION });

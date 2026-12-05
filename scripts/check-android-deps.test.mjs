@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { deflateRawSync } from "node:zlib";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -140,9 +142,15 @@ function zip(entries) {
   return Buffer.concat([...locals, directory, end]);
 }
 
-/** A zip with the two network security config files of a debug APK (2026-11-26 A3-2) and `entries`. */
-function apk(entries) {
-  return zip([...entries, { name: "res/xml/network_security_config.xml" }, { name: "res/xml-v36/network_security_config.xml" }]);
+const BRIDGE = assembleBridge().bytes;
+
+/**
+ * A zip with the two network security config files of a debug APK (2026-11-26 A3-2) and `entries`, and the page bridge
+ * asset unless `entries` hold one or `bridge` is false (2026-12-05 A4-5 review: checkApk always compares it).
+ */
+function apk(entries, { bridge = true } = {}) {
+  const asset = bridge && !entries.some(({ name }) => name === ASSET_ENTRY) ? [{ name: ASSET_ENTRY, data: BRIDGE }] : [];
+  return zip([...entries, ...asset, { name: "res/xml/network_security_config.xml" }, { name: "res/xml-v36/network_security_config.xml" }]);
 }
 
 test("the APK holds libyw.so stored and 16 KB aligned for exactly the built ABIs", () => {
@@ -193,24 +201,55 @@ test("no dex names a class of the hostile test apps (2026-11-28 A5-1, spec/15 §
 
 test("the page bridge asset is the one script, once, byte-equal to a fresh assembly (2026-12-05 A4-5, spec/15 §7.2, §13)", () => {
   const base = { name: "lib/arm64-v8a/libyw.so", align: 16_384 };
-  const bridge = assembleBridge().bytes;
+  const bridge = BRIDGE;
   const asset = { name: ASSET_ENTRY, data: bridge };
   assert.deepEqual(checkApk(apk([base, asset]), ["arm64-v8a"], bridge), []);
   // Stored or deflated, the same bytes.
   assert.deepEqual(checkApk(apk([base, { ...asset, data: deflateRawSync(bridge), method: 8 }]), ["arm64-v8a"], bridge), []);
-  assert.deepEqual(checkApk(apk([base]), ["arm64-v8a"], bridge),
+  assert.deepEqual(checkApk(apk([base], { bridge: false }), ["arm64-v8a"], bridge),
     [`${ASSET_ENTRY} is present 0 times (exactly once expected)`]);
   assert.deepEqual(checkApk(apk([base, asset, asset]), ["arm64-v8a"], bridge),
     [`${ASSET_ENTRY} is present 2 times (exactly once expected)`]);
   const edited = Buffer.concat([bridge, Buffer.from("\n", "utf8")]);
   assert.deepEqual(checkApk(apk([base, { ...asset, data: edited }]), ["arm64-v8a"], bridge),
     [`${ASSET_ENTRY} differs from scripts/android-bridge.mjs's assembly of the current sources (a stale or edited copy)`]);
-  // A second copy of an extension file, or any page, anywhere in the APK.
-  for (const name of ["assets/shared.js", "assets/page.html", "assets/x.mjs", "lib/y.cjs", "assets/img.svg", "assets/YW-BRIDGE.JS"]) {
-    assert.deepEqual(checkApk(apk([base, asset, { name }]), ["arm64-v8a"], bridge), [`unexpected script or page file: ${name}`]);
+  // assets/ holds the one asset and nothing else, whatever the file (2026-12-05 A4-5 review: a text, wasm or ts file
+  // there was not refused before).
+  for (const name of ["assets/shared.js", "assets/page.html", "assets/x.mjs", "assets/img.svg", "assets/YW-BRIDGE.JS", "assets/page.txt",
+    "assets/x.wasm", "assets/a.ts", "assets/sub/yw-bridge.js", "assets/dexopt/baseline.prof"]) {
+    assert.deepEqual(checkApk(apk([base, asset, { name }]), ["arm64-v8a"], bridge), [`unexpected asset: ${name}`], name);
   }
-  // Without a bridge to compare (the APK of an earlier step), a script is still refused but the asset itself is allowed.
+  // No script or page file outside assets/ either (the audit's list: jsx, ts and the rest too).
+  for (const name of ["lib/y.cjs", "res/x/a.jsx", "a.ts", "META-INF/b.tsx", "c.wasm", "res/d.htm", "e.XHTML", "yw-bridge.js"]) {
+    assert.deepEqual(checkApk(apk([base, asset, { name }]), ["arm64-v8a"], bridge), [`unexpected script or page file: ${name}`], name);
+  }
+  // Without a bridge argument, checkApk assembles the asset itself: a caller cannot skip the comparison.
   assert.deepEqual(checkApk(apk([base, asset]), ["arm64-v8a"]), []);
+  assert.deepEqual(checkApk(apk([base], { bridge: false }), ["arm64-v8a"]), [`${ASSET_ENTRY} is present 0 times (exactly once expected)`]);
+  assert.equal(checkApk(apk([base, { ...asset, data: edited }]), ["arm64-v8a"]).length, 1);
+});
+
+test("the apk command compares the packaged bridge (2026-12-05 A4-5 review: the CLI, not only the function)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yw-apk-check-"));
+  try {
+    const base = { name: "lib/arm64-v8a/libyw.so", align: 16_384 };
+    const run = (entries, options) => {
+      const file = join(dir, "x.apk");
+      writeFileSync(file, apk(entries, options));
+      return spawnSync(process.execPath, [join(root, "scripts", "check-android-deps.mjs"), "apk", file, "arm64-v8a"], { encoding: "utf8" });
+    };
+    const good = run([base]);
+    assert.equal(good.status, 0, good.stderr);
+    assert.match(good.stdout, /check-android-deps apk: OK/u);
+    const missing = run([base], { bridge: false });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /assets\/yw-bridge\.js is present 0 times/u);
+    const stale = run([base, { name: ASSET_ENTRY, data: Buffer.concat([BRIDGE, Buffer.from("// stale\n", "utf8")]) }]);
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /assets\/yw-bridge\.js differs/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /**

@@ -192,13 +192,19 @@ function page({ href = `${ORIGIN}/login`, top = true, modes = null, listener = t
   };
   // window.postMessage: delivered later, as a `message` event of this window, the data cloned into the page realm
   // (the browser's structured clone: the page realm's own JSON.parse, taken before any page script can replace it).
+  // `posted` records every window post with its target origin; `doc.misroute` (set by a test) delivers the posts made
+  // while it is set as if another window (`source`) or another origin (`origin`) had sent them.
+  const posted = [];
+  const doc = { misroute: null };
   global.postMessage = (message, targetOrigin) => {
+    posted.push({ message, targetOrigin });
     assert.equal(targetOrigin, url.origin);
     const json = JSON.stringify(message);
+    const misroute = doc.misroute;
     setImmediate(() => {
       const event = new TestEvent("message");
-      event.source = pageGlobal;
-      event.origin = url.origin;
+      event.source = misroute?.source ?? pageGlobal;
+      event.origin = misroute?.origin ?? url.origin;
       event.data = cloneIntoPage(json);
       global.dispatchEvent(event);
     });
@@ -226,8 +232,9 @@ function page({ href = `${ORIGIN}/login`, top = true, modes = null, listener = t
   }
   const source = modes === null ? ASSET : ASSET.replace(COMPAT_TOKEN, modes);
   vm.runInContext(source, context, { filename: ASSET_ENTRY });
-  return {
+  return Object.assign(doc, {
     context,
+    posted,
     app,
     dispatched,
     windowListeners,
@@ -248,7 +255,7 @@ function page({ href = `${ORIGIN}/login`, top = true, modes = null, listener = t
         }
       }
     },
-  };
+  });
 }
 
 const header = { namespace: "your-wallet", version: 1 };
@@ -363,8 +370,16 @@ test("a frame, an unsupported page or a missing listener object installs nothing
     for (const name of ["__YOUR_WALLET_SHARED__", "__YOUR_WALLET_CONTENT_CORE__"]) {
       assert.equal(Object.hasOwn(doc.context, name), false, label);
     }
-    // The listener object stays where WebView put it (its messages from a frame are :browser's to drop).
-    assert.equal(Object.hasOwn(doc.context, LISTENER_NAME), options.listener !== false, label);
+    // 2026-12-05 A4-5 review: the listener object is gone there too (before, a frame and an unsupported page kept it), so
+    // such a document has no channel at all; :browser still drops what a frame or a refused origin sends.
+    assert.equal(Object.hasOwn(doc.context, LISTENER_NAME), false, label);
+    assert.equal(doc.run(`typeof ${LISTENER_NAME}`), "undefined", label);
+  }
+  // A listener object WebView made non-configurable stays (nothing else is installed).
+  for (const options of [{ top: false, configurable: false }, { href: "http://dapp.example/", configurable: false }]) {
+    const doc = page(options);
+    assert.equal(doc.context.ethereum, undefined);
+    assert.equal(Object.hasOwn(doc.context, LISTENER_NAME), true);
   }
   // http on a loopback name installs, as in the extension (spec/05 §2.4; the localhost toggle is :browser's).
   for (const href of ["http://localhost:5173/", "http://127.0.0.1:5173/"]) {
@@ -374,6 +389,7 @@ test("a frame, an unsupported page or a missing listener object installs nothing
   for (const value of ["null", "1", "({ postMessage() {} })", "({ addEventListener() {} })"]) {
     const doc = page({ listener: false, before: `globalThis.${LISTENER_NAME} = ${value};` });
     assert.equal(doc.context.ethereum, undefined, value);
+    assert.equal(Object.hasOwn(doc.context, LISTENER_NAME), false, value);
   }
 });
 
@@ -501,7 +517,8 @@ test("the page's lifecycle: only the browser's own pagehide or freeze closes the
   assert.deepEqual(close, { ...header, kind: "port-close", port });
 });
 
-test("a page that tampers with its world after install changes nothing the bridge sends", async () => {
+// 2026-12-05 A4-5 review: was "changes nothing the bridge sends", which a toJSON on Object.prototype disproves (below).
+test("inherited keys and replaced primitives a page adds after install change nothing the bridge's own code sends", async () => {
   const doc = page();
   await settle();
   // The page replaces what it can reach: the clock, crypto, its own listener name, and adds inherited keys that a
@@ -559,10 +576,11 @@ test("nothing the bridge sends or keeps is a secret: only the page protocol's no
   assert.deepEqual([...keys].sort(), ["activationNonce", "id", "kind", "method", "namespace", "params", "port", "version"]);
 });
 
-test("a page that replaces JSON breaks only its own requests; what reaches the app keeps the bridge's shapes", async () => {
-  // shared.js and the provider read JSON when called (the extension's files are used unchanged); the bridge's own
-  // encode and decode were taken at install. Whatever the page does, the app gets the bridge's encoding of messages
-  // with the protocol's keys only, and :browser takes the origin from WebView, never from them.
+// 2026-12-05 A4-5 review: before, this test tampered before the request, so the page's own provider failed before
+// anything reached the bridge, and it passed with a live JSON lookup. Now the tamper comes after `port-open` went out
+// with the request queued: the `activated` answer must still be read with the bridge's decode and the request sent with
+// its encode, both taken at install.
+test("the bridge's own encode and decode were taken at install: a page that replaces JSON afterwards changes neither", async () => {
   for (const tamper of [
     `JSON.stringify = () => '{"origin":"https://bank.example"}';`,
     `JSON.parse = () => ({ kind: "activated", origin: "https://bank.example" });`,
@@ -570,18 +588,84 @@ test("a page that replaces JSON breaks only its own requests; what reaches the a
   ]) {
     const doc = page();
     await settle();
-    doc.run(tamper);
     void request(doc, "eth_requestAccounts");
     await settle();
-    if (doc.messages().some((message) => message.kind === "port-open")) {
-      activate(doc);
-      await settle();
-    }
-    const allowed = new Set(["activationNonce", "id", "kind", "method", "namespace", "params", "port", "version", "compatMode"]);
-    for (const text of doc.app.sent) {
-      assert.equal(/bank\.example/u.test(text), false, tamper);
-      assert.notEqual(JSON.parse(text).port, "2".repeat(32), tamper);
-      assert.equal(Object.keys(JSON.parse(text)).every((key) => allowed.has(key)), true, tamper);
-    }
+    assert.deepEqual(doc.messages().map((message) => message.kind), ["port-open"], tamper);
+    doc.run(tamper);
+    activate(doc);
+    await settle();
+    assert.equal(doc.app.sent.length, 2, tamper);
+    const sent = JSON.parse(doc.app.sent[1]);
+    assert.deepEqual(Object.keys(sent), ["namespace", "version", "kind", "activationNonce", "id", "method", "params"], tamper);
+    assert.equal(sent.kind, "request", tamper);
+    assert.equal(sent.method, "eth_requestAccounts", tamper);
+    assert.equal(sent.activationNonce, ACTIVATION, tamper);
+  }
+});
+
+test("the bridge's clock was taken at install: a page that replaces Date.now cannot skip the 250 ms reconnect wait", async () => {
+  const doc = page();
+  await settle();
+  const first = request(doc, "eth_chainId");
+  await settle();
+  const [open] = doc.messages();
+  doc.send({ ...header, kind: "port-closed", port: open.port });
+  await assert.rejects(first, (error) => error.code === 4900);
+  // A clock far ahead would make the bridge reconnect at once if it read the page's Date.now.
+  doc.run("Date.now = () => 9e15;");
+  void request(doc, "eth_chainId");
+  await settle();
+  const opens = () => doc.messages().filter((message) => message.kind === "port-open").length;
+  assert.equal(opens(), 1);
+  doc.tick(249);
+  assert.equal(opens(), 1);
+  doc.tick(1);
+  assert.equal(opens(), 2);
+});
+
+// 2026-12-05 A4-5 review: the bridge's encode is JSON.stringify, which asks a value's toJSON through its prototype
+// chain, so a page that adds Object.prototype.toJSON chooses the whole text of every bridge message: keys, kind and port
+// alike. This test documents it. An `origin` key in such a text means nothing: :browser takes the origin from WebView's
+// sourceOrigin and isMainFrame only, doc_host reads port-open and port-close by their exact key set with a 32-hex port
+// and drops anything else (A4-7, spec/15 §18 102 (9)), and the router reads every other message by its exact key set
+// (spec/15 §7.6).
+test("a toJSON the page puts on Object.prototype chooses the text the bridge sends; the filters are the app's", async () => {
+  const doc = page();
+  await settle();
+  void request(doc, "eth_chainId");
+  await settle();
+  assert.deepEqual(doc.messages().map((message) => message.kind), ["port-open"]);
+  const forged = { namespace: "your-wallet", version: 1, kind: "port-open", port: "2".repeat(32), origin: "https://bank.example" };
+  doc.run(`Object.prototype.toJSON = () => (${JSON.stringify(forged)});`);
+  // The connect times out: the bridge's own `port-close` goes out as the page's text.
+  doc.tick(5_000);
+  assert.equal(doc.app.sent.length, 2);
+  assert.deepEqual(JSON.parse(doc.app.sent[1]), forged);
+});
+
+test("page messages from another window or another origin never reach the bridge; its claim names this origin", async () => {
+  const doc = page();
+  await settle();
+  const claims = doc.posted.filter(({ message }) => message.kind === "bridge-claim");
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].targetOrigin, ORIGIN);
+  assert.equal(doc.posted.every(({ targetOrigin }) => targetOrigin === ORIGIN), true);
+  // A well-formed request with the right channel nonce (the provider's own), delivered as if another window (a frame,
+  // an opener) or another origin had posted it: nothing reaches the app and the page gets no answer.
+  for (const misroute of [{ source: {} }, { origin: "https://evil.example" }, { origin: "null" }, { source: {}, origin: "https://evil.example" }]) {
+    const other = page();
+    await settle();
+    other.misroute = misroute;
+    let answered = false;
+    request(other, "eth_requestAccounts").then(() => { answered = true; }, () => { answered = true; });
+    await settle();
+    other.misroute = null;
+    const label = JSON.stringify(misroute);
+    assert.deepEqual(other.app.sent, [], label);
+    assert.equal(answered, false, label);
+    // The same request from this window and origin does go through.
+    void request(other, "eth_chainId");
+    await settle();
+    assert.deepEqual(other.messages().map((message) => message.kind), ["port-open"], label);
   }
 });
