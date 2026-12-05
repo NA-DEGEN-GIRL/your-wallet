@@ -356,6 +356,19 @@ export const QUERIES_ACTIONS = ["android.accessibilityservice.AccessibilityServi
  * it in and it leaves no task of its own in the recent apps.
  */
 export const WINDOW_ACTIVITIES = ["dev.yw.app.SecretActivity", "dev.yw.app.ApprovalActivity"];
+/**
+ * The exact component list (2026-12-05 A4-6, spec/15 §7.4): each one once, in this process (null: the main process, no
+ * android:process attribute), and no other component — none may come with a library. The in-app browser BrowserActivity
+ * runs in ":browser" (no libyw.so there); the relay service WalletService stays in the main process. Only the launcher
+ * has an intent filter (a service with one could be reached by an implicit intent's resolution).
+ */
+export const COMPONENT_LIST = [
+  ["activity", "dev.yw.app.MainActivity", null],
+  ["activity", "dev.yw.app.SecretActivity", null],
+  ["activity", "dev.yw.app.ApprovalActivity", null],
+  ["activity", "dev.yw.app.BrowserActivity", ":browser"],
+  ["service", "dev.yw.app.WalletService", null],
+];
 /** The one component factory a library may merge in (2026-12-05 A4-2: androidx.core 1.1.0's, spec/15 §4.2). */
 export const APP_COMPONENT_FACTORY = "androidx.core.app.CoreComponentFactory";
 
@@ -404,6 +417,8 @@ export function checkManifest(text, variant) {
   const debuggable = application.attributes.get("debuggable");
   if (variant === "release" && debuggable !== undefined && debuggable !== "false") problems.push("release build is debuggable");
   let exported = 0;
+  const components = [];
+  if (application.attributes.has("process")) problems.push("application sets a process");
   const requested = [];
   const windows = [];
   const queries = manifest.children.filter((child) => child.name === "queries");
@@ -426,6 +441,16 @@ export function checkManifest(text, variant) {
     }
     if (!COMPONENTS.has(element.name)) return;
     const name = element.attributes.get("name") ?? "?";
+    components.push([element.name, name]);
+    const listed = COMPONENT_LIST.find(([kind, listedName]) => kind === element.name && listedName === name);
+    if (listed === undefined) {
+      problems.push(`${element.name} ${name} is not in the component list`);
+    } else if ((element.attributes.get("process") ?? null) !== listed[2]) {
+      problems.push(`${element.name} ${name} runs in process ${element.attributes.get("process") ?? "(main)"}, expected ${listed[2] ?? "(main)"}`);
+    }
+    if (name !== "dev.yw.app.MainActivity" && element.children.some((child) => child.name === "intent-filter")) {
+      problems.push(`${element.name} ${name} has an intent filter`);
+    }
     if (element.name === "activity" && WINDOW_ACTIVITIES.includes(name)) {
       windows.push(name);
       if (element.attributes.get("excludeFromRecents") !== "true") problems.push(`${name} is not excluded from the recent apps`);
@@ -446,6 +471,11 @@ export function checkManifest(text, variant) {
   for (const name of WINDOW_ACTIVITIES) {
     const count = windows.filter((seen) => seen === name).length;
     if (count !== 1) problems.push(`${name} is in the manifest ${count} times, expected once`);
+  }
+  for (const [kind, name] of COMPONENT_LIST) {
+    if (WINDOW_ACTIVITIES.includes(name)) continue; // counted above
+    const count = components.filter(([seenKind, seenName]) => seenKind === kind && seenName === name).length;
+    if (count !== 1) problems.push(`${kind} ${name} is in the manifest ${count} times, expected once`);
   }
   for (const name of PERMISSIONS) {
     if (!requested.includes(name)) problems.push(`permission ${name} is not requested`);

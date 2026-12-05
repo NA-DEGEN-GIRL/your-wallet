@@ -52,16 +52,22 @@ import java.util.Map;
  * {@code life back} until Rust's {@code shown} of the next {@code front} they draw only their background
  * ({@link ApprovalActivity#setScreenShown}), so the request drawn before leaving is not seen before the time-away
  * check.
+ *
+ * <p>2026-12-05 A4-6 (spec/15 §5.4, §7.4): the started count is {@link StartedCount}, the main process's Activities and
+ * {@code :browser}'s count from the relay link ({@link #browserCount}; 0 when the link died): the app is in the
+ * background only when neither has a started Activity. Before, {@link SecretWindows} counted the main process's only.
  */
 final class Screen {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Map<String, Runnable> TIMERS = new HashMap<>();
-    /** The secret windows and the started count (2026-11-25 A2-7 review). */
+    /** The secret windows (2026-11-25 A2-7 review; the started count was here too until 2026-12-05 A4-6, {@link #COUNT}). */
     private static final SecretWindows<SecretActivity> WINDOWS = new SecretWindows<>();
-    /** The approval windows, by the same rules (2026-11-28 A3-10; their started count is unused). */
+    /** The approval windows, by the same rules (2026-11-28 A3-10). */
     private static final SecretWindows<ApprovalActivity> APPROVALS = new SecretWindows<>();
     /** The main screen's background gate (2026-11-25 A2-8). */
     private static final FrontGate GATE = new FrontGate();
+    /** The app's started Activities, the main process's and {@code :browser}'s (2026-12-05 A4-6, spec/15 §5.4). */
+    private static final StartedCount COUNT = new StartedCount();
     /** The background wake (2026-11-25 A2-8). */
     private static final Runnable WAKE = () -> send(UiWire.wake());
     private static Context app;
@@ -103,10 +109,7 @@ final class Screen {
      */
     static void started(Activity activity) {
         TOP.started(activity);
-        if (WINDOWS.started()) {
-            GATE.front();
-            send(UiWire.life("front"));
-        }
+        place(COUNT.mainStarted());
         long serial = WINDOWS.takePending();
         if (serial >= 0) {
             launch(serial);
@@ -123,7 +126,24 @@ final class Screen {
      */
     static void stopped(Activity activity) {
         TOP.gone(activity);
-        if (WINDOWS.stopped()) {
+        place(COUNT.mainStopped());
+    }
+
+    /**
+     * {@code :browser}'s started count (2026-12-05 A4-6, spec/15 §5.4): an absolute number from the relay link, 0 when
+     * the link died. Main thread ({@link WalletService}). Browsing keeps the app in the front, never resets the idle
+     * clock: no input is sent.
+     */
+    static void browserCount(int count) {
+        place(COUNT.browser(count));
+    }
+
+    /** The app came to the front or went to the background ({@link StartedCount}). */
+    private static void place(int change) {
+        if (change == StartedCount.FRONT) {
+            GATE.front();
+            send(UiWire.life("front"));
+        } else if (change == StartedCount.BACK) {
             // 2026-11-25 A2-8: hidden until the time-away check of the next front (FrontGate).
             GATE.back();
             if (shown != null) {

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
-  APP_COMPONENT_FACTORY, KOTLIN_TYPE, PERMISSIONS, QUERIES_ACTIONS, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkDex, checkManifest,
+  APP_COMPONENT_FACTORY, COMPONENT_LIST, KOTLIN_TYPE, PERMISSIONS, QUERIES_ACTIONS, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkDex, checkManifest,
   checkNetworkConfig, checkRuntime, configFiles, dexTables, readExpected, resolvedRuntime, zipEntries,
 } from "./check-android-deps.mjs";
 import { ASSET_ENTRY, assembleBridge } from "./android-bridge.mjs";
@@ -422,13 +422,28 @@ const windowActivity = (name, { recents = "true", affinity = `${name.toLowerCase
   ...(affinity === null ? [] : [`            A: ${NS}:taskAffinity(0x01010012)="${affinity}" (Raw: "${affinity}")`]),
 ];
 const WINDOWS = [...windowActivity("dev.yw.app.SecretActivity"), ...windowActivity("dev.yw.app.ApprovalActivity")];
+const browserActivity = (process = ":browser") => [
+  "          E: activity (line=60)",
+  `            A: ${NS}:name(0x01010003)="dev.yw.app.BrowserActivity" (Raw: "dev.yw.app.BrowserActivity")`,
+  `            A: ${NS}:exported(0x01010010)=false`,
+  ...(process === null ? [] : [`            A: ${NS}:process(0x01010011)="${process}" (Raw: "${process}")`]),
+];
+const walletService = ({ exported = "false", process = null, filter = false } = {}) => [
+  "          E: service (line=66)",
+  `            A: ${NS}:name(0x01010003)="dev.yw.app.WalletService" (Raw: "dev.yw.app.WalletService")`,
+  ...(exported === null ? [] : [`            A: ${NS}:exported(0x01010010)=${exported}`]),
+  ...(process === null ? [] : [`            A: ${NS}:process(0x01010011)="${process}" (Raw: "${process}")`]),
+  ...(filter ? ["              E: intent-filter (line=69)", "                  E: action (line=70)",
+    `                    A: ${NS}:name(0x01010003)="dev.yw.app.RELAY" (Raw: "dev.yw.app.RELAY")`] : []),
+];
+const OTHERS = [...browserActivity(), ...walletService()];
 const QUERIES = [
   "      E: queries (line=8)",
   "          E: intent (line=9)",
   "              E: action (line=10)",
   `                A: ${NS}:name(0x01010003)="android.accessibilityservice.AccessibilityService" (Raw: "android.accessibilityservice.AccessibilityService")`,
 ];
-function manifest({ application = [], components = null, extra = [], debuggable = null, permissions = PERMISSIONS, windows = WINDOWS, queries = QUERIES } = {}) {
+function manifest({ application = [], components = null, extra = [], debuggable = null, permissions = PERMISSIONS, windows = WINDOWS, queries = QUERIES, others = OTHERS } = {}) {
   const lines = [
     `N: android=${NS} (line=2)`,
     "  E: manifest (line=2)",
@@ -456,6 +471,7 @@ function manifest({ application = [], components = null, extra = [], debuggable 
     `            A: ${NS}:name(0x01010003)="android.webkit.WebView.MetricsOptOut" (Raw: "android.webkit.WebView.MetricsOptOut")`,
     `            A: ${NS}:value(0x01010024)=true`,
     ...windows,
+    ...others,
     ...(components ?? [
       "          E: activity (line=34)",
       `            A: ${NS}:name(0x01010003)="dev.yw.app.MainActivity" (Raw: "dev.yw.app.MainActivity")`,
@@ -519,21 +535,51 @@ test("backups, cleartext and the application class are checked (spec/15 §5.1)",
 });
 
 test("a second exported component, or one without exported=\"false\", fails", () => {
-  const service = (exported) => [
-    "          E: service (line=50)",
-    `            A: ${NS}:name(0x01010003)="dev.yw.app.Relay" (Raw: "dev.yw.app.Relay")`,
-    ...(exported === null ? [] : [`            A: ${NS}:exported(0x01010010)=${exported}`]),
-  ];
   const launcher = manifest().split("\n").slice(-8);
-  const base = manifest({ components: [] }).split("\n");
-  const build = (extraComponents) => [...base, ...launcher, ...extraComponents].join("\n");
-  assert.deepEqual(checkManifest(build(service("false")), "release"), []);
-  assert.deepEqual(checkManifest(build(service("true")), "release"), [
-    "exported component other than the launcher: service dev.yw.app.Relay",
+  const base = manifest({ components: [], others: [] }).split("\n");
+  const build = (others) => [...base, ...others, ...launcher].join("\n");
+  assert.deepEqual(checkManifest(build(OTHERS), "release"), []);
+  assert.deepEqual(checkManifest(build([...browserActivity(), ...walletService({ exported: "true" })]), "release"), [
+    "exported component other than the launcher: service dev.yw.app.WalletService",
     "2 exported components, expected only the launcher",
   ]);
-  assert.deepEqual(checkManifest(build(service(null)), "release"), ["service dev.yw.app.Relay does not set exported=\"false\""]);
-  assert.deepEqual(checkManifest(manifest({ components: [] }), "release"), ["0 exported components, expected only the launcher"]);
+  assert.deepEqual(checkManifest(build([...browserActivity(), ...walletService({ exported: null })]), "release"),
+    ["service dev.yw.app.WalletService does not set exported=\"false\""]);
+  assert.deepEqual(checkManifest(manifest({ components: [] }), "release"), [
+    "0 exported components, expected only the launcher",
+    "activity dev.yw.app.MainActivity is in the manifest 0 times, expected once",
+  ]);
+});
+
+test("the component list is exact, each in its process, and only the launcher has an intent filter (2026-12-05 A4-6, spec/15 §7.4)", () => {
+  assert.deepEqual(COMPONENT_LIST.map(([kind, name, process]) => `${kind} ${name} ${process ?? "main"}`), [
+    "activity dev.yw.app.MainActivity main", "activity dev.yw.app.SecretActivity main", "activity dev.yw.app.ApprovalActivity main",
+    "activity dev.yw.app.BrowserActivity :browser", "service dev.yw.app.WalletService main",
+  ]);
+  const relay = [
+    "          E: service (line=50)",
+    `            A: ${NS}:name(0x01010003)="dev.yw.app.Relay" (Raw: "dev.yw.app.Relay")`,
+    `            A: ${NS}:exported(0x01010010)=false`,
+  ];
+  assert.deepEqual(checkManifest(manifest({ others: [...OTHERS, ...relay] }), "release"), ["service dev.yw.app.Relay is not in the component list"]);
+  const provider = relay.map((line) => line.replace("E: service", "E: provider").replaceAll("dev.yw.app.Relay", "androidx.startup.InitializationProvider"));
+  assert.deepEqual(checkManifest(manifest({ others: [...OTHERS, ...provider] }), "release"),
+    ["provider androidx.startup.InitializationProvider is not in the component list"]);
+  assert.deepEqual(checkManifest(manifest({ others: walletService() }), "release"),
+    ["activity dev.yw.app.BrowserActivity is in the manifest 0 times, expected once"]);
+  assert.deepEqual(checkManifest(manifest({ others: [...OTHERS, ...walletService()] }), "release"),
+    ["service dev.yw.app.WalletService is in the manifest 2 times, expected once"]);
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(null), ...walletService()] }), "release"),
+    ["activity dev.yw.app.BrowserActivity runs in process (main), expected :browser"]);
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(":web"), ...walletService()] }), "release"),
+    ["activity dev.yw.app.BrowserActivity runs in process :web, expected :browser"]);
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService({ process: ":browser" })] }), "release"),
+    ["service dev.yw.app.WalletService runs in process :browser, expected (main)"]);
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService({ filter: true })] }), "release"),
+    ["service dev.yw.app.WalletService has an intent filter"]);
+  const inProcess = manifest().replace("A: " + NS + ":name(0x01010003)=\"dev.yw.app.App\" (Raw: \"dev.yw.app.App\")",
+    "A: " + NS + ":name(0x01010003)=\"dev.yw.app.App\" (Raw: \"dev.yw.app.App\")\n        A: " + NS + ":process(0x01010011)=\":x\" (Raw: \":x\")");
+  assert.deepEqual(checkManifest(inProcess, "release"), ["application sets a process"]);
 });
 
 test("the window Activities are there once, out of the recent apps, with an affinity of their own (2026-11-28 A3-10, spec/15 §8.4)", () => {

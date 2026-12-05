@@ -464,6 +464,9 @@ function Test-LabAdbArgs([string[]]$AdbArgs) {
         { $_ -in "shell", "exec-out" } { return $rest -notmatch '\b(reboot|shutdown|powerctl)\b|\bsvc\s+power\b' }
         { $_ -in "install", "uninstall", "push", "pull", "logcat", "wait-for-device", "get-state" } { return $true }
         "reverse" { return $rest -in "--list", "tcp:5173 tcp:5173", "--remove tcp:5173", "--remove-all" }
+        # 2026-12-05 A4-6(spec/09 §2.6): PC → 에뮬레이터 방향의 WebView 원격 디버깅 소켓 하나(debug 빌드만 연다). PC의 127.0.0.1에만 열리고
+        # 에뮬레이터에서 밖으로 나가는 길은 생기지 않는다(차단 증명 그대로).
+        "forward" { return $rest -in "--list", "--remove-all" -or $rest -match '^tcp:\d{4,5} localabstract:webview_devtools_remote_\d{1,7}$' }
         "emu" { return ($AdbArgs.Count -ge 2 -and $AdbArgs[1] -in "finger", "rotate", "fold", "unfold") }
     }
     return $false

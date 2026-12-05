@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.webkit.WebView;
 
 /**
  * The application (spec/15 §3.2-§3.3; 2026-11-24 A2-3). Before anything else it replaces the default
@@ -29,6 +30,10 @@ import android.content.IntentFilter;
  * <p>2026-11-27 A3-3b (spec/15 §3.2): after the facts, the local time's offset table ({@link TimeZones}); the same
  * receiver takes {@code ACTION_TIMEZONE_CHANGED} (also a protected system broadcast) and sends the table of the
  * broadcast's zone, so the screens follow a change of the time zone at once.
+ *
+ * <p>2026-12-05 A4-6 (spec/15 §7.4): the in-app browser's process {@code :browser} sets its WebView data folder suffix
+ * and loads nothing else; every other process turns WebView off first ({@code WebView.disableWebView}: a WebView made
+ * in the main process throws, the runtime check that the DEK process never hosts WebView code).
  */
 public final class App extends Application {
     private static volatile boolean loaded;
@@ -37,7 +42,15 @@ public final class App extends Application {
     protected void attachBaseContext(Context base) {
         Thread.setDefaultUncaughtExceptionHandler(new UncaughtGuard());
         super.attachBaseContext(base);
-        if (ProcessRule.isMainProcess(Application.getProcessName(), getPackageName())) {
+        String process = Application.getProcessName();
+        if (ProcessRule.isBrowserProcess(process, getPackageName())) {
+            // 2026-12-05 A4-6 (§7.4): the in-app browser's own WebView data folder (app_webview_browser); never libyw.so.
+            WebView.setDataDirectorySuffix("browser");
+            return;
+        }
+        // 2026-12-05 A4-6 (§7.4): every other process, the main one first, can never make a WebView (it throws).
+        WebView.disableWebView();
+        if (ProcessRule.isMainProcess(process, getPackageName())) {
             System.loadLibrary("yw");
             loaded = true;
         }

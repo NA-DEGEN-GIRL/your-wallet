@@ -51,7 +51,7 @@ public final class JvmTests {
         run("two thumbs lose no key", JvmTests::keyTracker);
         run("the keyboard gives way before the bands", JvmTests::keyHeight);
         run("the bands get smaller only in a window lower than they are", JvmTests::bandFit);
-        run("the app is in the background only with no Activity started", JvmTests::startedCount);
+        run("the app is in the background only with no Activity started, in either process", RelayTests::startedCount);
         run("the main screen shows only after the check of its own front", JvmTests::frontGate);
         run("an approval scroll report names only what a draw put on the screen", JvmTests::drawnScroll);
         run("approval window facts are the bytes Rust decodes", JvmTests::approvalFacts);
@@ -74,6 +74,14 @@ public final class JvmTests {
                 JvmTests::captureRule);
         run("screen-reader nodes: only reject acts, no word or approval action, lines clipped to the screen",
                 JvmTests::a11yNodes);
+        // 2026-12-05 A4-6 (spec/15 §7.4-§7.6, §5.4): the in-app browser's relay.
+        run("relay frames round-trip", RelayTests::codecRoundTrip);
+        run("relay texts: inline up to INLINE_MAX, shared above, each limit exact", RelayTests::codecForms);
+        run("relay frames outside a bound are dropped whole", RelayTests::codecBounds);
+        run("page texts: ports and the in-place -32600", RelayTests::pageTexts);
+        run("origin rule: https per spec/05 4.7, loopback only as opened and with the toggle", RelayTests::originRule);
+        run("documents: a new proxy is a new generation, an ended one never returns", RelayTests::generations);
+        run(":browser is exactly the package name and :browser", RelayTests::browserProcess);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);
@@ -94,7 +102,7 @@ public final class JvmTests {
         }
     }
 
-    private static void check(boolean condition, String what) {
+    static void check(boolean condition, String what) {
         if (!condition) {
             throw new AssertionError(what);
         }
@@ -522,20 +530,6 @@ public final class JvmTests {
         check(!fresh.admits(-1, false), "nor one without a serial");
         fresh.close(1);
         check(!fresh.admits(1, false), "nor one of a closed session");
-    }
-
-    /** 2026-11-25 A2-7 review (spec/15 §5.4): front on the first started Activity, back when none is started. */
-    private static void startedCount() {
-        SecretWindows<FakeWin> windows = new SecretWindows<>();
-        check(windows.started(), "main starts: front");
-        // A secret window covers the main one: its onStart comes before the main one's onStop.
-        check(!windows.started(), "secret starts");
-        check(!windows.stopped(), "main stops: not the background");
-        // The secret window closes: main starts again, then the secret window stops.
-        check(!windows.started() && !windows.stopped(), "back to main");
-        check(windows.stopped(), "home: back");
-        check(!windows.stopped(), "no count below zero");
-        check(windows.started(), "front again");
     }
 
     /** 2026-11-25 A2-8 (spec/15 §5.4): hidden from back until Rust's shown of the last front; an older one does not show. */

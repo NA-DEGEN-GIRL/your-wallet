@@ -18,7 +18,8 @@ import java.util.Set;
  *   <li>A session asked again ({@code s_open} after a resync) whose window exists or is starting is not started again
  *       (before, a second Activity of the same session could start, and the first one lost every later frame).
  *   <li>The started count of §5.4: the app is in the background only when none of its Activities is started; a secret
- *       window covering the main one is not the app leaving ({@link #started}, {@link #stopped}).
+ *       window covering the main one is not the app leaving. 2026-12-05 A4-6: moved to {@link StartedCount}, which
+ *       also counts {@code :browser}'s Activities.
  * </ul>
  *
  * <p>Before this review, Screen kept one secret window, the last one made, and set it to null when that one was
@@ -26,8 +27,8 @@ import java.util.Set;
  *
  * <p>2026-11-28 A3-10 (spec/15 §8.4): a second instance keeps the approval windows ({@link ApprovalActivity}) by the
  * same rules, the session being the approval window's {@code ShownId} ({@code a_open}, {@code a_close}, {@code a_keep}
- * with win 0 for an asked one; {@code a_close_win} by instance alone, {@link #findWin}). Its started count is unused:
- * the app's count stays the secret instance's ({@link Screen#started}). 2026-11-28 A3-10 review: an {@code a_open}
+ * with win 0 for an asked one; {@code a_close_win} by instance alone, {@link #findWin}). Its started count was unused:
+ * the app's count was the secret instance's (until 2026-12-05 A4-6, {@link StartedCount}). 2026-11-28 A3-10 review: an {@code a_open}
  * takes its {@code ShownId} out of the closed ones first ({@link #reopen}).
  */
 final class SecretWindows<W extends SecretWindows.Win> {
@@ -50,7 +51,6 @@ final class SecretWindows<W extends SecretWindows.Win> {
     private final Set<Long> starting = new HashSet<>();
     private final ArrayDeque<Long> closed = new ArrayDeque<>();
     private long pending = -1;
-    private int started;
 
     /**
      * Whether {@code serial} is to be started now: not when it is negative, closed already, or when a window of it is
@@ -197,21 +197,6 @@ final class SecretWindows<W extends SecretWindows.Win> {
     /** A copy of the live windows (2026-11-28 A3-10 review: the approval windows follow the main screen's gate). */
     List<W> liveWindows() {
         return new ArrayList<>(live);
-    }
-
-    /** An Activity of the app started; true when it is the first one (the app came to the front). */
-    boolean started() {
-        started++;
-        return started == 1;
-    }
-
-    /** An Activity of the app stopped; true when none is started any more (the app went to the background). */
-    boolean stopped() {
-        if (started == 0) {
-            return false;
-        }
-        started--;
-        return started == 0;
     }
 
     private boolean liveOf(long serial) {

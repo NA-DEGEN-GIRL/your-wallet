@@ -6,8 +6,13 @@
 //! `SystemClock.elapsedRealtime()`).
 //!
 //! The app counts as in the background once the count has stayed 0 for [`SETTLE_MS`] (the spec's
-//! allowance for late reports of other processes; A2 counts the main process only, and a new
-//! Activity's `onStart` always came before the old one's `onStop`, P0-9). It locks when it has been
+//! allowance for late reports of other processes; A2 counted the main process only, and a new
+//! Activity's `onStart` always came before the old one's `onStop`, P0-9). Since 2026-12-05 A4-6
+//! (spec/15 §5.4, §7.4) the count also holds the in-app browser's Activities in `:browser`, which
+//! that process sends over the relay link as an absolute number (`dev.yw.app.StartedCount`; 0 when
+//! the link died), so browsing is not the background; Rust's rule here is unchanged. Nothing
+//! `:browser` sends is an input, so the idle lock's clock (`Cmd::Input`) runs while the user
+//! browses (D28). It locks when it has been
 //! away [`SETTLE_MS`] + the background time (default [`BACKGROUND_LOCK_MS`], 0 = at once):
 //!
 //! - in the background, when Java's one-shot wake timer fires ([`Away::wake`]); a frozen or

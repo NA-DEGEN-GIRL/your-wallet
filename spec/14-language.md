@@ -2078,7 +2078,7 @@
 | ALLOW_COPY_HELP | 기본은 꺼짐입니다. 켜면 복사한 값은 클립보드 기록에 남지 않고 30초 뒤 지워집니다. | Off by default. When on, a copied value is kept out of the clipboard history and cleared after 30 seconds. |
 | BIO_TITLE | 지문 잠금 해제 | Fingerprint unlock |
 | BIO_HELP | 켜면 잠긴 지갑을 이 기기에 등록된 강한 지문으로 열 수 있습니다. 켜고 끌 때마다 비밀번호를 묻습니다. 기기를 다시 켠 뒤, 마지막 비밀번호 확인 뒤 72시간이 지나면, 지문을 추가하거나 지우면, 비밀번호를 바꾸면 다시 비밀번호가 필요합니다. 복구 단어 보기처럼 비밀번호를 묻는 작업은 지문으로 연 뒤에도 비밀번호를 묻습니다. | When on, the locked wallet opens with a strong fingerprint enrolled on this device. Turning it on or off asks for the password. The password is needed again after the device restarts, 72 hours after the last password check, when a fingerprint is added or removed, and after a password change. Actions that ask for the password, such as showing the recovery words, still ask for it after a fingerprint unlock. |
-| BIO_RISK | 주의: 지문은 잠든 사이나 강요로 대어질 수 있습니다. 그런 위험이 있으면 켜지 마세요. | Caution: a fingerprint can be taken while you sleep or under coercion. If that is a risk for you, leave it off. |
+| BIO_RISK | 주의: 지문은 잠든 사이나 강요로 대어질 수 있습니다. 그런 위험이 있으면 켜지 마세요. 지문 창에는 '지문으로 잠금 해제'나 '켜기'를 직접 누른 바로 뒤에만 손가락을 대세요(앱 안 브라우저를 쓰는 중에 뜬 지문 창은 지갑의 것이 아닐 수 있습니다). | Caution: a fingerprint can be taken while you sleep or under coercion. If that is a risk for you, leave it off. Touch the sensor only right after you pressed 'Unlock with fingerprint' or 'Turn on' yourself (a fingerprint prompt that appears while you use the in-app browser may not be the wallet's). |
 | BIO_STATE_ON | 상태: 켜짐 | Status: on |
 | BIO_STATE_OFF | 상태: 꺼짐 | Status: off |
 | BIO_STATE_NOT_ENROLLED | 상태: 꺼짐 — 기기에 등록된 지문이 없습니다 | Status: off — no fingerprint is enrolled on this device |

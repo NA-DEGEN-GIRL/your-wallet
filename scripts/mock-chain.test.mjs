@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { base58Decode, base58Encode, blake2b, hex, keccak256, onCurve, rlpDecode, rlpEncode, segwitScript } from "./lib/mock-crypto.mjs";
 import {
-  ALL_HOSTS, APP_HOST, BIND, BTC, BTC_FUNDED, EVM_GENESIS, FIXED_HOSTS, GUEST, LEAF_HOSTS, MOCK_HOST, SOL_GENESIS, UNTRUSTED_HOST, WRONG_HOST, ZEC,
+  ALL_HOSTS, APP_HOST, BIND, BTC, LAB_PAGE, BTC_FUNDED, EVM_GENESIS, FIXED_HOSTS, GUEST, LEAF_HOSTS, MOCK_HOST, SOL_GENESIS, UNTRUSTED_HOST, WRONG_HOST, ZEC,
   EVM_DEPOSIT_BLOCK, EVM_DEPOSIT_SENDER, SOL_T22_MINT, SPL_MINTS, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, associatedTokenAddress, solDepositSignature, createMock, decodeBtc, decodeZec, fundingTx, listText, parseArguments, solBlockhash, solMessageBlockhash, solMessageFee, startMock,
 } from "./mock-chain.mjs";
 
@@ -668,6 +668,18 @@ test("HyperCore, the LLM shape and the not yet mocked hosts", async () => {
   });
 });
 
+test("the lab page: GET /lab/page only (2026-12-05 A4-6)", async () => {
+  await withServer(async ({ port, state }) => {
+    const page = await ask(port, { method: "GET", target: "/lab/page" });
+    assert.deepEqual([page.status, page.headers["content-type"], page.text], [200, "text/html; charset=utf-8", LAB_PAGE]);
+    assert.equal((await ask(port, { method: "GET", host: APP_HOST, target: "/lab/page" })).status, 200);
+    assert.equal((await ask(port, { method: "POST", target: "/lab/page", body: {} })).status, 404);
+    assert.equal((await ask(port, { method: "GET", target: "/lab/other" })).status, 404);
+    assert.equal((await ask(port, { method: "GET", target: "/lab/page/x" })).status, 404);
+    assert.equal(state.sends.length, 0);
+  });
+});
+
 test("faults for the transport tests", async () => {
   await withServer(async ({ port, state }) => {
     const call = (kind) => ask(port, { target: `/fault/${kind}`, body: { jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] } });
@@ -836,6 +848,11 @@ test("the lab's adb action refuses a reboot and checks the cut-off around every 
     [false], [false, "reboot"], [false, "root"], [false, "shell", "reboot"], [false, "exec-out", "reboot -p"], [false, "shell", "setprop sys.powerctl reboot"],
     [false, "shell", "svc power reboot"], [false, "reverse", "tcp:5173", "tcp:8080"], [false, "reverse", "tcp:8080", "tcp:8080"],
     [false, "emu", "avd", "snapshot", "load", "x"], [false, "emu", "kill"], [false, "connect", "127.0.0.1:5555"], [false, "forward", "tcp:1", "tcp:2"],
+    // 2026-12-05 A4-6: forward only to a WebView remote-debugging socket, PC → emulator.
+    [true, "forward", "tcp:9333", "localabstract:webview_devtools_remote_6250"], [true, "forward", "--list"], [true, "forward", "--remove-all"],
+    [false, "forward", "tcp:9333", "localabstract:chrome_devtools_remote"], [false, "forward", "tcp:9333", "tcp:5555"],
+    [false, "forward", "tcp:9333", "localabstract:webview_devtools_remote_6250", "x"], [false, "forward", "tcp:93", "localabstract:webview_devtools_remote_1"],
+    [false, "forward", "--remove", "tcp:9333"], [false, "forward", "tcp:9333", "localfilesystem:/data/x"],
   ];
   const temp = await mkdtemp(path.join(os.tmpdir(), "yw-lab-"));
   try {

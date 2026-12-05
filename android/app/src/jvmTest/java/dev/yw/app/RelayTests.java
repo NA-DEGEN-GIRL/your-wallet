@@ -1,0 +1,387 @@
+package dev.yw.app;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The JVM tests of the in-app browser's relay (spec/15 §7.4-§7.6, §5.4; 2026-12-05 A4-6): the frame codec, the page
+ * texts {@code :browser} reads, the origin rule, the generations and the started count. Run from {@link JvmTests}.
+ */
+final class RelayTests {
+    private RelayTests() {}
+
+    private static void check(boolean condition, String what) {
+        JvmTests.check(condition, what);
+    }
+
+    /** A Parcel stand-in: what a Writer wrote, read back by the Reader in the same order and form. */
+    static final class Tape implements RelayFrame.Reader, RelayFrame.Writer {
+        final List<Object[]> items = new ArrayList<>();
+        private int at;
+        private boolean bad;
+        boolean sharedOk = true;
+
+        @Override
+        public void i32(int value) {
+            items.add(new Object[] {"i", value});
+        }
+
+        @Override
+        public void inline(byte[] bytes) {
+            items.add(new Object[] {"b", bytes.clone()});
+        }
+
+        @Override
+        public boolean shared(byte[] bytes) {
+            items.add(new Object[] {"s", bytes.clone()});
+            return sharedOk;
+        }
+
+        private Object[] next(String tag) {
+            if (bad || at >= items.size() || !items.get(at)[0].equals(tag)) {
+                bad = true;
+                return null;
+            }
+            return items.get(at++);
+        }
+
+        @Override
+        public int i32() {
+            Object[] item = next("i");
+            return item == null ? -1 : (Integer) item[1];
+        }
+
+        @Override
+        public byte[] inline(int length) {
+            Object[] item = next("b");
+            if (item == null || ((byte[]) item[1]).length != length) {
+                bad = true;
+                return null;
+            }
+            return ((byte[]) item[1]).clone();
+        }
+
+        @Override
+        public byte[] shared(int length) {
+            Object[] item = next("s");
+            if (item == null || ((byte[]) item[1]).length != length) {
+                bad = true;
+                return null;
+            }
+            return ((byte[]) item[1]).clone();
+        }
+
+        @Override
+        public boolean clean() {
+            return !bad && at == items.size();
+        }
+
+        Tape again() {
+            Tape copy = new Tape();
+            copy.items.addAll(items);
+            return copy;
+        }
+
+        String forms() {
+            StringBuilder out = new StringBuilder();
+            for (Object[] item : items) {
+                out.append(item[0]);
+            }
+            return out.toString();
+        }
+    }
+
+    private static RelayFrame roundTrip(RelayFrame frame) {
+        Tape tape = new Tape();
+        check(frame.write(tape), "written");
+        return RelayFrame.read(frame.kind, tape);
+    }
+
+    private static byte[] text(int length, char fill) {
+        byte[] bytes = new byte[length];
+        Arrays.fill(bytes, (byte) fill);
+        return bytes;
+    }
+
+    private static Tape tape(Object... items) {
+        Tape tape = new Tape();
+        for (Object item : items) {
+            if (item instanceof Integer) {
+                tape.i32((Integer) item);
+            } else if (item instanceof byte[]) {
+                tape.inline((byte[]) item);
+            } else {
+                tape.shared((byte[]) ((Object[]) item)[0]);
+            }
+        }
+        return tape;
+    }
+
+    private static Object[] sharedItem(byte[] bytes) {
+        return new Object[] {bytes};
+    }
+
+    private static byte[] ascii(String text) {
+        return text.getBytes(StandardCharsets.US_ASCII);
+    }
+
+    /** Every frame round-trips, and the reader gives back what was written. */
+    static void codecRoundTrip() {
+        RelayFrame count = roundTrip(RelayFrame.count(3));
+        check(count != null && count.kind == RelayFrame.COUNT && count.count == 3, "count");
+        check(roundTrip(RelayFrame.count(0)).count == 0, "count 0");
+        RelayFrame open = roundTrip(RelayFrame.tab(RelayFrame.TAB_OPEN, 7));
+        check(open != null && open.tab == 7, "tab open");
+        check(roundTrip(RelayFrame.tab(RelayFrame.TAB_CLOSE, 7)).kind == RelayFrame.TAB_CLOSE, "tab close");
+        RelayFrame up = roundTrip(RelayFrame.generation(RelayFrame.GEN_UP, 7, 2));
+        check(up != null && up.tab == 7 && up.gen == 2, "gen up");
+        check(roundTrip(RelayFrame.generation(RelayFrame.CANCEL, 7, 2)).kind == RelayFrame.CANCEL, "cancel");
+        byte[] origin = ascii("https://example.com");
+        byte[] small = "{\"a\":\"é\"}".getBytes(StandardCharsets.UTF_8);
+        RelayFrame message = roundTrip(RelayFrame.message(7, 2, origin, small));
+        check(message != null && Arrays.equals(message.origin, origin) && Arrays.equals(message.text, small), "message");
+        byte[] big = text(600_000, 'x');
+        RelayFrame shared = roundTrip(RelayFrame.message(7, 2, origin, big));
+        check(shared != null && Arrays.equals(shared.text, big), "a shared message");
+        RelayFrame reply = roundTrip(RelayFrame.reply(7, 2, small));
+        check(reply != null && Arrays.equals(reply.text, small), "reply");
+        RelayFrame config = roundTrip(RelayFrame.config(RelayFrame.FLAG_LOCALHOST, ascii("off,metamask,off"),
+                "{\"x\":\"€\"}".getBytes(StandardCharsets.UTF_8)));
+        check(config != null && config.flags == 1 && new String(config.modes, StandardCharsets.US_ASCII)
+                .equals("off,metamask,off"), "config");
+        check(roundTrip(RelayFrame.config(0, new byte[0], new byte[0])) != null, "an empty config");
+        check(RelayFrame.toMain(RelayFrame.MESSAGE) && !RelayFrame.toMain(RelayFrame.REPLY)
+                && !RelayFrame.toMain(RelayFrame.HELLO) && !RelayFrame.toMain(RelayFrame.CONFIG), "to main");
+        check(RelayFrame.toBrowser(RelayFrame.REPLY) && RelayFrame.toBrowser(RelayFrame.CONFIG)
+                && !RelayFrame.toBrowser(RelayFrame.MESSAGE), "to the browser");
+    }
+
+    /** One form per size: up to INLINE_MAX inline, above it shared, and each limit exactly. */
+    static void codecForms() {
+        byte[] origin = ascii("https://example.com");
+        Tape inline = new Tape();
+        RelayFrame.message(1, 1, origin, text(RelayFrame.INLINE_MAX, 'a')).write(inline);
+        check(inline.forms().equals("iiibiib"), "INLINE_MAX is inline: " + inline.forms());
+        Tape shared = new Tape();
+        RelayFrame.message(1, 1, origin, text(RelayFrame.INLINE_MAX + 1, 'a')).write(shared);
+        check(shared.forms().equals("iiibiis"), "INLINE_MAX + 1 is shared: " + shared.forms());
+        // A small text sent shared, a large one inline: refused.
+        check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, 19, origin, RelayFrame.SHARED, 3,
+                sharedItem(ascii("abc")))) == null, "a small text in shared memory");
+        byte[] large = text(RelayFrame.INLINE_MAX + 1, 'a');
+        check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, 19, origin, RelayFrame.INLINE, large.length, large))
+                == null, "a large text inline");
+        byte[] max = text(RelayFrame.MESSAGE_MAX, 'a');
+        check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, 19, origin, RelayFrame.SHARED, max.length,
+                sharedItem(max))) != null, "MESSAGE_MAX");
+        byte[] over = text(RelayFrame.MESSAGE_MAX + 1, 'a');
+        check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, 19, origin, RelayFrame.SHARED, over.length,
+                sharedItem(over))) == null, "MESSAGE_MAX + 1");
+        byte[] replyMax = text(RelayFrame.REPLY_MAX, 'a');
+        check(RelayFrame.read(RelayFrame.REPLY, tape(1, 1, RelayFrame.SHARED, replyMax.length, sharedItem(replyMax)))
+                != null, "REPLY_MAX");
+        // The stated length and the region's size differ: refused (the reader asks for exactly the stated length).
+        check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, 19, origin, RelayFrame.SHARED, large.length + 1,
+                sharedItem(large))) == null, "a region of another size");
+        check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, 19, origin, 2, 3, ascii("abc"))) == null, "a third form");
+        Tape failing = new Tape();
+        failing.sharedOk = false;
+        check(!RelayFrame.message(1, 1, origin, large).write(failing), "a failed region fails the write");
+    }
+
+    /** Every bound: a frame outside one is dropped whole. */
+    static void codecBounds() {
+        byte[] origin = ascii("https://example.com");
+        check(RelayFrame.read(RelayFrame.COUNT, tape(-1)) == null, "count -1");
+        check(RelayFrame.read(RelayFrame.COUNT, tape(RelayFrame.COUNT_MAX)) != null, "count max");
+        check(RelayFrame.read(RelayFrame.COUNT, tape(RelayFrame.COUNT_MAX + 1)) == null, "count above max");
+        check(RelayFrame.read(RelayFrame.TAB_OPEN, tape(0)) == null, "tab 0");
+        check(RelayFrame.read(RelayFrame.GEN_UP, tape(1, 0)) == null, "gen 0");
+        check(RelayFrame.read(RelayFrame.CANCEL, tape(1)) == null, "a missing value");
+        check(RelayFrame.read(RelayFrame.COUNT, tape(1, 2)) == null, "data after the frame");
+        check(RelayFrame.read(RelayFrame.HELLO, tape(1)) == null && RelayFrame.read(99, tape(1)) == null,
+                "a kind the codec does not read");
+        check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, 0, new byte[0], RelayFrame.INLINE, 0, new byte[0]))
+                == null, "no origin");
+        byte[] long257 = text(RelayFrame.ORIGIN_MAX + 1, 'a');
+        check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, long257.length, long257, RelayFrame.INLINE, 0,
+                new byte[0])) == null, "an origin of 257 bytes");
+        byte[] spaced = ascii("https://a b");
+        check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, spaced.length, spaced, RelayFrame.INLINE, 0, new byte[0]))
+                == null, "an origin with a space");
+        check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, 19, ascii("https://example.co"), RelayFrame.INLINE, 0,
+                new byte[0])) == null, "an origin of another length than stated");
+        byte[] bad = {(byte) 0xff};
+        check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, 19, origin, RelayFrame.INLINE, 1, bad)) == null,
+                "not UTF-8");
+        byte[] surrogate = {(byte) 0xed, (byte) 0xa0, (byte) 0x80};
+        check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, 19, origin, RelayFrame.INLINE, 3, surrogate)) == null,
+                "an encoded surrogate");
+        check(RelayFrame.read(RelayFrame.CONFIG, tape(2, 0, new byte[0], 0, new byte[0])) == null, "an unknown flag");
+        byte[] upper = ascii("OFF");
+        check(RelayFrame.read(RelayFrame.CONFIG, tape(0, 3, upper, 0, new byte[0])) == null, "a capital mode");
+        byte[] modes = text(RelayFrame.MODES_MAX + 1, 'a');
+        check(RelayFrame.read(RelayFrame.CONFIG, tape(0, modes.length, modes, 0, new byte[0])) == null, "modes too long");
+        check(RelayFrame.read(RelayFrame.CONFIG, tape(0, 0, new byte[0], 1, bad)) == null, "texts not UTF-8");
+        check(Arrays.equals(RelayFrame.encode("é"), new byte[] {(byte) 0xc3, (byte) 0xa9}), "encode");
+        check(RelayFrame.encode("a\ud800b") == null && RelayFrame.encode("\udc00") == null, "an unpaired surrogate");
+        check(RelayFrame.encode("\ud83d\ude00").length == 4, "a pair");
+    }
+
+    private static final String PORT = "0123456789abcdef0123456789abcdef";
+    private static final String NONCE = PORT + PORT;
+
+    /** The port texts and the in-place answer (§7.6). */
+    static void pageTexts() {
+        String open = "{\"namespace\":\"your-wallet\",\"version\":1,\"kind\":\"port-open\",\"port\":\"" + PORT + "\"}";
+        check(PORT.equals(PageText.opened(open)), "port-open");
+        check(PageText.closed(open) == null, "not a close");
+        check(PORT.equals(PageText.closed(open.replace("port-open", "port-close"))), "port-close");
+        check(PageText.opened(open.replace("}", ",\"x\":1}")) == null, "an extra key");
+        check(PageText.opened(open.replace("\"version\":1", "\"version\":2")) == null, "another version");
+        check(PageText.opened(open.replace(PORT, PORT.toUpperCase())) == null, "capital hex");
+        check(PageText.opened(open.replace(PORT, PORT + "0")) == null, "33 hex");
+        check(PageText.opened(open + " ".repeat(PageText.PORT_TEXT_MAX)) == null, "too long");
+        check(PageText.opened("{") == null && PageText.opened(null) == null, "not JSON");
+        Object closed = Json.parse(PageText.portClosed(PORT).getBytes(StandardCharsets.UTF_8));
+        check(closed instanceof Map && ((Map<?, ?>) closed).size() == 4 && "port-closed".equals(Json.string(closed, "kind"))
+                && PORT.equals(Json.string(closed, "port")), "port-closed");
+
+        String request = "{\"namespace\":\"your-wallet\",\"version\":1,\"kind\":\"request\",\"id\":\"" + PORT
+                + "\",\"activationNonce\":\"" + NONCE + "\",\"method\":\"personal_sign\",\"params\":[\""
+                + "x".repeat(2000) + "\",{\"id\":\"ffffffffffffffffffffffffffffffff\",\"kind\":\"nested\"}]}";
+        String answer = PageText.tooLarge(PORT, request);
+        check(answer != null, "an answer");
+        Object parsed = Json.parse(answer.getBytes(StandardCharsets.UTF_8));
+        check("port-message".equals(Json.string(parsed, "kind")) && PORT.equals(Json.string(parsed, "port")),
+                "on the port");
+        Object response = ((Map<?, ?>) parsed).get("message");
+        check("response".equals(Json.string(response, "kind")) && PORT.equals(Json.string(response, "id"))
+                && NONCE.equals(Json.string(response, "activationNonce")), "to the request");
+        Object error = ((Map<?, ?>) response).get("error");
+        check(Json.number(error, "code", 0) == -32600 && "Request too large.".equals(Json.string(error, "message")),
+                "-32600");
+        check(PageText.tooLarge(null, request) == null, "no port: no answer");
+        check(PageText.tooLarge(PORT, request.replace("\"kind\":\"request\"", "\"kind\":\"event\"")) == null,
+                "not a request");
+        check(PageText.tooLarge(PORT, request.replace(",\"activationNonce\":\"" + NONCE + "\"", "")) == null,
+                "no nonce");
+        check(PageText.tooLarge(PORT, request.replace("{\"namespace\"", "{\"id\":\"" + PORT + "\",\"namespace\"")) == null,
+                "a repeated id");
+        check(PageText.tooLarge(PORT, request.replace("\"id\":", "\"\\u0069d\":")) == null, "an escaped key is another");
+        check(PageText.tooLarge(PORT, request + "x") == null, "text after the object");
+        check(PageText.tooLarge(PORT, request.substring(0, request.length() - 1)) == null, "an open object");
+        check(PageText.tooLarge(PORT, "[" + request + "]") == null, "not an object");
+        check(PageText.tooLarge(PORT, "") == null && PageText.tooLarge(PORT, null) == null, "empty");
+        check(PageText.tooLarge(PORT, request.replace(PORT + "\",\"activationNonce", "zz\",\"activationNonce")) == null,
+                "an id that is not 32 hex");
+        String escaped = request.replace("\"x", "\"\\\"x");
+        check(PageText.tooLarge(PORT, escaped) != null, "an escaped quote inside a skipped string");
+        // Linear in the text: a large request is read once.
+        String huge = request.replace("x".repeat(2000), "x".repeat(4 * RelayFrame.MESSAGE_MAX));
+        check(PageText.tooLarge(PORT, huge) != null, "a huge request");
+        check(PageText.hex(PORT, 32) && !PageText.hex(PORT, 31) && !PageText.hex(null, 32), "hex");
+    }
+
+    /** spec/05 §4.7 for https, the loopback origin this tab opened for http, with the toggle. */
+    static void originRule() {
+        String[] accepted = {"https://example.com", "https://a.b-c_d.example", "https://example.com:8443",
+            "https://xn--9n2bp8q.example", "https://localhost", "https://10.0.2.2:18443", "https://a:1",
+            "https://a:65535"};
+        for (String origin : accepted) {
+            check(OriginRule.accept(origin, false, null), "accepted " + origin);
+        }
+        String[] refused = {null, "null", "", "http://example.com", "https://Example.com", "https://example.com.",
+            "https://example.com:443", "https://example.com:0", "https://example.com:65536", "https://example.com:080",
+            "https://example.com:", "https://[::1]", "https://user@example.com", "https://example.com/",
+            "https://a..b", "https://.a", "https://" + "a".repeat(64) + ".com", "https://ex ample.com",
+            "file://", "content://x", "https://" + "a.".repeat(127) + "a", "data:text/html,x"};
+        for (String origin : refused) {
+            check(!OriginRule.accept(origin, true, null), "refused " + origin);
+        }
+        // Loopback: the toggle on and the origin this tab opened, nothing else.
+        String opened = OriginRule.openedLoopback("http://127.0.0.1:5173/index.html");
+        check("http://127.0.0.1:5173".equals(opened), "opened " + opened);
+        check(OriginRule.accept("http://127.0.0.1:5173", true, opened), "the opened loopback origin");
+        check(!OriginRule.accept("http://127.0.0.1:5173", false, opened), "with the toggle off");
+        check(!OriginRule.accept("http://127.0.0.1:5174", true, opened), "another loopback port");
+        check(!OriginRule.accept("http://localhost:5173", true, opened), "another loopback host");
+        check(!OriginRule.accept("http://127.0.0.1:5173", true, null), "a tab that opened no loopback page");
+        check("http://localhost".equals(OriginRule.openedLoopback("http://LOCALHOST:80/")), "default port dropped");
+        check(OriginRule.accept("http://localhost", true, "http://localhost"), "no port");
+        check(OriginRule.openedLoopback("http://[::1]:5173/") == null, "IPv6 loopback");
+        check(OriginRule.openedLoopback("https://127.0.0.1/") == null, "https is not the loopback form");
+        check(OriginRule.openedLoopback("http://example.com/") == null, "not loopback");
+        check(OriginRule.openedLoopback("http://u@127.0.0.1/") == null, "userinfo");
+        check(OriginRule.openedLoopback("http://127.0.0.1:0/") == null, "port 0");
+        check(OriginRule.openedLoopback("not a url") == null && OriginRule.openedLoopback(null) == null, "no URL");
+        check(!OriginRule.loopback("http://127.0.0.1:80"), "port 80 is written without");
+    }
+
+    /** Front when either process has a started Activity, back when neither; the link's death is 0. */
+    static void startedCount() {
+        StartedCount count = new StartedCount();
+        check(count.mainStarted() == StartedCount.FRONT, "main starts: front");
+        // A secret window covers the main one: its onStart comes before the main one's onStop.
+        check(count.mainStarted() == StartedCount.NONE, "secret starts");
+        check(count.mainStopped() == StartedCount.NONE, "main stops: not the background");
+        check(count.mainStarted() == StartedCount.NONE && count.mainStopped() == StartedCount.NONE, "back to main");
+        // The browser opens over the main Activity: :browser's count comes, then main stops.
+        check(count.browser(1) == StartedCount.NONE, "browser starts");
+        check(count.mainStopped() == StartedCount.NONE, "main stops while the browser is up: not the background");
+        check(count.front(), "browsing is the front");
+        check(count.browser(0) == StartedCount.BACK, "home from the browser: back");
+        check(count.browser(1) == StartedCount.FRONT, "back to the browser: front");
+        check(count.browser(0) == StartedCount.BACK, "the link died: back");
+        check(count.mainStopped() == StartedCount.NONE, "no count below zero");
+        check(count.browser(RelayFrame.COUNT_MAX + 5) == StartedCount.FRONT && count.browserCount() == RelayFrame.COUNT_MAX,
+                "capped");
+        check(count.browser(-3) == StartedCount.BACK && count.browserCount() == 0, "never below zero");
+        check(count.mainStarted() == StartedCount.FRONT, "front again");
+    }
+
+    /** A new proxy is a new generation; an ended one never comes back; onPageStarted with the race window. */
+    static void generations() {
+        DocGenerations gens = new DocGenerations();
+        Object a = new Object();
+        Object b = new Object();
+        Object c = new Object();
+        DocGenerations.Step first = gens.message(a, 0);
+        check(first.cancel == 0 && first.up == 1 && first.relay == 1, "the first document");
+        DocGenerations.Step again = gens.message(a, 10);
+        check(again.cancel == 0 && again.up == 0 && again.relay == 1, "the same document");
+        // A navigation after the race window ends it at onPageStarted.
+        check(gens.pageStarted(5_000) == 1 && gens.current() == 0, "page started ends it");
+        check(gens.message(a, 5_001).relay == 0, "the ended document's late message is dropped");
+        DocGenerations.Step second = gens.message(b, 5_100);
+        check(second.cancel == 0 && second.up == 2 && second.relay == 2, "the next document");
+        // The new document's message came before its onPageStarted: within RACE_MS the generation stays.
+        DocGenerations.Step third = gens.message(c, 9_000);
+        check(third.cancel == 2 && third.up == 3 && third.relay == 3, "a new proxy ends the current one at once");
+        check(gens.pageStarted(9_000 + DocGenerations.RACE_MS - 1) == 0 && gens.current() == 3, "inside the race window");
+        check(gens.pageStarted(9_000 + DocGenerations.RACE_MS) == 3, "after it");
+        check(gens.message(b, 20_000).relay == 0 && gens.message(c, 20_000).relay == 0, "ended stay ended");
+        check(gens.pageStarted(30_000) == 0, "nothing open: nothing ended");
+        check(gens.message(null, 0).relay == 0, "no proxy");
+        Object d = new Object();
+        gens.message(d, 40_000);
+        check(gens.end() == 4 && gens.end() == 0 && gens.message(d, 40_001).relay == 0, "a renderer gone ends it");
+        // The tab's memory of proxies is bounded: past it a new document is dropped.
+        DocGenerations full = new DocGenerations();
+        for (int i = 0; i < DocGenerations.PROXIES_MAX; i++) {
+            check(full.message(new Object(), i).relay == i + 1, "proxy " + i);
+        }
+        check(full.message(new Object(), 0).relay == 0, "past PROXIES_MAX");
+    }
+
+    static void browserProcess() {
+        check(ProcessRule.isBrowserProcess("dev.yw.app:browser", "dev.yw.app"), ":browser");
+        check(!ProcessRule.isBrowserProcess("dev.yw.app", "dev.yw.app"), "main");
+        check(!ProcessRule.isBrowserProcess("dev.yw.app:browser2", "dev.yw.app"), "another process");
+        check(!ProcessRule.isBrowserProcess(":browser", ""), "no package name");
+        check(!ProcessRule.isBrowserProcess(null, "dev.yw.app"), "no process name");
+    }
+}

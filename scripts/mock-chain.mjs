@@ -957,6 +957,9 @@ async function readBody(request) {
   }
   return Buffer.concat(chunks);
 }
+/** The lab's empty page (`GET /lab/page`, any of our names). */
+export const LAB_PAGE = "<!doctype html><html><head><meta charset=\"utf-8\"><title>lab</title></head><body><p>lab page</p></body></html>";
+
 /** The request handler and its state; `options.record(line)` gets one JSON-able entry per request. */
 export function createMock(options = {}) {
   const state = freshState(options);
@@ -996,6 +999,13 @@ export function createMock(options = {}) {
     };
     const route = () => {
       if (parts[0] === "fault") { fault(response, parts[1], parts[2], request.headers); return; }
+      // 2026-12-05 A4-6 (spec/09 §2.6): an empty https page for the in-app browser's lab rows; the page bridge is the app's,
+      // and what the rows make the page send they type through WebView's remote debugging (debug builds only).
+      if (parts[0] === "lab") {
+        if (request.method === "GET" && parts.length === 2 && parts[1] === "page") send(200, "text/html; charset=utf-8", LAB_PAGE);
+        else send(404, "text/plain", "not found");
+        return;
+      }
       if (host.startsWith("api.hyperliquid")) {
         if (request.method !== "POST" || json === undefined) { send(422, "text/plain", "bad request"); return; }
         if (url.pathname === "/info") { const answer = hypercoreInfo(json, state.started); if (answer === null) send(422, "text/plain", "unknown type"); else send(200, "application/json", answer); return; }

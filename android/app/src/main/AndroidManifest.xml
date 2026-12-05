@@ -11,6 +11,9 @@
      band names the app). No QUERY_ALL_PACKAGES.
      2026-12-04 A5-4 (spec/15 §6.1-§6.3): USE_BIOMETRIC, a normal permission, for the fingerprint unlock's
      BiometricPrompt (BIOMETRIC_STRONG only; never USE_FINGERPRINT).
+     2026-12-05 A4-6 (spec/15 §7.4): the in-app browser BrowserActivity in its own process ":browser" (no libyw.so there)
+     and the relay service WalletService in the main process, both exported="false", the service with no intent filter.
+     check-android-deps.mjs manifest checks this exact component list and each one's process.
      2026-12-04 A5-6 (spec/15 §9.1): DETECT_SCREEN_CAPTURE (API 34) and DETECT_SCREEN_RECORDING (API 35), normal
      permissions, for the secret, credential and approval windows' screenshot and recording callbacks, which only bring
      a warning band. No clipboard permission: a paste reads the clipboard only in a focused secret window (§9.4). -->
@@ -37,7 +40,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name">
-        <!-- No WebView in A2; set now so that no later step can forget it (§7.3, D28). -->
+        <!-- No WebView metrics (§7.3, D28); set in A2 so that no later step could forget it. -->
         <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
         <activity
             android:name=".MainActivity"
@@ -68,5 +71,18 @@
             android:taskAffinity="dev.yw.app.approval"
             android:windowSoftInputMode="stateAlwaysHidden"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|touchscreen|mcc|mnc|fontWeightAdjustment|grammaticalGender" />
+        <!-- The in-app browser tab (spec/15 §7.1-§7.6; 2026-12-05 A4-6): the one WebView process ":browser", which never
+             loads libyw.so; not exported (the main process starts it); every configuration change handled, so a page is
+             not reloaded by a rotation. -->
+        <activity
+            android:name=".BrowserActivity"
+            android:process=":browser"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|touchscreen|mcc|mnc|fontWeightAdjustment|grammaticalGender" />
+        <!-- The relay link's main-process end (spec/15 §7.4; 2026-12-05 A4-6): bound only by ":browser"; not exported,
+             no intent filter, and its binder checks the caller's uid and process anyway. -->
+        <service
+            android:name=".WalletService"
+            android:exported="false" />
     </application>
 </manifest>

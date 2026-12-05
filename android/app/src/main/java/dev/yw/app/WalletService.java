@@ -1,0 +1,238 @@
+package dev.yw.app;
+
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.os.Binder;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.Parcel;
+import java.io.FileDescriptor;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.zip.CRC32;
+
+/**
+ * The main process's end of the relay link with the in-app browser (spec/15 §7.4, §5.4; 2026-12-05 A4-6, §18 103). A
+ * bound service, not exported, with no intent filter: only {@code :browser} binds it (with BIND_AUTO_CREATE, so a
+ * killed main process starts again for it). Its binder is a plain {@link Binder} that takes one call, HELLO: from this
+ * app's uid, synchronous (so that Binder gives the caller's pid), from the process the system names
+ * {@code <package>:browser}, holding {@code :browser}'s own binder and nothing else. HELLO's answer is a new session
+ * binder; every later frame is a oneway call to the session binder of the last HELLO (a oneway call has no caller pid,
+ * so the session binder, which only that {@code :browser} holds, is what ties the frames to it) and is read with
+ * {@link RelayParcel}'s bounded primitive reads. The frame then goes to the main thread whole.
+ *
+ * <p>The browser's started count goes to {@link Screen#browserCount}; when {@code :browser}'s binder dies the count is 0
+ * (a dead process holds the app in the front no longer) and every tab and generation it had is ended. In A4-6 the
+ * page messages are counted and dropped: the document host that answers them (A4-7) is not there yet, and the main
+ * process sends {@code :browser} its defaults (the localhost toggle off, every compatibility mode off, no texts) on
+ * HELLO.
+ *
+ * <p>Nothing here writes to the log (D28, §7.3). A debuggable build answers {@code dumpsys activity service} with the
+ * link's counters (frame counts, the last message's length and CRC-32, drops), never an origin or a text.
+ */
+public final class WalletService extends Service {
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final Relay RELAY = new Relay();
+    /** The tabs the main process keeps for {@code :browser} (its own limit is lower). */
+    private static final int TABS_MAX = 64;
+
+    private final Binder binder = new Link();
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return binder;
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        return false;
+    }
+
+    @Override
+    protected void dump(FileDescriptor fd, PrintWriter writer, String[] args) {
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
+            return;
+        }
+        RELAY.dump(writer);
+    }
+
+    /** The service binder: HELLO only. Runs on a Binder thread. */
+    private final class Link extends Binder {
+        @Override
+        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+            if (code != RelayFrame.HELLO || reply == null || !RelayParcel.admittedHello(flags)) {
+                MAIN.post(() -> RELAY.refused(Relay.REFUSED_CALL));
+                return false;
+            }
+            int pid = Binder.getCallingPid();
+            IBinder browser = RelayParcel.readHello(data);
+            if (browser == null
+                    || !RelayParcel.processIs(WalletService.this, pid, getPackageName() + ProcessRule.BROWSER_SUFFIX)) {
+                MAIN.post(() -> RELAY.refused(Relay.REFUSED_HELLO));
+                return false;
+            }
+            Session session = new Session();
+            // Set here: the frames :browser sends after this answer may reach a Binder thread before the main thread
+            // has applied HELLO; they are checked against this.
+            RELAY.session = session;
+            reply.writeStrongBinder(session);
+            MAIN.post(() -> RELAY.hello(session, browser));
+            return true;
+        }
+    }
+
+    /** One link's session binder: the frames of the {@code :browser} that HELLO named. Runs on a Binder thread. */
+    private static final class Session extends Binder {
+        @Override
+        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+            if (!RelayParcel.admitted(flags) || !RelayFrame.toMain(code) || RELAY.session != this) {
+                MAIN.post(() -> RELAY.refused(Relay.REFUSED_FRAME));
+                return false;
+            }
+            RelayFrame frame = RelayParcel.read(code, data);
+            MAIN.post(() -> RELAY.frame(this, code, frame));
+            return true;
+        }
+    }
+
+    /**
+     * The link's state, on the main thread only (but {@link #session}: the last HELLO's session binder, set on the
+     * Binder thread that answered it and cleared when that {@code :browser} died).
+     */
+    private static final class Relay {
+        static final int REFUSED_CALL = 0;
+        static final int REFUSED_HELLO = 1;
+        static final int REFUSED_FRAME = 2;
+
+        volatile Binder session;
+        private Binder linked;
+        private IBinder browser;
+        private IBinder.DeathRecipient death;
+        private final Map<Integer, Integer> tabs = new HashMap<>();
+        private final int[] frames = new int[RelayFrame.MESSAGE + 1];
+        private final int[] refused = new int[3];
+        private int dropped;
+        private int links;
+        private int deaths;
+        private int lastLength = -1;
+        private long lastCrc;
+        private int count;
+
+        void hello(Binder from, IBinder binder) {
+            if (browser != null) {
+                lost();
+            }
+            IBinder.DeathRecipient recipient = () -> MAIN.post(() -> {
+                if (browser == binder) {
+                    lost();
+                }
+            });
+            try {
+                binder.linkToDeath(recipient, 0);
+            } catch (android.os.RemoteException dead) {
+                if (session == from) {
+                    session = null;
+                }
+                deaths++;
+                return;
+            }
+            browser = binder;
+            linked = from;
+            death = recipient;
+            links++;
+            // A4-6: the defaults until the settings reach :browser (A4-8): localhost toggle off, every mode off, no text.
+            RelayParcel.send(binder, RelayFrame.config(0, "off,off,off".getBytes(StandardCharsets.US_ASCII), new byte[0]));
+        }
+
+        void refused(int why) {
+            refused[why]++;
+        }
+
+        void frame(Binder from, int kind, RelayFrame frame) {
+            if (from != linked || browser == null) {
+                refused[REFUSED_FRAME]++;
+                return;
+            }
+            if (frame == null) {
+                dropped++;
+                return;
+            }
+            frames[kind]++;
+            switch (kind) {
+                case RelayFrame.COUNT:
+                    count = frame.count;
+                    Screen.browserCount(frame.count);
+                    break;
+                case RelayFrame.TAB_OPEN:
+                    if (tabs.size() < TABS_MAX) {
+                        tabs.putIfAbsent(frame.tab, 0);
+                    } else {
+                        dropped++;
+                    }
+                    break;
+                case RelayFrame.TAB_CLOSE:
+                    tabs.remove(frame.tab);
+                    break;
+                case RelayFrame.GEN_UP:
+                    if (tabs.containsKey(frame.tab) && frame.gen > tabs.get(frame.tab)) {
+                        tabs.put(frame.tab, frame.gen);
+                    } else {
+                        dropped++;
+                    }
+                    break;
+                case RelayFrame.CANCEL:
+                    break;
+                case RelayFrame.MESSAGE: {
+                    // A4-7's document host answers these; until then the main process only counts them.
+                    Integer gen = tabs.get(frame.tab);
+                    if (gen == null || gen != frame.gen) {
+                        dropped++;
+                        break;
+                    }
+                    CRC32 crc = new CRC32();
+                    crc.update(frame.text);
+                    lastLength = frame.text.length;
+                    lastCrc = crc.getValue();
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        /** {@code :browser} is gone: its count is 0, its tabs and generations end (A4-7 ends their requests). */
+        private void lost() {
+            if (browser != null && death != null) {
+                browser.unlinkToDeath(death, 0);
+            }
+            if (session == linked) {
+                session = null;
+            }
+            browser = null;
+            linked = null;
+            death = null;
+            tabs.clear();
+            count = 0;
+            deaths++;
+            Screen.browserCount(0);
+        }
+
+        void dump(PrintWriter writer) {
+            writer.println("relay links=" + links + " deaths=" + deaths + " linked=" + (browser != null)
+                    + " count=" + count + " tabs=" + tabs.size());
+            writer.println("relay frames count=" + frames[RelayFrame.COUNT] + " tab_open=" + frames[RelayFrame.TAB_OPEN]
+                    + " tab_close=" + frames[RelayFrame.TAB_CLOSE] + " gen_up=" + frames[RelayFrame.GEN_UP]
+                    + " cancel=" + frames[RelayFrame.CANCEL] + " message=" + frames[RelayFrame.MESSAGE]
+                    + " dropped=" + dropped + " refused_call=" + refused[REFUSED_CALL] + " refused_hello="
+                    + refused[REFUSED_HELLO] + " refused_frame=" + refused[REFUSED_FRAME]);
+            writer.println("relay last_message length=" + lastLength + " crc32=" + Long.toHexString(lastCrc));
+            for (Map.Entry<Integer, Integer> tab : tabs.entrySet()) {
+                writer.println("relay tab " + tab.getKey() + " gen=" + tab.getValue());
+            }
+        }
+    }
+}
