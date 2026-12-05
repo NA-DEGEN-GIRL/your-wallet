@@ -242,7 +242,7 @@ $env:YW_CHECK = "1"                                                   # 확장 �
 if ($Step -in "all", "ext-test") { Invoke-Step "ext-test" 25 "node" (@("--test") + (Get-Tests "extension/tests" 25)) }
 if ($Step -in "all", "script-test") { Invoke-Step "script-test" 26 "node" (@("--test") + (Get-Tests "scripts" 26)) }
 Invoke-Step "privacy" 27 "node" @("scripts/privacy-scan.mjs")
-Invoke-Step "audit-ext" 28 "node" @("scripts/audit-extension.mjs", "check", "--extension-root", "extension")
+Invoke-Step "audit-ext" 28 "node" @("scripts/audit-extension.mjs", "check", "--extension-root", "extension", "--repo-root", ".")   # 2026-12-05 A4-5: Android 페이지 브리지도([15] §7.2·§13)
 Invoke-Step "icons" 30 "node" @("scripts/make-icons.mjs", "--check")   # 커밋된 아이콘 = 생성기 출력([04] §1.7, [05] §2.2)
 # Android([15] §13, [09] §2.2; 2026-11-24 A2-3, 종료 33 — 31은 winui다, §18 42 N1): scripts/build-android.ps1 -Check가 aarch64
 # clippy(-D warnings), check-core-deps.mjs의 두 Android 표, 릴리스 libyw.so와 그 검사, 새 Gradle 홈의 엄격 검증 assembleDebug·assembleRelease(-Offline이면 오프라인; release는 2026-11-25 A2-3 검토부터),

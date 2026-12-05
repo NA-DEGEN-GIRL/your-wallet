@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { auditExtensionRoot } from "./audit-extension.mjs";
+import { auditAndroidBridge, auditExtensionRoot } from "./audit-extension.mjs";
 import { crc32 } from "./lib/png.mjs";
 
 const repositoryExtension = path.resolve("extension");
@@ -232,4 +232,79 @@ test("unexpected popup files and unreferenced popup scripts fail closed", async 
   });
   // A popup page that stops loading popup.js leaves popup.js and popup-core.js unreferenced.
   await withPopupFile("popup.html", (source) => source.replace("../src/popup.js", "../src/shared.js"), /unreferenced executable source/u);
+});
+
+// spec/15 §7.2, §13 (2026-12-05 A4-5): the Android page bridge audit.
+async function withBridgeRepo(callback) {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "your-wallet-bridge-audit-"));
+  try {
+    for (const file of ["android/bridge/bridge.js", "extension/src/shared.js", "extension/src/content-core.js", "extension/src/provider-main.js"]) {
+      await cp(path.resolve(file), path.join(repoRoot, file));
+    }
+    await cp(path.resolve("android/app/build.gradle"), path.join(repoRoot, "android/app/build.gradle"));
+    return await callback(repoRoot);
+  } finally {
+    await rm(repoRoot, { force: true, recursive: true });
+  }
+}
+
+async function put(repoRoot, file, text) {
+  await mkdir(path.dirname(path.join(repoRoot, file)), { recursive: true });
+  await writeFile(path.join(repoRoot, file), text);
+}
+
+test("the repository's Android page bridge passes its static audit", async () => {
+  const bytes = await auditAndroidBridge(path.resolve("."));
+  assert.ok(bytes > 100_000 && bytes <= 192 * 1024);
+  await withBridgeRepo(async (repoRoot) => assert.equal(await auditAndroidBridge(repoRoot), bytes));
+});
+
+test("the Android bridge source and asset fail closed on forbidden code", async () => {
+  for (const [line, reason] of [
+    ["eval(\"1\");", /eval/u],
+    ["Function(\"return 1\")();", /Function constructor/u],
+    ["import(\"./x.js\");", /dynamic import/u],
+    ["pageRoot.fetch;", /direct network API/u],
+    ["pageRoot.document.body.innerHTML = \"\";", /HTML injection sink/u],
+    ["const where = \"https://example.com\";", /remote URL/u],
+    ["pageRoot.setTimeout(\"x\", 1);", /string-based timer/u],
+  ]) {
+    await withBridgeRepo(async (repoRoot) => {
+      const file = path.join(repoRoot, "android/bridge/bridge.js");
+      const source = await readFile(file, "utf8");
+      await writeFile(file, source.replace("  bridge.announce();\n", `  bridge.announce();\n  ${line}\n`));
+      await assert.rejects(auditAndroidBridge(repoRoot), (error) => reason.test(error.message) && /android\/bridge\/bridge\.js/u.test(error.message), line);
+    });
+  }
+  // An extension file that would put forbidden code into the asset.
+  await withBridgeRepo(async (repoRoot) => {
+    const file = path.join(repoRoot, "extension/src/content-core.js");
+    await writeFile(file, `${await readFile(file, "utf8")}// see https://example.com\n`);
+    await assert.rejects(auditAndroidBridge(repoRoot), /assets\/yw-bridge\.js contains forbidden remote URL/u);
+  });
+  // A bridge that does not assemble.
+  await withBridgeRepo(async (repoRoot) => {
+    const file = path.join(repoRoot, "android/bridge/bridge.js");
+    await writeFile(file, (await readFile(file, "utf8")).replace("// @yw-include extension/src/content-core.js", ""));
+    await assert.rejects(auditAndroidBridge(repoRoot), /does not assemble/u);
+  });
+});
+
+test("no other script or page file, and no copy of an extension file, under android/", async () => {
+  for (const file of ["android/app/src/main/assets/yw-bridge.js", "android/app/src/main/assets/page.html", "android/bridge/extra.mjs",
+    "android/app/src/main/res/raw/x.svg"]) {
+    await withBridgeRepo(async (repoRoot) => {
+      await put(repoRoot, file, "\n");
+      await assert.rejects(auditAndroidBridge(repoRoot), /the page bridge is the only script under android/u, file);
+    });
+  }
+  await withBridgeRepo(async (repoRoot) => {
+    await put(repoRoot, "android/app/src/main/res/raw/copy.txt", await readFile(path.resolve("extension/src/shared.js")));
+    await assert.rejects(auditAndroidBridge(repoRoot), /holds a copy of an extension file \(installYourWalletShared\)/u);
+  });
+  // Build outputs are not sources: the assembled asset lives in android/app/build/bridgeAssets.
+  await withBridgeRepo(async (repoRoot) => {
+    await put(repoRoot, "android/app/build/bridgeAssets/yw-bridge.js", await readFile(path.resolve("extension/src/shared.js")));
+    assert.ok(await auditAndroidBridge(repoRoot) > 0);
+  });
 });

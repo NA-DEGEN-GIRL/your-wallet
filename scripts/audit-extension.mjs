@@ -2,6 +2,7 @@ import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { ASSET_ENTRY, BRIDGE_SOURCE, BridgeAssemblyError, INCLUDES, assembleBridge } from "./android-bridge.mjs";
 import { extensionIdFromKey } from "./extension-key.mjs";
 import { readPng } from "./lib/png.mjs";
 import { decodeUtf8, parseStrictJson } from "./lib/strict-json.mjs";
@@ -59,6 +60,20 @@ const FORBIDDEN_SOURCE_PATTERNS = [
   [/\bdata:image\/svg\+xml\b/iu, "SVG data URI"],
   [/https?:\/\//iu, "remote URL in executable source"],
 ];
+
+// spec/15 §7.2, §13 (2026-12-05 A4-5): the Android page bridge gets the same static audit as the extension source, both
+// its source android/bridge/bridge.js and the assembled asset (scripts/android-bridge.mjs, bridge.js with the three
+// extension files in it). Under android/ (build outputs and Gradle's own folders skipped) bridge.js is the only script
+// or page file, and no file holds a second copy of an extension file: each one's install function is named by that
+// file alone (the assembled asset exists only in a build folder).
+const ANDROID_SKIPPED_DIRECTORIES = new Set(["build", ".gradle", ".cxx", ".idea"]);
+const ANDROID_SCRIPT_FILE = /\.(?:js|mjs|cjs|jsx|ts|html?|xhtml|svg)$/iu;
+const MAX_ANDROID_BRIDGE_BYTES = 192 * 1024;
+const EXTENSION_INSTALL_NAMES = Object.freeze({
+  "extension/src/shared.js": "installYourWalletShared",
+  "extension/src/content-core.js": "installYourWalletContentCore",
+  "extension/src/provider-main.js": "installYourWalletProvider"
+});
 
 export class ExtensionAuditError extends Error {
   constructor(message) {
@@ -316,6 +331,61 @@ export async function auditExtensionRoot(extensionRoot) {
   return { packagedFiles: ["manifest.json", ...popupFiles, ...sourceFiles, ...iconFiles], extensionId };
 }
 
+function auditBridgeSource(source, label) {
+  for (const [pattern, description] of FORBIDDEN_SOURCE_PATTERNS) {
+    if (pattern.test(source)) fail(`${label} contains forbidden ${description}`);
+  }
+  if (staticImports(source).length > 0) fail(`${label} imports a module`);
+}
+
+async function androidFiles(directory, relative, files) {
+  const entries = await readdir(directory, { withFileTypes: true });
+  for (const entry of entries) {
+    const child = relative === "" ? entry.name : `${relative}/${entry.name}`;
+    if (entry.isSymbolicLink()) fail(`android/${child} is a symbolic link`);
+    if (entry.isDirectory()) {
+      if (!ANDROID_SKIPPED_DIRECTORIES.has(entry.name)) await androidFiles(path.join(directory, entry.name), child, files);
+    } else if (entry.isFile()) {
+      files.push(child);
+    } else {
+      fail(`android/${child} is not a regular file or directory`);
+    }
+  }
+  return files;
+}
+
+// spec/15 §7.2, §13 (2026-12-05 A4-5). Returns the assembled asset's size.
+export async function auditAndroidBridge(repoRoot) {
+  const rootStatus = await lstat(repoRoot);
+  if (!rootStatus.isDirectory() || rootStatus.isSymbolicLink()) fail("repository root must be a real directory");
+  const rootReal = await realpath(repoRoot);
+  const androidRoot = path.join(rootReal, "android");
+  const androidStatus = await lstat(androidRoot);
+  if (!androidStatus.isDirectory() || androidStatus.isSymbolicLink()) fail("android must be a real directory");
+  const bridgeBytes = await readRegularFile(rootReal, BRIDGE_SOURCE);
+  auditBridgeSource(decodeUtf8(bridgeBytes, BRIDGE_SOURCE), BRIDGE_SOURCE);
+  let asset;
+  try {
+    asset = assembleBridge(rootReal);
+  } catch (error) {
+    fail(`the Android bridge does not assemble: ${error instanceof BridgeAssemblyError ? error.message : "unexpected failure"}`);
+  }
+  if (asset.bytes.length > MAX_ANDROID_BRIDGE_BYTES) fail(`${ASSET_ENTRY} exceeds 192 KiB`);
+  auditBridgeSource(asset.text, ASSET_ENTRY);
+  for (const relativePath of INCLUDES) {
+    if (!asset.text.includes(`function ${EXTENSION_INSTALL_NAMES[relativePath]}(`)) fail(`${relativePath} no longer names ${EXTENSION_INSTALL_NAMES[relativePath]}`);
+  }
+  const bridgeRelative = BRIDGE_SOURCE.slice("android/".length);
+  for (const relative of await androidFiles(androidRoot, "", [])) {
+    if (relative !== bridgeRelative && ANDROID_SCRIPT_FILE.test(relative)) fail(`android/${relative}: the page bridge is the only script under android/`);
+    const bytes = await readFile(path.join(androidRoot, ...relative.split("/")));
+    for (const name of Object.values(EXTENSION_INSTALL_NAMES)) {
+      if (bytes.includes(Buffer.from(name, "utf8"))) fail(`android/${relative} holds a copy of an extension file (${name}); it is assembled at build time only`);
+    }
+  }
+  return asset.bytes.length;
+}
+
 function parseArguments(argv) {
   const [command, ...rest] = argv;
   const args = new Map();
@@ -329,12 +399,18 @@ function parseArguments(argv) {
 
 async function runCli() {
   const { args, command } = parseArguments(process.argv.slice(2));
-  if (command !== "check") fail("usage: audit-extension.mjs check --extension-root PATH");
+  if (command !== "check") fail("usage: audit-extension.mjs check --extension-root PATH [--repo-root PATH]");
   const root = args.get("--extension-root");
   if (!root) fail("--extension-root is required");
-  if (args.size !== 1) fail("check accepts only --extension-root");
+  const repoRoot = args.get("--repo-root");
+  if (args.size !== (repoRoot === undefined ? 1 : 2)) fail("check accepts only --extension-root and --repo-root");
   const { extensionId } = await auditExtensionRoot(root);
   process.stdout.write(`EXTENSION_STATIC_AUDIT_PASS id=${extensionId}\n`);
+  // 2026-12-05 A4-5 (spec/15 §7.2, §13): the gate passes --repo-root, so the Android page bridge is audited too.
+  if (repoRoot !== undefined) {
+    const bytes = await auditAndroidBridge(repoRoot);
+    process.stdout.write(`ANDROID_BRIDGE_STATIC_AUDIT_PASS bytes=${bytes}\n`);
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

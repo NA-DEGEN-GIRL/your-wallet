@@ -274,6 +274,14 @@ foreach ($triple in $Triples) {
     Write-Host "android: libyw.so $triple $((Get-Item -LiteralPath $so).Length) bytes, LOAD 0x4000, 5 exports, 0 path strings"
 }
 
+# --- 3b. 페이지 브리지 자산 ------------------------------------------------------------------------------------------
+# 2026-12-05 A4-5(§7.2·§13): android/bridge/bridge.js에 확장 파일 셋(shared.js, content-core.js, provider-main.js)을
+# 바이트 그대로 넣은 IIFE 하나를 빌드 폴더에만 만든다(커밋된 두 번째 사본 없음). Gradle은 이 폴더를 main의 assets로 읽고,
+# APK의 assets/yw-bridge.js는 아래 5의 check-android-deps apk가 새로 만든 것과 바이트까지 대조한다.
+$BridgeDir = Join-Path $AndroidDir "app\build\bridgeAssets"
+if (Test-Path -LiteralPath $BridgeDir) { Remove-Item -LiteralPath $BridgeDir -Recurse -Force }
+Invoke-Native "android-bridge build" "node" @((Join-Path $RepoRoot "scripts\android-bridge.mjs"), "build", (Join-Path $BridgeDir "yw-bridge.js"))
+
 # --- 4. Gradle -----------------------------------------------------------------------------------------------------
 $env:JAVA_HOME = $JavaHome
 $env:ANDROID_HOME = $Sdk

@@ -9,6 +9,7 @@ import {
   APP_COMPONENT_FACTORY, KOTLIN_TYPE, PERMISSIONS, QUERIES_ACTIONS, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkDex, checkManifest,
   checkNetworkConfig, checkRuntime, configFiles, dexTables, readExpected, resolvedRuntime, zipEntries,
 } from "./check-android-deps.mjs";
+import { ASSET_ENTRY, assembleBridge } from "./android-bridge.mjs";
 
 const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 
@@ -188,6 +189,28 @@ test("no dex names a class of the hostile test apps (2026-11-28 A5-1, spec/15 §
   const deflated = deflateRawSync(dirty);
   assert.deepEqual(checkApk(apk([base, { name: "classes.dex", data: deflated, method: 8 }]), ["arm64-v8a"]),
     [`classes.dex names a class of the hostile test apps (${TEST_APP_CLASS})`]);
+});
+
+test("the page bridge asset is the one script, once, byte-equal to a fresh assembly (2026-12-05 A4-5, spec/15 §7.2, §13)", () => {
+  const base = { name: "lib/arm64-v8a/libyw.so", align: 16_384 };
+  const bridge = assembleBridge().bytes;
+  const asset = { name: ASSET_ENTRY, data: bridge };
+  assert.deepEqual(checkApk(apk([base, asset]), ["arm64-v8a"], bridge), []);
+  // Stored or deflated, the same bytes.
+  assert.deepEqual(checkApk(apk([base, { ...asset, data: deflateRawSync(bridge), method: 8 }]), ["arm64-v8a"], bridge), []);
+  assert.deepEqual(checkApk(apk([base]), ["arm64-v8a"], bridge),
+    [`${ASSET_ENTRY} is present 0 times (exactly once expected)`]);
+  assert.deepEqual(checkApk(apk([base, asset, asset]), ["arm64-v8a"], bridge),
+    [`${ASSET_ENTRY} is present 2 times (exactly once expected)`]);
+  const edited = Buffer.concat([bridge, Buffer.from("\n", "utf8")]);
+  assert.deepEqual(checkApk(apk([base, { ...asset, data: edited }]), ["arm64-v8a"], bridge),
+    [`${ASSET_ENTRY} differs from scripts/android-bridge.mjs's assembly of the current sources (a stale or edited copy)`]);
+  // A second copy of an extension file, or any page, anywhere in the APK.
+  for (const name of ["assets/shared.js", "assets/page.html", "assets/x.mjs", "lib/y.cjs", "assets/img.svg", "assets/YW-BRIDGE.JS"]) {
+    assert.deepEqual(checkApk(apk([base, asset, { name }]), ["arm64-v8a"], bridge), [`unexpected script or page file: ${name}`]);
+  }
+  // Without a bridge to compare (the APK of an earlier step), a script is still refused but the asset itself is allowed.
+  assert.deepEqual(checkApk(apk([base, asset]), ["arm64-v8a"]), []);
 });
 
 /**
