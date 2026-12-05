@@ -66,6 +66,15 @@
 //! it to `:browser` only while that link is the one named. At most [`PAGE_QUEUE_MAX`] texts and
 //! [`PAGE_BYTES_MAX`] bytes wait; a text past either is dropped (the page's request then ends by
 //! the bridge's own wait; nothing else waits on it).
+//!
+//! 2026-12-05 A4-7 review (spec/15 §12, §18 105 (4)): the in-app browser's page reads (the
+//! dispatcher's read workers, `crate::http_io::HttpIo::pages`) wait in a queue of their own
+//! ([`IoBroker::request_http_page`], at most [`HTTP_PAGE_QUEUE_MAX`]) and share Java's pool with
+//! the wallet's HTTP requests, but `take` hands one out only after every waiting wallet request and
+//! only while fewer than [`HTTP_PAGE_POOL`] page reads are in Java's hands: any page, connected or
+//! not, could otherwise hold all [`HTTP_POOL`] places with slow reads for up to 30 s each, and the
+//! wallet's own requests (an approval's simulation, nonce and fees, a broadcast) would wait behind
+//! them past their deadlines. Before, page reads went through the wallet's HTTP lane.
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -103,6 +112,13 @@ pub const QUEUE_MAX: usize = 16;
 pub const HTTP_QUEUE_MAX: usize = 16;
 /// The most HTTP requests in Java's hands at once: the size of Java's HTTP pool (2026-11-26 A3-2).
 pub const HTTP_POOL: usize = 4;
+/// The most HTTP requests of the in-app browser's page reads in Java's hands at once (2026-12-05
+/// A4-7 review, spec/15 §18 105 (4)): the pool less two places, which the wallet's own requests
+/// always find (module doc).
+pub const HTTP_PAGE_POOL: usize = HTTP_POOL - 2;
+/// The most page-read requests waiting at once, taken or not (2026-12-05 A4-7 review): twice the
+/// read workers.
+pub const HTTP_PAGE_QUEUE_MAX: usize = 8;
 /// The most fingerprint prompts waiting at once (2026-12-04 A5-4): one.
 pub const PROMPT_MAX: usize = 1;
 /// The status [`IoBroker::wait_prompt`] gives a prompt [`IoBroker::cancel_prompt`] ended (never
@@ -191,6 +207,8 @@ impl Op {
 enum Lane {
     Keystore,
     Http,
+    /// 2026-12-05 A4-7 review: the in-app browser's page reads (module doc).
+    PageHttp,
     /// 2026-12-04 A5-4.
     Prompt,
     /// 2026-12-04 A5-6: a paste's answer (no frame; module doc).
@@ -295,6 +313,10 @@ struct State {
     http_queue: VecDeque<Queued>,
     /// HTTP ids Java holds and has not answered, answered late or not (2026-11-26 A3-2).
     http_out: BTreeSet<u64>,
+    /// Page-read requests not yet taken (2026-12-05 A4-7 review).
+    page_http_queue: VecDeque<Queued>,
+    /// The page-read ids among `http_out` (2026-12-05 A4-7 review).
+    page_http_out: BTreeSet<u64>,
     /// Ids whose cancel frame Java has not taken yet (2026-11-26 A3-2).
     cancels: VecDeque<u64>,
     /// Fingerprint prompts not yet taken (2026-12-04 A5-4).
@@ -364,6 +386,8 @@ impl IoBroker {
                 queue: VecDeque::new(),
                 http_queue: VecDeque::new(),
                 http_out: BTreeSet::new(),
+                page_http_queue: VecDeque::new(),
+                page_http_out: BTreeSet::new(),
                 cancels: VecDeque::new(),
                 prompt_queue: VecDeque::new(),
                 ui: VecDeque::new(),
@@ -418,6 +442,22 @@ impl IoBroker {
         timeout: Duration,
     ) -> Result<Zeroizing<Vec<u8>>, IoError> {
         self.queue_and_wait(Lane::Http, Op::Http, 0, body, answer_max, timeout)
+    }
+
+    /// As [`Self::request_http`], for a page read of the in-app browser (2026-12-05 A4-7 review,
+    /// module doc): at most [`HTTP_PAGE_QUEUE_MAX`] wait and at most [`HTTP_PAGE_POOL`] are in
+    /// Java's hands, behind the wallet's own HTTP requests.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::request_http`].
+    pub fn request_http_page(
+        &self,
+        body: &[u8],
+        answer_max: usize,
+        timeout: Duration,
+    ) -> Result<Zeroizing<Vec<u8>>, IoError> {
+        self.queue_and_wait(Lane::PageHttp, Op::Http, 0, body, answer_max, timeout)
     }
 
     /// Queues one fingerprint prompt (`op` [`Op::BioSeal`], [`Op::BioOpen`] or, since 2026-12-04 A5-5,
@@ -555,6 +595,7 @@ impl IoBroker {
         let max = match lane {
             Lane::Keystore => QUEUE_MAX,
             Lane::Http => HTTP_QUEUE_MAX,
+            Lane::PageHttp => HTTP_PAGE_QUEUE_MAX,
             Lane::Prompt | Lane::Clip => PROMPT_MAX,
         };
         if state.count(lane) >= max {
@@ -569,6 +610,7 @@ impl IoBroker {
         match lane {
             Lane::Keystore => state.queue.push_back(queued),
             Lane::Http => state.http_queue.push_back(queued),
+            Lane::PageHttp => state.page_http_queue.push_back(queued),
             Lane::Prompt => state.prompt_queue.push_back(queued),
             // Never submitted here (`submit_clip` makes its id without a frame).
             Lane::Clip => return Err(IoError::Busy),
@@ -637,6 +679,7 @@ impl IoBroker {
                     .is_some_and(|entry| entry.lane == Lane::Prompt);
                 state.queue.retain(|queued| queued.id != id);
                 state.http_queue.retain(|queued| queued.id != id);
+                state.page_http_queue.retain(|queued| queued.id != id);
                 let untaken = state.prompt_queue.len();
                 state.prompt_queue.retain(|queued| queued.id != id);
                 if state.http_out.contains(&id) || (prompt && state.prompt_queue.len() == untaken) {
@@ -675,6 +718,16 @@ impl IoBroker {
                 && let Some(queued) = state.http_queue.pop_front()
             {
                 state.http_out.insert(queued.id);
+                return Some(queued.frame);
+            }
+            // 2026-12-05 A4-7 review: a page read only after every waiting wallet request, and
+            // only while fewer than HTTP_PAGE_POOL page reads are in Java's hands.
+            if state.http_out.len() < HTTP_POOL
+                && state.page_http_out.len() < HTTP_PAGE_POOL
+                && let Some(queued) = state.page_http_queue.pop_front()
+            {
+                state.http_out.insert(queued.id);
+                state.page_http_out.insert(queued.id);
                 return Some(queued.frame);
             }
             if let Some((_, frame)) = state.ui.pop_front() {
@@ -762,7 +815,9 @@ impl IoBroker {
         let Ok(mut state) = self.lock() else {
             return false;
         };
-        if state.http_out.remove(&id) && !state.http_queue.is_empty() {
+        let held = state.http_out.remove(&id);
+        state.page_http_out.remove(&id);
+        if held && !(state.http_queue.is_empty() && state.page_http_queue.is_empty()) {
             self.queued.notify_one();
         }
         match state.waiting.get_mut(&id) {
@@ -850,8 +905,9 @@ mod tests {
     use yw_core::secret::Zeroizing;
 
     use super::{
-        ANSWER_MAX, CLIP_ANSWER_MAX, FRAME_IO, FRAME_UI, HTTP_POOL, HTTP_QUEUE_MAX, IoBroker,
-        IoError, Op, QUEUE_MAX, UI_MAX, UiKind, parse_frame, status,
+        ANSWER_MAX, CLIP_ANSWER_MAX, FRAME_IO, FRAME_UI, HTTP_PAGE_POOL, HTTP_PAGE_QUEUE_MAX,
+        HTTP_POOL, HTTP_QUEUE_MAX, IoBroker, IoError, Op, QUEUE_MAX, UI_MAX, UiKind, parse_frame,
+        status,
     };
 
     const LONG: Duration = Duration::from_secs(5);
@@ -1273,6 +1329,89 @@ mod tests {
             }
         }
         assert_eq!(ok, HTTP_QUEUE_MAX - (HTTP_POOL - 1));
+        assert_eq!((broker.waiting(), broker.http_held()), (0, 0));
+    }
+
+    /// 2026-12-05 A4-7 review (spec/15 §18 105 (4)): page reads that never end hold at most
+    /// `HTTP_PAGE_POOL` places; a wallet request queued behind more of them is handed out at once,
+    /// and while one waits no page read goes before it.
+    #[test]
+    fn page_reads_never_hold_the_wallets_http_places() {
+        let broker = Arc::new(IoBroker::new());
+        let reads: Vec<_> = (0..HTTP_PAGE_QUEUE_MAX)
+            .map(|_| {
+                let broker = Arc::clone(&broker);
+                std::thread::spawn(move || broker.request_http_page(b"page", 64, LONG).map(|_| ()))
+            })
+            .collect();
+        while broker.waiting() < HTTP_PAGE_QUEUE_MAX {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            broker.request_http_page(b"page", 64, LONG).map(|_| ()),
+            Err(IoError::Busy),
+            "the page-read queue is full"
+        );
+        // Java takes the page reads' share and holds it (slow reads); no third page read.
+        let held: Vec<u64> = (0..HTTP_PAGE_POOL)
+            .map(|_| {
+                let frame = broker.take(SHORT).unwrap();
+                let (op, _, id, body) = parse_frame(&frame).unwrap();
+                assert_eq!((op, body), (Op::Http.number(), &b"page"[..]));
+                id
+            })
+            .collect();
+        assert!(broker.take(SHORT).is_none(), "no third page read");
+        // The wallet's requests each find a place at once, one after the other.
+        let wallet: Vec<_> = (0..HTTP_POOL - HTTP_PAGE_POOL)
+            .map(|_| {
+                std::thread::spawn({
+                    let broker = Arc::clone(&broker);
+                    move || broker.request_http(b"rpc", 64, LONG).map(|_| ())
+                })
+            })
+            .collect();
+        let mut taken = Vec::new();
+        for _ in 0..wallet.len() {
+            let frame = broker.take(LONG).unwrap();
+            let (_, _, id, body) = parse_frame(&frame).unwrap();
+            assert_eq!(body, &b"rpc"[..]);
+            taken.push(id);
+        }
+        assert_eq!(broker.http_held(), HTTP_POOL);
+        // A page read's answer frees a place: with a wallet request waiting, it goes first.
+        let late = std::thread::spawn({
+            let broker = Arc::clone(&broker);
+            move || broker.request_http(b"rpc", 64, LONG).map(|_| ())
+        });
+        while broker.waiting() < HTTP_PAGE_QUEUE_MAX + HTTP_POOL - HTTP_PAGE_POOL + 1 {
+            std::thread::yield_now();
+        }
+        assert!(broker.complete(held[0], status::OK, Zeroizing::new(Vec::new())));
+        let frame = broker.take(LONG).unwrap();
+        let (_, _, id, body) = parse_frame(&frame).unwrap();
+        assert_eq!(
+            body,
+            &b"rpc"[..],
+            "the wallet's request before the page reads"
+        );
+        taken.push(id);
+        for id in taken {
+            assert!(broker.complete(id, status::OK, Zeroizing::new(Vec::new())));
+        }
+        for one in wallet {
+            assert_eq!(one.join().unwrap(), Ok(()));
+        }
+        assert_eq!(late.join().unwrap(), Ok(()));
+        broker.complete(held[1], status::OK, Zeroizing::new(Vec::new()));
+        while let Some(frame) = broker.take(SHORT) {
+            let (_, _, id, body) = parse_frame(&frame).unwrap();
+            assert_eq!(body, &b"page"[..]);
+            broker.complete(id, status::OK, Zeroizing::new(Vec::new()));
+        }
+        for one in reads {
+            assert_eq!(one.join().unwrap(), Ok(()));
+        }
         assert_eq!((broker.waiting(), broker.http_held()), (0, 0));
     }
 

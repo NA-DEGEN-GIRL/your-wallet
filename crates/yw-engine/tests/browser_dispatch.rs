@@ -1766,6 +1766,115 @@ fn unlock_window_cooldown_for_unconnected_origins() -> TestResult {
     Ok(())
 }
 
+/// 2026-12-05 A4-7 review (spec/05 §4.4 Android, spec/15 §18 105 (3)): with the shell's reject
+/// cooldown set, an approval of an origin that ended rejected — connected or not, locked or
+/// unlocked — answers that origin's next approval-class requests 4001 at once (no window) until the
+/// cooldown ends; other origins and reads are not touched, an unlock ends it, and without the
+/// setting (Windows) nothing changes.
+#[test]
+fn the_android_reject_cooldown_holds_back_the_rejected_origin() -> TestResult {
+    let cooldown = yw_engine::browser::UNLOCK_PROMPT_COOLDOWN_MS;
+    let mut h = Harness::new();
+    h.core.unlock_wallet(vec![grant(SITE, &[A0], SEPOLIA)?]);
+    h.out.take();
+    // Windows: a reject starts nothing.
+    let sign = |h: &mut Harness, id| {
+        h.send(
+            SITE,
+            id,
+            "personal_sign",
+            json(&format!(r#"["0x00","{A0}"]"#)),
+        )
+    };
+    let first = sign(&mut h, 1);
+    assert!(h.take_response(&first).is_empty());
+    for request in h.sink.requests() {
+        h.core
+            .respond(&request.reply, Err(ProviderError::UserRejected));
+    }
+    h.out.take();
+    let again = sign(&mut h, 2);
+    assert!(h.take_response(&again).is_empty(), "queued: no cooldown");
+    for request in h.sink.requests() {
+        h.core
+            .respond(&request.reply, Err(ProviderError::UserRejected));
+    }
+    h.out.take();
+    // Android: the reject starts the connected origin's cooldown.
+    h.core.set_reject_cooldown(cooldown);
+    let third = sign(&mut h, 3);
+    assert!(h.take_response(&third).is_empty());
+    for request in h.sink.requests() {
+        h.core
+            .respond(&request.reply, Err(ProviderError::UserRejected));
+    }
+    h.out.take();
+    let held = sign(&mut h, 4);
+    assert_eq!(
+        text(&single(&h, &held)?),
+        "error 4001 User rejected the request."
+    );
+    assert!(h.sink.requests().is_empty(), "no window");
+    // A read is answered; another origin still queues.
+    let read = h.send(SITE, 6, "eth_chainId", json("[]"));
+    assert!(!h.take_response(&read).is_empty());
+    let other = h.send(OTHER, 7, "eth_requestAccounts", json("[]"));
+    assert!(h.take_response(&other).is_empty());
+    let queued = h.sink.requests();
+    assert_eq!(queued.len(), 1);
+    // An approval that ends approved or answered otherwise starts nothing.
+    for request in queued {
+        h.core.respond(&request.reply, Err(ProviderError::Expired));
+    }
+    h.out.take();
+    let other_again = h.send(OTHER, 8, "eth_requestAccounts", json("[]"));
+    assert!(h.take_response(&other_again).is_empty());
+    for request in h.sink.requests() {
+        h.core
+            .respond(&request.reply, Err(ProviderError::UserRejected));
+    }
+    h.out.take();
+    // The cooldown ends with its time.
+    h.clock.advance(cooldown + 1);
+    let later = sign(&mut h, 9);
+    assert!(h.take_response(&later).is_empty());
+    let queued = h.sink.requests();
+    assert_eq!(queued.len(), 1);
+    for request in queued {
+        h.core
+            .respond(&request.reply, Err(ProviderError::UserRejected));
+    }
+    h.out.take();
+    // Locked: the unlock window's dismissal of a connected origin's request starts it too; the
+    // user's unlock ends every cooldown.
+    h.core.lock_wallet();
+    h.core
+        .set_wallet(wallet(VaultView::Locked, &Settings::default()));
+    h.clock.advance(cooldown + 1);
+    h.out.take();
+    let locked = sign(&mut h, 10);
+    assert!(h.take_response(&locked).is_empty());
+    for request in h.sink.requests() {
+        h.core
+            .respond(&request.reply, Err(ProviderError::UserRejected));
+    }
+    h.out.take();
+    h.core.dapp_unlock_dismissed();
+    let reopened = sign(&mut h, 11);
+    assert_eq!(
+        text(&single(&h, &reopened)?),
+        "error 4001 User rejected the request."
+    );
+    h.core
+        .set_wallet(wallet(VaultView::Unlocked, &Settings::default()));
+    h.core.unlock_wallet(vec![grant(SITE, &[A0], SEPOLIA)?]);
+    h.out.take();
+    let unlocked = sign(&mut h, 12);
+    assert!(h.take_response(&unlocked).is_empty());
+    assert_eq!(h.sink.requests().len(), 1);
+    Ok(())
+}
+
 trait ClockNow {
     fn clock_now(&self) -> u64;
 }

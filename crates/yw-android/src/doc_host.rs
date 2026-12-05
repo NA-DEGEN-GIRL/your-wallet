@@ -32,6 +32,13 @@
 //!   `crate::io_request::FRAME_PAGE`); `:browser` posts one only to its tab's proxy of that
 //!   generation (`BrowserActivity.reply`), the third check after the router's (activation, origin)
 //!   and this host's (link, generation, port).
+//! - **Router tabs** (2026-12-05 A4-7 review, spec/15 §18 105 (1)): the router lives as long as
+//!   the process and remembers each of its tabs' newest generation (and that document's token
+//!   bucket), while a new `:browser` numbers its tabs and generations from 1 again. So the router
+//!   never sees `:browser`'s tab number: each (link, tab) gets a router tab drawn once from a
+//!   counter when the tab is first announced on its link, and the answers are mapped back. Before
+//!   the review the router's tab was `:browser`'s, and after a `:browser` restart the first tab's
+//!   documents got `port-closed` until it had loaded more documents than the dead life's tab.
 //! - The router's inbox doorbell ([`bell`]) only marks the host as due and rings the shell's
 //!   events doorbell; the next entry pumps ([`DocHost::pump`]).
 //!
@@ -44,6 +51,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use yw_core::policy::BrowserOrigin;
+use yw_engine::browser::envelope::MAX_SAFE_INTEGER;
 use yw_engine::browser::router::{
     DEFAULT_DISCONNECT_REASON, DocKey, DocumentRouter, NAVIGATED_REASON, NativeLink, PageOut,
 };
@@ -307,6 +315,9 @@ pub fn bell(due: Arc<AtomicBool>, ring: fn()) -> Arc<dyn Fn() + Send + Sync> {
 /// What the host keeps of a tab.
 #[derive(Debug)]
 struct TabDoc {
+    /// The router's tab for this (link, tab): drawn once when the tab is first announced on its
+    /// link and never drawn again (module doc, "Router tabs").
+    router_tab: u64,
     /// Its newest generation (0: none yet).
     generation: u32,
     /// Whether that generation is open (not ended by `CANCEL`).
@@ -318,8 +329,9 @@ struct TabDoc {
 }
 
 impl TabDoc {
-    const fn new() -> Self {
+    const fn new(router_tab: u64) -> Self {
         Self {
+            router_tab,
             generation: 0,
             open: false,
             origin: None,
@@ -349,6 +361,8 @@ pub struct DocHost<L: NativeLink> {
     router: DocumentRouter<L>,
     link: u32,
     tabs: BTreeMap<u32, TabDoc>,
+    /// The last router tab drawn (module doc, "Router tabs").
+    last_router_tab: u64,
     out: Vec<PageReply>,
     due: Arc<AtomicBool>,
     drops: Drops,
@@ -411,9 +425,10 @@ fn port_closed(port: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-fn doc_key(tab: u32, generation: u32) -> DocKey {
+/// The router's key of a document: the router tab ("Router tabs") and the generation.
+fn doc_key(router_tab: u64, generation: u32) -> DocKey {
     DocKey {
-        tab: u64::from(tab),
+        tab: router_tab,
         generation: u64::from(generation),
     }
 }
@@ -426,6 +441,7 @@ impl<L: NativeLink> DocHost<L> {
             router,
             link: 0,
             tabs: BTreeMap::new(),
+            last_router_tab: 0,
             out: Vec::new(),
             due,
             drops: Drops {
@@ -448,6 +464,14 @@ impl<L: NativeLink> DocHost<L> {
     #[must_use]
     pub const fn router(&self) -> &DocumentRouter<L> {
         &self.router
+    }
+
+    /// The router's key of this link's `tab` at `generation` (tests; module doc, "Router tabs").
+    #[must_use]
+    pub fn router_key(&self, tab: u32, generation: u32) -> Option<DocKey> {
+        self.tabs
+            .get(&tab)
+            .map(|doc| doc_key(doc.router_tab, generation))
     }
 
     /// One page input (module doc); `allow_localhost` is the wallet's localhost toggle now.
@@ -478,21 +502,16 @@ impl<L: NativeLink> DocHost<L> {
                 }
             }
             PageInput::TabOpen { link, tab } => {
-                if !self.current(link) {
-                    return;
+                if self.current(link) {
+                    self.tab_open(tab);
                 }
-                if !self.tabs.contains_key(&tab) && self.tabs.len() >= TABS_MAX {
-                    self.drops.control += 1;
-                    return;
-                }
-                self.tabs.entry(tab).or_insert_with(TabDoc::new);
             }
             PageInput::TabClose { link, tab } => {
                 if !self.current(link) {
                     return;
                 }
-                if self.tabs.remove(&tab).is_some() {
-                    self.router.disconnect_tab(u64::from(tab), NAVIGATED_REASON);
+                if let Some(doc) = self.tabs.remove(&tab) {
+                    self.router.disconnect_tab(doc.router_tab, NAVIGATED_REASON);
                 } else {
                     self.drops.control += 1;
                 }
@@ -515,6 +534,7 @@ impl<L: NativeLink> DocHost<L> {
                 }
                 let older = (doc.open, doc.generation);
                 *doc = TabDoc {
+                    router_tab: doc.router_tab,
                     generation,
                     open: true,
                     origin: None,
@@ -522,7 +542,7 @@ impl<L: NativeLink> DocHost<L> {
                 };
                 if older.0 {
                     self.router
-                        .disconnect(doc_key(tab, older.1), NAVIGATED_REASON);
+                        .disconnect(doc_key(doc.router_tab, older.1), NAVIGATED_REASON);
                 }
             }
             PageInput::Cancel {
@@ -538,7 +558,7 @@ impl<L: NativeLink> DocHost<L> {
                         doc.open = false;
                         doc.port = None;
                         self.router
-                            .disconnect(doc_key(tab, generation), NAVIGATED_REASON);
+                            .disconnect(doc_key(doc.router_tab, generation), NAVIGATED_REASON);
                     }
                     _ => self.drops.control += 1,
                 }
@@ -555,6 +575,29 @@ impl<L: NativeLink> DocHost<L> {
                 }
             }
         }
+    }
+
+    /// A tab of the current link opened: it gets a router tab never used before (module doc,
+    /// "Router tabs"); past the router's largest tab (never reached) the tab is refused (fail
+    /// closed).
+    fn tab_open(&mut self, tab: u32) {
+        if self.tabs.contains_key(&tab) {
+            return;
+        }
+        if self.tabs.len() >= TABS_MAX {
+            self.drops.control += 1;
+            return;
+        }
+        let Some(router_tab) = self
+            .last_router_tab
+            .checked_add(1)
+            .filter(|next| *next <= MAX_SAFE_INTEGER)
+        else {
+            self.drops.control += 1;
+            return;
+        };
+        self.last_router_tab = router_tab;
+        self.tabs.insert(tab, TabDoc::new(router_tab));
     }
 
     /// Whether `link` is the current link (else the frame is counted and dropped).
@@ -593,7 +636,7 @@ impl<L: NativeLink> DocHost<L> {
         if doc.origin.is_none() {
             doc.origin = Some(origin.clone());
         }
-        let key = doc_key(tab, generation);
+        let key = doc_key(doc.router_tab, generation);
         if let Some(port) = port_of(text, "port-open") {
             doc.port = Some(port);
             self.router.connect(key, origin);
@@ -617,10 +660,10 @@ impl<L: NativeLink> DocHost<L> {
 
     /// Ends every tab's documents (a new or a lost link).
     fn end_all(&mut self, reason: &str) {
-        let tabs: Vec<u32> = self.tabs.keys().copied().collect();
+        let tabs: Vec<u64> = self.tabs.values().map(|doc| doc.router_tab).collect();
         self.tabs.clear();
         for tab in tabs {
-            self.router.disconnect_tab(u64::from(tab), reason);
+            self.router.disconnect_tab(tab, reason);
         }
         // The router's messages for them go nowhere.
         drop(self.router.take_out());
@@ -632,16 +675,16 @@ impl<L: NativeLink> DocHost<L> {
             let doc = match &out {
                 PageOut::Message { doc, .. } | PageOut::Closed { doc } => *doc,
             };
-            let Some(tab) = u32::try_from(doc.tab).ok() else {
+            // The router's tab back to this link's tab (module doc, "Router tabs"): a tab of an
+            // ended link, or a closed one, is no longer in the table.
+            let Some((tab, state)) = self.tabs.iter_mut().find(|(_, state)| {
+                state.router_tab == doc.tab
+                    && state.open
+                    && u64::from(state.generation) == doc.generation
+            }) else {
                 continue;
             };
-            let Some(state) = self
-                .tabs
-                .get_mut(&tab)
-                .filter(|state| state.open && u64::from(state.generation) == doc.generation)
-            else {
-                continue;
-            };
+            let tab = *tab;
             let Some(port) = state.port.clone() else {
                 continue;
             };

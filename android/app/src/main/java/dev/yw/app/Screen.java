@@ -70,6 +70,11 @@ import java.util.Map;
  * back (it brings the app's task, the tab on top): when the app comes to the front again ({@code life front}), every live
  * secret and approval window's task is moved to the front ({@link #bringBack}; {@code ActivityManager.AppTask}, the app's
  * own tasks, no permission), so Home and the launcher icon bring back the window and, after it, the screen that asked.
+ *
+ * <p>2026-12-05 A4-7 review (spec/15 §5.4, §18 105 (2)): while only {@code :browser} is in front no Activity of this
+ * process sends the main timer's tick, so this class sends it ({@link #browserTick}, every {@link UiWire#TICK_MS}): the
+ * idle lock, the page requests' deadlines and an asked window's wait run while the user browses. Before, they waited for
+ * the next Activity of the main process (an idle lock then closed the approval window it had just opened).
  */
 final class Screen {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -84,6 +89,9 @@ final class Screen {
     private static final StartedCount COUNT = new StartedCount();
     /** The background wake (2026-11-25 A2-8). */
     private static final Runnable WAKE = () -> send(UiWire.wake());
+    /** The main timer's tick while only {@code :browser} is in front (2026-12-05 A4-7 review). */
+    private static final Runnable BROWSER_TICK = Screen::browserTickFired;
+    private static boolean browserTicking;
     private static Context app;
     private static Object model;
     /** The dot counts of {@link #model}'s credential edits by slot (2026-11-27 A3-3). */
@@ -132,6 +140,7 @@ final class Screen {
         if (approval >= 0) {
             launchApproval(approval);
         }
+        browserTick();
     }
 
     /**
@@ -141,6 +150,7 @@ final class Screen {
     static void stopped(Activity activity) {
         TOP.gone(activity);
         place(COUNT.mainStopped());
+        browserTick();
     }
 
     /**
@@ -161,6 +171,31 @@ final class Screen {
                 launchApproval(approval);
             }
         }
+        browserTick();
+    }
+
+    /**
+     * Starts or stops the main timer's tick of this class (2026-12-05 A4-7 review, class doc): it runs exactly while
+     * {@link StartedCount#browserOnly}; an Activity of the main process that starts sends its own.
+     */
+    private static void browserTick() {
+        boolean wanted = COUNT.browserOnly();
+        if (wanted && !browserTicking) {
+            browserTicking = true;
+            MAIN.postDelayed(BROWSER_TICK, UiWire.TICK_MS);
+        } else if (!wanted && browserTicking) {
+            browserTicking = false;
+            MAIN.removeCallbacks(BROWSER_TICK);
+        }
+    }
+
+    private static void browserTickFired() {
+        if (!COUNT.browserOnly()) {
+            browserTicking = false;
+            return;
+        }
+        send(UiWire.tick());
+        MAIN.postDelayed(BROWSER_TICK, UiWire.TICK_MS);
     }
 
     /**

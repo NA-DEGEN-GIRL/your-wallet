@@ -331,9 +331,13 @@ final class RelayTests {
         check(count.mainStarted() == StartedCount.NONE && count.mainStopped() == StartedCount.NONE, "back to main");
         // The browser opens over the main Activity: :browser's count comes, then main stops.
         check(count.browser(1) == StartedCount.NONE, "browser starts");
+        // 2026-12-05 A4-7 review (spec/15 §18 105 (2)): Screen ticks only while no main Activity does.
+        check(!count.browserOnly(), "the main Activity still ticks");
         check(count.mainStopped() == StartedCount.NONE, "main stops while the browser is up: not the background");
         check(count.front(), "browsing is the front");
+        check(count.browserOnly(), "only the browser is up: Screen ticks");
         check(count.browser(0) == StartedCount.BACK, "home from the browser: back");
+        check(!count.browserOnly(), "in the background nothing ticks");
         check(count.browser(1) == StartedCount.FRONT, "back to the browser: front");
         check(count.browser(0) == StartedCount.BACK, "the link died: back");
         check(count.mainStopped() == StartedCount.NONE, "no count below zero");

@@ -108,7 +108,7 @@ use std::collections::BTreeMap;
 use yw_core::lang::Lang;
 use yw_core::secret::Zeroizing;
 use yw_engine::browser::router::CoreLink;
-use yw_engine::cmd::{Cmd, CopyMark};
+use yw_engine::cmd::{Cmd, CopyMark, TickPart};
 use yw_engine::effect::{Effect, Folder, RevealTarget, TimerId};
 use yw_engine::form::CredField;
 use yw_engine::logging::{self, Field};
@@ -316,11 +316,31 @@ impl UiHost {
 
     /// One page input (2026-12-05 A4-7, `crate::doc_host::decode`), with the localhost toggle now.
     /// `false` when it is no page input or no document host is attached (dropped).
+    ///
+    /// 2026-12-05 A4-7 review (spec/15 §5.4, §18 105 (2), (6)): the idle part of the main timer
+    /// runs first, so a page's request after the idle time finds the wallet locked even when no
+    /// tick came (while only `:browser` was in front no Activity of this process ticked); and the
+    /// workers' events are drained after, so a navigation's page cancel reaches the wallet in this
+    /// same entry (`Wallet::cancel_site`), before any approval fact queued behind it. The frames
+    /// both made wait for [`UiHost::take_frames`]. Before, the page input only reached the
+    /// dispatcher, and the cancel waited for the events input's round trip through Java.
     pub fn on_page_input(&mut self, bytes: &[u8]) -> bool {
+        if self.doc.is_none() || crate::doc_host::decode(bytes).is_none() {
+            return false;
+        }
+        let now_ms = self.wallet.clock.now_ms();
+        self.wallet.on_cmd(Cmd::Tick {
+            now_ms,
+            part: TickPart::Idle,
+        });
+        self.drain();
         let allow_localhost = self.wallet.settings.allow_localhost_dapps;
-        self.doc
+        let taken = self
+            .doc
             .as_mut()
-            .is_some_and(|doc| doc.input(bytes, allow_localhost))
+            .is_some_and(|doc| doc.input(bytes, allow_localhost));
+        self.events();
+        taken
     }
 
     /// The texts for `:browser`'s pages made since they were last taken, after the dispatcher's

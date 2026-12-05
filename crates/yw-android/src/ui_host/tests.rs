@@ -731,31 +731,21 @@ fn a_table_is_not_the_users_input() {
     assert_eq!(host.wallet().mode, AppMode::Locked);
 }
 
-/// 2026-12-05 A4-7 (spec/15 §7.5): the relay scripted over the host, under the deferred schedule
-/// (the dispatcher's events reach the wallet only with the events input that its doorbell asks
-/// for). A locked wallet: a page's connect asks for the unlock window; the page's next document
-/// ends its request (taken out of the queue); a replayed message of the old document, another
-/// link's or the localhost toggle's refusal is never answered.
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one scripted relay from the port's open to the refusals, step after step"
-)]
-fn the_relay_scripted_over_the_host() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+/// A host with the in-app browser's dispatcher and document host attached (2026-12-05 A4-7), the
+/// wallet locked or unlocked, the events queue ringing `ring`.
+fn relay_host(locked: bool, ring: fn()) -> (UiHost, Arc<ManualClock>) {
+    use std::sync::atomic::AtomicBool;
 
     use yw_engine::browser::router::{CoreLink, DocumentRouter, RouterConfig, RouterInbox};
     use yw_engine::wallet::app_browser::BrowserUi;
 
-    use crate::doc_host::{self, DocHost, KIND_GEN_UP, KIND_LINK, KIND_MESSAGE, KIND_TAB_OPEN};
+    use crate::doc_host::{self, DocHost};
 
-    static RINGS: AtomicUsize = AtomicUsize::new(0);
-    fn ring() {
-        RINGS.fetch_add(1, Ordering::SeqCst);
-    }
     let (mut host, clock) = unlocked_host();
-    host.wallet_mut().mode = AppMode::Locked;
-    host.wallet_mut().screen = Screen::Locked;
+    if locked {
+        host.wallet_mut().mode = AppMode::Locked;
+        host.wallet_mut().screen = Screen::Locked;
+    }
     let events = Arc::new(yw_engine::events::EventQueue::new(Box::new(ring)));
     let (rpc_tx, _rpc_rx) = std::sync::mpsc::channel();
     let browser = BrowserUi::new(
@@ -781,55 +771,97 @@ fn the_relay_scripted_over_the_host() {
     host.wallet_mut().browser_attached(browser, None);
     host.wallet_mut().workers_attached(events, rpc_tx);
     host.attach_doc(DocHost::new(router, due));
-    // The dispatcher learns the locked wallet with the next refresh.
+    // The dispatcher learns the wallet's state with the next refresh.
     let _ = host.on_wire_input(br#"{"t":"tick"}"#).unwrap();
-    let site = "https://dapp.example";
-    let control = |kind, tab, generation| doc_host::encode(kind, 1, tab, generation, &[], &[]);
-    let message = |link, generation, origin: &str, text: &str| {
-        doc_host::encode(
-            KIND_MESSAGE,
-            link,
-            1,
-            generation,
-            origin.as_bytes(),
-            text.as_bytes(),
-        )
-    };
-    let open = |port: &str| {
-        format!(r#"{{"namespace":"your-wallet","version":1,"kind":"port-open","port":"{port}"}}"#)
-    };
-    let port = "0123456789abcdef0123456789abcdef";
-    assert!(host.on_page_input(&control(KIND_LINK, 0, 0)));
-    assert!(host.on_page_input(&control(KIND_TAB_OPEN, 1, 0)));
-    assert!(host.on_page_input(&control(KIND_GEN_UP, 1, 1)));
-    assert!(host.on_page_input(&message(1, 1, site, &open(port))));
+    (host, clock)
+}
+
+const RELAY_SITE: &str = "https://dapp.example";
+const RELAY_PORT: &str = "0123456789abcdef0123456789abcdef";
+
+fn relay_control(kind: u8, link: u32, tab: u32, generation: u32) -> Vec<u8> {
+    crate::doc_host::encode(kind, link, tab, generation, &[], &[])
+}
+
+fn relay_message(link: u32, generation: u32, origin: &str, text: &str) -> Vec<u8> {
+    crate::doc_host::encode(
+        crate::doc_host::KIND_MESSAGE,
+        link,
+        1,
+        generation,
+        origin.as_bytes(),
+        text.as_bytes(),
+    )
+}
+
+fn relay_port_open(port: &str) -> String {
+    format!(r#"{{"namespace":"your-wallet","version":1,"kind":"port-open","port":"{port}"}}"#)
+}
+
+fn relay_request(nonce: &str, id: u64, method: &str) -> String {
+    format!(
+        r#"{{"namespace":"your-wallet","version":1,"kind":"request","activationNonce":"{nonce}","id":"{id:032x}","method":"{method}","params":[]}}"#
+    )
+}
+
+/// Link `link`, tab 1, generation `generation` and its port open: the activation nonce.
+fn relay_open(host: &mut UiHost, link: u32, generation: u32) -> String {
+    use crate::doc_host::{KIND_GEN_UP, KIND_LINK, KIND_TAB_OPEN};
+
+    assert!(host.on_page_input(&relay_control(KIND_LINK, link, 0, 0)));
+    assert!(host.on_page_input(&relay_control(KIND_TAB_OPEN, link, 1, 0)));
+    assert!(host.on_page_input(&relay_control(KIND_GEN_UP, link, 1, generation)));
+    assert!(host.on_page_input(&relay_message(
+        link,
+        generation,
+        RELAY_SITE,
+        &relay_port_open(RELAY_PORT)
+    )));
     let replies = host.take_page_out();
     assert_eq!(replies.len(), 1, "{replies:?}");
     let activated = String::from_utf8(replies[0].text.clone()).unwrap();
     assert!(activated.contains(r#""kind":"activated""#), "{activated}");
-    let nonce = activated
+    activated
         .split(r#""activationNonce":""#)
         .nth(1)
         .and_then(|rest| rest.get(..64))
         .unwrap()
-        .to_owned();
-    let request = |id: u64| {
-        format!(
-            r#"{{"namespace":"your-wallet","version":1,"kind":"request","activationNonce":"{nonce}","id":"{id:032x}","method":"eth_requestAccounts","params":[]}}"#
-        )
-    };
+        .to_owned()
+}
+
+/// 2026-12-05 A4-7 (spec/15 §7.5): the relay scripted over the host, under the deferred schedule
+/// (the effects' answers come after the entry). A locked wallet: a page's connect asks for the
+/// unlock window; the page's next document ends its request (taken out of the queue); a replayed
+/// message of the old document, another link's or the localhost toggle's refusal is never
+/// answered. 2026-12-05 A4-7 review (spec/15 §18 105 (6)): the dispatcher's events reach the
+/// wallet in the page input's own entry (before, only with the events input that the doorbell
+/// asked for), so the navigation's cancel is in the wallet before any later input; and a second
+/// `:browser` life's first tab connects (§18 105 (1)).
+#[test]
+fn the_relay_scripted_over_the_host() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::doc_host::{KIND_GEN_UP, KIND_LOST};
+
+    static RINGS: AtomicUsize = AtomicUsize::new(0);
+    fn ring() {
+        RINGS.fetch_add(1, Ordering::SeqCst);
+    }
+    let (mut host, _clock) = relay_host(true, ring);
+    let site = RELAY_SITE;
+    let nonce = relay_open(&mut host, 1, 1);
+    let request = |id: u64| relay_request(&nonce, id, "eth_requestAccounts");
     let rings = RINGS.load(Ordering::SeqCst);
-    assert!(host.on_page_input(&message(1, 1, site, &request(1))));
+    assert!(host.on_page_input(&relay_message(1, 1, site, &request(1))));
     assert!(host.take_page_out().is_empty(), "a connect waits");
     assert!(
         RINGS.load(Ordering::SeqCst) > rings,
         "the events doorbell rang"
     );
-    // Deferred: only the events input brings the request to the wallet, which asks for the
-    // unlock window (spec/04 §2.5).
-    assert_eq!(host.wallet().evm.queue.len(), 0);
-    let (_, frames) = host.on_wire_input(super::EVENTS_INPUT).unwrap();
+    // The request reached the wallet in the same entry, which asks for the unlock window
+    // (spec/04 §2.5).
     assert_eq!(host.wallet().evm.queue.len(), 1);
+    let frames = host.take_frames();
     assert!(
         texts(&frames)
             .iter()
@@ -837,16 +869,21 @@ fn the_relay_scripted_over_the_host() {
         "{:?}",
         texts(&frames)
     );
-    // The tab's next document: the request ends (no answer to either document).
-    assert!(host.on_page_input(&control(KIND_GEN_UP, 1, 2)));
-    assert!(host.take_page_out().is_empty());
-    let _ = host.on_wire_input(super::EVENTS_INPUT).unwrap();
+    // The tab's next document: the request ends in the same entry (no answer to either
+    // document).
+    assert!(host.on_page_input(&relay_control(KIND_GEN_UP, 1, 1, 2)));
     assert_eq!(host.wallet().evm.queue.len(), 0);
+    assert!(host.take_page_out().is_empty());
     // The old document's replayed request, another link's frame, an http origin with the toggle
     // off: never answered, nothing queued.
-    assert!(host.on_page_input(&message(1, 1, site, &request(2))));
-    assert!(host.on_page_input(&message(2, 2, site, &open(port))));
-    assert!(host.on_page_input(&message(1, 2, "http://localhost:5173", &open(port))));
+    assert!(host.on_page_input(&relay_message(1, 1, site, &request(2))));
+    assert!(host.on_page_input(&relay_message(2, 2, site, &relay_port_open(RELAY_PORT))));
+    assert!(host.on_page_input(&relay_message(
+        1,
+        2,
+        "http://localhost:5173",
+        &relay_port_open(RELAY_PORT)
+    )));
     assert!(host.take_page_out().is_empty());
     let _ = host.on_wire_input(super::EVENTS_INPUT).unwrap();
     assert_eq!(host.wallet().evm.queue.len(), 0);
@@ -855,6 +892,51 @@ fn the_relay_scripted_over_the_host() {
         (drops.stale_document, drops.stale_link, drops.origin),
         (1, 1, 1)
     );
+    // `:browser` died and a new one links: its tab 1, generation 1, connects (the old life's tab 1
+    // had reached generation 2) and its connect is queued.
+    assert!(host.on_page_input(&relay_control(KIND_LOST, 1, 0, 0)));
+    let nonce = relay_open(&mut host, 2, 1);
+    assert!(host.on_page_input(&relay_message(
+        2,
+        1,
+        site,
+        &relay_request(&nonce, 3, "eth_requestAccounts")
+    )));
+    assert_eq!(host.wallet().evm.queue.len(), 1);
     // No page input is the user's input, and no frame of the host carries the page's text.
     assert!(!host.on_page_input(b"{\"t\":\"tick\"}"));
+}
+
+/// 2026-12-05 A4-7 review (spec/15 §5.4, §18 105 (2)): while only `:browser` is in front no
+/// Activity of the main process ticks; a page's request after the idle time still finds the wallet
+/// locked (the page input runs the idle part first), so it asks for the unlock window, never an
+/// approval window of the unlocked wallet.
+#[test]
+fn a_page_request_after_the_idle_time_finds_the_wallet_locked() {
+    fn ring() {}
+    let (mut host, clock) = relay_host(false, ring);
+    let nonce = relay_open(&mut host, 1, 1);
+    let _ = host.take_frames();
+    let idle_ms = u64::from(host.wallet().settings.auto_lock_minutes) * 60_000;
+    at(&clock, idle_ms + 1_000);
+    assert!(host.on_page_input(&relay_message(
+        1,
+        1,
+        RELAY_SITE,
+        &relay_request(&nonce, 1, "eth_requestAccounts")
+    )));
+    assert_eq!(host.wallet().mode, AppMode::Locked);
+    let frames = texts(&host.take_frames());
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.starts_with(r#"{"t":"s_open""#)),
+        "{frames:?}"
+    );
+    assert!(
+        !frames
+            .iter()
+            .any(|frame| frame.starts_with(r#"{"t":"a_open""#)),
+        "{frames:?}"
+    );
 }

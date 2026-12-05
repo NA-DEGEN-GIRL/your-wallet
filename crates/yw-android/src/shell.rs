@@ -224,8 +224,15 @@ fn fingerprint(
 /// the dispatcher's one connection (a failure to open it is a log line; the page's requests then
 /// end by their deadlines in the bridge).
 fn attach_browser(host: &mut UiHost, events: &Arc<EventQueue>, clock: &Arc<dyn Clock>) {
-    let reads: Arc<dyn Transport> = Arc::new(HttpIo::new(&BROKER, RPC_TIMEOUTS));
+    // 2026-12-05 A4-7 review (spec/15 §18 105 (4)): the page reads' own broker queue, behind the
+    // wallet's requests and at most two of Java's four HTTP places.
+    let reads: Arc<dyn Transport> = Arc::new(HttpIo::pages(&BROKER, RPC_TIMEOUTS));
     let browser = BrowserUi::new(events, Some(reads), Arc::clone(clock));
+    // 2026-12-05 A4-7 review (spec/05 §4.4 Android, spec/15 §18 105 (3)): a rejected approval's
+    // origin gets 4001 without a window for the unlock cooldown's time (Windows sets none).
+    browser
+        .core
+        .set_reject_cooldown(yw_engine::browser::UNLOCK_PROMPT_COOLDOWN_MS);
     start_reads(&browser);
     let doc = doc_host_on(&browser, clock);
     host.wallet_mut().browser_attached(browser, None);
@@ -234,6 +241,7 @@ fn attach_browser(host: &mut UiHost, events: &Arc<EventQueue>, clock: &Arc<dyn C
         None => logging::warn("browser", "router.failed", &[]),
     }
 }
+
 /// Makes the wallet, its workers and the screen host on the started data folder, and posts the
 /// first frames (module doc; 2026-11-25 A2-6, A2-8).
 fn start_screen(folder: &Path) {
@@ -399,6 +407,10 @@ pub(crate) fn page_input(bytes: &[u8]) {
     if !host.on_page_input(bytes) {
         logging::warn("browser", "page.refused", &[]);
     }
+    // 2026-12-05 A4-7 review: the frames of the idle check and of the events drained in the same
+    // entry (`UiHost::on_page_input`: a lock, a window the page cancel closed).
+    let frames = host.take_frames();
+    post_frames(host, frames);
     post_pages(host);
 }
 

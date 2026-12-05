@@ -253,6 +253,9 @@ pub const fn error_of(error: IoError) -> HttpError {
 pub struct HttpIo<'b> {
     broker: &'b IoBroker,
     timeouts: Timeouts,
+    /// Whether the requests are the in-app browser's page reads (2026-12-05 A4-7 review:
+    /// `IoBroker::request_http_page`, behind the wallet's own).
+    pages: bool,
 }
 
 impl fmt::Debug for HttpIo<'_> {
@@ -268,7 +271,23 @@ impl<'b> HttpIo<'b> {
     /// A client whose requests run through `broker` with `timeouts`.
     #[must_use]
     pub const fn new(broker: &'b IoBroker, timeouts: Timeouts) -> Self {
-        Self { broker, timeouts }
+        Self {
+            broker,
+            timeouts,
+            pages: false,
+        }
+    }
+
+    /// The client of the in-app browser's page reads (2026-12-05 A4-7 review, spec/15 §18 105
+    /// (4)): its requests wait in the broker's page-read queue and hold at most
+    /// `crate::io_request::HTTP_PAGE_POOL` of Java's pool places, behind the wallet's requests.
+    #[must_use]
+    pub const fn pages(broker: &'b IoBroker, timeouts: Timeouts) -> Self {
+        Self {
+            broker,
+            timeouts,
+            pages: true,
+        }
     }
 
     /// One request with exactly the caller's `headers` (and Java's two).
@@ -287,10 +306,14 @@ impl<'b> HttpIo<'b> {
         let max_response = max_response.min(MAX_RESPONSE_CAP);
         let frame = encode_request(method, &self.timeouts, url, headers, body, max_response)?;
         let total = Duration::from_millis(self.timeouts.total_ms());
-        let answer = self
-            .broker
-            .request_http(&frame, answer_max(max_response), total)
-            .map_err(error_of)?;
+        let answer = if self.pages {
+            self.broker
+                .request_http_page(&frame, answer_max(max_response), total)
+        } else {
+            self.broker
+                .request_http(&frame, answer_max(max_response), total)
+        }
+        .map_err(error_of)?;
         decode_answer(&answer, max_response).ok_or(HttpError::Os(os::PROTOCOL))
     }
 

@@ -53,6 +53,14 @@ final class StartedCount {
         return browser;
     }
 
+    /**
+     * Whether only {@code :browser} is in front (2026-12-05 A4-7 review, spec/15 §5.4, §18 105 (2)): no Activity of the
+     * main process is started, so none sends the main timer's tick, and {@link Screen} sends it itself.
+     */
+    boolean browserOnly() {
+        return main == 0 && browser > 0;
+    }
+
     private int change(boolean before) {
         boolean now = front();
         return before == now ? NONE : now ? FRONT : BACK;

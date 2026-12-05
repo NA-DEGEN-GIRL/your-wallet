@@ -55,6 +55,7 @@ impl Sink {
 
 struct Lab {
     host: DocHost<CoreLink>,
+    core: Arc<BrowserCore>,
     sink: Arc<Sink>,
     clock: Arc<TestClock>,
     due: Arc<AtomicBool>,
@@ -102,6 +103,7 @@ fn lab(vault: VaultView) -> Lab {
     let _ = sink.take();
     Lab {
         host: DocHost::new(router, Arc::clone(&due)),
+        core,
         sink,
         clock,
         due,
@@ -259,6 +261,7 @@ fn a_port_open_is_answered_on_its_port_only() {
     // The same document opens another port: the answers go to it, and a request with the
     // replaced activation's nonce is never answered.
     let replies = lab.feed(&message(1, 1, 1, SITE, &port_open(PORT_B)), false);
+    assert_eq!(inner_kind(&replies[0]), "activated");
     let (to, _, inner) = unwrap(&replies[0]);
     assert_eq!(to, PORT_B);
     let fresh = nonce_of(&inner.unwrap_or(Value::Null));
@@ -302,6 +305,7 @@ fn stale_links_generations_and_nonces_are_never_answered() {
     let replies = lab.feed(&message(1, 1, 2, SITE, &port_open(PORT_B)), false);
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].generation, 2);
+    assert_eq!(inner_kind(&replies[0]), "activated");
     assert!(lab.feed(&stale_nonce, false).is_empty());
     // An older generation announced again: refused.
     assert!(lab.feed(&control(KIND_GEN_UP, 1, 1, 1), false).is_empty());
@@ -325,12 +329,124 @@ fn stale_links_generations_and_nonces_are_never_answered() {
             && drops.control >= 1,
         "{drops:?}"
     );
-    // The new link's own document is answered, under link 2.
+    // The new link's own document is answered, under link 2: activated (2026-12-05 A4-7 review:
+    // before, only the count was checked, and the reply was `port-closed`).
     let _ = lab.feed(&control(KIND_TAB_OPEN, 2, 1, 0), false);
     let _ = lab.feed(&control(KIND_GEN_UP, 2, 1, 1), false);
     let replies = lab.feed(&message(2, 1, 1, SITE, &port_open(PORT_A)), false);
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].link, 2);
+    assert_eq!(inner_kind(&replies[0]), "activated");
+}
+
+/// The bridge message's own kind inside a reply (`port-closed` for a closed port).
+fn inner_kind(reply: &PageReply) -> String {
+    let (_, kind, inner) = unwrap(reply);
+    inner.map_or(kind, |inner| kind_of(&inner))
+}
+
+/// 2026-12-05 A4-7 review (spec/15 §18 105 (1)): a new `:browser` numbers its tabs and
+/// generations from 1 again, while the router lives on. The old life's tab 1 reached generation 3;
+/// after the link was lost and a new one taken, the new life's tab 1 at generation 1 connects,
+/// is answered, and gets nothing of the old life's documents.
+#[test]
+fn a_new_browser_life_starts_its_tabs_afresh() {
+    let mut lab = lab(VaultView::Unlocked);
+    let old = lab.open(1, 1, PORT_A);
+    for generation in 2..=3 {
+        let _ = lab.feed(&control(KIND_GEN_UP, 1, 1, generation), false);
+    }
+    let replies = lab.feed(&message(1, 1, 3, SITE, &port_open(PORT_B)), false);
+    assert_eq!(inner_kind(&replies[0]), "activated");
+    // `:browser` died; a new one links, opens tab 1 and its first document.
+    let _ = lab.feed(&control(KIND_LOST, 1, 0, 0), false);
+    let nonce = lab.open(2, 1, PORT_A);
+    assert_ne!(nonce, old);
+    let replies = lab.feed(
+        &message(2, 1, 1, SITE, &request(&nonce, 1, "eth_chainId")),
+        false,
+    );
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(inner_kind(&replies[0]), "response");
+    assert_eq!(
+        (replies[0].link, replies[0].tab, replies[0].generation),
+        (2, 1, 1)
+    );
+    // A second relink without a `LOST` (the same `:browser` linked again): the same.
+    let nonce = lab.open(3, 1, PORT_B);
+    let replies = lab.feed(
+        &message(3, 1, 1, SITE, &request(&nonce, 2, "eth_chainId")),
+        false,
+    );
+    assert_eq!(inner_kind(&replies[0]), "response");
+    assert_eq!(lab.host.router().document_count(), 1);
+}
+
+/// The event and its accounts in a reply (`None`: no event).
+fn event_of(reply: &PageReply) -> Option<(String, Value)> {
+    let (_, _, inner) = unwrap(reply);
+    let inner = inner?;
+    let object = inner.as_object()?;
+    (object.get("kind").and_then(Value::as_str) == Some("event")).then(|| {
+        (
+            object
+                .get("event")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            object.get("payload").cloned().unwrap_or(Value::Null),
+        )
+    })
+}
+
+/// 2026-12-05 A4-7 review (spec/05 §4.4, spec/15 §7.5): the lock's `accountsChanged([])` reaches
+/// the connected document; after a navigation, the unlock's accounts reach only the new document.
+#[test]
+fn lock_then_unlock_reaches_only_the_current_document() {
+    let mut lab = lab(VaultView::Unlocked);
+    let account =
+        yw_core::evm::address::parse_address("0x1111111111111111111111111111111111111111").unwrap();
+    let origin = yw_core::policy::BrowserOrigin::parse(SITE).unwrap();
+    let grant = yw_core::policy::ConnectedSite::new(origin, vec![account], 1, 0).unwrap();
+    lab.core.upsert_grant(grant.clone());
+    let nonce = lab.open(1, 1, PORT_A);
+    let replies = lab.feed(
+        &message(1, 1, 1, SITE, &request(&nonce, 1, "eth_chainId")),
+        false,
+    );
+    assert_eq!(inner_kind(&replies[0]), "response");
+    lab.core.lock_wallet();
+    lab.host.pump();
+    let replies = lab.host.take_out();
+    let events: Vec<_> = replies.iter().filter_map(event_of).collect();
+    assert_eq!(events.len(), 1, "{replies:?}");
+    assert_eq!(events[0].0, "accountsChanged");
+    assert_eq!(events[0].1.as_array().map(<[Value]>::len), Some(0));
+    assert_eq!(replies[0].generation, 1);
+    // The tab's next document, which asked once (its session); then the unlock.
+    let _ = lab.feed(&control(KIND_GEN_UP, 1, 1, 2), false);
+    let replies = lab.feed(&message(1, 1, 2, SITE, &port_open(PORT_B)), false);
+    assert_eq!(inner_kind(&replies[0]), "activated");
+    let fresh = nonce_of(&unwrap(&replies[0]).2.unwrap_or(Value::Null));
+    let replies = lab.feed(
+        &message(1, 1, 2, SITE, &request(&fresh, 2, "eth_chainId")),
+        false,
+    );
+    assert_eq!(inner_kind(&replies[0]), "response");
+    let _ = lab.core.unlock_wallet(vec![grant]);
+    lab.host.pump();
+    let replies = lab.host.take_out();
+    assert!(!replies.is_empty());
+    assert!(
+        replies.iter().all(|reply| reply.generation == 2),
+        "{replies:?}"
+    );
+    let accounts = replies
+        .iter()
+        .filter_map(event_of)
+        .find(|(name, _)| name == "accountsChanged")
+        .map(|(_, payload)| payload.as_array().map_or(0, <[Value]>::len));
+    assert_eq!(accounts, Some(1));
 }
 
 #[test]
@@ -360,6 +476,7 @@ fn origins_are_checked_again_here() {
         true,
     );
     assert_eq!(replies.len(), 1);
+    assert_eq!(inner_kind(&replies[0]), "activated");
     // The generation's origin is fixed: another origin's message is dropped.
     assert!(
         lab.feed(&message(1, 1, 1, SITE, &port_open(PORT_B)), true)
@@ -407,7 +524,7 @@ fn a_navigation_or_a_page_cancel_ends_the_approval() {
     let nonce = lab
         .host
         .router()
-        .activation_of(super::doc_key(1, 2))
+        .activation_of(lab.host.router_key(1, 2).unwrap())
         .map(|id| id.hex())
         .unwrap_or_default();
     let _ = lab.feed(

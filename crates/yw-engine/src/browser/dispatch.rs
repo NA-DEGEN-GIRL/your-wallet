@@ -232,6 +232,13 @@ struct State {
     locked_connected: Vec<BrowserOrigin>,
     /// Monotonic ms until which unconnected origins cannot reopen the dApp unlock window.
     unlock_cooldown_until_ms: u64,
+    /// The length of the reject cooldown (2026-12-05 A4-7 review, spec/05 §4.4 Android, spec/15
+    /// §18 105 (3)): 0 (Windows) = none; set by the Android shell only
+    /// ([`BrowserCore::set_reject_cooldown`]).
+    reject_cooldown_ms: u64,
+    /// Per origin, the monotonic ms until which its approval-class requests are answered 4001
+    /// without a window (an approval of it ended rejected), at most [`MAX_REJECT_COOLDOWNS`].
+    rejected_until: HashMap<BrowserOrigin, u64>,
     /// `wallet_revokePermissions`/`sol_disconnect`/`btc_disconnect` received while locked (the
     /// grants are not loaded): applied before any account event by
     /// [`BrowserCore::unlock_wallet`] (EVM) and [`BrowserCore::unlock_chains`] (Solana, Bitcoin; it
@@ -258,6 +265,10 @@ struct State {
 /// Bound of the disconnects remembered while locked (one per origin and family; more than the
 /// EVM, Solana and Bitcoin grant limits together).
 pub const MAX_LOCKED_REVOCATIONS: usize = 4 * MAX_CHAIN_GRANTS;
+
+/// Bound of the origins in a reject cooldown at once (2026-12-05 A4-7 review): more than the
+/// approval queue's limit, so only origins whose cooldown is nearly over are ever forgotten.
+pub const MAX_REJECT_COOLDOWNS: usize = 4 * MAX_APPROVALS_GLOBAL;
 
 /// The grants as the last lock left them (2026-11-26, A3-1b review, F-1; spec/05 §4.4). The lock
 /// writes the session's grant changes to meta before its wipe, but on Android that write can be
@@ -426,6 +437,8 @@ impl BrowserCore {
                 block_numbers: HashMap::new(),
                 locked_connected: Vec::new(),
                 unlock_cooldown_until_ms: 0,
+                reject_cooldown_ms: 0,
+                rejected_until: HashMap::new(),
                 revoked_while_locked: Vec::new(),
                 session_grants: Vec::new(),
                 lock_record: LockRecord::default(),
@@ -624,12 +637,48 @@ impl BrowserCore {
             // approval record alone.
             _ => return false,
         }
+        let rejected = matches!(body, Err(ProviderError::UserRejected));
         let sent = conn.outlet.send(Outbound::Response {
             correlation: reply.correlation,
             body,
         });
-        state.approvals.remove(&key);
+        let approval = state.approvals.remove(&key);
+        // 2026-12-05 A4-7 review (spec/05 §4.4 Android): an approval-class request that ended
+        // rejected (the user's reject, the unlock window's `나중에`, a lock) starts its origin's
+        // reject cooldown where the shell set one.
+        if rejected
+            && state.reject_cooldown_ms > 0
+            && let Some(approval) = approval
+        {
+            let now = self.clock.now_ms();
+            let until = now.saturating_add(state.reject_cooldown_ms);
+            state.rejected_until.retain(|_, until| *until > now);
+            if state.rejected_until.len() >= MAX_REJECT_COOLDOWNS
+                && !state.rejected_until.contains_key(&approval.origin)
+                && let Some(soonest) = state
+                    .rejected_until
+                    .iter()
+                    .min_by_key(|(_, until)| **until)
+                    .map(|(origin, _)| origin.clone())
+            {
+                state.rejected_until.remove(&soonest);
+            }
+            state.rejected_until.insert(approval.origin, until);
+        }
         sent
+    }
+
+    /// Sets the reject cooldown (2026-12-05 A4-7 review, spec/05 §4.4 Android, spec/15 §18 105
+    /// (3)): for `ms` after an approval-class request of an origin ended rejected (the user's
+    /// reject or dismiss, the unlock window's `나중에`, a lock), that origin's next approval-class
+    /// requests are answered 4001 at once, with no window — whether it is connected or not. The
+    /// Android shell sets it: there a window a page's request opens covers the whole screen, and
+    /// a page that asks again at once would keep the user from ever reaching its tab. Windows
+    /// sets none (0, the default): its windows stand beside the browser.
+    pub fn set_reject_cooldown(&self, ms: u64) {
+        let mut state = self.lock();
+        state.reject_cooldown_ms = ms;
+        state.rejected_until.clear();
     }
 
     /// Sends an event to every document of `origin` (spec/05 §4.8).
@@ -813,6 +862,9 @@ impl BrowserCore {
         let mut state = self.lock();
         state.locked_connected.clear();
         state.unlock_cooldown_until_ms = 0;
+        // 2026-12-05 A4-7 review: the user unlocked on purpose; the reject cooldowns (a lock's
+        // among them) end with the unlock cooldown.
+        state.rejected_until.clear();
         // The session's grants (F-1, [`BrowserCore::lock_wallet`]): every grant read from meta,
         // the ones the merge drops too, so a drop whose write fails is remembered again.
         state.session_grants.clear();
@@ -1957,6 +2009,15 @@ impl BrowserCore {
                     return Err(ProviderError::UserRejected);
                 }
             }
+        }
+        // 2026-12-05 A4-7 review (spec/05 §4.4 Android): the origin's reject cooldown, connected
+        // or not ([`BrowserCore::set_reject_cooldown`]; never set on Windows).
+        if state
+            .rejected_until
+            .get(origin)
+            .is_some_and(|until| admission.now_ms < *until)
+        {
+            return Err(ProviderError::UserRejected);
         }
         if kind.is_connect() && connecting() {
             return Err(ProviderError::RequestPending);
