@@ -349,32 +349,267 @@ final class RelayTests {
         Object a = new Object();
         Object b = new Object();
         Object c = new Object();
-        DocGenerations.Step first = gens.message(a, 0);
+        DocGenerations.Step first = gens.message(a, "https://a.example", 0);
         check(first.cancel == 0 && first.up == 1 && first.relay == 1, "the first document");
-        DocGenerations.Step again = gens.message(a, 10);
+        DocGenerations.Step again = gens.message(a, "https://a.example", 10);
         check(again.cancel == 0 && again.up == 0 && again.relay == 1, "the same document");
         // A navigation after the race window ends it at onPageStarted.
-        check(gens.pageStarted(5_000) == 1 && gens.current() == 0, "page started ends it");
-        check(gens.message(a, 5_001).relay == 0, "the ended document's late message is dropped");
-        DocGenerations.Step second = gens.message(b, 5_100);
+        check(gens.pageStarted("https://b.example", 5_000) == 1 && gens.current() == 0, "page started ends it");
+        check(gens.message(a, "https://a.example", 5_001).relay == 0, "the ended document's late message is dropped");
+        DocGenerations.Step second = gens.message(b, "https://b.example", 5_100);
         check(second.cancel == 0 && second.up == 2 && second.relay == 2, "the next document");
         // The new document's message came before its onPageStarted: within RACE_MS the generation stays.
-        DocGenerations.Step third = gens.message(c, 9_000);
+        DocGenerations.Step third = gens.message(c, "https://c.example", 9_000);
         check(third.cancel == 2 && third.up == 3 && third.relay == 3, "a new proxy ends the current one at once");
-        check(gens.pageStarted(9_000 + DocGenerations.RACE_MS - 1) == 0 && gens.current() == 3, "inside the race window");
-        check(gens.pageStarted(9_000 + DocGenerations.RACE_MS) == 3, "after it");
-        check(gens.message(b, 20_000).relay == 0 && gens.message(c, 20_000).relay == 0, "ended stay ended");
-        check(gens.pageStarted(30_000) == 0, "nothing open: nothing ended");
-        check(gens.message(null, 0).relay == 0, "no proxy");
+        check(gens.pageStarted("https://c.example", 9_000 + DocGenerations.RACE_MS - 1) == 0 && gens.current() == 3,
+                "inside the race window, the same origin");
+        check(gens.pageStarted("https://c.example", 9_000 + DocGenerations.RACE_MS) == 3, "after it");
+        check(gens.message(b, "https://b.example", 20_000).relay == 0
+                && gens.message(c, "https://c.example", 20_000).relay == 0, "ended stay ended");
+        check(gens.pageStarted("https://c.example", 30_000) == 0, "nothing open: nothing ended");
+        check(gens.message(null, "https://a.example", 0).relay == 0, "no proxy");
         Object d = new Object();
-        gens.message(d, 40_000);
-        check(gens.end() == 4 && gens.end() == 0 && gens.message(d, 40_001).relay == 0, "a renderer gone ends it");
+        gens.message(d, "https://a.example", 40_000);
+        check(gens.end() == 4 && gens.end() == 0 && gens.message(d, "https://a.example", 40_001).relay == 0,
+                "a renderer gone ends it");
+        // A4-6 review: a young generation of another origin than the navigation's is the old document's: it ends.
+        Object e = new Object();
+        check(gens.message(e, "https://evil.example", 50_000).up == 5, "a request, then a navigation away");
+        check(gens.pageStarted("https://good.example", 50_100) == 5 && gens.current() == 0, "another origin: ended young");
+        check(gens.message(e, "https://evil.example", 50_200).relay == 0, "and stays ended");
+        Object f = new Object();
+        gens.message(f, "https://a.example", 60_000);
+        check(gens.pageStarted(null, 60_001) == 6, "a URL with no origin ends it");
+        Object g = new Object();
+        gens.message(g, "https://a.example:8443", 70_000);
+        check(gens.pageStarted("https://a.example", 70_001) == 7, "another port is another origin");
         // The tab's memory of proxies is bounded: past it a new document is dropped.
         DocGenerations full = new DocGenerations();
         for (int i = 0; i < DocGenerations.PROXIES_MAX; i++) {
-            check(full.message(new Object(), i).relay == i + 1, "proxy " + i);
+            check(full.message(new Object(), "https://a.example", i).relay == i + 1, "proxy " + i);
         }
-        check(full.message(new Object(), 0).relay == 0, "past PROXIES_MAX");
+        check(full.message(new Object(), "https://a.example", 0).relay == 0, "past PROXIES_MAX");
+    }
+
+    /** A stand-in for the main process: its relay's count, as WalletService keeps it, and the app's place. */
+    static final class FakeMain implements LinkCore.Wire {
+        final StartedCount count = new StartedCount();
+        final List<String> places = new ArrayList<>();
+        final List<Long> waits = new ArrayList<>();
+        int refuseHellos;
+        /** The next send that fails: a frame kind and, for COUNT, its value (-1: any). */
+        int failKind = -1;
+        int failCount = -1;
+        boolean linked;
+        int dropped;
+        int helloes;
+
+        private void place(int change) {
+            if (change != StartedCount.NONE) {
+                places.add(change == StartedCount.FRONT ? "front" : "back");
+            }
+        }
+
+        @Override
+        public boolean hello() {
+            helloes++;
+            if (refuseHellos > 0) {
+                refuseHellos--;
+                return false;
+            }
+            // WalletService.Relay.hello: a new link first ends the one it had (count 0).
+            place(count.browser(0));
+            linked = true;
+            return true;
+        }
+
+        @Override
+        public boolean send(RelayFrame frame) {
+            check(linked, "nothing is sent on a dropped link");
+            if (frame.kind == failKind && (failCount < 0 || frame.count == failCount)) {
+                failKind = -1;
+                return false;
+            }
+            if (frame.kind == RelayFrame.COUNT) {
+                place(count.browser(frame.count));
+            }
+            return true;
+        }
+
+        @Override
+        public void drop() {
+            linked = false;
+            dropped++;
+        }
+
+        @Override
+        public void later(long delayMs) {
+            waits.add(delayMs);
+        }
+    }
+
+    static final class FakeTab implements LinkCore.Tab {
+        int lost;
+        int gen;
+
+        @Override
+        public void linkLost() {
+            lost++;
+        }
+
+        @Override
+        public int generation() {
+            return gen;
+        }
+    }
+
+    /**
+     * A4-6 review: a control frame that cannot be sent is a lost link, made again by a new HELLO that re-announces the
+     * count; so a lost COUNT 0 still takes the main process to the background. A refused HELLO is tried again.
+     */
+    static void linkCore() {
+        FakeMain main = new FakeMain();
+        LinkCore core = new LinkCore(main);
+        main.count.mainStarted();
+        FakeTab tab = new FakeTab();
+        check(core.open(tab) == 1, "a tab before the link");
+        core.connected();
+        check(core.linked() && main.helloes == 1, "linked at the connection");
+        core.activityStarted();
+        main.count.mainStopped();
+        check(main.count.front(), "browsing is the front");
+        tab.gen = 3;
+        // Home: the COUNT 0 send fails.
+        main.failKind = RelayFrame.COUNT;
+        main.failCount = 0;
+        core.activityStopped();
+        check(!core.linked() && main.dropped == 1 && tab.lost == 1, "a failed COUNT is a lost link: ports closed");
+        check(main.waits.size() == 1 && main.waits.get(0) == LinkCore.RETRY_FIRST_MS, "a new HELLO is due");
+        check(main.count.front(), "the main process has not heard yet");
+        core.retry();
+        check(core.linked() && main.helloes == 2, "linked again");
+        check(!main.count.front() && main.places.get(main.places.size() - 1).equals("back"),
+                "the new HELLO ends the old count: the main process reaches the background");
+        check(core.relinks == 1 && core.failed == 1, "counted");
+        // The browser comes back: the count rises again on the new link.
+        core.activityStarted();
+        check(main.count.front(), "front again");
+        // A failed TAB_CLOSE or GEN_UP is a lost link too, and the HELLO after it announces the tab and its generation.
+        main.failKind = RelayFrame.GEN_UP;
+        main.failCount = -1;
+        core.generation(RelayFrame.GEN_UP, 1, 4);
+        check(!core.linked() && tab.lost == 2, "a failed GEN_UP");
+        core.retry();
+        check(core.linked(), "relinked");
+        // While down, a page message is dropped, never queued; a failed one does not relink.
+        main.failKind = RelayFrame.MESSAGE;
+        check(!core.message(1, 4, new byte[] {'o'}, new byte[] {'x'}) && core.linked(), "a failed message is dropped");
+        check(core.message(1, 4, new byte[] {'o'}, new byte[] {'x'}), "the next one goes");
+        // A refused HELLO is tried again, waiting longer each time, at most RETRY_MAX_MS.
+        main.failKind = RelayFrame.CANCEL;
+        core.generation(RelayFrame.CANCEL, 1, 4);
+        check(!core.linked(), "down");
+        main.refuseHellos = 9;
+        main.waits.clear();
+        for (int i = 0; i < 9; i++) {
+            core.retry();
+            check(!core.linked(), "refused " + i);
+        }
+        check(core.refusedHellos == 9, "refusals counted");
+        check(main.waits.get(0) == 500 && main.waits.get(1) == 1_000 && main.waits.get(4) == LinkCore.RETRY_MAX_MS
+                && main.waits.get(8) == LinkCore.RETRY_MAX_MS, "backoff " + main.waits);
+        core.retry();
+        check(core.linked() && main.count.front(), "linked at last, the count announced");
+        // The user's onStart tries at once while down; a disconnected service tries nothing.
+        main.failKind = RelayFrame.COUNT;
+        main.failCount = -1;
+        core.activityStopped();
+        check(!core.linked(), "down again");
+        main.refuseHellos = 1;
+        core.activityStarted();
+        check(!core.linked() && main.helloes > 0, "onStart tried");
+        core.activityStarted();
+        check(core.linked(), "onStart tries again at once");
+        core.disconnected();
+        int waits = main.waits.size();
+        int hellos = main.helloes;
+        core.retry();
+        core.activityStarted();
+        check(!core.linked() && main.helloes == hellos && main.waits.size() == waits, "no try while disconnected");
+        core.connected();
+        check(core.linked(), "the next connection links");
+        core.close(1);
+        check(core.tabs() == 0, "closed");
+        LinkCore full = new LinkCore(new FakeMain());
+        for (int i = 0; i < LinkCore.TABS_MAX; i++) {
+            check(full.open(new FakeTab()) == i + 1, "tab " + i);
+        }
+        check(full.open(new FakeTab()) == 0, "past TABS_MAX");
+        check(LinkCore.delay(0) == 250 && LinkCore.delay(5) == 8_000 && LinkCore.delay(Integer.MAX_VALUE) == 8_000,
+                "delay");
+    }
+
+    /** The main process reads a page message only within its budget, exactly, and gives it back when handled. */
+    static void relayBudget() {
+        RelayBudget budget = new RelayBudget();
+        int fit = (int) (RelayBudget.BYTES_MAX / RelayFrame.MESSAGE_MAX);
+        for (int i = 0; i < fit; i++) {
+            check(budget.reserve(), "reserve " + i);
+        }
+        check(!budget.reserve() && budget.refused() == 1, "the bytes are used up while the reads are open");
+        for (int i = 0; i < fit; i++) {
+            budget.fit(10);
+        }
+        check(budget.bytes() == 10L * fit, "shrunk to the texts");
+        for (int i = fit; i < RelayBudget.FRAMES_MAX; i++) {
+            check(budget.reserve(), "small " + i);
+            budget.fit(10);
+        }
+        check(!budget.reserve() && budget.refused() == 2, "the places are used up");
+        check(budget.frames() == RelayBudget.FRAMES_MAX, "exactly FRAMES_MAX waiting");
+        for (int i = 0; i < RelayBudget.FRAMES_MAX; i++) {
+            budget.release(10);
+        }
+        check(budget.frames() == 0 && budget.bytes() == 0, "all given back");
+        check(budget.reserve(), "room again");
+        budget.fit(RelayFrame.MESSAGE_MAX);
+        budget.release(RelayFrame.MESSAGE_MAX);
+        check(budget.reserve(), "a frame that was not read");
+        budget.fit(0);
+        budget.release(0);
+        check(budget.frames() == 0 && budget.bytes() == 0, "nothing left over");
+    }
+
+    /** A tab relays at most 80 messages at once and 40 a second, and 8 MiB at once and 4 MiB a second. */
+    static void pageRate() {
+        PageRate rate = new PageRate();
+        for (int i = 0; i < PageRate.BURST; i++) {
+            check(rate.take(10, 1_000), "burst " + i);
+        }
+        check(!rate.take(10, 1_000), "past the burst");
+        check(rate.take(10, 1_025) && !rate.take(10, 1_025), "one more every 25 ms");
+        check(!rate.take(10, 900), "time going back gives nothing");
+        PageRate big = new PageRate();
+        for (int i = 0; i < 8; i++) {
+            check(big.take(RelayFrame.MESSAGE_MAX, 0), "MiB " + i);
+        }
+        check(!big.take(RelayFrame.MESSAGE_MAX, 0), "past 8 MiB");
+        check(!big.take(RelayFrame.MESSAGE_MAX, 200) && big.take(RelayFrame.MESSAGE_MAX, 300), "4 MiB a second");
+        check(big.take(0, 300), "an empty text needs only a message");
+    }
+
+    /** The origin of a navigation's URL, in sourceOrigin's form. */
+    static void originOf() {
+        check("https://example.com".equals(OriginRule.of("https://Example.COM/path?q#f")), "https");
+        check("https://example.com".equals(OriginRule.of("https://example.com:443/")), "default port");
+        check("https://example.com:8443".equals(OriginRule.of("https://example.com:8443/")), "port");
+        check("http://127.0.0.1:5173".equals(OriginRule.of("http://127.0.0.1:5173/x")), "http");
+        check("http://localhost".equals(OriginRule.of("HTTP://localhost:80")), "http default port");
+        String[] none = {null, "", "about:blank", "data:text/html,x", "file:///x", "https://u@example.com/",
+            "https:///x", "not a url", "javascript:alert(1)"};
+        for (String url : none) {
+            check(OriginRule.of(url) == null, "no origin " + url);
+        }
     }
 
     static void browserProcess() {

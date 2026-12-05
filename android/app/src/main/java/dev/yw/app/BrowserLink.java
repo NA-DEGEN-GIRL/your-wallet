@@ -17,31 +17,27 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * {@code :browser}'s end of the relay link (spec/15 §7.4, §5.4; 2026-12-05 A4-6, §18 103). One per process, on the
- * main thread. It binds {@link WalletService} (BIND_AUTO_CREATE: a killed main process starts again for it), sends
- * HELLO (synchronous) with a new binder of its own and gets the session binder back, then sends the started count and
- * every open tab and generation to the session; it sends the tabs' frames while the link is up and nothing while it is
- * down.
+ * {@code :browser}'s end of the relay link (spec/15 §7.4, §5.4; 2026-12-05 A4-6, §18 103): the Android end of
+ * {@link LinkCore}, which decides when to say HELLO, what the link announces and what a lost link does. One per process,
+ * on the main thread. It binds {@link WalletService} (BIND_AUTO_CREATE: a killed main process starts again for it),
+ * sends HELLO (synchronous) with a new binder of its own and gets the session binder back; the frames go to the session.
  *
- * <p>When the main process dies, every document's port is closed ({@link Tab#linkLost}: the page's pending requests end
- * with 4900, what a lost native host gives, spec/05 §2.7) and nothing is retried; a page that asks again while the link
- * is down gets its port closed at once. When the service is back, the link is made again and announces the tabs and
- * their open generations, so their next {@code port-open} reaches the new main process.
+ * <p>When the main process dies, or a control frame cannot be sent (A4-6 review), every document's port is closed
+ * ({@link Tab#linkLost}: the page's pending requests end with 4900, what a lost native host gives, spec/05 §2.7) and no
+ * page message is resent; a page that asks again while the link is down gets its port closed at once. A refused or
+ * failed HELLO and a failed control frame are tried again by a new HELLO after {@link LinkCore#delay} (A4-6 review:
+ * before, a refused HELLO was not tried again while the service stayed connected, and a failed control frame was only
+ * counted); a new link announces the count, the tabs and their open generations, so their next {@code port-open}
+ * reaches the main process.
  *
  * <p>Its own binder — a new one per link, which only the main process got (in HELLO) — takes only CONFIG and REPLY,
  * from this app's uid, oneway, and only while it is the current link's. Until the first CONFIG no tab makes its
  * WebView: {@code :browser} has no setting of its own (the localhost toggle, the compatibility modes and the texts come
  * from the main process).
  */
-final class BrowserLink {
+final class BrowserLink implements LinkCore.Wire {
     /** A tab as the link sees it ({@link BrowserActivity}). */
-    interface Tab {
-        /** The link to the main process died: close the document's port. */
-        void linkLost();
-
-        /** The open generation, 0 for none (announced again after a relink). */
-        int generation();
-
+    interface Tab extends LinkCore.Tab {
         /** A text for the document of {@code gen}. */
         void reply(int gen, String text);
 
@@ -50,13 +46,17 @@ final class BrowserLink {
     }
 
     /** The tabs one {@code :browser} keeps open (the main process keeps more). */
-    static final int TABS_MAX = 16;
+    static final int TABS_MAX = LinkCore.TABS_MAX;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static BrowserLink instance;
 
     private final Context app;
+    private final LinkCore core = new LinkCore(this);
     private final Map<Integer, Tab> tabs = new LinkedHashMap<>();
+    private final Runnable retry = this::retry;
+    /** The service binder of the connection (null while disconnected). */
+    private IBinder connected;
     /** The service binder of the link (its death is the main process's). */
     private IBinder service;
     /** The session binder HELLO answered with: where the frames go. */
@@ -65,16 +65,10 @@ final class BrowserLink {
     private volatile Own own;
     private IBinder.DeathRecipient death;
     private boolean bound;
-    private int nextTab;
-    private int started;
     private boolean configured;
     private boolean localhost;
     private String modes = "off,off,off";
     // Counters for a debuggable build's dump (never an origin or a text).
-    private int links;
-    private int losses;
-    private int sent;
-    private int failed;
     private int refused;
     private int replies;
 
@@ -92,18 +86,24 @@ final class BrowserLink {
     private final ServiceConnection connection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder binder) {
-            linked(binder);
+            if (connected == binder) {
+                return;
+            }
+            connected = binder;
+            core.connected();
         }
 
         @Override
         public void onServiceDisconnected(ComponentName name) {
-            lost();
+            connected = null;
+            core.disconnected();
         }
 
         @Override
         public void onBindingDied(ComponentName name) {
             // The binding itself is gone (not only the process): bind again once; nothing sent before is sent again.
-            lost();
+            connected = null;
+            core.disconnected();
             app.unbindService(this);
             bound = false;
             bind();
@@ -120,7 +120,7 @@ final class BrowserLink {
     }
 
     boolean linked() {
-        return session != null;
+        return core.linked();
     }
 
     boolean configured() {
@@ -137,112 +137,92 @@ final class BrowserLink {
 
     /** A new tab's id (0: too many tabs). */
     int open(Tab tab) {
-        if (tabs.size() >= TABS_MAX) {
-            return 0;
+        int id = core.open(tab);
+        if (id != 0) {
+            tabs.put(id, tab);
         }
-        int id = ++nextTab;
-        tabs.put(id, tab);
-        send(RelayFrame.tab(RelayFrame.TAB_OPEN, id));
         return id;
     }
 
     void close(int id) {
-        if (tabs.remove(id) != null) {
-            send(RelayFrame.tab(RelayFrame.TAB_CLOSE, id));
-        }
+        tabs.remove(id);
+        core.close(id);
     }
 
     void generation(int kind, int tab, int gen) {
-        send(RelayFrame.generation(kind, tab, gen));
+        core.generation(kind, tab, gen);
     }
 
     /** Relays a page message; false when the link is down or the send failed (the message is dropped). */
     boolean message(int tab, int gen, byte[] origin, byte[] text) {
-        return send(RelayFrame.message(tab, gen, origin, text));
+        return core.message(tab, gen, origin, text);
     }
 
     /** An Activity of {@code :browser} started. */
     void started() {
-        started++;
-        send(RelayFrame.count(Math.min(started, RelayFrame.COUNT_MAX)));
+        core.activityStarted();
     }
 
     /** An Activity of {@code :browser} stopped. */
     void stopped() {
-        if (started > 0) {
-            started--;
-        }
-        send(RelayFrame.count(Math.min(started, RelayFrame.COUNT_MAX)));
+        core.activityStopped();
     }
 
-    private boolean send(RelayFrame frame) {
-        if (session == null) {
+    private void retry() {
+        core.retry();
+    }
+
+    @Override
+    public boolean hello() {
+        IBinder binder = connected;
+        if (binder == null) {
             return false;
-        }
-        if (RelayParcel.send(session, frame)) {
-            sent++;
-            return true;
-        }
-        failed++;
-        return false;
-    }
-
-    private void linked(IBinder binder) {
-        if (service == binder) {
-            return;
-        }
-        if (service != null) {
-            lost();
         }
         IBinder.DeathRecipient recipient = () -> MAIN.post(() -> {
             if (service == binder) {
-                lost();
+                core.died();
             }
         });
         try {
             binder.linkToDeath(recipient, 0);
         } catch (android.os.RemoteException dead) {
-            return;
+            return false;
         }
         Own mine = new Own();
         own = mine;
         IBinder answered = RelayParcel.hello(binder, mine);
         if (answered == null) {
-            // Refused: no link (fail closed); the next connection of the service tries again, nothing is resent.
+            // Refused or failed: no link (fail closed); LinkCore tries again later.
             binder.unlinkToDeath(recipient, 0);
             own = null;
-            failed++;
-            return;
+            return false;
         }
         service = binder;
         session = answered;
         death = recipient;
-        links++;
-        send(RelayFrame.count(Math.min(started, RelayFrame.COUNT_MAX)));
-        for (Map.Entry<Integer, Tab> tab : tabs.entrySet()) {
-            send(RelayFrame.tab(RelayFrame.TAB_OPEN, tab.getKey()));
-            int gen = tab.getValue().generation();
-            if (gen > 0) {
-                send(RelayFrame.generation(RelayFrame.GEN_UP, tab.getKey(), gen));
-            }
-        }
+        return true;
     }
 
-    private void lost() {
-        if (service == null) {
-            return;
-        }
-        if (death != null) {
+    @Override
+    public boolean send(RelayFrame frame) {
+        return session != null && RelayParcel.send(session, frame);
+    }
+
+    @Override
+    public void drop() {
+        if (service != null && death != null) {
             service.unlinkToDeath(death, 0);
         }
         service = null;
         session = null;
         own = null;
         death = null;
-        losses++;
-        for (Tab tab : new ArrayList<>(tabs.values())) {
-            tab.linkLost();
-        }
+    }
+
+    @Override
+    public void later(long delayMs) {
+        MAIN.removeCallbacks(retry);
+        MAIN.postDelayed(retry, delayMs);
     }
 
     private void apply(RelayFrame frame) {
@@ -264,9 +244,10 @@ final class BrowserLink {
     }
 
     void dump(PrintWriter writer) {
-        writer.println("link linked=" + linked() + " configured=" + configured + " links=" + links + " losses=" + losses
-                + " started=" + started + " tabs=" + tabs.size());
-        writer.println("link sent=" + sent + " failed=" + failed + " refused=" + refused + " replies=" + replies);
+        writer.println("link linked=" + linked() + " configured=" + configured + " links=" + core.links + " losses="
+                + core.losses + " started=" + core.started() + " tabs=" + core.tabs());
+        writer.println("link sent=" + core.sent + " failed=" + core.failed + " relinks=" + core.relinks
+                + " refused_hellos=" + core.refusedHellos + " refused=" + refused + " replies=" + replies);
     }
 
     /** {@code :browser}'s binder: CONFIG and REPLY from the main process. Runs on a Binder thread. */

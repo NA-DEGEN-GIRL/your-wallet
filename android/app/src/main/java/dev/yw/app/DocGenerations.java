@@ -12,8 +12,12 @@ import java.util.Map;
  *
  * <p>{@code onPageStarted} of the top frame ends the current generation too, so that the old page's requests end when
  * the navigation starts and not only at the new page's first message — unless the current generation is younger than
- * {@link #RACE_MS}: the new document's first message and {@code onPageStarted} reach the main thread in either order,
- * and a generation that opened just before is the new page's own. A renderer gone ends it the same way ({@link #end}).
+ * {@link #RACE_MS} and its origin (the sourceOrigin of the message that opened it) is the origin of the URL the
+ * navigation started: the new document's first message and {@code onPageStarted} reach the main thread in either order,
+ * and a young generation of that origin may be the new page's own. A young generation of another origin can only be
+ * the old document's, so it ends whatever its age (2026-12-05 A4-6 review: before, any generation younger than
+ * {@link #RACE_MS} stayed, so a page could send a request and leave for another site within 1 s and keep its request,
+ * and in A4-7 its approval window, open over the next site). A renderer gone ends it the same way ({@link #end}).
  *
  * <p>The tab keeps every proxy it has seen (a document's proxy is a small Java object; identity is the only way to know
  * it again) up to {@link #PROXIES_MAX}; past that the tab drops every new document's messages (the browser closes and
@@ -45,9 +49,10 @@ final class DocGenerations {
     private int last;
     private int current;
     private long openedAt;
+    private String openedBy;
 
-    /** A page message from the document of {@code proxy} at {@code now} (ms, monotonic). */
-    Step message(Object proxy, long now) {
+    /** A page message from the document of {@code proxy}, sent from {@code origin}, at {@code now} (ms, monotonic). */
+    Step message(Object proxy, String origin, long now) {
         if (proxy == null) {
             return DROP;
         }
@@ -62,13 +67,20 @@ final class DocGenerations {
         last++;
         current = last;
         openedAt = now;
+        openedBy = origin;
         seen.put(proxy, current);
         return new Step(ended, current, current);
     }
 
-    /** The top frame started a navigation at {@code now}: the generation it ends (0: none). */
-    int pageStarted(long now) {
-        if (current == 0 || now - openedAt < RACE_MS) {
+    /**
+     * The top frame started a navigation to a URL of {@code origin} ({@link OriginRule#of}; null when it has none) at
+     * {@code now}: the generation it ends (0: none).
+     */
+    int pageStarted(String origin, long now) {
+        if (current == 0) {
+            return 0;
+        }
+        if (now - openedAt < RACE_MS && origin != null && origin.equals(openedBy)) {
             return 0;
         }
         return end();
@@ -78,6 +90,7 @@ final class DocGenerations {
     int end() {
         int ended = current;
         current = 0;
+        openedBy = null;
         return ended;
     }
 

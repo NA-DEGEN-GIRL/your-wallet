@@ -82,6 +82,11 @@ public final class JvmTests {
         run("origin rule: https per spec/05 4.7, loopback only as opened and with the toggle", RelayTests::originRule);
         run("documents: a new proxy is a new generation, an ended one never returns", RelayTests::generations);
         run(":browser is exactly the package name and :browser", RelayTests::browserProcess);
+        run("relay link: a failed control frame or HELLO relinks, a lost COUNT 0 still reaches the background",
+                RelayTests::linkCore);
+        run("relay budget: page messages wait for the main thread within 64 and 8 MiB", RelayTests::relayBudget);
+        run("page rate: 40 messages and 4 MiB a second per tab", RelayTests::pageRate);
+        run("origin of a navigation's URL", RelayTests::originOf);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);

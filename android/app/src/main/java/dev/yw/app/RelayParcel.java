@@ -11,6 +11,7 @@ import android.system.ErrnoException;
 import android.system.OsConstants;
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The relay link's Binder end (spec/15 §7.4; 2026-12-05 A4-6, §18 103): {@link RelayFrame}'s reader and writer over a
@@ -23,9 +24,25 @@ import java.util.List;
  * size, no class name, class loader, {@code Parcelable} or {@code Bundle}). The region's size must be the stated
  * length; it is mapped read-only, copied once and closed, so a later write to it by the sender changes nothing that
  * was read. HELLO's binder and its answer, the session binder, are read with {@code readStrongBinder}.
+ *
+ * <p>(2026-12-05 A4-6 review) {@code SharedMemory.CREATOR} duplicates the descriptor before it checks that it is a
+ * shared memory region of a size above 0, and when that check throws, the duplicate is never closed — one descriptor
+ * lost in this process per such frame, which no honest sender makes. So after {@link #BAD_REGIONS_MAX} of them this
+ * process reads no more regions at all (every later large text is dropped, unread: its descriptor stays in the
+ * transaction, which Binder closes), and the loss stays bounded.
  */
 final class RelayParcel {
+    /** Regions {@code SharedMemory.CREATOR} refused before this process stops reading regions. */
+    static final int BAD_REGIONS_MAX = 16;
+
+    private static final AtomicInteger BAD_REGIONS = new AtomicInteger();
+
     private RelayParcel() {}
+
+    /** Regions refused so far (a debuggable build's dump). */
+    static int badRegions() {
+        return BAD_REGIONS.get();
+    }
 
     /**
      * Whether a frame may be read at all: from this app's own uid (the service is not exported, so no other app can
@@ -168,7 +185,8 @@ final class RelayParcel {
 
         @Override
         public byte[] shared(int length) {
-            if (bad || sharedRead || length <= RelayFrame.INLINE_MAX || !data.hasFileDescriptors()) {
+            if (bad || sharedRead || length <= RelayFrame.INLINE_MAX || !data.hasFileDescriptors()
+                    || BAD_REGIONS.get() >= BAD_REGIONS_MAX) {
                 bad = true;
                 return null;
             }
@@ -177,6 +195,8 @@ final class RelayParcel {
             try {
                 region = SharedMemory.CREATOR.createFromParcel(data);
             } catch (RuntimeException failed) {
+                // The descriptor CREATOR duplicated may be lost here (above): bounded by BAD_REGIONS_MAX.
+                BAD_REGIONS.incrementAndGet();
                 bad = true;
                 return null;
             }

@@ -47,8 +47,8 @@ import java.util.zip.CRC32;
  * the top frame, its WebView sourceOrigin passes {@link OriginRule} (with the localhost toggle and the loopback origin
  * this tab opened), it is a string, and its document's generation is open ({@link DocGenerations}); then a message
  * larger than {@link RelayFrame#MESSAGE_MAX} bytes is answered in place with -32600 (§7.6, {@link PageText#tooLarge})
- * and not relayed; a text that is not valid UTF-16 is dropped; every other one goes to the main process as a MESSAGE
- * with its tab, generation and sourceOrigin. {@code :browser} reads only the port of {@code port-open}/{@code
+ * and not relayed; a text that is not valid UTF-16 is dropped; a message past the tab's {@link PageRate} is dropped (A4-6
+ * review); every other one goes to the main process as a MESSAGE with its tab, generation and sourceOrigin. {@code :browser} reads only the port of {@code port-open}/{@code
  * port-close} ({@link PageText}), to close it when the link dies.
  *
  * <p>A navigation of the top frame ({@code onPageStarted}) ends the generation (CANCEL), a new document's first message
@@ -79,6 +79,7 @@ public final class BrowserActivity extends Activity implements BrowserLink.Tab {
     private String url;
     private String openedLoopback;
     private final DocGenerations gens = new DocGenerations();
+    private final PageRate rate = new PageRate();
     private JavaScriptReplyProxy proxy;
     private String port;
     private boolean debuggable;
@@ -86,6 +87,7 @@ public final class BrowserActivity extends Activity implements BrowserLink.Tab {
     private int relayed;
     private int dropped;
     private int tooLarge;
+    private int rateLimited;
     private int answered;
     private int portsClosed;
     private int renderersGone;
@@ -226,7 +228,8 @@ public final class BrowserActivity extends Activity implements BrowserLink.Tab {
             dropped++;
             return;
         }
-        DocGenerations.Step step = gens.message(from, SystemClock.elapsedRealtime());
+        long now = SystemClock.elapsedRealtime();
+        DocGenerations.Step step = gens.message(from, origin, now);
         if (step.relay == 0) {
             dropped++;
             return;
@@ -251,6 +254,10 @@ public final class BrowserActivity extends Activity implements BrowserLink.Tab {
         }
         if (bytes == null) {
             dropped++;
+            return;
+        }
+        if (!rate.take(bytes.length, now)) {
+            rateLimited++;
             return;
         }
         String opened = PageText.opened(text);
@@ -360,7 +367,7 @@ public final class BrowserActivity extends Activity implements BrowserLink.Tab {
         }
         writer.println("tab " + tab + " gen=" + gens.current() + " port=" + (port != null) + " relayed=" + relayed
                 + " dropped=" + dropped + " too_large=" + tooLarge + " answered=" + answered + " ports_closed=" + portsClosed
-                + " renderers_gone=" + renderersGone);
+                + " renderers_gone=" + renderersGone + " rate_limited=" + rateLimited);
         writer.println("tab last_message length=" + lastLength + " crc32=" + Long.toHexString(lastCrc));
         if (link != null) {
             link.dump(writer);
@@ -377,7 +384,7 @@ public final class BrowserActivity extends Activity implements BrowserLink.Tab {
         @Override
         public void onPageStarted(WebView view, String started, Bitmap favicon) {
             if (view == web) {
-                int gen = gens.pageStarted(SystemClock.elapsedRealtime());
+                int gen = gens.pageStarted(OriginRule.of(started), SystemClock.elapsedRealtime());
                 if (gen > 0) {
                     ended(gen);
                 }

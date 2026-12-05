@@ -13,6 +13,7 @@ import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
 /**
@@ -29,7 +30,8 @@ import java.util.zip.CRC32;
  * (a dead process holds the app in the front no longer) and every tab and generation it had is ended. In A4-6 the
  * page messages are counted and dropped: the document host that answers them (A4-7) is not there yet, and the main
  * process sends {@code :browser} its defaults (the localhost toggle off, every compatibility mode off, no texts) on
- * HELLO.
+ * HELLO. A page message waits for the main thread only within {@link RelayBudget} (A4-6 review): past it, it is dropped
+ * unread on the Binder thread.
  *
  * <p>Nothing here writes to the log (D28, §7.3). A debuggable build answers {@code dumpsys activity service} with the
  * link's counters (frame counts, the last message's length and CRC-32, drops), never an origin or a text.
@@ -78,7 +80,7 @@ public final class WalletService extends Service {
             Session session = new Session();
             // Set here: the frames :browser sends after this answer may reach a Binder thread before the main thread
             // has applied HELLO; they are checked against this.
-            RELAY.session = session;
+            RELAY.session.set(session);
             reply.writeStrongBinder(session);
             MAIN.post(() -> RELAY.hello(session, browser));
             return true;
@@ -89,26 +91,46 @@ public final class WalletService extends Service {
     private static final class Session extends Binder {
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
-            if (!RelayParcel.admitted(flags) || !RelayFrame.toMain(code) || RELAY.session != this) {
+            if (!RelayParcel.admitted(flags) || !RelayFrame.toMain(code) || RELAY.session.get() != this) {
                 MAIN.post(() -> RELAY.refused(Relay.REFUSED_FRAME));
                 return false;
             }
+            if (code != RelayFrame.MESSAGE) {
+                RelayFrame frame = RelayParcel.read(code, data);
+                MAIN.post(() -> RELAY.frame(this, code, frame));
+                return true;
+            }
+            // A page message: read only within the budget, released when the main thread has handled it.
+            if (!RELAY.budget.reserve()) {
+                return true;
+            }
             RelayFrame frame = RelayParcel.read(code, data);
-            MAIN.post(() -> RELAY.frame(this, code, frame));
+            int length = frame == null ? 0 : frame.text.length;
+            RELAY.budget.fit(length);
+            MAIN.post(() -> {
+                try {
+                    RELAY.frame(this, code, frame);
+                } finally {
+                    RELAY.budget.release(length);
+                }
+            });
             return true;
         }
     }
 
     /**
      * The link's state, on the main thread only (but {@link #session}: the last HELLO's session binder, set on the
-     * Binder thread that answered it and cleared when that {@code :browser} died).
+     * Binder thread that answered it and cleared when that {@code :browser} died — only if it is still that one, by
+     * compare-and-set, so a newer HELLO's session is never cleared by an older link's end, A4-6 review; and
+     * {@link #budget}, thread-safe).
      */
     private static final class Relay {
         static final int REFUSED_CALL = 0;
         static final int REFUSED_HELLO = 1;
         static final int REFUSED_FRAME = 2;
 
-        volatile Binder session;
+        final AtomicReference<Binder> session = new AtomicReference<>();
+        final RelayBudget budget = new RelayBudget();
         private Binder linked;
         private IBinder browser;
         private IBinder.DeathRecipient death;
@@ -134,9 +156,7 @@ public final class WalletService extends Service {
             try {
                 binder.linkToDeath(recipient, 0);
             } catch (android.os.RemoteException dead) {
-                if (session == from) {
-                    session = null;
-                }
+                session.compareAndSet(from, null);
                 deaths++;
                 return;
             }
@@ -209,8 +229,8 @@ public final class WalletService extends Service {
             if (browser != null && death != null) {
                 browser.unlinkToDeath(death, 0);
             }
-            if (session == linked) {
-                session = null;
+            if (linked != null) {
+                session.compareAndSet(linked, null);
             }
             browser = null;
             linked = null;
@@ -228,7 +248,8 @@ public final class WalletService extends Service {
                     + " tab_close=" + frames[RelayFrame.TAB_CLOSE] + " gen_up=" + frames[RelayFrame.GEN_UP]
                     + " cancel=" + frames[RelayFrame.CANCEL] + " message=" + frames[RelayFrame.MESSAGE]
                     + " dropped=" + dropped + " refused_call=" + refused[REFUSED_CALL] + " refused_hello="
-                    + refused[REFUSED_HELLO] + " refused_frame=" + refused[REFUSED_FRAME]);
+                    + refused[REFUSED_HELLO] + " refused_frame=" + refused[REFUSED_FRAME] + " over_budget="
+                    + budget.refused() + " waiting=" + budget.frames() + " bad_regions=" + RelayParcel.badRegions());
             writer.println("relay last_message length=" + lastLength + " crc32=" + Long.toHexString(lastCrc));
             for (Map.Entry<Integer, Integer> tab : tabs.entrySet()) {
                 writer.println("relay tab " + tab.getKey() + " gen=" + tab.getValue());

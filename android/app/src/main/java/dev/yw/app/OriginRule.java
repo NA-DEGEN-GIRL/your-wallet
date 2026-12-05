@@ -87,6 +87,36 @@ final class OriginRule {
         return loopback(origin) ? origin : null;
     }
 
+    /**
+     * The origin of a URL in WebView's sourceOrigin form ({@code scheme://host[:port]}, scheme and host lowercased, the
+     * scheme's default port dropped), or null when the URL has none of that form (another scheme, no host, userinfo, a
+     * URL that does not parse). Used only to compare the URL a navigation started with a generation's origin
+     * ({@link DocGenerations#pageStarted}); null compares equal to nothing.
+     */
+    static String of(String url) {
+        if (url == null) {
+            return null;
+        }
+        URI uri;
+        try {
+            uri = new URI(url);
+        } catch (URISyntaxException bad) {
+            return null;
+        }
+        String scheme = uri.getScheme() == null ? null : uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!"https".equals(scheme) && !"http".equals(scheme)) {
+            return null;
+        }
+        if (uri.getRawUserInfo() != null || uri.getHost() == null) {
+            return null;
+        }
+        int port = uri.getPort();
+        if (("https".equals(scheme) && port == 443) || ("http".equals(scheme) && port == 80)) {
+            port = -1;
+        }
+        return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + (port < 0 ? "" : ":" + port);
+    }
+
     private static boolean port(String digits, String refused) {
         if (digits.isEmpty() || digits.length() > 5 || digits.charAt(0) == '0' || digits.equals(refused)) {
             return false;
