@@ -1,0 +1,204 @@
+package dev.yw.app;
+
+import static dev.yw.app.JvmTests.check;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/** The in-app browser's pure rules (spec/15 §7.1-§7.4; 2026-12-05 A4-8). */
+final class BrowserTests {
+    private BrowserTests() {}
+
+    private static byte[] utf8(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** b_config → CONFIG → :browser's texts, and every frame out of its bounds refused. */
+    static void config() {
+        Object frame = Json.parse(utf8("{\"t\":\"b_config\",\"localhost\":true,\"modes\":\"off,off,off\","
+                + "\"texts\":{\"OPEN\":\"In-app browser\",\"TABS\":\"Tabs {0}/{1}\",\"DIALOG_FROM\":\"From {0}\"}}"));
+        RelayFrame config = BrowserTexts.configFrame(frame);
+        check(config != null && config.kind == RelayFrame.CONFIG, "a CONFIG");
+        check(config.flags == RelayFrame.FLAG_LOCALHOST, "the toggle");
+        check("off,off,off".equals(new String(config.modes, StandardCharsets.US_ASCII)), "the modes");
+        BrowserTexts texts = BrowserTexts.parse(config.texts);
+        check(texts != null && "In-app browser".equals(texts.get("OPEN")), "a text by name");
+        check("".equals(texts.get("MISSING")), "a missing name is the empty text");
+        check("Tabs 3/8".equals(texts.fill("TABS", "3", "8")), "a template filled");
+        check("From {1}x".equals(BrowserTexts.fillTemplate("From {0}", "{1}x")), "one pass: a value is not read again");
+        check("{2}".equals(BrowserTexts.fillTemplate("{2}", "a")), "a placeholder with no value stays");
+        Object off = Json.parse(utf8("{\"t\":\"b_config\",\"localhost\":false,\"modes\":\"\",\"texts\":{\"OK\":\"OK\"}}"));
+        check(BrowserTexts.configFrame(off) != null && BrowserTexts.configFrame(off).flags == 0, "the toggle off");
+        String[] refused = {
+            "{\"modes\":\"off\",\"texts\":{\"OK\":\"OK\"}}",
+            "{\"localhost\":1,\"modes\":\"off\",\"texts\":{\"OK\":\"OK\"}}",
+            "{\"localhost\":true,\"modes\":\"Off\",\"texts\":{\"OK\":\"OK\"}}",
+            "{\"localhost\":true,\"modes\":\"off\"}",
+            "{\"localhost\":true,\"modes\":\"off\",\"texts\":{}}",
+            "{\"localhost\":true,\"modes\":\"off\",\"texts\":{\"ok\":\"OK\"}}",
+            "{\"localhost\":true,\"modes\":\"off\",\"texts\":{\"OK\":1}}",
+            "{\"localhost\":true,\"modes\":\"off\",\"texts\":[\"OK\"]}",
+        };
+        for (String json : refused) {
+            check(BrowserTexts.configFrame(Json.parse(utf8(json))) == null, "refused: " + json);
+        }
+        StringBuilder many = new StringBuilder("{\"localhost\":true,\"modes\":\"off\",\"texts\":{");
+        for (int index = 0; index <= BrowserTexts.NAMES_MAX; index++) {
+            many.append(index == 0 ? "" : ",").append("\"N").append(index).append("\":\"x\"");
+        }
+        check(BrowserTexts.configFrame(Json.parse(utf8(many.append("}}").toString()))) == null, "too many names");
+        StringBuilder large = new StringBuilder();
+        for (int index = 0; index < 20; index++) {
+            large.append(index == 0 ? "" : ",").append("\"N").append(index).append("\":\"");
+            for (int unit = 0; unit < BrowserTexts.TEXT_MAX; unit++) {
+                large.append('x');
+            }
+            large.append('"');
+        }
+        check(BrowserTexts.configFrame(Json.parse(utf8("{\"localhost\":true,\"modes\":\"off\",\"texts\":{" + large
+                + "}}"))) == null, "more than TEXTS_MAX bytes");
+        check(BrowserTexts.parse(utf8("{\"OK\":\"OK\"")) == null && BrowserTexts.parse(new byte[0]) == null,
+                "texts that do not read");
+        check(BrowserTexts.parse(utf8("{\"OK\":\"\\\"q\\\"\\n\"}")).get("OK").equals("\"q\"\n"), "escapes round-trip");
+    }
+
+    /** Page text drawn by the browser: what yw-core escapes is escaped, lone surrogates too, cut with an ellipsis. */
+    static void clean() {
+        check("a[U+202E]b".equals(BrowserTexts.clean("a\u202Eb", 100, true)), "bidi override");
+        check("[U+200B][U+FEFF][U+0000][U+0009]".equals(BrowserTexts.clean("\u200B\uFEFF\u0000\t", 100, true)),
+                "zero-width, BOM, NUL, TAB");
+        check("x\ny".equals(BrowserTexts.clean("x\ny", 100, true)), "a line feed kept in a dialog");
+        check("x[U+000A]y".equals(BrowserTexts.clean("x\ny", 100, false)), "and escaped on one line");
+        check("[U+D800]a".equals(BrowserTexts.clean("\uD800a", 100, true)), "a lone surrogate");
+        check("\uD83D\uDE00".equals(BrowserTexts.clean("\uD83D\uDE00", 100, true)), "a pair stays");
+        check("[U+E0041]".equals(BrowserTexts.clean(new String(Character.toChars(0xE0041)), 100, true)), "a tag");
+        check("[U+0336]".equals(BrowserTexts.clean("\u0336", 100, true)), "a combining overlay");
+        check("abc\u2026".equals(BrowserTexts.clean("abcdef", 3, true)), "cut");
+        check("".equals(BrowserTexts.clean(null, 3, true)), "null");
+        check("\uD55C\uAD6D\uC5B4 ok".equals(BrowserTexts.clean("\uD55C\uAD6D\uC5B4 ok", 100, true)), "plain text stays");
+        check("report[U+202E]fdp.apk".equals(BrowserTexts.fileName("report\u202Efdp.apk", "download")),
+                "a file name's bidi override");
+        check("a_b_c".equals(BrowserTexts.fileName("a/b\\c", "download")), "no path");
+        check("download".equals(BrowserTexts.fileName("...", "download")), "never empty or hidden");
+        check("x".equals(BrowserTexts.fileName("..x", "download")), "no leading dot");
+    }
+
+    /** Which navigations open (spec/15 §7.1). */
+    static void verdicts() {
+        String[] open = {
+            "https://example.com/", "https://EXAMPLE.com/a?b#c", "https://a.example.com:8443/", "https://xn--bcher-kva.example/",
+            "https://example.com:443/x",
+        };
+        for (String url : open) {
+            check(BrowserUrl.verdict(url, false) == BrowserUrl.OPEN, "open: " + url);
+        }
+        String[] loopback = {"http://localhost:5173/", "http://127.0.0.1:5173/x", "http://localhost/"};
+        for (String url : loopback) {
+            check(BrowserUrl.verdict(url, true) == BrowserUrl.OPEN, "loopback with the toggle: " + url);
+            check(BrowserUrl.verdict(url, false) == BrowserUrl.REFUSED_LOCALHOST, "loopback without: " + url);
+        }
+        String[] refused = {
+            null, "", "intent://scan/#Intent;scheme=zxing;end", "file:///sdcard/x.html", "content://x/y",
+            "javascript:alert(1)", "data:text/html,<b>x</b>", "blob:https://example.com/0f0f", "wc:abc@2?relay-protocol=irn",
+            "http://example.com/", "http://[::1]:5173/", "http://10.0.2.2:5173/", "https://user@example.com/",
+            "https://user:pw@example.com/", "https://[::1]/", "ftp://example.com/", "chrome://version",
+            "about:srcdoc", "https:///x", "https://exa mple.com/", "market://details?id=x", "https://example.com:0/",
+        };
+        for (String url : refused) {
+            int verdict = BrowserUrl.verdict(url, true);
+            check(verdict == BrowserUrl.REFUSED, "refused: " + url + " -> " + verdict);
+        }
+        check(BrowserUrl.verdict("about:blank", false) == BrowserUrl.BLANK, "about:blank goes through");
+    }
+
+    /** A typed address (spec/15 §7.1). */
+    static void typed() {
+        check("https://example.com".equals(BrowserUrl.typed("example.com")), "https added");
+        check("https://example.com/a?u=https://x".equals(BrowserUrl.typed("example.com/a?u=https://x")),
+                "a :// later is not a scheme");
+        check("https://example.com:8443/x".equals(BrowserUrl.typed(" example.com:8443/x ")), "a port, trimmed");
+        check("http://localhost:5173/".equals(BrowserUrl.typed("http://localhost:5173/")), "loopback as typed");
+        check("https://example.com".equals(BrowserUrl.typed("HTTPS://Example.COM")), "lowercased");
+        check("https://xn--bcher-kva.example/x".equals(BrowserUrl.typed("b\u00FCcher.example/x")), "IDN to ASCII");
+        check(BrowserUrl.typed("javascript:alert(1)") != null
+                && BrowserUrl.verdict(BrowserUrl.typed("javascript:alert(1)"), true) == BrowserUrl.REFUSED,
+                "another scheme stays itself and is refused");
+        check(BrowserUrl.verdict(BrowserUrl.typed("intent:#Intent;end"), true) == BrowserUrl.REFUSED, "intent");
+        check(BrowserUrl.verdict(BrowserUrl.typed("data:text/html,x"), true) == BrowserUrl.REFUSED, "data");
+        String[] none = {
+            null, "", "   ", "exa mple.com", "example.com/\u202E", "user@example.com", "https://u:p@example.com/",
+            "https://", "a\tb",
+        };
+        for (String text : none) {
+            check(BrowserUrl.typed(text) == null, "refused outright: " + text);
+        }
+        StringBuilder longest = new StringBuilder("example.com/");
+        while (longest.length() <= BrowserUrl.TYPED_MAX) {
+            longest.append('a');
+        }
+        check(BrowserUrl.typed(longest.toString()) == null, "too long");
+    }
+
+    /** The address bar: the origin only, ASCII, in full; no origin for anything else (spec/15 §7.1, §7.4). */
+    static void shown() {
+        check("https://example.com".equals(BrowserUrl.shown("https://example.com/path?q=1#x")), "the origin only");
+        check("https://a.example.com:8443".equals(BrowserUrl.shown("https://A.example.com:8443/")), "a port kept");
+        check("https://example.com".equals(BrowserUrl.shown("https://example.com:443/")), "the default port dropped");
+        check("http://localhost:5173".equals(BrowserUrl.shown("http://localhost:5173/")), "loopback");
+        check("https://xn--80ak6aa92e.com".equals(BrowserUrl.shown("https://xn--80ak6aa92e.com/")), "punycode stays");
+        check(BrowserUrl.shown("about:blank") == null, "about:blank: no origin");
+        check(BrowserUrl.shown("data:text/html,x") == null && BrowserUrl.shown("blob:https://example.com/1") == null
+                && BrowserUrl.shown(null) == null && BrowserUrl.shown("http://example.com/") == null
+                && BrowserUrl.shown("https://user@example.com/") == null, "no origin for anything else");
+        StringBuilder host = new StringBuilder();
+        for (int label = 0; label < 3; label++) {
+            for (int unit = 0; unit < 63; unit++) {
+                host.append('a');
+            }
+            host.append('.');
+        }
+        host.append("example.com");
+        String origin = BrowserUrl.shown("https://" + host + "/");
+        check(origin != null && origin.equals("https://" + host), "a long host in full");
+        int[] span = BrowserUrl.hostSpan("https://example.com:8443");
+        check(span[0] == 8 && span[1] == 19, "the host's span");
+        int[] whole = BrowserUrl.hostSpan("https://example.com");
+        check(whole[0] == 8 && whole[1] == 19, "the host's span with no port");
+    }
+
+    /** Downloads: https only, at most 256 MiB (spec/15 §7.3). */
+    static void downloads() {
+        check(BrowserUrl.download("https://example.com/f.bin", 10), "https");
+        check(BrowserUrl.download("https://example.com/f.bin", -1), "unknown length (checked while copying)");
+        check(BrowserUrl.download("https://example.com/f.bin", BrowserUrl.DOWNLOAD_MAX), "at the bound");
+        check(!BrowserUrl.download("https://example.com/f.bin", BrowserUrl.DOWNLOAD_MAX + 1), "over the bound");
+        check(!BrowserUrl.download("http://localhost:5173/f.bin", 10), "not loopback http");
+        check(!BrowserUrl.download("http://example.com/f.bin", 10), "not http");
+        check(!BrowserUrl.download("data:application/octet-stream;base64,AA==", 1), "not data");
+        check(!BrowserUrl.download("blob:https://example.com/0", 1), "not blob");
+        check(!BrowserUrl.download(null, 1), "not null");
+    }
+
+    /** Eight tabs at most; the shown one moves on as tabs close. */
+    static void tabList() {
+        TabList<String> tabs = new TabList<>();
+        List<String> names = new ArrayList<>();
+        for (int index = 0; index < TabList.MAX; index++) {
+            names.add("t" + index);
+            check(tabs.add("t" + index), "add " + index);
+            check(("t" + index).equals(tabs.current()), "a new tab is shown");
+        }
+        check(tabs.full() && !tabs.add("t8") && tabs.size() == TabList.MAX, "a ninth is refused");
+        check(!tabs.add("t3"), "a tab once");
+        check(tabs.select("t2") && "t2".equals(tabs.current()), "select");
+        check(!tabs.select("x"), "not open");
+        check("t3".equals(tabs.remove("t2")), "the next is shown");
+        check("t3".equals(tabs.remove("t5")), "closing another keeps the shown");
+        check(tabs.select("t7") && "t6".equals(tabs.remove("t7")), "the last closes: the one before");
+        for (String name : names) {
+            tabs.remove(name);
+        }
+        check(tabs.current() == null && tabs.size() == 0, "none left");
+    }
+}

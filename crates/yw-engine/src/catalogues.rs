@@ -17,7 +17,8 @@
 //! `yw_app::app_extension::text`) and the receive note's `screen::qr::text` (before
 //! `yw_app::ui::qr::text`), moved with the builders. 2026-11-25, spec/15 §17 A2-5: the Android
 //! protection tier names and warning bands `protection::text`, new. 2026-11-28, spec/15 §18 49
-//! A3-5b: the Android words of the texts that speak of Windows `wording::text`, new.)
+//! A3-5b: the Android words of the texts that speak of Windows `wording::text`, new. 2026-12-05,
+//! spec/15 §7.1–§7.4 A4-8: the in-app browser's texts `browser::tab::text`, new.)
 
 use yw_core::lang::Entry;
 
@@ -31,6 +32,10 @@ const CATALOGUES: &[(&str, &[Entry])] = &[
     ("yw_engine::apikeys::text", crate::apikeys::text::ALL),
     ("yw_engine::approval::labels", crate::approval::labels::ALL),
     ("yw_engine::approval::text", crate::approval::text::ALL),
+    (
+        "yw_engine::browser::tab::text",
+        crate::browser::tab::text::ALL,
+    ),
     ("yw_engine::btc::text", crate::btc::text::ALL),
     ("yw_engine::errors::text", crate::errors::text::ALL),
     ("yw_engine::explain::text", crate::explain::text::ALL),

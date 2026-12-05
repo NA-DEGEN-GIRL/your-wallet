@@ -1,9 +1,11 @@
 package dev.yw.app;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -31,6 +33,10 @@ import android.widget.TextView;
  *
  * <p>2026-11-27 A3-3b (spec/15 §3.2): each onStart sends the local time's offset table again ({@link TimeZones}), so a
  * zone changed while the app was away, or a new year, reaches the screens; Rust draws again only a changed table.
+ *
+ * <p>2026-12-05 A4-8 (spec/15 §7.1): between the bands and the screen, the in-app browser's button (its label is Rust's,
+ * {@link Screen}'s {@code b_config}; hidden with the screen behind the background gate). It is Java's, not the screen
+ * model's: the browser is an Android Activity of its own, and the Windows screens stay as they are.
  */
 public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -38,6 +44,9 @@ public final class MainActivity extends Activity {
     private LinearLayout bands;
     private ScrollView scroll;
     private ScreenView screen;
+    private Button browser;
+    private String label;
+    private boolean shownNow = true;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -62,6 +71,16 @@ public final class MainActivity extends Activity {
         bands = new LinearLayout(this);
         bands.setOrientation(LinearLayout.VERTICAL);
         root.addView(bands);
+        // 2026-12-05 A4-8 (spec/15 §7.1): the in-app browser's button, labelled by Rust's b_config (no text until then:
+        // hidden); it starts :browser's Activity with no address (an empty tab).
+        browser = new Button(this);
+        browser.setAllCaps(false);
+        browser.setVisibility(android.view.View.GONE);
+        browser.setOnClickListener(view -> startActivity(new Intent(this, BrowserActivity.class)));
+        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        place.setMargins(padding, padding / 2, padding, 0);
+        root.addView(browser, place);
         scroll = new ScrollView(this);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -130,6 +149,19 @@ public final class MainActivity extends Activity {
      */
     void setScreenShown(boolean on) {
         scroll.setVisibility(on ? android.view.View.VISIBLE : android.view.View.INVISIBLE);
+        shownNow = on;
+        browserLabel(label);
+    }
+
+    /**
+     * The browser button's label (2026-12-05 A4-8, Rust's {@code b_config}); null hides it, and so does the background
+     * gate ({@link #setScreenShown}).
+     */
+    void browserLabel(String text) {
+        label = text;
+        boolean on = text != null && !text.isEmpty() && shownNow;
+        browser.setText(on ? text : "");
+        browser.setVisibility(on ? android.view.View.VISIBLE : android.view.View.GONE);
     }
 
     /** A field, reveal or top frame. */

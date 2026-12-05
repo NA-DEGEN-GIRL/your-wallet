@@ -495,6 +495,9 @@ fn resync_if_due(host: &mut UiHost) {
 /// Posts `frames` for `next`, in order. When the UI queue was full and could not make room it
 /// dropped every waiting frame (`IoBroker::post_ui`, 2026-11-25 A2-6 review): the rest of the
 /// batch is dropped too and the host's state is sent again (`UiHost::resync`), once.
+///
+/// 2026-12-05 A4-8 (spec/15 §7.4 `CONFIG`): then the in-app browser's settings and texts when
+/// they changed since the last ones posted, or after a resync (`UiHost::take_browser_config`).
 fn post_frames(host: &mut UiHost, frames: Vec<Vec<u8>>) {
     for frame in frames {
         if !BROKER.post_ui(ui_host::ui_kind(&frame), &frame) {
@@ -502,8 +505,14 @@ fn post_frames(host: &mut UiHost, frames: Vec<Vec<u8>>) {
             for frame in host.resync() {
                 let _ = BROKER.post_ui(ui_host::ui_kind(&frame), &frame);
             }
-            return;
+            break;
         }
+    }
+    if let Some(config) = host.take_browser_config()
+        && !BROKER.post_ui(ui_host::ui_kind(&config), &config)
+    {
+        // Not queued: sent again after the next entry.
+        host.forget_browser_config();
     }
 }
 

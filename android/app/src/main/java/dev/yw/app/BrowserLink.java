@@ -34,15 +34,17 @@ import java.util.Map;
  * from this app's uid, oneway, and only while it is the current link's. Until the first CONFIG no tab makes its
  * WebView: {@code :browser} has no setting of its own (the localhost toggle, the compatibility modes and the texts come
  * from the main process).
+ *
+ * <p>2026-12-05 A4-8 (spec/15 §7.1-§7.4): CONFIG carries the browser's texts ({@link BrowserTexts}); a CONFIG whose
+ * texts do not read is refused (counted), and each CONFIG taken is told to the listening browser Activities, which
+ * draw their frame in its language and apply its toggle. Before, the tabs were told ({@code Tab.configured}) and the
+ * texts were not read (A4-6 sent none).
  */
 final class BrowserLink implements LinkCore.Wire {
     /** A tab as the link sees it ({@link BrowserActivity}). */
     interface Tab extends LinkCore.Tab {
         /** A text for the document of {@code gen}. */
         void reply(int gen, String text);
-
-        /** The first CONFIG came (or a later one). */
-        void configured();
     }
 
     /** The tabs one {@code :browser} keeps open (the main process keeps more). */
@@ -68,6 +70,9 @@ final class BrowserLink implements LinkCore.Wire {
     private boolean configured;
     private boolean localhost;
     private String modes = "off,off,off";
+    private BrowserTexts texts = BrowserTexts.NONE;
+    /** Told on every CONFIG taken (the browser Activities, 2026-12-05 A4-8). */
+    private final List<Runnable> listeners = new ArrayList<>();
     // Counters for a debuggable build's dump (never an origin or a text).
     private int refused;
     private int replies;
@@ -133,6 +138,26 @@ final class BrowserLink implements LinkCore.Wire {
 
     String modes() {
         return modes;
+    }
+
+    /** The texts of the last CONFIG (2026-12-05 A4-8). */
+    BrowserTexts texts() {
+        return texts;
+    }
+
+    /** The open tabs of this process (2026-12-05 A4-8: the UI's limit of 8 is over every browser Activity). */
+    int tabCount() {
+        return tabs.size();
+    }
+
+    void listen(Runnable listener) {
+        if (!listeners.contains(listener)) {
+            listeners.add(listener);
+        }
+    }
+
+    void unlisten(Runnable listener) {
+        listeners.remove(listener);
     }
 
     /** A new tab's id (0: too many tabs). */
@@ -227,12 +252,18 @@ final class BrowserLink implements LinkCore.Wire {
 
     private void apply(RelayFrame frame) {
         if (frame.kind == RelayFrame.CONFIG) {
+            // 2026-12-05 A4-8: a CONFIG whose texts do not read is not taken (the browser draws nothing of its own).
+            BrowserTexts read = BrowserTexts.parse(frame.texts);
+            if (read == null) {
+                refused++;
+                return;
+            }
             configured = true;
             localhost = (frame.flags & RelayFrame.FLAG_LOCALHOST) != 0;
             modes = new String(frame.modes, StandardCharsets.US_ASCII);
-            List<Tab> all = new ArrayList<>(tabs.values());
-            for (Tab tab : all) {
-                tab.configured();
+            texts = read;
+            for (Runnable listener : new ArrayList<>(listeners)) {
+                listener.run();
             }
             return;
         }

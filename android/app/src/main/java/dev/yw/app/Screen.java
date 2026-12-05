@@ -75,6 +75,10 @@ import java.util.Map;
  * process sends the main timer's tick, so this class sends it ({@link #browserTick}, every {@link UiWire#TICK_MS}): the
  * idle lock, the page requests' deadlines and an asked window's wait run while the user browses. Before, they waited for
  * the next Activity of the main process (an idle lock then closed the approval window it had just opened).
+ *
+ * <p>2026-12-05 A4-8 (spec/15 §7.1-§7.4): the frame {@code b_config} (Rust's localhost toggle, compatibility modes and
+ * the browser's texts, sent again on a change and after a resync) goes to {@link WalletService#config} as the CONFIG
+ * for {@code :browser}, and its {@code OPEN} text labels the main screen's browser button.
  */
 final class Screen {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -94,6 +98,8 @@ final class Screen {
     private static boolean browserTicking;
     private static Context app;
     private static Object model;
+    /** The main screen's browser button label of Rust's last {@code b_config} (2026-12-05 A4-8), or null. */
+    private static String browserLabel;
     /** The dot counts of {@link #model}'s credential edits by slot (2026-11-27 A3-3). */
     private static final Map<Long, Object> DOTS = new HashMap<>();
     private static MainActivity shown;
@@ -354,6 +360,7 @@ final class Screen {
     static void attach(MainActivity activity) {
         shown = activity;
         activity.setScreenShown(!GATE.hidden());
+        activity.browserLabel(browserLabel);
         if (model != null) {
             activity.drawModel(model);
             for (Object dots : DOTS.values()) {
@@ -406,6 +413,19 @@ final class Screen {
             case "events":
                 send(UiWire.events());
                 break;
+            case "b_config": {
+                // 2026-12-05 A4-8 (spec/15 §7.4): the in-app browser's toggle, modes and texts, for :browser (CONFIG)
+                // and for the main screen's browser button; a frame out of its bounds is not taken.
+                RelayFrame config = BrowserTexts.configFrame(frame);
+                if (config != null) {
+                    browserLabel = Json.string(Json.get(frame, "texts"), "OPEN");
+                    WalletService.config(config);
+                    if (shown != null) {
+                        shown.browserLabel(browserLabel);
+                    }
+                }
+                break;
+            }
             case "wake": {
                 long ms = Json.number(frame, "ms", -1);
                 MAIN.removeCallbacks(WAKE);

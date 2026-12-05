@@ -73,11 +73,14 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|touchscreen|mcc|mnc|fontWeightAdjustment|grammaticalGender" />
         <!-- The in-app browser tab (spec/15 §7.1-§7.6; 2026-12-05 A4-6): the one WebView process ":browser", which never
              loads libyw.so; not exported (the main process starts it); every configuration change handled, so a page is
-             not reloaded by a rotation. -->
+             not reloaded by a rotation. 2026-12-05 A4-8: singleTop (a start while it is in front is a new tab, not a
+             second browser) and adjustResize (the address edit stays above the system keyboard). -->
         <activity
             android:name=".BrowserActivity"
             android:process=":browser"
             android:exported="false"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize|stateHidden"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|touchscreen|mcc|mnc|fontWeightAdjustment|grammaticalGender" />
         <!-- The relay link's main-process end (spec/15 §7.4; 2026-12-05 A4-6): bound only by ":browser"; not exported,
              no intent filter, and its binder checks the caller's uid and process anyway. -->

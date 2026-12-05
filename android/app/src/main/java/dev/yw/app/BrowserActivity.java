@@ -2,28 +2,36 @@ package dev.yw.app;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Configuration;
-import android.graphics.Bitmap;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.SystemClock;
-import android.webkit.GeolocationPermissions;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
-import android.webkit.PermissionRequest;
-import android.webkit.RenderProcessGoneDetail;
-import android.webkit.SslErrorHandler;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebSettings;
+import android.webkit.URLUtil;
 import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.net.http.SslError;
-import androidx.webkit.JavaScriptReplyProxy;
-import androidx.webkit.WebMessageCompat;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import java.io.ByteArrayOutputStream;
@@ -32,67 +40,98 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
-import java.util.Set;
-import java.util.zip.CRC32;
 
 /**
- * One in-app browser tab (spec/15 §7.1-§7.6; 2026-12-05 A4-6, §18 103). It runs only in {@code :browser}
- * ({@code android:process}), which never loads libyw.so (App, {@link ProcessRule}) and whose WebView data folder has
- * the suffix {@code browser}; the main process turns WebView off. Not exported: the main process starts it (A4-8).
+ * The in-app browser (spec/15 §7.1-§7.6; 2026-12-05 A4-8, before a single tab, A4-6, §18 103). It runs only in
+ * {@code :browser} ({@code android:process}), which never loads libyw.so (App, {@link ProcessRule}) and whose WebView
+ * data folder has the suffix {@code browser}; the main process turns WebView off. Not exported: the main screen's button
+ * starts it (with no address) and a later step may start it with the extra {@code url} (a new tab).
  *
- * <p>The WebView gets, before its first load and once (A4-1 decision (1)), the page bridge as a document-start script
- * and the listener {@code __yourWalletAndroid}, both for every origin ({@code "*"}): what may talk is decided here per
- * message, then again by the engine. A page message is first dropped, with no answer of any kind, unless it comes from
- * the top frame, its WebView sourceOrigin passes {@link OriginRule} (with the localhost toggle and the loopback origin
- * this tab opened), it is a string, and its document's generation is open ({@link DocGenerations}); then a message
- * larger than {@link RelayFrame#MESSAGE_MAX} bytes is answered in place with -32600 (§7.6, {@link PageText#tooLarge})
- * and not relayed; a text that is not valid UTF-16 is dropped; a message past the tab's {@link PageRate} is dropped (A4-6
- * review); every other one goes to the main process as a MESSAGE with its tab, generation and sourceOrigin. {@code :browser} reads only the port of {@code port-open}/{@code
- * port-close} ({@link PageText}), to close it when the link dies.
+ * <p>The frame (2026-12-05 A4-8, spec/15 §7.1, §7.3, §7.4): above the page area, outside it, the address bar — the shown
+ * document's origin in full ({@link BrowserUrl#shown}: {@code scheme://host[:port]}, ASCII, the host in bold, left to
+ * right, wrapped and never cut; "no origin" for {@code about:blank} and the like; never a path, a title or other page
+ * text) — and the buttons back, forward, reload, the tab list ({@code n/8}) and a new tab; below them a line for the
+ * browser's own notes. Tapping the address opens an edit (the system keyboard, no personalized learning) whose address
+ * goes through {@link BrowserUrl#typed} and {@link BrowserUrl#verdict}. Up to {@link TabList#MAX} tabs over every
+ * browser Activity; {@code window.open} (with a user gesture) is a new tab ({@link BrowserTab}). In the page area, over
+ * the page: the tab list, the page dialogs ({@code alert}, {@code confirm}, {@code prompt}, {@code beforeunload}: the
+ * asking page's origin, a line that this is a web page's text and not a wallet window, and the page's text cleaned by
+ * {@link BrowserTexts#clean}; one at a time, only for the tab shown — any other is cancelled) and the download question
+ * (the file's origin, cleaned name and size; saving goes to a place the user picks in the system's save dialog,
+ * {@link BrowserDownload}; the file is never opened). Every text of the frame is the main process's ({@link
+ * BrowserTexts}, CONFIG): until the first CONFIG nothing is drawn and no WebView is made.
  *
- * <p>A navigation of the top frame ({@code onPageStarted}) ends the generation (CANCEL), a new document's first message
- * opens the next (GEN_UP); a renderer gone ends it too and the WebView is made again, empty. In A4-6 the tab has no
- * address bar or controls (A4-8): it opens the {@code url} it was started with (https, or http on loopback with the
- * toggle on), blocks every other scheme, refuses permissions, file choosers, dialogs and new windows.
+ * <p>A WebView without document-start scripts, message listeners or a renderer of its own ({@link #supported}) gets no
+ * tab: the "update WebView" screen and its close button (fail closed, §7.4 '기능 확인').
  *
  * <p>Nothing is written to the log. A debuggable build turns on WebView's remote debugging (the emulator tests drive
- * pages through it, spec/09 §2.6) and answers {@code dumpsys activity} with the tab's counters; a release build does
- * neither.
+ * pages through it, spec/09 §2.6) and answers {@code dumpsys activity} with the tabs' counters; a release build does
+ * neither (its WebView debugging is set off).
  */
-public final class BrowserActivity extends Activity implements BrowserLink.Tab {
-    /** The URL extra the main process starts a tab with (A4-8). */
+public final class BrowserActivity extends Activity implements BrowserTab.Host {
+    /** The URL extra a tab is started with (a new tab; none: an empty tab with its address edit). */
     static final String EXTRA_URL = "url";
-    /** The listener object's name in the page (bridge.js {@code LISTENER_NAME}). */
-    static final String LISTENER = "__yourWalletAndroid";
     /** The page bridge asset and the token its compatibility modes replace (scripts/android-bridge.mjs). */
     private static final String BRIDGE_ASSET = "yw-bridge.js";
     private static final String MODES_TOKEN = "__YW_COMPAT_MODES__";
     private static final int BRIDGE_MAX = 4 * 1024 * 1024;
-    /** A text this many UTF-16 units long is too large to read even for the in-place answer: dropped. */
-    private static final int SCAN_MAX = 16 * RelayFrame.MESSAGE_MAX;
-    private static final Set<String> EVERY_ORIGIN = Collections.singleton("*");
+    private static final int REQUEST_SAVE = 1;
+    private static final long NOTE_MS = 10_000;
+    private static final long GO_REPEAT_MS = 500;
+    /** A page dialog's text at most (UTF-16 units, then an ellipsis). */
+    private static final int DIALOG_TEXT_MAX = 2_000;
+    private static final int PROMPT_VALUE_MAX = 500;
+    private static final int INK = 0xFF1B1B1B;
+    private static final int INK_SOFT = 0xFF5F5F5F;
+    private static final int FRAME = 0xFFF1F3F4;
+    private static final int CARD = 0xFFFFFFFF;
+    private static final int SHADE = 0xB0000000;
 
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable configured = this::configured;
+    private final Runnable hideNote = this::hideNote;
     private BrowserLink link;
-    private WebView web;
-    private int tab;
-    private String url;
-    private String openedLoopback;
-    private final DocGenerations gens = new DocGenerations();
-    private final PageRate rate = new PageRate();
-    private JavaScriptReplyProxy proxy;
-    private String port;
+    private BrowserTexts texts = BrowserTexts.NONE;
     private boolean debuggable;
-    // Counters for a debuggable build's dump (never an origin or a text).
-    private int relayed;
-    private int dropped;
-    private int tooLarge;
-    private int rateLimited;
-    private int answered;
-    private int portsClosed;
-    private int renderersGone;
-    private int lastLength = -1;
-    private long lastCrc;
+    private boolean supported;
+    private boolean opened;
+    private String pendingUrl;
+    private final TabList<BrowserTab> tabs = new TabList<>();
+    private String bridgeModes;
+    private String bridge;
+
+    private LinearLayout root;
+    private TextView address;
+    private LinearLayout editRow;
+    private EditText edit;
+    private Button go;
+    private Button back;
+    private Button forward;
+    private Button reload;
+    private Button tabList;
+    private Button newTab;
+    private TextView note;
+    private FrameLayout page;
+    /** What covers the page now (a dialog, the tab list, the download question), or null. */
+    private View overlay;
+    private boolean tabListShown;
+    private JsResult dialogResult;
+    private int dialogKind;
+    private BrowserTab dialogTab;
+    private String downloadUrl;
+    private String downloadAgent;
+    private boolean downloading;
+    // Counters for a debuggable build's dump.
+    private int dialogsShown;
+    private int dialogsCancelled;
+    private int downloadsAsked;
+    private int downloadsRefused;
+    private int downloadsDone;
+    private int downloadsFailed;
+    private int tabsRefused;
+    private int notes;
+    private String lastNote = "-";
+    private long lastGo;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -101,31 +140,26 @@ public final class BrowserActivity extends Activity implements BrowserLink.Tab {
             finish();
             return;
         }
-        if (!supported()) {
-            // §7.1: no browser without these (A4-8 shows why); nothing loads.
-            finish();
-            return;
-        }
-        String asked = getIntent().getStringExtra(EXTRA_URL);
-        Uri parsed = asked == null ? null : Uri.parse(asked);
-        openedLoopback = OriginRule.openedLoopback(asked);
-        if (parsed == null || (!"https".equals(parsed.getScheme()) && openedLoopback == null)) {
-            finish();
-            return;
-        }
-        url = asked;
         debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        // §7.3: WebView debugging only in a debuggable build (set off in every other).
+        WebView.setWebContentsDebuggingEnabled(debuggable);
+        supported = supported();
+        pendingUrl = getIntent().getStringExtra(EXTRA_URL);
+        if (getActionBar() != null) {
+            getActionBar().hide();
+        }
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setFitsSystemWindows(true);
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        setContentView(root);
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher()
                     .registerOnBackInvokedCallback(
                             android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         }
         link = BrowserLink.get(this);
-        tab = link.open(this);
-        if (tab == 0) {
-            finish();
-            return;
-        }
+        link.listen(configured);
         link.bind();
         if (link.configured()) {
             configured();
@@ -147,53 +181,681 @@ public final class BrowserActivity extends Activity implements BrowserLink.Tab {
         }
     }
 
-    /** Makes the WebView once the main process's settings came (CONFIG). */
-    @Override
-    public void configured() {
-        if (web != null || isFinishing() || tab == 0) {
+    /** A CONFIG was taken: the frame in its language, its toggle; the first one opens the first tab. */
+    private void configured() {
+        if (isFinishing() || isDestroyed()) {
             return;
         }
-        if (openedLoopback != null && !link.localhost()) {
-            // The localhost toggle is off: a loopback page is not opened at all (fail closed).
-            finish();
+        BrowserTexts now = link.texts();
+        if (now.empty()) {
             return;
         }
-        web = makeWebView();
-        if (web == null) {
-            finish();
+        texts = now;
+        if (!supported) {
+            oldWebView();
             return;
         }
-        setContentView(web);
-        web.loadUrl(url);
+        if (address == null) {
+            buildFrame();
+        }
+        label();
+        for (BrowserTab tab : tabs.all()) {
+            tab.toggleChanged();
+        }
+        if (!opened) {
+            opened = true;
+            String url = pendingUrl;
+            pendingUrl = null;
+            BrowserTab tab = addTab();
+            if (tab == null) {
+                finish();
+                return;
+            }
+            if (url != null) {
+                tab.openTyped(url);
+            } else {
+                editAddress();
+            }
+        }
+        redraw();
     }
 
-    private WebView makeWebView() {
-        String bridge = bridge(link.modes());
-        if (bridge == null) {
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String url = intent.getStringExtra(EXTRA_URL);
+        if (url == null || !opened || !supported) {
+            return;
+        }
+        BrowserTab tab = addTab();
+        if (tab != null) {
+            tab.openTyped(url);
+        }
+        redraw();
+    }
+
+    /** The "update WebView" screen (§7.4 '기능 확인'): no tab, no WebView. */
+    private void oldWebView() {
+        root.removeAllViews();
+        int padding = dp(24);
+        LinearLayout screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setPadding(padding, padding, padding, padding);
+        TextView title = text(texts.get("OLD_WEBVIEW_TITLE"), 22, INK);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        screen.addView(title);
+        TextView body = text(texts.get("OLD_WEBVIEW_BODY"), 16, INK);
+        body.setPadding(0, dp(16), 0, dp(16));
+        screen.addView(body);
+        Button close = button(texts.get("CLOSE"));
+        close.setOnClickListener(view -> finish());
+        screen.addView(close);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(screen);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+    }
+
+    private void buildFrame() {
+        int padding = dp(8);
+        LinearLayout frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        frame.setBackgroundColor(FRAME);
+        frame.setPadding(padding, padding, padding, padding / 2);
+        address = text("", 16, INK);
+        address.setSingleLine(false);
+        address.setHorizontallyScrolling(false);
+        address.setEllipsize(null);
+        address.setTextDirection(View.TEXT_DIRECTION_LTR);
+        address.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
+        address.setPadding(padding, padding, padding, padding);
+        address.setBackground(box(CARD, 0xFF9AA0A6));
+        address.setOnClickListener(view -> editAddress());
+        frame.addView(address);
+        editRow = new LinearLayout(this);
+        editRow.setOrientation(LinearLayout.HORIZONTAL);
+        edit = new EditText(this);
+        edit.setSingleLine(true);
+        edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        edit.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        edit.setTextDirection(View.TEXT_DIRECTION_LTR);
+        edit.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        // The keyboard's Go, or a hardware Enter: its down opens, and its up is taken too (left to the edit, the up
+        // moved the focus to the next button, which took the next Enter).
+        edit.setOnEditorActionListener((view, action, event) -> {
+            boolean enter = action == EditorInfo.IME_NULL && event != null
+                    && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER;
+            if (enter) {
+                if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+                    go();
+                }
+                return true;
+            }
+            if (action == EditorInfo.IME_ACTION_GO) {
+                go();
+                return true;
+            }
+            return false;
+        });
+        editRow.addView(edit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        go = button("");
+        go.setOnClickListener(view -> go());
+        editRow.addView(go);
+        editRow.setVisibility(View.GONE);
+        frame.addView(editRow);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        back = navButton(buttons);
+        back.setOnClickListener(view -> {
+            BrowserTab tab = tabs.current();
+            if (tab != null) {
+                dismissOverlay();
+                tab.back();
+            }
+        });
+        forward = navButton(buttons);
+        forward.setOnClickListener(view -> {
+            BrowserTab tab = tabs.current();
+            if (tab != null) {
+                dismissOverlay();
+                tab.forward();
+            }
+        });
+        reload = navButton(buttons);
+        reload.setOnClickListener(view -> {
+            BrowserTab tab = tabs.current();
+            if (tab != null) {
+                dismissOverlay();
+                tab.reload();
+            }
+        });
+        tabList = navButton(buttons);
+        tabList.setOnClickListener(view -> showTabList());
+        newTab = navButton(buttons);
+        newTab.setOnClickListener(view -> {
+            dismissOverlay();
+            if (addTab() != null) {
+                editAddress();
+            }
+            redraw();
+        });
+        frame.addView(buttons);
+        note = text("", 14, INK);
+        note.setPadding(padding, padding / 2, padding, padding / 2);
+        note.setVisibility(View.GONE);
+        frame.addView(note);
+        root.addView(frame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        page = new FrameLayout(this);
+        page.setBackgroundColor(CARD);
+        root.addView(page, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+    }
+
+    private Button navButton(LinearLayout row) {
+        Button button = button("");
+        button.setTextSize(13);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding(dp(2), 0, dp(2), 0);
+        row.addView(button, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return button;
+    }
+
+    /** The frame's texts in the language of the last CONFIG. */
+    private void label() {
+        edit.setHint(texts.get("ADDRESS_HINT"));
+        go.setText(texts.get("GO"));
+        back.setText(texts.get("BACK"));
+        forward.setText(texts.get("FORWARD"));
+        reload.setText(texts.get("RELOAD"));
+        newTab.setText(texts.get("NEW_TAB"));
+    }
+
+    /** The address bar, the buttons' states and the tab count for the tab shown. */
+    private void redraw() {
+        if (address == null) {
+            return;
+        }
+        BrowserTab tab = tabs.current();
+        address.setText(addressLine(tab));
+        back.setEnabled(tab != null && tab.canGoBack());
+        forward.setEnabled(tab != null && tab.canGoForward());
+        reload.setEnabled(tab != null && tab.url() != null);
+        tabList.setText(texts.fill("TABS", Integer.toString(tabs.size()), Integer.toString(TabList.MAX)));
+        newTab.setEnabled(!tabs.full());
+    }
+
+    /** The shown document's origin with its host in bold, or the browser's own words (never page text). */
+    private CharSequence addressLine(BrowserTab tab) {
+        String url = tab == null ? null : tab.url();
+        if (url == null || url.isEmpty()) {
+            return texts.get("EMPTY_TAB");
+        }
+        String origin = BrowserUrl.shown(url);
+        if (origin == null) {
+            return texts.get("NO_ORIGIN");
+        }
+        int[] host = BrowserUrl.hostSpan(origin);
+        SpannableStringBuilder line = new SpannableStringBuilder(origin);
+        line.setSpan(new ForegroundColorSpan(INK_SOFT), 0, host[0], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        line.setSpan(new StyleSpan(Typeface.BOLD), host[0], host[1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (host[1] < origin.length()) {
+            line.setSpan(new ForegroundColorSpan(INK_SOFT), host[1], origin.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return line;
+    }
+
+    /** The label of a tab in the tab list: its origin or the browser's own words. */
+    private String tabLabel(BrowserTab tab) {
+        String url = tab.url();
+        if (url == null || url.isEmpty()) {
+            return texts.get("EMPTY_TAB");
+        }
+        String origin = BrowserUrl.shown(url);
+        return origin == null ? texts.get("NO_ORIGIN") : origin;
+    }
+
+    private void editAddress() {
+        if (edit == null) {
+            return;
+        }
+        dismissOverlay();
+        BrowserTab tab = tabs.current();
+        String url = tab == null ? null : tab.url();
+        edit.setText(url == null || BrowserUrl.BLANK_URL.equals(url) ? "" : url);
+        address.setVisibility(View.GONE);
+        editRow.setVisibility(View.VISIBLE);
+        edit.requestFocus();
+        edit.selectAll();
+        android.view.inputmethod.InputMethodManager keyboard = getSystemService(
+                android.view.inputmethod.InputMethodManager.class);
+        if (keyboard != null) {
+            keyboard.showSoftInput(edit, 0);
+        }
+    }
+
+    private boolean editing() {
+        return editRow != null && editRow.getVisibility() == View.VISIBLE;
+    }
+
+    private void stopEditing() {
+        if (!editing()) {
+            return;
+        }
+        android.view.inputmethod.InputMethodManager keyboard = getSystemService(
+                android.view.inputmethod.InputMethodManager.class);
+        if (keyboard != null) {
+            keyboard.hideSoftInputFromWindow(edit.getWindowToken(), 0);
+        }
+        edit.setText("");
+        editRow.setVisibility(View.GONE);
+        address.setVisibility(View.VISIBLE);
+    }
+
+    private void go() {
+        // One Enter, one go: with the system keyboard shown, a hardware Enter reached the edit both as the key and as
+        // the keyboard's Go (seen on API 37), which opened the address twice.
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastGo < GO_REPEAT_MS) {
+            return;
+        }
+        lastGo = now;
+        String url = BrowserUrl.typed(edit.getText().toString());
+        if (url == null) {
+            showNote("REFUSED");
+            return;
+        }
+        BrowserTab tab = tabs.current();
+        if (tab == null) {
+            tab = addTab();
+            if (tab == null) {
+                return;
+            }
+        }
+        if (tab.openTyped(url)) {
+            stopEditing();
+        }
+        redraw();
+    }
+
+    /** A new tab shown, or null (8 tabs open: noted). */
+    private BrowserTab addTab() {
+        if (tabs.full() || link.tabCount() >= TabList.MAX) {
+            tabsRefused++;
+            showNote("TABS_FULL");
             return null;
         }
-        if (debuggable) {
-            WebView.setWebContentsDebuggingEnabled(true);
+        BrowserTab tab = BrowserTab.open(this, this);
+        if (tab == null) {
+            tabsRefused++;
+            showNote("TABS_FULL");
+            return null;
         }
-        WebView view = new WebView(this);
-        WebSettings settings = view.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setGeolocationEnabled(false);
-        settings.setJavaScriptCanOpenWindowsAutomatically(false);
-        settings.setSupportMultipleWindows(false);
-        view.setWebViewClient(new Client());
-        view.setWebChromeClient(new Chrome());
-        // A4-1 decision (1): both before the first load, once per WebView, for every origin.
-        WebViewCompat.addDocumentStartJavaScript(view, bridge, EVERY_ORIGIN);
-        WebViewCompat.addWebMessageListener(view, LISTENER, EVERY_ORIGIN, this::onPage);
-        return view;
+        BrowserTab before = tabs.current();
+        tabs.add(tab);
+        show(before, tab);
+        return tab;
     }
 
-    private String bridge(String modes) {
+    /** Shows {@code tab} in the page area in place of {@code before}. */
+    private void show(BrowserTab before, BrowserTab tab) {
+        if (before == tab && page.indexOfChild(tab.view()) >= 0) {
+            // The same tab stays (another one closed): the count and the buttons still change.
+            redraw();
+            return;
+        }
+        dismissOverlay();
+        stopEditing();
+        if (before != null) {
+            before.pause();
+            if (before.view() != null) {
+                page.removeView(before.view());
+            }
+        }
+        if (tab != null && tab.view() != null) {
+            if (tab.view().getParent() instanceof ViewGroup) {
+                ((ViewGroup) tab.view().getParent()).removeView(tab.view());
+            }
+            page.addView(tab.view(), 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            tab.resume();
+        }
+        redraw();
+    }
+
+    private void select(BrowserTab tab) {
+        BrowserTab before = tabs.current();
+        if (tabs.select(tab)) {
+            show(before, tab);
+        }
+    }
+
+    private void closeTab(BrowserTab tab) {
+        if (dialogTab == tab) {
+            dismissOverlay();
+        }
+        BrowserTab before = tabs.current();
+        if (tab.view() != null) {
+            page.removeView(tab.view());
+        }
+        BrowserTab next = tabs.remove(tab);
+        tab.close();
+        if (next == null) {
+            finish();
+            return;
+        }
+        show(before == tab ? null : before, next);
+    }
+
+    /**
+     * The tab list over the page; pressed again, it closes. Over a page dialog or the download question it replaces
+     * them (cancelled), so a page that asks again and again never keeps the user from closing its tab.
+     */
+    private void showTabList() {
+        if (overlay != null && tabListShown) {
+            dismissOverlay();
+            return;
+        }
+        dismissOverlay();
+        stopEditing();
+        LinearLayout card = card();
+        TextView title = text(texts.get("TAB_LIST"), 18, INK);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(title);
+        for (BrowserTab tab : tabs.all()) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView label = text(tabLabel(tab), 15, INK);
+            label.setTextDirection(View.TEXT_DIRECTION_LTR);
+            if (tab == tabs.current()) {
+                label.setTypeface(Typeface.DEFAULT_BOLD);
+            }
+            label.setPadding(0, dp(10), dp(8), dp(10));
+            label.setOnClickListener(view -> select(tab));
+            row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            Button close = button(texts.get("CLOSE_TAB"));
+            close.setOnClickListener(view -> {
+                dismissOverlay();
+                closeTab(tab);
+                if (!isFinishing()) {
+                    showTabList();
+                }
+            });
+            row.addView(close);
+            card.addView(row);
+        }
+        Button add = button(texts.get("NEW_TAB"));
+        add.setEnabled(!tabs.full());
+        add.setOnClickListener(view -> {
+            dismissOverlay();
+            if (addTab() != null) {
+                editAddress();
+            }
+            redraw();
+        });
+        card.addView(add);
+        showOverlay(card);
+        tabListShown = true;
+    }
+
+    @Override
+    public boolean dialog(BrowserTab tab, int kind, String at, String message, String value, JsResult result) {
+        if (tab != tabs.current() || overlay != null || isFinishing() || texts.empty()) {
+            dialogsCancelled++;
+            return false;
+        }
+        stopEditing();
+        LinearLayout card = card();
+        if (kind == BrowserTab.LEAVE) {
+            TextView title = text(texts.get("LEAVE_TITLE"), 18, INK);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            card.addView(title);
+        }
+        String origin = BrowserUrl.shown(at);
+        TextView from = text(texts.fill("DIALOG_FROM", origin == null ? texts.get("NO_ORIGIN") : origin), 15, INK);
+        from.setTypeface(Typeface.DEFAULT_BOLD);
+        from.setTextDirection(View.TEXT_DIRECTION_LTR);
+        card.addView(from);
+        TextView warning = text(texts.get("DIALOG_NOTE"), 13, INK_SOFT);
+        warning.setPadding(0, dp(4), 0, dp(8));
+        card.addView(warning);
+        if (kind != BrowserTab.LEAVE) {
+            TextView body = text(BrowserTexts.clean(message, DIALOG_TEXT_MAX, true), 15, INK);
+            body.setTextDirection(View.TEXT_DIRECTION_LTR);
+            body.setBackground(box(FRAME, FRAME));
+            body.setPadding(dp(8), dp(8), dp(8), dp(8));
+            body.setMaxLines(10);
+            body.setVerticalScrollBarEnabled(true);
+            body.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+            card.addView(body);
+        }
+        EditText input = null;
+        if (kind == BrowserTab.PROMPT) {
+            input = new EditText(this);
+            input.setSingleLine(true);
+            input.setInputType(InputType.TYPE_CLASS_TEXT);
+            input.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+            input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+            input.setText(BrowserTexts.clean(value, PROMPT_VALUE_MAX, false));
+            card.addView(input);
+        }
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setGravity(Gravity.END);
+        EditText typed = input;
+        if (kind == BrowserTab.CONFIRM || kind == BrowserTab.PROMPT) {
+            Button cancel = button(texts.get("CANCEL"));
+            cancel.setOnClickListener(view -> answerDialog(false, null));
+            buttons.addView(cancel);
+        }
+        if (kind == BrowserTab.LEAVE) {
+            Button stay = button(texts.get("STAY"));
+            stay.setOnClickListener(view -> answerDialog(false, null));
+            buttons.addView(stay);
+            Button leave = button(texts.get("LEAVE"));
+            leave.setOnClickListener(view -> answerDialog(true, null));
+            buttons.addView(leave);
+        } else {
+            Button ok = button(texts.get("OK"));
+            ok.setOnClickListener(view -> answerDialog(true, typed == null ? null : typed.getText().toString()));
+            buttons.addView(ok);
+        }
+        card.addView(buttons);
+        dialogResult = result;
+        dialogKind = kind;
+        dialogTab = tab;
+        dialogsShown++;
+        showOverlay(card);
+        return true;
+    }
+
+    private void answerDialog(boolean confirm, String typed) {
+        JsResult result = dialogResult;
+        dialogResult = null;
+        dialogTab = null;
+        if (result != null) {
+            if (confirm && dialogKind == BrowserTab.PROMPT && result instanceof JsPromptResult) {
+                ((JsPromptResult) result).confirm(typed == null ? "" : typed);
+            } else if (confirm) {
+                result.confirm();
+            } else {
+                result.cancel();
+            }
+        }
+        removeOverlay();
+    }
+
+    @Override
+    public void download(BrowserTab tab, String url, String userAgent, String disposition, String mime, long length) {
+        if (downloading || overlay != null || tab != tabs.current()) {
+            showNote("DOWNLOAD_BUSY");
+            return;
+        }
+        if (!BrowserUrl.download(url, length)) {
+            downloadsRefused++;
+            showNote("DOWNLOAD_REFUSED");
+            return;
+        }
+        stopEditing();
+        String name = BrowserTexts.fileName(URLUtil.guessFileName(url, disposition, null), "download");
+        LinearLayout card = card();
+        TextView title = text(texts.get("DOWNLOAD_TITLE"), 18, INK);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(title);
+        String origin = BrowserUrl.shown(url);
+        TextView from = text(texts.fill("DOWNLOAD_FROM", origin == null ? texts.get("NO_ORIGIN") : origin), 15, INK);
+        from.setTextDirection(View.TEXT_DIRECTION_LTR);
+        card.addView(from);
+        card.addView(text(texts.fill("DOWNLOAD_NAME", name), 15, INK));
+        card.addView(text(length >= 0 ? texts.fill("DOWNLOAD_SIZE", Long.toString(length))
+                : texts.get("DOWNLOAD_SIZE_UNKNOWN"), 15, INK));
+        TextView warning = text(texts.get("DOWNLOAD_NOTE"), 13, INK_SOFT);
+        warning.setPadding(0, dp(8), 0, dp(8));
+        card.addView(warning);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setGravity(Gravity.END);
+        Button cancel = button(texts.get("CANCEL"));
+        cancel.setOnClickListener(view -> dismissOverlay());
+        buttons.addView(cancel);
+        Button save = button(texts.get("DOWNLOAD_SAVE"));
+        save.setOnClickListener(view -> save(url, userAgent, name));
+        buttons.addView(save);
+        card.addView(buttons);
+        downloadsAsked++;
+        showOverlay(card);
+    }
+
+    /** The system's save dialog: the user picks the place; the type is never the page's (no APK, no viewer). */
+    private void save(String url, String userAgent, String name) {
+        removeOverlay();
+        Intent pick = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        pick.addCategory(Intent.CATEGORY_OPENABLE);
+        pick.setType("application/octet-stream");
+        pick.putExtra(Intent.EXTRA_TITLE, name);
+        try {
+            startActivityForResult(pick, REQUEST_SAVE);
+            downloadUrl = url;
+            downloadAgent = userAgent;
+        } catch (ActivityNotFoundException none) {
+            downloadsFailed++;
+            showNote("DOWNLOAD_FAILED");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != REQUEST_SAVE) {
+            return;
+        }
+        String url = downloadUrl;
+        String agent = downloadAgent;
+        downloadUrl = null;
+        downloadAgent = null;
+        Uri target = data == null ? null : data.getData();
+        if (result != RESULT_OK || target == null || url == null || downloading) {
+            return;
+        }
+        downloading = true;
+        showNote("DOWNLOAD_BUSY");
+        new BrowserDownload(getContentResolver(), url, agent, target, ok -> {
+            downloading = false;
+            if (ok) {
+                downloadsDone++;
+            } else {
+                downloadsFailed++;
+            }
+            if (!isDestroyed()) {
+                showNote(ok ? "DOWNLOAD_DONE" : "DOWNLOAD_FAILED");
+            }
+        }).start();
+    }
+
+    private LinearLayout card() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        int padding = dp(16);
+        card.setPadding(padding, padding, padding, padding);
+        card.setBackground(box(CARD, INK));
+        card.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        return card;
+    }
+
+    /** Covers the page area (never the frame above it) with {@code card} on a shade that takes every touch. */
+    private void showOverlay(View card) {
+        removeOverlay();
+        FrameLayout shade = new FrameLayout(this);
+        shade.setBackgroundColor(SHADE);
+        shade.setClickable(true);
+        shade.setFocusable(true);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(card);
+        FrameLayout.LayoutParams place = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        int margin = dp(12);
+        place.setMargins(margin, margin, margin, margin);
+        shade.addView(scroll, place);
+        page.addView(shade, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay = shade;
+    }
+
+    private void removeOverlay() {
+        if (overlay != null) {
+            page.removeView(overlay);
+            overlay = null;
+        }
+        tabListShown = false;
+    }
+
+    /** Closes what covers the page; a page dialog's answer is cancel (a leave question: stay). */
+    private void dismissOverlay() {
+        if (dialogResult != null) {
+            answerDialog(false, null);
+            return;
+        }
+        removeOverlay();
+    }
+
+    private void hideNote() {
+        if (note != null) {
+            note.setVisibility(View.GONE);
+        }
+    }
+
+    /** Shows the browser's own note {@code name} (a catalogue name, never page text) for {@link #NOTE_MS}. */
+    private void showNote(String name) {
+        String text = texts.get(name);
+        if (note == null || text.isEmpty()) {
+            return;
+        }
+        lastNote = name;
+        notes++;
+        note.setText(text);
+        note.setVisibility(View.VISIBLE);
+        main.removeCallbacks(hideNote);
+        main.postDelayed(hideNote, NOTE_MS);
+    }
+
+    // BrowserTab.Host
+
+    @Override
+    public BrowserLink link() {
+        return link;
+    }
+
+    @Override
+    public String bridge() {
+        String modes = link.modes();
+        if (bridge == null || !modes.equals(bridgeModes)) {
+            bridge = readBridge(modes);
+            bridgeModes = modes;
+        }
+        return bridge;
+    }
+
+    private String readBridge(String modes) {
         try (InputStream in = getAssets().open(BRIDGE_ASSET)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[16 * 1024];
@@ -211,113 +873,78 @@ public final class BrowserActivity extends Activity implements BrowserLink.Tab {
         }
     }
 
-    private void onPage(WebView view, WebMessageCompat message, Uri sourceOrigin, boolean isMainFrame,
-            JavaScriptReplyProxy from) {
-        if (view != web || !isMainFrame) {
-            dropped++;
+    @Override
+    public boolean debuggable() {
+        return debuggable;
+    }
+
+    @Override
+    public void changed(BrowserTab tab) {
+        if (tab == tabs.current()) {
+            redraw();
+        }
+    }
+
+    @Override
+    public void remade(BrowserTab tab) {
+        if (tab != tabs.current()) {
             return;
         }
-        String origin = sourceOrigin == null ? null : sourceOrigin.toString();
-        if (!OriginRule.accept(origin, link.localhost(), openedLoopback)
-                || message.getType() != WebMessageCompat.TYPE_STRING) {
-            dropped++;
-            return;
+        if (dialogTab == tab) {
+            dismissOverlay();
         }
-        String text = message.getData();
-        if (text == null) {
-            dropped++;
-            return;
-        }
-        long now = SystemClock.elapsedRealtime();
-        DocGenerations.Step step = gens.message(from, origin, now);
-        if (step.relay == 0) {
-            dropped++;
-            return;
-        }
-        if (step.cancel > 0) {
-            link.generation(RelayFrame.CANCEL, tab, step.cancel);
-        }
-        if (step.up > 0) {
-            link.generation(RelayFrame.GEN_UP, tab, step.up);
-            proxy = from;
-            port = null;
-        }
-        byte[] bytes = text.length() > RelayFrame.MESSAGE_MAX ? null : RelayFrame.encode(text);
-        if (text.length() > RelayFrame.MESSAGE_MAX || (bytes != null && bytes.length > RelayFrame.MESSAGE_MAX)) {
-            String answer = text.length() > SCAN_MAX ? null : PageText.tooLarge(port, text);
-            if (answer != null) {
-                from.postMessage(answer);
-                answered++;
+        for (int index = page.getChildCount() - 1; index >= 0; index--) {
+            if (page.getChildAt(index) instanceof WebView) {
+                page.removeViewAt(index);
             }
-            tooLarge++;
-            return;
         }
-        if (bytes == null) {
-            dropped++;
-            return;
+        if (tab.view() != null) {
+            page.addView(tab.view(), 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
         }
-        if (!rate.take(bytes.length, now)) {
-            rateLimited++;
-            return;
-        }
-        String opened = PageText.opened(text);
-        if (opened != null) {
-            if (!link.linked()) {
-                // The main process is gone: the port closes at once (4900), nothing waits for a link.
-                from.postMessage(PageText.portClosed(opened));
-                portsClosed++;
-                return;
-            }
-            port = opened;
-        } else if (port != null && port.equals(PageText.closed(text))) {
-            port = null;
-        }
-        if (link.message(tab, step.relay, origin.getBytes(StandardCharsets.US_ASCII), bytes)) {
-            relayed++;
-            CRC32 crc = new CRC32();
-            crc.update(bytes);
-            lastLength = bytes.length;
-            lastCrc = crc.getValue();
-        } else {
-            dropped++;
-        }
+        redraw();
     }
 
     @Override
-    public int generation() {
-        return gens.current();
+    public void refused(BrowserTab tab, int verdict) {
+        showNote(verdict == BrowserUrl.REFUSED_LOCALHOST ? "REFUSED_LOCALHOST" : "REFUSED");
+        changed(tab);
     }
 
     @Override
-    public void linkLost() {
-        if (proxy != null && port != null && gens.current() > 0) {
-            proxy.postMessage(PageText.portClosed(port));
-            portsClosed++;
+    public BrowserTab window(BrowserTab opener) {
+        if (opener != tabs.current()) {
+            return null;
         }
-        port = null;
+        return addTab();
     }
 
     @Override
-    public void reply(int gen, String text) {
-        if (gen == gens.current() && proxy != null) {
-            proxy.postMessage(text);
+    public void closeWindow(BrowserTab tab) {
+        if (!tab.closed()) {
+            closeTab(tab);
         }
-    }
-
-    private void ended(int gen) {
-        if (gen > 0) {
-            link.generation(RelayFrame.CANCEL, tab, gen);
-        }
-        proxy = null;
-        port = null;
     }
 
     private void back() {
-        if (web != null && web.canGoBack()) {
-            web.goBack();
-        } else {
-            finish();
+        if (overlay != null) {
+            dismissOverlay();
+            return;
         }
+        if (editing()) {
+            stopEditing();
+            return;
+        }
+        BrowserTab tab = tabs.current();
+        if (tab != null && tab.canGoBack()) {
+            tab.back();
+            return;
+        }
+        if (tab != null && tabs.size() > 1) {
+            closeTab(tab);
+            return;
+        }
+        finish();
     }
 
     @Override
@@ -328,14 +955,32 @@ public final class BrowserActivity extends Activity implements BrowserLink.Tab {
     @Override
     protected void onStart() {
         super.onStart();
-        if (link != null && tab != 0) {
+        if (link != null) {
             link.started();
         }
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        BrowserTab tab = tabs.current();
+        if (tab != null) {
+            tab.resume();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        BrowserTab tab = tabs.current();
+        if (tab != null) {
+            tab.pause();
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onStop() {
-        if (link != null && tab != 0) {
+        if (link != null) {
             link.stopped();
         }
         super.onStop();
@@ -343,14 +988,18 @@ public final class BrowserActivity extends Activity implements BrowserLink.Tab {
 
     @Override
     protected void onDestroy() {
-        if (link != null && tab != 0) {
-            ended(gens.end());
-            link.close(tab);
-            tab = 0;
+        main.removeCallbacks(hideNote);
+        if (dialogResult != null) {
+            JsResult result = dialogResult;
+            dialogResult = null;
+            result.cancel();
         }
-        if (web != null) {
-            web.destroy();
-            web = null;
+        if (link != null) {
+            link.unlisten(configured);
+        }
+        for (BrowserTab tab : tabs.all()) {
+            tabs.remove(tab);
+            tab.close();
         }
         super.onDestroy();
     }
@@ -365,96 +1014,46 @@ public final class BrowserActivity extends Activity implements BrowserLink.Tab {
         if (!debuggable) {
             return;
         }
-        writer.println("tab " + tab + " gen=" + gens.current() + " port=" + (port != null) + " relayed=" + relayed
-                + " dropped=" + dropped + " too_large=" + tooLarge + " answered=" + answered + " ports_closed=" + portsClosed
-                + " renderers_gone=" + renderersGone + " rate_limited=" + rateLimited);
-        writer.println("tab last_message length=" + lastLength + " crc32=" + Long.toHexString(lastCrc));
+        BrowserTab current = tabs.current();
+        writer.println("browser tabs=" + tabs.size() + " current=" + (current == null ? 0 : tabs.all().indexOf(current) + 1)
+                + " supported=" + supported + " configured=" + (texts != BrowserTexts.NONE) + " overlay="
+                + (overlay != null) + " dialog=" + (dialogResult != null ? dialogKind : -1) + " editing=" + editing()
+                + " note=" + (note != null && note.getVisibility() == View.VISIBLE));
+        writer.println("browser dialogs shown=" + dialogsShown + " cancelled=" + dialogsCancelled + " downloads asked="
+                + downloadsAsked + " refused=" + downloadsRefused + " done=" + downloadsDone + " failed=" + downloadsFailed
+                + " busy=" + downloading + " tabs_refused=" + tabsRefused + " notes=" + notes + " last_note=" + lastNote);
+        for (BrowserTab tab : tabs.all()) {
+            tab.dump(writer);
+        }
         if (link != null) {
             link.dump(writer);
         }
     }
 
-    private final class Client extends WebViewClient {
-        @Override
-        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            String scheme = request.getUrl().getScheme();
-            return !"https".equals(scheme) && !"http".equals(scheme);
-        }
-
-        @Override
-        public void onPageStarted(WebView view, String started, Bitmap favicon) {
-            if (view == web) {
-                int gen = gens.pageStarted(OriginRule.of(started), SystemClock.elapsedRealtime());
-                if (gen > 0) {
-                    ended(gen);
-                }
-            }
-        }
-
-        @Override
-        public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-            handler.cancel();
-        }
-
-        @Override
-        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-            if (view != web) {
-                return true;
-            }
-            // §7.5: the document is gone with its renderer; the next one is a new generation in a new WebView.
-            renderersGone++;
-            ended(gens.end());
-            web = null;
-            view.destroy();
-            WebView fresh = makeWebView();
-            if (fresh == null) {
-                finish();
-                return true;
-            }
-            web = fresh;
-            setContentView(fresh);
-            return true;
-        }
+    private TextView text(String value, int size, int color) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
     }
 
-    private static final class Chrome extends WebChromeClient {
-        @Override
-        public void onPermissionRequest(PermissionRequest request) {
-            request.deny();
-        }
+    private Button button(String label) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        return button;
+    }
 
-        @Override
-        public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
-            callback.invoke(origin, false, false);
-        }
+    private GradientDrawable box(int fill, int stroke) {
+        GradientDrawable box = new GradientDrawable();
+        box.setColor(fill);
+        box.setStroke(dp(1), stroke);
+        box.setCornerRadius(dp(6));
+        return box;
+    }
 
-        @Override
-        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> files, FileChooserParams params) {
-            return false;
-        }
-
-        @Override
-        public boolean onJsAlert(WebView view, String at, String message, JsResult result) {
-            result.cancel();
-            return true;
-        }
-
-        @Override
-        public boolean onJsConfirm(WebView view, String at, String message, JsResult result) {
-            result.cancel();
-            return true;
-        }
-
-        @Override
-        public boolean onJsPrompt(WebView view, String at, String message, String value, JsPromptResult result) {
-            result.cancel();
-            return true;
-        }
-
-        @Override
-        public boolean onJsBeforeUnload(WebView view, String at, String message, JsResult result) {
-            result.confirm();
-            return true;
-        }
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 }

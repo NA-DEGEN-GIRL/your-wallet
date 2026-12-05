@@ -101,6 +101,13 @@
 //! input (D28: the idle clock runs on). The approval windows a page's request opens wait under the
 //! same rule as every other (above: a secret window, the background — the started count includes
 //! `:browser`'s, spec/15 §5.4).
+//!
+//! 2026-12-05 A4-8 (spec/15 §7.1–§7.4): the frame `{"t":"b_config",…}` ([`browser_config_frame`],
+//! [`UiHost::take_browser_config`], posted by `crate::shell` after an entry's frames) after the
+//! first entry, after a resync and after every entry that changed the localhost toggle or the
+//! language: Java keeps it, draws the main screen's browser button from its texts
+//! and sends it to `:browser` as `CONFIG` (before, `WalletService` sent fixed defaults: toggle off,
+//! no text).
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -267,6 +274,9 @@ pub struct UiHost {
     clip: Option<&'static IoBroker>,
     /// The in-app browser's document host (2026-12-05 A4-7); `None` before the shell attached it.
     doc: Option<DocHost<CoreLink>>,
+    /// The localhost toggle and language of the last `b_config` frame (2026-12-05 A4-8,
+    /// [`browser_config_frame`]); `None`: none sent since the start or the last resync.
+    browser_sent: Option<(bool, Lang)>,
 }
 
 impl core::fmt::Debug for UiHost {
@@ -300,6 +310,7 @@ impl UiHost {
             last_flush_ms: 0,
             clip: None,
             doc: None,
+            browser_sent: None,
         }
     }
 
@@ -423,6 +434,29 @@ impl UiHost {
             broker.forget_clip();
         }
         core::mem::take(&mut self.frames)
+    }
+
+    /// The in-app browser's settings and texts after an entry (2026-12-05 A4-8, spec/15 §7.4
+    /// `CONFIG`): a `b_config` frame when the localhost toggle or the language differs from the
+    /// last one taken (the first call always gives one, and so does the first after a resync).
+    /// `crate::shell` posts it after each entry's frames; Java keeps it and hands it to
+    /// `:browser` (`WalletService`), which makes no `WebView` before it has one.
+    pub fn take_browser_config(&mut self) -> Option<Vec<u8>> {
+        let now = (
+            self.wallet.settings.allow_localhost_dapps,
+            self.wallet.settings.language,
+        );
+        if self.browser_sent == Some(now) {
+            return None;
+        }
+        self.browser_sent = Some(now);
+        Some(browser_config_frame(now.0, now.1))
+    }
+
+    /// The last `b_config` frame taken was not queued (a full UI queue): the next
+    /// [`Self::take_browser_config`] gives one again.
+    pub const fn forget_browser_config(&mut self) {
+        self.browser_sent = None;
     }
 
     /// The approval window at the end of an entry (2026-11-28 A3-8, `crate::approval_host`): a
@@ -914,6 +948,8 @@ impl UiHost {
     /// (2026-11-25 A2-7 review), a fresh model, and the one-shot timers still running.
     pub fn resync(&mut self) -> Vec<Vec<u8>> {
         self.frames.clear();
+        // 2026-12-05 A4-8: the browser's settings and texts again (a dropped `b_config`).
+        self.browser_sent = None;
         for (_, mark) in core::mem::take(&mut self.copies) {
             self.wallet.on_cmd(Cmd::CopyDone { ok: false, mark });
             self.drain();
@@ -1204,6 +1240,30 @@ fn field_frame(rev: u64, slot: u32, shown: &str, seen: u64) -> Vec<u8> {
         ("slot", number(u64::from(slot))),
         ("text", text(shown)),
         ("seen", number(seen)),
+    ])
+}
+
+/// The compatibility modes `:browser` registers its page bridge with (spec/05 §2.12 Android):
+/// every mode off until the browser settings' switches come (A4-8b).
+pub const BROWSER_MODES: &str = "off,off,off";
+
+/// `{"t":"b_config","localhost":B,"modes":"…","texts":{NAME:"…",…}}` (2026-12-05 A4-8, spec/15
+/// §7.4 `CONFIG`): the wallet's localhost toggle, the compatibility modes and every text of
+/// `yw_engine::browser::tab::text` in `lang`, by the constant's name. No page or wallet data.
+#[must_use]
+pub fn browser_config_frame(localhost: bool, lang: Lang) -> Vec<u8> {
+    let texts = Object::from_pairs(
+        yw_engine::browser::tab::text::ALL
+            .iter()
+            .map(|entry| (entry.name.to_owned(), text(lang.pick(entry.ko, entry.en))))
+            .collect(),
+    )
+    .map_or(Value::Null, Value::Object);
+    frame(vec![
+        ("t", text("b_config")),
+        ("localhost", Value::Bool(localhost)),
+        ("modes", text(BROWSER_MODES)),
+        ("texts", texts),
     ])
 }
 

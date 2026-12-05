@@ -940,3 +940,38 @@ fn a_page_request_after_the_idle_time_finds_the_wallet_locked() {
         "{frames:?}"
     );
 }
+
+/// The in-app browser's settings and texts (2026-12-05 A4-8, spec/15 §7.4 `CONFIG`): one
+/// `b_config` frame at the start, none while nothing changed, one after a language change and
+/// after a resync; every text of the catalogue by name, in the app's language, and nothing else.
+#[test]
+fn the_browser_config_follows_the_toggle_and_the_language() {
+    let mut host = host();
+    let _ = host.start();
+    let first = String::from_utf8(host.take_browser_config().unwrap()).unwrap();
+    assert!(
+        first.starts_with(r#"{"t":"b_config","localhost":false,"modes":"off,off,off","texts":{"#),
+        "{first}"
+    );
+    for entry in yw_engine::browser::tab::text::ALL {
+        assert!(
+            first.contains(&format!("\"{}\":", entry.name)),
+            "{}",
+            entry.name
+        );
+    }
+    assert!(first.contains(yw_engine::browser::tab::text::OPEN.ko));
+    assert!(host.take_browser_config().is_none());
+    host.wallet_mut().settings.language = yw_core::lang::Lang::En;
+    let english = String::from_utf8(host.take_browser_config().unwrap()).unwrap();
+    assert!(english.contains(r#""OPEN":"In-app browser""#), "{english}");
+    host.wallet_mut().settings.allow_localhost_dapps = true;
+    let on = String::from_utf8(host.take_browser_config().unwrap()).unwrap();
+    assert!(on.contains(r#""localhost":true"#), "{on}");
+    assert!(host.take_browser_config().is_none());
+    host.forget_browser_config();
+    assert!(host.take_browser_config().is_some());
+    let _ = host.resync();
+    assert!(host.take_browser_config().is_some());
+    assert_eq!(ui_kind(on.as_bytes()), UiKind::Other);
+}

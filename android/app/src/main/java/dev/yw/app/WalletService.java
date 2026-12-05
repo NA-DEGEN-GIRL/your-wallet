@@ -10,7 +10,6 @@ import android.os.Looper;
 import android.os.Parcel;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -28,8 +27,10 @@ import java.util.zip.CRC32;
  *
  * <p>The browser's started count goes to {@link Screen#browserCount}; when {@code :browser}'s binder dies the count is 0
  * (a dead process holds the app in the front no longer) and every tab and generation it had is ended. The main
- * process sends {@code :browser} its defaults (the localhost toggle off, every compatibility mode off, no texts) on
- * HELLO. A page message waits for the main thread only within {@link RelayBudget} (A4-6 review): past it, it is dropped
+ * process sends {@code :browser} the CONFIG of Rust's last {@code b_config} (the localhost toggle, the compatibility
+ * modes, the browser's texts in the app's language) on HELLO and again on every change; before the first one it sends
+ * none, and {@code :browser} draws and opens nothing (2026-12-05 A4-8; before, A4-6 sent its defaults — toggle off,
+ * modes off, no texts — on HELLO). A page message waits for the main thread only within {@link RelayBudget} (A4-6 review): past it, it is dropped
  * unread on the Binder thread.
  *
  * <p>2026-12-05 A4-7 (spec/15 §7.5): every frame the link takes goes on to Rust's document host as a page input
@@ -57,6 +58,14 @@ public final class WalletService extends Service {
     @Override
     public boolean onUnbind(Intent intent) {
         return false;
+    }
+
+    /**
+     * Rust's settings and texts for {@code :browser} (2026-12-05 A4-8, the main thread; {@link Screen}'s
+     * {@code b_config}): kept for every later HELLO and sent to the current link at once.
+     */
+    static void config(RelayFrame frame) {
+        RELAY.config(frame);
     }
 
     /**
@@ -161,6 +170,10 @@ public final class WalletService extends Service {
         private int count;
         private int replies;
         private int repliesDropped;
+        /** The CONFIG of Rust's last {@code b_config} (2026-12-05 A4-8), or null. */
+        private RelayFrame config;
+        private int configs;
+        private int configsFailed;
 
         void hello(Binder from, IBinder binder) {
             if (browser != null) {
@@ -184,8 +197,20 @@ public final class WalletService extends Service {
             links++;
             // 2026-12-05 A4-7: Rust's document host starts this link (every tab of an older one ended).
             Screen.send(PageWire.link(links));
-            // A4-6: the defaults until the settings reach :browser (A4-8): localhost toggle off, every mode off, no text.
-            RelayParcel.send(binder, RelayFrame.config(0, "off,off,off".getBytes(StandardCharsets.US_ASCII), new byte[0]));
+            // 2026-12-05 A4-8: Rust's last settings and texts (Screen's b_config); none yet, none sent — :browser draws
+            // and opens nothing until they come (config). Before (A4-6), the defaults: toggle off, modes off, no text.
+            if (config != null) {
+                RelayParcel.send(binder, config);
+            }
+        }
+
+        /** Rust's settings and texts for {@code :browser} (2026-12-05 A4-8): kept and sent to the current link. */
+        void config(RelayFrame frame) {
+            config = frame;
+            configs++;
+            if (browser != null && !RelayParcel.send(browser, frame)) {
+                configsFailed++;
+            }
         }
 
         void refused(int why) {
@@ -297,6 +322,9 @@ public final class WalletService extends Service {
                     + budget.refused() + " waiting=" + budget.frames() + " bad_regions=" + RelayParcel.badRegions());
             writer.println("relay last_message length=" + lastLength + " crc32=" + Long.toHexString(lastCrc));
             writer.println("relay replies sent=" + replies + " dropped=" + repliesDropped);
+            writer.println("relay config known=" + (config != null) + " localhost="
+                    + (config != null && (config.flags & RelayFrame.FLAG_LOCALHOST) != 0) + " taken=" + configs
+                    + " failed=" + configsFailed);
             for (Map.Entry<Integer, Integer> tab : tabs.entrySet()) {
                 writer.println("relay tab " + tab.getKey() + " gen=" + tab.getValue());
             }

@@ -88,6 +88,14 @@ public final class JvmTests {
         run("page rate: 40 messages and 4 MiB a second per tab", RelayTests::pageRate);
         run("origin of a navigation's URL", RelayTests::originOf);
         run("page inputs and texts are the bytes Rust reads and writes", RelayTests::pageWire);
+        // 2026-12-05 A4-8 (spec/15 §7.1-§7.4): the in-app browser's frame.
+        run("browser texts: b_config to CONFIG to :browser, bounds refused, one-pass fill", BrowserTests::config);
+        run("page text in the browser's frame is escaped as yw-core escapes it", BrowserTests::clean);
+        run("navigations: https, loopback only with the toggle, every other scheme refused", BrowserTests::verdicts);
+        run("typed addresses: https added, IDN to ASCII, whitespace and user names refused", BrowserTests::typed);
+        run("the address bar shows the origin only, in full, or no origin", BrowserTests::shown);
+        run("downloads: https only, at most 256 MiB", BrowserTests::downloads);
+        run("eight tabs at most, the shown tab moves on", BrowserTests::tabList);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);

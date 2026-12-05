@@ -1444,6 +1444,47 @@
 | CONNECT_NETWORK | 현재 네트워크 | Current network |
 | CONNECT_ORIGIN | 요청 출처 | Requested by |
 
+<!-- catalogue: yw_engine::browser::tab::text -->
+
+| 이름 | 한국어 | English |
+|---|---|---|
+| OPEN | 앱 내 브라우저 | In-app browser |
+| ADDRESS_HINT | https:// 주소를 입력하세요 | Enter an https:// address |
+| GO | 열기 | Go |
+| BACK | 뒤로 | Back |
+| FORWARD | 앞으로 | Forward |
+| RELOAD | 새로 고침 | Reload |
+| TABS | 탭 {0}/{1} | Tabs {0}/{1} |
+| NEW_TAB | 새 탭 | New tab |
+| CLOSE_TAB | 닫기 | Close |
+| TAB_LIST | 열린 탭 | Open tabs |
+| EMPTY_TAB | 빈 탭 — 주소를 누르세요 | Empty tab — tap the address |
+| NO_ORIGIN | 출처 없음 | No origin |
+| TABS_FULL | 탭은 8개까지 열 수 있습니다. 탭을 하나 닫은 뒤 다시 하세요. | At most 8 tabs can be open. Close a tab, then try again. |
+| REFUSED | 이 주소는 열지 않습니다. 앱 내 브라우저는 https:// 주소만 엽니다. | This address is not opened. The in-app browser opens https:// addresses only. |
+| REFUSED_LOCALHOST | http://localhost와 http://127.0.0.1은 설정에서 localhost dApp 연결을 켰을 때만 엽니다. | http://localhost and http://127.0.0.1 open only while localhost dApps are allowed in the settings. |
+| DIALOG_FROM | {0} 페이지의 글 | Message from the page {0} |
+| DIALOG_NOTE | 웹 페이지가 쓴 글입니다. 지갑의 창이 아닙니다. 승인은 지갑의 승인 창에서만 합니다. | A web page wrote this. It is not a wallet window. Approvals happen only in the wallet's approval window. |
+| OK | 확인 | OK |
+| CANCEL | 취소 | Cancel |
+| LEAVE_TITLE | 이 페이지를 떠날까요? | Leave this page? |
+| LEAVE | 떠나기 | Leave |
+| STAY | 머무르기 | Stay |
+| DOWNLOAD_TITLE | 파일을 내려받을까요? | Download this file? |
+| DOWNLOAD_FROM | 보낸 페이지: {0} | Offered by: {0} |
+| DOWNLOAD_NAME | 파일 이름: {0} | File name: {0} |
+| DOWNLOAD_SIZE | 크기: {0}바이트 | Size: {0} bytes |
+| DOWNLOAD_SIZE_UNKNOWN | 크기: 알 수 없음 | Size: unknown |
+| DOWNLOAD_NOTE | 저장할 곳은 직접 고릅니다. 앱은 받은 파일을 열지 않습니다. 모르는 곳에서 받은 APK는 설치하지 마세요. | You choose where it is saved. The app never opens a downloaded file. Do not install an APK from a source you do not know. |
+| DOWNLOAD_SAVE | 저장할 곳 고르기 | Choose where to save |
+| DOWNLOAD_DONE | 저장했습니다. 앱은 이 파일을 열지 않습니다. | Saved. The app does not open this file. |
+| DOWNLOAD_FAILED | 내려받지 못했습니다. | The download failed. |
+| DOWNLOAD_REFUSED | 이 파일은 내려받지 않습니다. https:// 주소의 256 MiB 이하 파일만 받습니다. | This file is not downloaded. Only files of at most 256 MiB from https:// addresses are. |
+| DOWNLOAD_BUSY | 저장하는 중입니다… | Saving… |
+| OLD_WEBVIEW_TITLE | WebView를 업데이트하세요 | Update WebView |
+| OLD_WEBVIEW_BODY | 이 기기의 Android System WebView에는 앱 내 브라우저가 쓰는 기능(문서 시작 스크립트, 메시지 리스너, 따로 된 렌더러 프로세스)이 없어 브라우저를 열지 않습니다. Play 스토어에서 Android System WebView를 업데이트한 뒤 다시 여세요. 지갑의 다른 기능은 그대로 쓸 수 있습니다. | This device's Android System WebView lacks what the in-app browser needs (document-start scripts, message listeners, a separate renderer process), so the browser does not open. Update Android System WebView in the Play Store, then open it again. The rest of the wallet works as before. |
+| CLOSE | 닫기 | Close |
+
 <!-- catalogue: yw_engine::btc::text -->
 
 | 이름 | 한국어 | English |
