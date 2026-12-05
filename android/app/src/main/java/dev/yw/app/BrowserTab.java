@@ -103,6 +103,13 @@ final class BrowserTab implements BrowserLink.Tab {
     private WebView web;
     /** The loopback origin the app opened in this tab (A4-1 review), or null. */
     private String openedLoopback;
+    /**
+     * The URL of the last document that committed in this tab's main frame (2026-12-06 A4-8 review: what the address
+     * line, the tab list and the download question show), or null before the first. Never {@code WebView.getUrl()},
+     * which is Chromium's visible URL: for a load the browser started it is the pending one, before it commits and
+     * even when it never does (a page's {@code beforeunload} answered "stay", a download, a 204, a refused redirect).
+     */
+    private String committed;
     private final DocGenerations gens = new DocGenerations();
     private final PageRate rate = new PageRate();
     private JavaScriptReplyProxy proxy;
@@ -205,16 +212,27 @@ final class BrowserTab implements BrowserLink.Tab {
             return;
         }
         openedLoopback = null;
-        if (web != null && BrowserUrl.verdict(web.getUrl(), false) == BrowserUrl.REFUSED_LOCALHOST) {
+        // 2026-12-06 A4-8 review: the committed document and the pending one (either may be the loopback page).
+        if (web != null && (BrowserUrl.verdict(committed, false) == BrowserUrl.REFUSED_LOCALHOST
+                || BrowserUrl.verdict(web.getUrl(), false) == BrowserUrl.REFUSED_LOCALHOST)) {
             web.stopLoading();
             web.loadUrl(BrowserUrl.BLANK_URL);
             host.refused(this, BrowserUrl.REFUSED_LOCALHOST);
         }
     }
 
-    /** The URL of the document shown (WebView's), or null. */
+    /**
+     * The URL of the committed document ({@link #committed}), or null: the source of the address line, the tab list and
+     * the download question (2026-12-06 A4-8 review; before, {@code WebView.getUrl()}, which showed a typed address
+     * before it committed and kept it over the old page when it never did).
+     */
     String url() {
-        return web == null ? null : web.getUrl();
+        return web == null ? null : committed;
+    }
+
+    /** A new window's tab shows the opener's empty document: "no origin" until its first commit. */
+    private void windowOpened() {
+        committed = BrowserUrl.BLANK_URL;
     }
 
     boolean canGoBack() {
@@ -238,7 +256,7 @@ final class BrowserTab implements BrowserLink.Tab {
     }
 
     void reload() {
-        if (web != null && web.getUrl() != null) {
+        if (web != null && committed != null) {
             web.reload();
         }
     }
@@ -450,9 +468,15 @@ final class BrowserTab implements BrowserLink.Tab {
             }
         }
 
+        /**
+         * A navigation of the main frame committed (a new document, a history entry of the same one, an error page):
+         * the one place {@link #committed} is set (2026-12-06 A4-8 review). WebView calls it only for a commit of the
+         * primary main frame; a load that ends without one (stopped, a download, a 204, refused) never reaches it.
+         */
         @Override
         public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
             if (view == web) {
+                committed = url;
                 host.changed(BrowserTab.this);
             }
         }
@@ -471,6 +495,7 @@ final class BrowserTab implements BrowserLink.Tab {
             renderersGone++;
             ended(gens.end());
             web = null;
+            committed = null;
             view.destroy();
             if (!make()) {
                 host.closeWindow(BrowserTab.this);
@@ -515,6 +540,7 @@ final class BrowserTab implements BrowserLink.Tab {
                 return false;
             }
             // A4-1 decision (1): the new WebView has its registrations (make) before it is handed over.
+            opened.windowOpened();
             WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
             transport.setWebView(opened.web);
             resultMsg.sendToTarget();

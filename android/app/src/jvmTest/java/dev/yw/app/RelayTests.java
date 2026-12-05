@@ -609,8 +609,13 @@ final class RelayTests {
         check("https://example.com:8443".equals(OriginRule.of("https://example.com:8443/")), "port");
         check("http://127.0.0.1:5173".equals(OriginRule.of("http://127.0.0.1:5173/x")), "http");
         check("http://localhost".equals(OriginRule.of("HTTP://localhost:80")), "http default port");
+        // 2026-12-06 A4-8 review: java.net.URI has no host for a label with _; read by hand.
+        check("https://a_b.example.com".equals(OriginRule.of("https://A_B.example.com/p")), "a host with _");
+        check("https://a_b.example.com:8443".equals(OriginRule.of("https://a_b.example.com:8443/")), "with a port");
+        check("https://a_b.example.com".equals(OriginRule.of("https://a_b.example.com:443/")), "its default port");
         String[] none = {null, "", "about:blank", "data:text/html,x", "file:///x", "https://u@example.com/",
-            "https:///x", "not a url", "javascript:alert(1)"};
+            "https:///x", "not a url", "javascript:alert(1)", "https://u@a_b.example.com/", "https://a_b.example.com:/",
+            "https://a_b.example.com:123456/", "https://a_b.ex!ample.com/", "https://a_b.example.com:80x/"};
         for (String url : none) {
             check(OriginRule.of(url) == null, "no origin " + url);
         }

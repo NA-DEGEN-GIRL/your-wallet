@@ -19,7 +19,10 @@ import javax.net.ssl.HttpsURLConnection;
  * One download of the in-app browser into the place the user picked (spec/15 §7.3; 2026-12-05 A4-8), on a thread of its
  * own in {@code :browser}. Only {@code https://} (every redirect too, at most {@link #REDIRECTS_MAX}, each checked by
  * {@link BrowserUrl#download}), at most {@link BrowserUrl#DOWNLOAD_MAX} bytes (the announced length and what arrives),
- * with the tab's cookies for that URL (WebView's own store in {@code :browser}) and WebView's user agent; the system's
+ * with the tab's cookies for that URL (WebView's own store in {@code :browser}) only while every hop so far is the
+ * origin of the page the tab showed when it asked ({@link BrowserUrl#downloadCookies}; 2026-12-06 A4-8 review: before,
+ * every hop got every cookie the store held for it, so a page could make {@code :browser} send another site's
+ * {@code SameSite=Strict} cookies) and WebView's user agent; the system's
  * trust store and the app's network security config, as every connection of the app. The bytes go into the document
  * the system's save dialog made ({@code ACTION_CREATE_DOCUMENT}); a failed download deletes that document. The file is
  * never opened, by any app (no view intent, no notification, no MIME type from the page: the document's type is
@@ -39,13 +42,15 @@ final class BrowserDownload implements Runnable {
 
     private final ContentResolver resolver;
     private final String url;
+    private final String pageOrigin;
     private final String userAgent;
     private final Uri target;
     private final Done done;
 
-    BrowserDownload(ContentResolver resolver, String url, String userAgent, Uri target, Done done) {
+    BrowserDownload(ContentResolver resolver, String url, String pageOrigin, String userAgent, Uri target, Done done) {
         this.resolver = resolver;
         this.url = url;
+        this.pageOrigin = pageOrigin;
         this.userAgent = userAgent;
         this.target = target;
         this.done = done;
@@ -78,6 +83,7 @@ final class BrowserDownload implements Runnable {
 
     private boolean fetch() throws IOException {
         String next = url;
+        boolean cookies = true;
         for (int hop = 0; hop <= REDIRECTS_MAX; hop++) {
             if (!BrowserUrl.download(next, -1)) {
                 return false;
@@ -95,9 +101,11 @@ final class BrowserDownload implements Runnable {
                 if (userAgent != null && !userAgent.isEmpty()) {
                     connection.setRequestProperty("User-Agent", userAgent);
                 }
-                String cookies = CookieManager.getInstance().getCookie(next);
-                if (cookies != null && !cookies.isEmpty()) {
-                    connection.setRequestProperty("Cookie", cookies);
+                // Once a hop leaves the page's origin, no later hop gets cookies (even back on it).
+                cookies = cookies && BrowserUrl.downloadCookies(pageOrigin, next);
+                String sent = cookies ? CookieManager.getInstance().getCookie(next) : null;
+                if (sent != null && !sent.isEmpty()) {
+                    connection.setRequestProperty("Cookie", sent);
                 }
                 int status = connection.getResponseCode();
                 if (status >= 300 && status < 400) {

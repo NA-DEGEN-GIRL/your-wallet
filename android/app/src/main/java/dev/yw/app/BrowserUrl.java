@@ -17,7 +17,11 @@ import java.util.Locale;
  *       a control character or a user name refuses it.
  *   <li>The address bar shows the document's origin only ({@code scheme://host[:port]}, ASCII, the host lowercased),
  *       in full, or "no origin" for any other URL — never a path, a title or other page text.
- *   <li>A download comes only from an {@code https://} origin of the same form and is at most {@link #DOWNLOAD_MAX}.
+ *   <li>A download comes only from an {@code https://} origin of the same form and is at most {@link #DOWNLOAD_MAX};
+ *       its question shows the tab's page and the file's origin, and only a request to the page's own origin carries
+ *       cookies (2026-12-06 A4-8 review).
+ *   <li>A host with {@code _} in a label is a host ({@link OriginRule#of} reads such an authority by hand, 2026-12-06
+ *       A4-8 review: {@code java.net.URI} has no host for it, so it was refused and shown as "no origin").
  * </ul>
  *
  * Platform-neutral: tested by the JVM runner.
@@ -170,5 +174,27 @@ final class BrowserUrl {
     static boolean download(String url, long length) {
         String origin = OriginRule.of(url);
         return origin != null && OriginRule.https(origin) && length <= DOWNLOAD_MAX;
+    }
+
+    /**
+     * The download question's two origins (2026-12-06 A4-8 review): {@code [0]} the page the tab shows (its committed
+     * document, the line "page in this tab"), {@code [1]} the file's address; each the shown origin or null ("no
+     * origin"). They differ when a page offers a file from another host, and both are drawn — before, only the file's
+     * origin was, under the label "offered by".
+     */
+    static String[] downloadOrigins(String pageUrl, String fileUrl) {
+        return new String[] {shown(pageUrl), shown(fileUrl)};
+    }
+
+    /**
+     * Whether the download's request to {@code hopUrl} carries the tab's cookies (2026-12-06 A4-8 review): only when
+     * its origin is {@code pageOrigin}, the shown origin of the page the tab showed when it asked — never for a file
+     * of another origin (a page cannot make {@code :browser} send another site's cookies, {@code SameSite=Strict}
+     * ones included, as WebView's own request would not). The caller stops sending them after the first hop that
+     * fails this. Cost: a download from another host of the same site, or a typed address of another origin, goes
+     * without cookies.
+     */
+    static boolean downloadCookies(String pageOrigin, String hopUrl) {
+        return pageOrigin != null && OriginRule.https(pageOrigin) && pageOrigin.equals(OriginRule.of(hopUrl));
     }
 }

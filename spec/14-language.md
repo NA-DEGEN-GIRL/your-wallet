@@ -1471,7 +1471,8 @@
 | LEAVE | 떠나기 | Leave |
 | STAY | 머무르기 | Stay |
 | DOWNLOAD_TITLE | 파일을 내려받을까요? | Download this file? |
-| DOWNLOAD_FROM | 보낸 페이지: {0} | Offered by: {0} |
+| DOWNLOAD_FROM | 이 탭의 페이지: {0} | Page in this tab: {0} |
+| DOWNLOAD_FILE | 파일의 주소: {0} | File address: {0} |
 | DOWNLOAD_NAME | 파일 이름: {0} | File name: {0} |
 | DOWNLOAD_SIZE | 크기: {0}바이트 | Size: {0} bytes |
 | DOWNLOAD_SIZE_UNKNOWN | 크기: 알 수 없음 | Size: unknown |

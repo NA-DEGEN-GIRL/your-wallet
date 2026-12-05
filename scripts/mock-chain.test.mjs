@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { base58Decode, base58Encode, blake2b, hex, keccak256, onCurve, rlpDecode, rlpEncode, segwitScript } from "./lib/mock-crypto.mjs";
 import {
-  ALL_HOSTS, APP_HOST, BIND, BTC, LAB_PAGE, BTC_FUNDED, EVM_GENESIS, FIXED_HOSTS, GUEST, LEAF_HOSTS, MOCK_HOST, SOL_GENESIS, UNTRUSTED_HOST, WRONG_HOST, ZEC,
+  ALL_HOSTS, APP_HOST, BIND, BTC, LAB_FILE, LAB_PAGE, BTC_FUNDED, EVM_GENESIS, FIXED_HOSTS, GUEST, LEAF_HOSTS, MOCK_HOST, SOL_GENESIS, UNTRUSTED_HOST, WRONG_HOST, ZEC,
   EVM_DEPOSIT_BLOCK, EVM_DEPOSIT_SENDER, SOL_T22_MINT, SPL_MINTS, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, associatedTokenAddress, solDepositSignature, createMock, decodeBtc, decodeZec, fundingTx, listText, parseArguments, solBlockhash, solMessageBlockhash, solMessageFee, startMock,
 } from "./mock-chain.mjs";
 
@@ -668,13 +668,18 @@ test("HyperCore, the LLM shape and the not yet mocked hosts", async () => {
   });
 });
 
-test("the lab page: GET /lab/page only (2026-12-05 A4-6)", async () => {
+test("the lab page and file: GET /lab/page and /lab/file only (2026-12-05 A4-6, 2026-12-06 A4-8 review)", async () => {
   await withServer(async ({ port, state }) => {
     const page = await ask(port, { method: "GET", target: "/lab/page" });
     assert.deepEqual([page.status, page.headers["content-type"], page.text], [200, "text/html; charset=utf-8", LAB_PAGE]);
     assert.equal((await ask(port, { method: "GET", host: APP_HOST, target: "/lab/page" })).status, 200);
     assert.equal((await ask(port, { method: "POST", target: "/lab/page", body: {} })).status, 404);
     assert.equal((await ask(port, { method: "GET", target: "/lab/other" })).status, 404);
+    // 2026-12-06 A4-8 review: the attachment.
+    const file = await ask(port, { method: "GET", host: APP_HOST, target: "/lab/file" });
+    assert.deepEqual([file.status, file.headers["content-type"], file.headers["content-disposition"], file.text],
+      [200, "application/octet-stream", "attachment; filename=\"lab.bin\"", LAB_FILE]);
+    assert.equal((await ask(port, { method: "POST", target: "/lab/file", body: {} })).status, 404);
     assert.equal((await ask(port, { method: "GET", target: "/lab/page/x" })).status, 404);
     assert.equal(state.sends.length, 0);
   });

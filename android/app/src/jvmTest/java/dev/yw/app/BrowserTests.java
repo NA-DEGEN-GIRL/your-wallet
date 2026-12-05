@@ -88,7 +88,7 @@ final class BrowserTests {
     static void verdicts() {
         String[] open = {
             "https://example.com/", "https://EXAMPLE.com/a?b#c", "https://a.example.com:8443/", "https://xn--bcher-kva.example/",
-            "https://example.com:443/x",
+            "https://example.com:443/x", "https://a_b.example.com/", "https://_dmarc.example.com:8443/x",
         };
         for (String url : open) {
             check(BrowserUrl.verdict(url, false) == BrowserUrl.OPEN, "open: " + url);
@@ -104,6 +104,8 @@ final class BrowserTests {
             "http://example.com/", "http://[::1]:5173/", "http://10.0.2.2:5173/", "https://user@example.com/",
             "https://user:pw@example.com/", "https://[::1]/", "ftp://example.com/", "chrome://version",
             "about:srcdoc", "https:///x", "https://exa mple.com/", "market://details?id=x", "https://example.com:0/",
+            "https://a_b.example.com:/", "https://a_b.example.com:99999/", "https://a_b.example.com:8a/",
+            "https://a_b.ex!ample.com/", "https://u@a_b.example.com/", "https://A_B.example.com./",
         };
         for (String url : refused) {
             int verdict = BrowserUrl.verdict(url, true);
@@ -121,6 +123,9 @@ final class BrowserTests {
         check("http://localhost:5173/".equals(BrowserUrl.typed("http://localhost:5173/")), "loopback as typed");
         check("https://example.com".equals(BrowserUrl.typed("HTTPS://Example.COM")), "lowercased");
         check("https://xn--bcher-kva.example/x".equals(BrowserUrl.typed("b\u00FCcher.example/x")), "IDN to ASCII");
+        check("https://foo_bar.example.com".equals(BrowserUrl.typed("foo_bar.example.com"))
+                && BrowserUrl.verdict(BrowserUrl.typed("foo_bar.example.com"), false) == BrowserUrl.OPEN,
+                "a typed host with _ opens (2026-12-06 A4-8 review)");
         check(BrowserUrl.typed("javascript:alert(1)") != null
                 && BrowserUrl.verdict(BrowserUrl.typed("javascript:alert(1)"), true) == BrowserUrl.REFUSED,
                 "another scheme stays itself and is refused");
@@ -147,6 +152,9 @@ final class BrowserTests {
         check("https://example.com".equals(BrowserUrl.shown("https://example.com:443/")), "the default port dropped");
         check("http://localhost:5173".equals(BrowserUrl.shown("http://localhost:5173/")), "loopback");
         check("https://xn--80ak6aa92e.com".equals(BrowserUrl.shown("https://xn--80ak6aa92e.com/")), "punycode stays");
+        check("https://a_b.example.com".equals(BrowserUrl.shown("https://A_B.example.com/x")), "a host with _");
+        check("https://a_b.example.com:8443".equals(BrowserUrl.shown("https://a_b.example.com:8443/")),
+                "a host with _ and a port");
         check(BrowserUrl.shown("about:blank") == null, "about:blank: no origin");
         check(BrowserUrl.shown("data:text/html,x") == null && BrowserUrl.shown("blob:https://example.com/1") == null
                 && BrowserUrl.shown(null) == null && BrowserUrl.shown("http://example.com/") == null
@@ -178,6 +186,21 @@ final class BrowserTests {
         check(!BrowserUrl.download("data:application/octet-stream;base64,AA==", 1), "not data");
         check(!BrowserUrl.download("blob:https://example.com/0", 1), "not blob");
         check(!BrowserUrl.download(null, 1), "not null");
+        // 2026-12-06 A4-8 review: the question names the tab's page and the file's address, which may differ.
+        String[] two = BrowserUrl.downloadOrigins("https://evil.example/x?y", "https://github.com/a/b/releases/f.apk");
+        check("https://evil.example".equals(two[0]) && "https://github.com".equals(two[1]), "page and file differ");
+        String[] same = BrowserUrl.downloadOrigins("https://example.com/", "https://example.com/f.bin");
+        check(same[0].equals(same[1]), "page and file the same");
+        String[] none = BrowserUrl.downloadOrigins(null, "https://example.com/f.bin");
+        check(none[0] == null && "https://example.com".equals(none[1]), "an empty tab: no page origin");
+        check(BrowserUrl.downloadOrigins("about:blank", "https://example.com/f")[0] == null, "a blank page");
+        // Cookies only for the page's own origin.
+        check(BrowserUrl.downloadCookies("https://example.com", "https://example.com/f.bin"), "same origin: cookies");
+        check(!BrowserUrl.downloadCookies("https://evil.example", "https://example.com/f.bin"), "another origin: none");
+        check(!BrowserUrl.downloadCookies("https://example.com", "https://cdn.example.com/f"), "another host: none");
+        check(!BrowserUrl.downloadCookies("https://example.com", "https://example.com:8443/f"), "another port: none");
+        check(!BrowserUrl.downloadCookies(null, "https://example.com/f") && !BrowserUrl.downloadCookies(
+                "http://localhost:5173", "http://localhost:5173/f"), "no page or not https: none");
     }
 
     /** Eight tabs at most; the shown one moves on as tabs close. */

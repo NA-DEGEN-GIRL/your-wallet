@@ -959,6 +959,8 @@ async function readBody(request) {
 }
 /** The lab's empty page (`GET /lab/page`, any of our names). */
 export const LAB_PAGE = "<!doctype html><html><head><meta charset=\"utf-8\"><title>lab</title></head><body><p>lab page</p></body></html>";
+/** The lab's attachment (`GET /lab/file`, any of our names; 2026-12-06 A4-8 review). */
+export const LAB_FILE = "lab file\n";
 
 /** The request handler and its state; `options.record(line)` gets one JSON-able entry per request. */
 export function createMock(options = {}) {
@@ -1002,8 +1004,14 @@ export function createMock(options = {}) {
       // 2026-12-05 A4-6 (spec/09 §2.6): an empty https page for the in-app browser's lab rows; the page bridge is the app's,
       // and what the rows make the page send they type through WebView's remote debugging (debug builds only).
       if (parts[0] === "lab") {
+        // 2026-12-06 A4-8 review: `GET /lab/file` is a small attachment (a download that never commits a document: a
+        // typed address that downloads, a page that offers a file from another of our names).
         if (request.method === "GET" && parts.length === 2 && parts[1] === "page") send(200, "text/html; charset=utf-8", LAB_PAGE);
-        else send(404, "text/plain", "not found");
+        else if (request.method === "GET" && parts.length === 2 && parts[1] === "file") {
+          const body = Buffer.from(LAB_FILE, "utf8");
+          response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment; filename=\"lab.bin\"", "content-length": body.length, "x-mock": "1" });
+          response.end(body);
+        } else send(404, "text/plain", "not found");
         return;
       }
       if (host.startsWith("api.hyperliquid")) {

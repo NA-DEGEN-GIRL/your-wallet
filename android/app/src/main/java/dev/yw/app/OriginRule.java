@@ -90,8 +90,10 @@ final class OriginRule {
     /**
      * The origin of a URL in WebView's sourceOrigin form ({@code scheme://host[:port]}, scheme and host lowercased, the
      * scheme's default port dropped), or null when the URL has none of that form (another scheme, no host, userinfo, a
-     * URL that does not parse). Used only to compare the URL a navigation started with a generation's origin
-     * ({@link DocGenerations#pageStarted}); null compares equal to nothing.
+     * URL that does not parse). Used to compare the URL a navigation started with a generation's origin
+     * ({@link DocGenerations#pageStarted}; null compares equal to nothing) and by {@link BrowserUrl}'s verdict, shown
+     * origin and download rules, which then apply {@link #https} or {@link #loopback}. A host with {@code _}, which
+     * {@code java.net.URI} leaves without a host, is read from the authority by hand (2026-12-06 A4-8 review).
      */
     static String of(String url) {
         if (url == null) {
@@ -107,14 +109,56 @@ final class OriginRule {
         if (!"https".equals(scheme) && !"http".equals(scheme)) {
             return null;
         }
-        if (uri.getRawUserInfo() != null || uri.getHost() == null) {
+        if (uri.getRawUserInfo() != null) {
             return null;
         }
+        String host = uri.getHost();
         int port = uri.getPort();
+        if (host == null) {
+            // 2026-12-06 A4-8 review: java.net.URI has no host for a label with "_" (its authority is "registry
+            // based"), which spec/05 §4.7 and https() accept and WebView opens; such an authority is read here by hand.
+            String authority = uri.getRawAuthority();
+            int colon = authority == null ? -1 : authority.lastIndexOf(':');
+            host = authority == null ? null : colon < 0 ? authority : authority.substring(0, colon);
+            port = colon < 0 ? -1 : registryPort(authority.substring(colon + 1));
+            if (!registryHost(host) || (colon >= 0 && port < 0)) {
+                return null;
+            }
+        }
         if (("https".equals(scheme) && port == 443) || ("http".equals(scheme) && port == 80)) {
             port = -1;
         }
-        return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + (port < 0 ? "" : ":" + port);
+        return scheme + "://" + host.toLowerCase(Locale.ROOT) + (port < 0 ? "" : ":" + port);
+    }
+
+    /** A hand-read authority's host: letters, digits, {@code .}, {@code -} and {@code _} only (no user info, no IPv6). */
+    private static boolean registryHost(String host) {
+        if (host == null || host.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.'
+                    || c == '-' || c == '_';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** A hand-read authority's port (1–5 digits, at most 65535), or -1. */
+    private static int registryPort(String digits) {
+        if (digits.isEmpty() || digits.length() > 5) {
+            return -1;
+        }
+        for (int i = 0; i < digits.length(); i++) {
+            if (digits.charAt(i) < '0' || digits.charAt(i) > '9') {
+                return -1;
+            }
+        }
+        int value = Integer.parseInt(digits);
+        return value <= 65_535 ? value : -1;
     }
 
     private static boolean port(String digits, String refused) {

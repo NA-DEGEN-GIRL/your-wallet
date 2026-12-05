@@ -8,7 +8,9 @@
 //! one by its constant's name; a template's placeholders `{0}`, `{1}` are filled by Java in one
 //! pass (`BrowserTexts.fill`). No text here is ever built from page text: a page's own words
 //! appear only inside a page dialog's body, under [`text::DIALOG_FROM`] and
-//! [`text::DIALOG_NOTE`].
+//! [`text::DIALOG_NOTE`], and in a download's file name (and, drawn by `WebView` itself outside
+//! the browser's control, in a `<select>` list or a date, time or colour picker: spec/15 §7.4,
+//! 2026-12-06 A4-8 review).
 
 /// The catalogue (spec/14 §5 `yw_engine::browser::tab::text`).
 pub mod text {
@@ -63,8 +65,12 @@ pub mod text {
         STAY = "머무르기" / "Stay";
         /// The download question's title.
         DOWNLOAD_TITLE = "파일을 내려받을까요?" / "Download this file?";
-        /// The page that offers the file (its origin).
-        DOWNLOAD_FROM(1) = "보낸 페이지: {0}" / "Offered by: {0}";
+        /// The page the tab shows when a file is offered (its committed document's origin).
+        /// (2026-12-06 A4-8 review: before, "Offered by: {0}" over the file's own origin, which
+        /// named a host the page chose and not the page.)
+        DOWNLOAD_FROM(1) = "이 탭의 페이지: {0}" / "Page in this tab: {0}";
+        /// The file's address (its origin), next to the tab's page (2026-12-06 A4-8 review).
+        DOWNLOAD_FILE(1) = "파일의 주소: {0}" / "File address: {0}";
         /// The file's suggested name.
         DOWNLOAD_NAME(1) = "파일 이름: {0}" / "File name: {0}";
         /// The file's size in bytes.

@@ -50,14 +50,17 @@ import java.nio.charset.StandardCharsets;
  * <p>The frame (2026-12-05 A4-8, spec/15 §7.1, §7.3, §7.4): above the page area, outside it, the address bar — the shown
  * document's origin in full ({@link BrowserUrl#shown}: {@code scheme://host[:port]}, ASCII, the host in bold, left to
  * right, wrapped and never cut; "no origin" for {@code about:blank} and the like; never a path, a title or other page
- * text) — and the buttons back, forward, reload, the tab list ({@code n/8}) and a new tab; below them a line for the
- * browser's own notes. Tapping the address opens an edit (the system keyboard, no personalized learning) whose address
- * goes through {@link BrowserUrl#typed} and {@link BrowserUrl#verdict}. Up to {@link TabList#MAX} tabs over every
+ * text; the shown document is the committed one, {@link BrowserTab#url}, 2026-12-06 A4-8 review) — and the buttons
+ * back, forward, reload, the tab list ({@code n/8}, over every browser Activity) and a new tab; below them a line for
+ * the browser's own notes. Tapping the address opens an edit (the system keyboard, no personalized learning) holding
+ * the shown origin, whose address goes through {@link BrowserUrl#typed} and {@link BrowserUrl#verdict}. Up to
+ * {@link TabList#MAX} tabs over every
  * browser Activity; {@code window.open} (with a user gesture) is a new tab ({@link BrowserTab}). In the page area, over
  * the page: the tab list, the page dialogs ({@code alert}, {@code confirm}, {@code prompt}, {@code beforeunload}: the
  * asking page's origin, a line that this is a web page's text and not a wallet window, and the page's text cleaned by
  * {@link BrowserTexts#clean}; one at a time, only for the tab shown — any other is cancelled) and the download question
- * (the file's origin, cleaned name and size; saving goes to a place the user picks in the system's save dialog,
+ * (the tab's page origin and the file's, the cleaned name and size; saving goes to a place the user picks in the
+ * system's save dialog,
  * {@link BrowserDownload}; the file is never opened). Every text of the frame is the main process's ({@link
  * BrowserTexts}, CONFIG): until the first CONFIG nothing is drawn and no WebView is made.
  *
@@ -119,6 +122,8 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
     private int dialogKind;
     private BrowserTab dialogTab;
     private String downloadUrl;
+    /** The shown origin of the page the tab showed when the download was asked (its cookies' only origin). */
+    private String downloadPage;
     private String downloadAgent;
     private boolean downloading;
     // Counters for a debuggable build's dump.
@@ -380,8 +385,19 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         back.setEnabled(tab != null && tab.canGoBack());
         forward.setEnabled(tab != null && tab.canGoForward());
         reload.setEnabled(tab != null && tab.url() != null);
-        tabList.setText(texts.fill("TABS", Integer.toString(tabs.size()), Integer.toString(TabList.MAX)));
-        newTab.setEnabled(!tabs.full());
+        // 2026-12-06 A4-8 review: the count over every browser Activity (the link's), as addTab enforces it; before,
+        // this Activity's own, so a second Activity showed "4/8" and an enabled button while 8 were open.
+        tabList.setText(texts.fill("TABS", Integer.toString(openTabs()), Integer.toString(TabList.MAX)));
+        newTab.setEnabled(canAddTab());
+    }
+
+    /** The tabs open in {@code :browser} (every Activity's; at least this one's). */
+    private int openTabs() {
+        return Math.max(tabs.size(), link.tabCount());
+    }
+
+    private boolean canAddTab() {
+        return !tabs.full() && openTabs() < TabList.MAX;
     }
 
     /** The shown document's origin with its host in bold, or the browser's own words (never page text). */
@@ -420,8 +436,10 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         }
         dismissOverlay();
         BrowserTab tab = tabs.current();
-        String url = tab == null ? null : tab.url();
-        edit.setText(url == null || BrowserUrl.BLANK_URL.equals(url) ? "" : url);
+        // 2026-12-06 A4-8 review: the shown origin only, as the address line (before, the committed document's whole
+        // URL, whose path, query and fragment the page chooses, in the frame's place).
+        String origin = tab == null ? null : BrowserUrl.shown(tab.url());
+        edit.setText(origin == null ? "" : origin);
         address.setVisibility(View.GONE);
         editRow.setVisibility(View.VISIBLE);
         edit.requestFocus();
@@ -479,7 +497,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
 
     /** A new tab shown, or null (8 tabs open: noted). */
     private BrowserTab addTab() {
-        if (tabs.full() || link.tabCount() >= TabList.MAX) {
+        if (!canAddTab()) {
             tabsRefused++;
             showNote("TABS_FULL");
             return null;
@@ -585,7 +603,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
             card.addView(row);
         }
         Button add = button(texts.get("NEW_TAB"));
-        add.setEnabled(!tabs.full());
+        add.setEnabled(canAddTab());
         add.setOnClickListener(view -> {
             dismissOverlay();
             if (addTab() != null) {
@@ -611,7 +629,10 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
             title.setTypeface(Typeface.DEFAULT_BOLD);
             card.addView(title);
         }
-        String origin = BrowserUrl.shown(at);
+        // 2026-12-06 A4-8 review: a leave question names the page being left, the tab's committed document. WebView's
+        // url for onJsBeforeUnload is the visible one — for a typed address, the pending address (seen on sp37: the
+        // question said the typed origin's page asked); alert, confirm and prompt get the asking frame's own URL.
+        String origin = BrowserUrl.shown(kind == BrowserTab.LEAVE ? tab.url() : at);
         TextView from = text(texts.fill("DIALOG_FROM", origin == null ? texts.get("NO_ORIGIN") : origin), 15, INK);
         from.setTypeface(Typeface.DEFAULT_BOLD);
         from.setTextDirection(View.TEXT_DIRECTION_LTR);
@@ -683,10 +704,16 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
             }
         }
         removeOverlay();
+        // 2026-12-06 A4-8 review: a leave question answered "stay" ends a load that never commits; the frame is drawn
+        // again from the committed document.
+        redraw();
     }
 
     @Override
     public void download(BrowserTab tab, String url, String userAgent, String disposition, String mime, long length) {
+        // 2026-12-06 A4-8 review: a load that turned out to be a download never commits; the frame is drawn again from
+        // the committed document (a typed address that downloads leaves the old page's origin in the address line).
+        redraw();
         if (downloading || overlay != null || tab != tabs.current()) {
             showNote("DOWNLOAD_BUSY");
             return;
@@ -702,10 +729,17 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         TextView title = text(texts.get("DOWNLOAD_TITLE"), 18, INK);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(title);
-        String origin = BrowserUrl.shown(url);
-        TextView from = text(texts.fill("DOWNLOAD_FROM", origin == null ? texts.get("NO_ORIGIN") : origin), 15, INK);
+        // 2026-12-06 A4-8 review: the page the tab shows and the file's address, each with its own line; before, the
+        // file's origin alone under "offered by", so a page could offer a file from a trusted-looking host unnamed.
+        String[] origins = BrowserUrl.downloadOrigins(tab.url(), url);
+        String noOrigin = texts.get("NO_ORIGIN");
+        TextView from = text(texts.fill("DOWNLOAD_FROM", origins[0] == null ? noOrigin : origins[0]), 15, INK);
         from.setTextDirection(View.TEXT_DIRECTION_LTR);
         card.addView(from);
+        TextView file = text(texts.fill("DOWNLOAD_FILE", origins[1] == null ? noOrigin : origins[1]), 15, INK);
+        file.setTextDirection(View.TEXT_DIRECTION_LTR);
+        card.addView(file);
+        String pageOrigin = origins[0];
         card.addView(text(texts.fill("DOWNLOAD_NAME", name), 15, INK));
         card.addView(text(length >= 0 ? texts.fill("DOWNLOAD_SIZE", Long.toString(length))
                 : texts.get("DOWNLOAD_SIZE_UNKNOWN"), 15, INK));
@@ -719,7 +753,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         cancel.setOnClickListener(view -> dismissOverlay());
         buttons.addView(cancel);
         Button save = button(texts.get("DOWNLOAD_SAVE"));
-        save.setOnClickListener(view -> save(url, userAgent, name));
+        save.setOnClickListener(view -> save(url, pageOrigin, userAgent, name));
         buttons.addView(save);
         card.addView(buttons);
         downloadsAsked++;
@@ -727,7 +761,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
     }
 
     /** The system's save dialog: the user picks the place; the type is never the page's (no APK, no viewer). */
-    private void save(String url, String userAgent, String name) {
+    private void save(String url, String pageOrigin, String userAgent, String name) {
         removeOverlay();
         Intent pick = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         pick.addCategory(Intent.CATEGORY_OPENABLE);
@@ -736,6 +770,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         try {
             startActivityForResult(pick, REQUEST_SAVE);
             downloadUrl = url;
+            downloadPage = pageOrigin;
             downloadAgent = userAgent;
         } catch (ActivityNotFoundException none) {
             downloadsFailed++;
@@ -750,8 +785,10 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
             return;
         }
         String url = downloadUrl;
+        String page = downloadPage;
         String agent = downloadAgent;
         downloadUrl = null;
+        downloadPage = null;
         downloadAgent = null;
         Uri target = data == null ? null : data.getData();
         if (result != RESULT_OK || target == null || url == null || downloading) {
@@ -759,7 +796,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         }
         downloading = true;
         showNote("DOWNLOAD_BUSY");
-        new BrowserDownload(getContentResolver(), url, agent, target, ok -> {
+        new BrowserDownload(getContentResolver(), url, page, agent, target, ok -> {
             downloading = false;
             if (ok) {
                 downloadsDone++;
