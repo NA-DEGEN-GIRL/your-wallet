@@ -100,6 +100,8 @@ final class Screen {
     private static Object model;
     /** The main screen's browser button label of Rust's last {@code b_config} (2026-12-05 A4-8), or null. */
     private static String browserLabel;
+    /** The last site-data wipe count sent to {@code :browser} (2026-12-06 A4-8b; main thread). */
+    private static long wipesSent;
     /** The dot counts of {@link #model}'s credential edits by slot (2026-11-27 A3-3). */
     private static final Map<Long, Object> DOTS = new HashMap<>();
     private static MainActivity shown;
@@ -418,6 +420,13 @@ final class Screen {
                 // and for the main screen's browser button; a frame out of its bounds is not taken.
                 RelayFrame config = BrowserTexts.configFrame(frame);
                 if (config != null) {
+                    // 2026-12-06 A4-8b (spec/15 §7.3): one CONFIG with FLAG_WIPE per new wipe count (the count and
+                    // this field both start at 0 with the main process).
+                    long wipes = BrowserTexts.wipeCount(frame);
+                    if (wipes > wipesSent) {
+                        wipesSent = wipes;
+                        config = config.withFlags(config.flags | RelayFrame.FLAG_WIPE);
+                    }
                     browserLabel = Json.string(Json.get(frame, "texts"), "OPEN");
                     WalletService.config(config);
                     if (shown != null) {

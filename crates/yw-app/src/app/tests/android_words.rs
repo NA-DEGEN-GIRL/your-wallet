@@ -22,6 +22,7 @@ const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     secret_word_paste: false,
     rpc_json_import: false,
     browser_extension: false,
+    in_app_browser: true,
     open_folders: false,
     seen_all: true,
     loopback_ai: false,

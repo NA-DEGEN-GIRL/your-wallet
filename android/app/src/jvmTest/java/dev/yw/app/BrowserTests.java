@@ -20,7 +20,7 @@ final class BrowserTests {
                 + "\"texts\":{\"OPEN\":\"In-app browser\",\"TABS\":\"Tabs {0}/{1}\",\"DIALOG_FROM\":\"From {0}\"}}"));
         RelayFrame config = BrowserTexts.configFrame(frame);
         check(config != null && config.kind == RelayFrame.CONFIG, "a CONFIG");
-        check(config.flags == RelayFrame.FLAG_LOCALHOST, "the toggle");
+        check(config.flags == (RelayFrame.FLAG_LOCALHOST | RelayFrame.FLAG_SAFE_BROWSING), "the toggle (sb missing: on)");
         check("off,off,off".equals(new String(config.modes, StandardCharsets.US_ASCII)), "the modes");
         BrowserTexts texts = BrowserTexts.parse(config.texts);
         check(texts != null && "In-app browser".equals(texts.get("OPEN")), "a text by name");
@@ -29,7 +29,19 @@ final class BrowserTests {
         check("From {1}x".equals(BrowserTexts.fillTemplate("From {0}", "{1}x")), "one pass: a value is not read again");
         check("{2}".equals(BrowserTexts.fillTemplate("{2}", "a")), "a placeholder with no value stays");
         Object off = Json.parse(utf8("{\"t\":\"b_config\",\"localhost\":false,\"modes\":\"\",\"texts\":{\"OK\":\"OK\"}}"));
-        check(BrowserTexts.configFrame(off) != null && BrowserTexts.configFrame(off).flags == 0, "the toggle off");
+        check(BrowserTexts.configFrame(off) != null && BrowserTexts.configFrame(off).flags == RelayFrame.FLAG_SAFE_BROWSING,
+                "the toggle off");
+        // 2026-12-06 A4-8b: Safe Browsing off only by a JSON false; the wipe count read apart (no flag from Rust).
+        Object sbOff = Json.parse(utf8("{\"localhost\":false,\"modes\":\"rabby,phantom,xverse\",\"sb\":false,\"wipe\":3,"
+                + "\"texts\":{\"OK\":\"OK\"}}"));
+        RelayFrame noSb = BrowserTexts.configFrame(sbOff);
+        check(noSb != null && noSb.flags == 0, "Safe Browsing off");
+        check(BrowserTexts.wipeCount(sbOff) == 3 && BrowserTexts.wipeCount(off) == -1, "the wipe count");
+        check(BrowserTexts.wipeCount(Json.parse(utf8("{\"wipe\":-1}"))) == -1
+                && BrowserTexts.wipeCount(Json.parse(utf8("{\"wipe\":\"1\"}"))) == -1, "an odd wipe count");
+        RelayFrame wiped = noSb.withFlags(noSb.flags | RelayFrame.FLAG_WIPE);
+        check(wiped.flags == RelayFrame.FLAG_WIPE && wiped.texts == noSb.texts && wiped.modes == noSb.modes,
+                "withFlags keeps the rest");
         String[] refused = {
             "{\"modes\":\"off\",\"texts\":{\"OK\":\"OK\"}}",
             "{\"localhost\":1,\"modes\":\"off\",\"texts\":{\"OK\":\"OK\"}}",

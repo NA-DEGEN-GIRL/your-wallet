@@ -39,6 +39,9 @@ yw_core::texts! {
     /// The idle wipe of an unfinished flow.
     IDLE_WIPED = "오래 입력이 없어 입력하던 비밀번호·복구 단어·개인키를 지웠습니다. 처음부터 다시 진행하세요."
         / "Nothing was typed for a long time, so the password, recovery words and private key being entered were erased. Start again from the beginning.";
+    /// The notice after Settings `사이트 데이터 지우기` (2026-12-06 A4-8b, spec/15 §7.3; Android only).
+    BROWSER_WIPED = "앱 내 브라우저의 사이트 데이터(쿠키, 사이트 저장소, 캐시, 입력 기록)를 지웁니다. 브라우저가 열려 있으면 지금, 아니면 다음에 열 때 지웁니다. 지갑의 파일과 연결된 사이트 목록은 그대로입니다."
+        / "The in-app browser's site data (cookies, site storage, cache, form data) is being cleared: now if the browser is open, otherwise the next time it opens. The wallet's files and the connected-site list stay as they are.";
     /// Which passphrase is asked for: {0} count, {1} position.
     PASSPHRASE_FOR(2) = "복구 단어 {0}개 중 {1}번째의 passphrase를 입력하세요."
         / "Enter the passphrase of recovery phrase {1} of {0}.";

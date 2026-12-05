@@ -1,3 +1,5 @@
+| `browserModes` | string | 없음(= `"off,off,off"`) | 2026-12-06 A4-8b, [15] §7.2, [05] §2.12 Android. 앱 내 브라우저의 호환 모드 `<EVM>,<Solana>,<Bitcoin>`(낱말은 확장의 `COMPAT_MODES`·`SOL_COMPAT_MODES`·`BTC_COMPAT_MODES`), 하나라도 `off`가 아닐 때만 쓴다(직렬화 순서는 `language` 다음). 낱말이 셋이 아니거나 모르는 낱말 → 셋 다 `off` + 배너. Android의 설정 카드 `앱 내 브라우저`만 바꾸고 Windows는 그리지도 읽지도 않는다(확장의 모드는 확장의 저장소, §2.12). 새 최상위 키(§6.6). 보안 스냅숏(§6.7)에 넣지 않는다: 모드는 페이지에 보이는 이름만 바꾸고 승인 창이 그것을 보이며, 같은 UID의 `:browser`가 이 파일을 고쳐도 그 프로세스는 이미 자기 WebView를 쥐고 있다(§18 107).
+| `browserSafeBrowsing` | bool | 없음(= 켬) | 2026-12-06 A4-8b, [15] §7.3. 앱 내 브라우저의 WebView Safe Browsing, 껐을 때만 `false`로 쓴다(직렬화 순서는 `browserModes` 다음). bool이 아니면 켬 + 배너. Android만 쓴다. 새 최상위 키(§6.6), 보안 스냅숏 밖(위와 같은 이유).
 # yw-app 화면·동작
 
 상위 문서: [spec.md](../spec.md)

@@ -529,6 +529,10 @@ pub struct Wallet {
     /// inline). A test that needs other services swaps this field.
     pub(crate) services: Services,
     pub(crate) background: bool,
+    /// The in-app browser's site-data wipes asked since the start (2026-12-06 A4-8b, spec/15
+    /// §7.3; Android only): the shell sends `:browser` one wipe per new count
+    /// ([`Wallet::browser_wipes`]).
+    pub(crate) browser_wipes: u32,
     pub events: Option<Arc<crate::events::EventQueue>>,
     /// The time source of every `impl App` time read (2026-11-19, S4 B1a, spec/15 §11.4 S4;
     /// before, per-file `now_ms`/`now_unix_ms` wrappers over yw-win `time::monotonic_ms` and
@@ -762,10 +766,17 @@ impl Wallet {
         clock: Arc<dyn Clock>,
         now: u64,
     ) -> Self {
+        let mut settings = settings;
+        // 2026-12-06 (A4-8b, spec/15 §18 106 (9), spec/05 §4.6 Android): the localhost toggle
+        // lasts one process — each start begins with it off, whatever the file says.
+        if services.session_localhost {
+            settings.allow_localhost_dapps = false;
+        }
         Self {
             store,
             services,
             background,
+            browser_wipes: 0,
             events: None,
             clock,
             key_queue: Arc::new(KeyQueue::default()),
@@ -3913,8 +3924,24 @@ impl Wallet {
                     let mut settings = self.settings.clone();
                     settings.allow_localhost_dapps = false;
                     self.save_settings(settings, "allowLocalhostDapps");
+                    // 2026-12-06 (A4-8b, spec/15 §18 106 (9), spec/05 §4.6 Android): the loopback
+                    // sites' grants end with the toggle (a locked wallet: at the next unlock).
+                    self.disconnect_session_loopback_sites();
                 }
             }
+            CorePress::BrowserMode(choice) => {
+                if !self.settings.browser.modes.has(choice) {
+                    let mut settings = self.settings.clone();
+                    settings.browser.modes = settings.browser.modes.with(choice);
+                    self.save_settings(settings, crate::settings::BROWSER_MODES_KEY);
+                }
+            }
+            CorePress::SafeBrowsingToggle(checked) => {
+                let mut settings = self.settings.clone();
+                settings.browser.safe_browsing = checked.unwrap_or(true);
+                self.save_settings(settings, crate::settings::SAFE_BROWSING_KEY);
+            }
+            CorePress::BrowserWipe => self.browser_wipe(),
             CorePress::AutolaunchToggle(checked) => {
                 let mut settings = self.settings.clone();
                 settings.browser_auto_launch = checked.unwrap_or(true);

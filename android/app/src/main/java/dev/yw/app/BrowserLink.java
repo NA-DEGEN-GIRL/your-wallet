@@ -70,6 +70,10 @@ final class BrowserLink implements LinkCore.Wire {
     private boolean configured;
     private boolean localhost;
     private String modes = "off,off,off";
+    /** WebView Safe Browsing (2026-12-06 A4-8b, §7.3): on until a CONFIG says otherwise. */
+    private boolean safeBrowsing = true;
+    /** Site-data wipes done (a debuggable build's dump). */
+    private int wipes;
     private BrowserTexts texts = BrowserTexts.NONE;
     /** Told on every CONFIG taken (the browser Activities, 2026-12-05 A4-8). */
     private final List<Runnable> listeners = new ArrayList<>();
@@ -134,6 +138,10 @@ final class BrowserLink implements LinkCore.Wire {
 
     boolean localhost() {
         return localhost;
+    }
+
+    boolean safeBrowsing() {
+        return safeBrowsing;
     }
 
     String modes() {
@@ -258,8 +266,14 @@ final class BrowserLink implements LinkCore.Wire {
                 refused++;
                 return;
             }
+            // 2026-12-06 A4-8b (§7.3): the wipe first, before any listener makes or redraws a tab.
+            if ((frame.flags & RelayFrame.FLAG_WIPE) != 0) {
+                BrowserSiteData.wipe(app);
+                wipes++;
+            }
             configured = true;
             localhost = (frame.flags & RelayFrame.FLAG_LOCALHOST) != 0;
+            safeBrowsing = (frame.flags & RelayFrame.FLAG_SAFE_BROWSING) != 0;
             modes = new String(frame.modes, StandardCharsets.US_ASCII);
             texts = read;
             for (Runnable listener : new ArrayList<>(listeners)) {
@@ -278,7 +292,8 @@ final class BrowserLink implements LinkCore.Wire {
         writer.println("link linked=" + linked() + " configured=" + configured + " links=" + core.links + " losses="
                 + core.losses + " started=" + core.started() + " tabs=" + core.tabs());
         writer.println("link sent=" + core.sent + " failed=" + core.failed + " relinks=" + core.relinks
-                + " refused_hellos=" + core.refusedHellos + " refused=" + refused + " replies=" + replies);
+                + " refused_hellos=" + core.refusedHellos + " refused=" + refused + " replies=" + replies
+                + " wipes=" + wipes + " safe_browsing=" + safeBrowsing);
     }
 
     /** {@code :browser}'s binder: CONFIG and REPLY from the main process. Runs on a Binder thread. */

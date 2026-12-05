@@ -627,6 +627,7 @@ pub fn windows_services() -> Services {
         // 2026-11-28 (A3-7 review, spec/15 §8.5, §18 4): off, so the approval flows are as before.
         seen_all: PlatformFlags::WINDOWS.seen_all,
         biometrics: false,
+        session_localhost: false,
     }
 }
 

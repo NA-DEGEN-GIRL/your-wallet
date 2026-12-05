@@ -58,6 +58,7 @@ fn host() -> UiHost {
             ua_platform: "android",
             seen_all: true,
             biometrics: false,
+            session_localhost: false,
         },
         false,
         Settings::default(),
@@ -475,6 +476,7 @@ fn unlocked_host() -> (UiHost, Arc<ManualClock>) {
             ua_platform: "android",
             seen_all: true,
             biometrics: false,
+            session_localhost: false,
         },
         false,
         Settings::default(),
@@ -950,7 +952,9 @@ fn the_browser_config_follows_the_toggle_and_the_language() {
     let _ = host.start();
     let first = String::from_utf8(host.take_browser_config().unwrap()).unwrap();
     assert!(
-        first.starts_with(r#"{"t":"b_config","localhost":false,"modes":"off,off,off","texts":{"#),
+        first.starts_with(
+            r#"{"t":"b_config","localhost":false,"modes":"off,off,off","sb":true,"wipe":0,"texts":{"#
+        ),
         "{first}"
     );
     for entry in yw_engine::browser::tab::text::ALL {
@@ -968,6 +972,23 @@ fn the_browser_config_follows_the_toggle_and_the_language() {
     host.wallet_mut().settings.allow_localhost_dapps = true;
     let on = String::from_utf8(host.take_browser_config().unwrap()).unwrap();
     assert!(on.contains(r#""localhost":true"#), "{on}");
+    assert!(host.take_browser_config().is_none());
+    // 2026-12-06 (A4-8b): the settings' modes and Safe Browsing, and one more frame per wipe.
+    host.wallet_mut().settings.browser.modes = yw_engine::settings::BrowserModes::OFF
+        .with(yw_engine::settings::CompatChoice::EvmRabby)
+        .with(yw_engine::settings::CompatChoice::BtcXverse);
+    host.wallet_mut().settings.browser.safe_browsing = false;
+    let modes = String::from_utf8(host.take_browser_config().unwrap()).unwrap();
+    assert!(
+        modes.contains(r#""modes":"rabby,off,xverse","sb":false,"wipe":0,"#),
+        "{modes}"
+    );
+    host.wallet_mut().on_cmd(yw_engine::cmd::Cmd::Press {
+        press: yw_engine::cmd::Press::Core(yw_engine::cmd::CorePress::BrowserWipe),
+        input: yw_engine::form::PressInput::default(),
+    });
+    let wiped = String::from_utf8(host.take_browser_config().unwrap()).unwrap();
+    assert!(wiped.contains(r#""wipe":1,"#), "{wiped}");
     assert!(host.take_browser_config().is_none());
     host.forget_browser_config();
     assert!(host.take_browser_config().is_some());

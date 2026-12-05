@@ -651,6 +651,9 @@ impl Press {
             Self::Core(CorePress::AutolaunchToggle(_)) => {
                 Self::Core(CorePress::AutolaunchToggle(None))
             }
+            Self::Core(CorePress::SafeBrowsingToggle(_)) => {
+                Self::Core(CorePress::SafeBrowsingToggle(None))
+            }
             Self::Core(CorePress::OverwriteCheck(_)) => Self::Core(CorePress::OverwriteCheck(None)),
             Self::Evm(EvmPress::SendAck(_)) => Self::Evm(EvmPress::SendAck(None)),
             Self::Evm(EvmPress::TokenHideZero(_)) => Self::Evm(EvmPress::TokenHideZero(None)),
@@ -689,6 +692,9 @@ impl Press {
             }
             Self::Core(CorePress::AutolaunchToggle(_)) => {
                 Self::Core(CorePress::AutolaunchToggle(state))
+            }
+            Self::Core(CorePress::SafeBrowsingToggle(_)) => {
+                Self::Core(CorePress::SafeBrowsingToggle(state))
             }
             Self::Core(CorePress::OverwriteCheck(_)) => {
                 Self::Core(CorePress::OverwriteCheck(state))

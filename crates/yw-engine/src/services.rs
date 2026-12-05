@@ -74,6 +74,12 @@ pub struct Services {
     /// worker's platform decides the rest: an unmeasured device answers "unavailable"). Not in
     /// `Debug`.
     pub biometrics: bool,
+    /// The localhost toggle lasts one process (2026-12-06 A4-8b, spec/15 §18 106 (9), spec/05
+    /// §4.6; Android `true`, Windows `false`): the wallet starts with it off whatever
+    /// `settings.json` says, and the grants of `http` (loopback) sites end when it is turned off
+    /// and at every unlock while it is off — so a loopback site connected in one session is not
+    /// connected in the next, when another app may hold its port. Only narrows; not in `Debug`.
+    pub session_localhost: bool,
 }
 
 impl Services {

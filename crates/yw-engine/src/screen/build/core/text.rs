@@ -686,6 +686,47 @@ yw_core::texts! {
     /// Help.
     LOCALHOST_HELP = "dApp을 직접 개발할 때만 켜세요. http://localhost·127.0.0.1 페이지가 연결을 요청할 수 있게 됩니다."
         / "Turn on only when you develop a dApp yourself. Pages on http://localhost and 127.0.0.1 can then request a connection.";
+    /// Card (2026-12-06 A4-8b, spec/15 §7; Android only: the in-app browser's settings).
+    IN_APP_BROWSER_TITLE = "앱 내 브라우저" / "In-app browser";
+    /// Card help.
+    IN_APP_BROWSER_HELP = "웹 페이지 안의 어떤 단추도 승인이 아닙니다. 사이트의 연결·서명 요청은 언제나 이 앱의 승인 화면에서 확인합니다. 연결된 사이트는 위 WalletConnect 카드의 단추로 봅니다."
+        / "No button inside a web page is an approval. Site connection and signing requests are always checked on this app's own approval screen. Connected sites are under the button of the WalletConnect card above.";
+    /// Help under the localhost check box (Android).
+    LOCALHOST_SESSION_HELP = "dApp을 직접 개발할 때만 켜세요. 이 브라우저의 http://localhost·127.0.0.1 페이지가 연결을 요청할 수 있게 됩니다. 폰에서는 어느 앱이든 그 주소의 포트를 열 수 있어서, 이 설정은 앱을 다시 시작하면 꺼지고, 끄거나 다시 시작하면 그런 사이트의 연결도 모두 끊깁니다."
+        / "Turn on only when you develop a dApp yourself. Pages on http://localhost and 127.0.0.1 in this browser can then request a connection. On a phone any app can open a port at those addresses, so this setting turns off when the app restarts, and turning it off or restarting also disconnects every such site.";
+    /// Subtitle.
+    COMPAT_TITLE = "dApp에 보이는 지갑 (호환 모드)" / "The wallet dApps see (compatibility mode)";
+    /// Help.
+    COMPAT_HELP = "바꾼 모드는 그 뒤에 새로 여는 탭부터 적용됩니다(열린 탭은 닫고 새로 여세요). 호환 모드에서도 연결·서명은 언제나 이 앱의 승인 화면에서 하고, 승인 화면에 호환 모드가 표시됩니다."
+        / "A changed mode applies to tabs opened after it (close an open tab and open a new one). In a compatibility mode, connecting and signing still always happen on this app's approval screen, which shows the mode.";
+    /// Row label.
+    COMPAT_EVM = "EVM" / "EVM";
+    /// Row label.
+    COMPAT_SOL = "Solana" / "Solana";
+    /// Row label.
+    COMPAT_BTC = "Bitcoin" / "Bitcoin";
+    /// Radio: every family's `off`.
+    COMPAT_OFF = "기본 (Your Wallet)" / "Default (Your Wallet)";
+    /// Radio.
+    COMPAT_METAMASK = "MetaMask처럼" / "Like MetaMask";
+    /// Radio.
+    COMPAT_RABBY = "Rabby처럼" / "Like Rabby";
+    /// Radio.
+    COMPAT_PHANTOM = "Phantom처럼" / "Like Phantom";
+    /// Radio.
+    COMPAT_UNISAT = "UniSat처럼" / "Like UniSat";
+    /// Radio.
+    COMPAT_XVERSE = "Xverse처럼" / "Like Xverse";
+    /// Checkbox.
+    SAFE_BROWSING = "Safe Browsing (위험한 사이트 경고)" / "Safe Browsing (warn about dangerous sites)";
+    /// Help.
+    SAFE_BROWSING_HELP = "켜 두기를 권합니다. 여는 주소를 Google의 위험한 사이트 목록과 대조해 피싱·악성 사이트면 경고 화면을 먼저 보입니다. 대조하려고 주소의 해시 일부가 Google로 갑니다. 끄면 이 경고가 없습니다. 바꾸면 열린 탭에도 곧바로 적용됩니다."
+        / "Keeping this on is recommended. Addresses you open are checked against Google's list of dangerous sites, and a phishing or malware site shows a warning page first. For the check, part of a hash of the address goes to Google. When off, there is no such warning. A change applies to open tabs at once.";
+    /// Button.
+    BROWSER_WIPE = "사이트 데이터 지우기" / "Clear site data";
+    /// Help.
+    BROWSER_WIPE_HELP = "이 브라우저의 쿠키·사이트 저장소·캐시·입력 기록을 모두 지웁니다(사이트의 로그인이 풀립니다). 지갑과 연결된 사이트 목록은 그대로입니다."
+        / "Clears all cookies, site storage, cache and form data of this browser (sites log you out). The wallet and the connected-site list stay as they are.";
     /// Card.
     DIAGNOSTICS_TITLE = "진단" / "Diagnostics";
     /// Card help.

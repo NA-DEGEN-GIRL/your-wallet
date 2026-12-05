@@ -588,6 +588,9 @@ impl Wallet {
         if let Some(browser) = self.browser.as_mut() {
             browser.dapp_unlock = false;
         }
+        // 2026-12-06 (A4-8b, spec/15 §18 106 (9)): a loopback grant of an earlier session (or
+        // one turned off while locked) ends before anything is answered from the queue.
+        self.disconnect_session_loopback_sites();
         self.wc_after_unlock();
         self.show_next_approval();
     }
@@ -1113,6 +1116,71 @@ impl Wallet {
         for grant in btc {
             self.disconnect_chain_site(&grant.origin, yw_core::policy::Family::Bitcoin);
         }
+    }
+
+    /// 2026-12-06 (A4-8b, spec/15 §18 106 (9), spec/05 §4.6 Android): with
+    /// `Services::session_localhost` and the localhost toggle off, every `http` (loopback) site of
+    /// the three families is disconnected like S13's `연결 해제` (grant gone, `accountsChanged([])`
+    /// to its open documents, its waiting signing requests 4100). Runs while unlocked only: a
+    /// locked wallet has no grants in the dispatcher, and the next unlock runs it
+    /// ([`Self::after_browser_unlock`]). Windows (`false`) keeps its grants (spec/05 §4.6).
+    pub(crate) fn disconnect_session_loopback_sites(&mut self) {
+        if !self.services.session_localhost
+            || self.settings.allow_localhost_dapps
+            || !self
+                .browser
+                .as_ref()
+                .is_some_and(|browser| browser.unlocked)
+        {
+            return;
+        }
+        let mut gone = 0_u64;
+        for site in self.browser_grants() {
+            if site.origin.is_http() {
+                self.disconnect_site(&site.origin);
+                gone = gone.saturating_add(1);
+            }
+        }
+        let (sol, btc) = self.chain_grants();
+        for grant in sol {
+            if grant.origin.is_http() {
+                self.disconnect_chain_site(&grant.origin, yw_core::policy::Family::Solana);
+                gone = gone.saturating_add(1);
+            }
+        }
+        for grant in btc {
+            if grant.origin.is_http() {
+                self.disconnect_chain_site(&grant.origin, yw_core::policy::Family::Bitcoin);
+                gone = gone.saturating_add(1);
+            }
+        }
+        if gone > 0 {
+            logging::info(
+                "browser",
+                "site.loopback_ended",
+                &[("count", Field::Num(gone))],
+            );
+        }
+    }
+
+    /// Settings `사이트 데이터 지우기` (2026-12-06 A4-8b, spec/15 §7.3; Android only): one more
+    /// wipe for the shell to send `:browser` ([`Self::browser_wipes`]); a notice says so. No
+    /// wallet file is touched: `:browser` clears only `WebView`'s own storage (cookies, page
+    /// storage, cache, form and HTTP-auth data).
+    pub(crate) fn browser_wipe(&mut self) {
+        self.browser_wipes = self.browser_wipes.saturating_add(1);
+        let text = crate::wallet::text::BROWSER_WIPED
+            .get(self.settings.language)
+            .to_owned();
+        self.notice(text, crate::screen::Tone::Info);
+        self.refresh();
+    }
+
+    /// The site-data wipes asked since the start (2026-12-06 A4-8b): the shell sends `:browser`
+    /// one wipe for each new count.
+    #[must_use]
+    pub const fn browser_wipes(&self) -> u32 {
+        self.browser_wipes
     }
 
     /// An account was hidden or its raw key removed: it leaves every grant (spec/05 §4.1), and

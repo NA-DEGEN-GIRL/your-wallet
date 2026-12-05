@@ -47,6 +47,13 @@ pub enum CorePress {
     BioConfirmOn,
     /// Settings → 보안 `지문 승인` `끄기` (Android only).
     BioConfirmOff,
+    /// Settings → 기타 `앱 내 브라우저` 호환 모드 row (2026-12-06 A4-8b, spec/15 §7.2, spec/05
+    /// §2.12 Android; Android only, as the fingerprint presses: no Windows control).
+    BrowserMode(crate::settings::CompatChoice),
+    /// Settings → 기타 `앱 내 브라우저` `Safe Browsing` check box (Android only).
+    SafeBrowsingToggle(Option<bool>),
+    /// Settings → 기타 `앱 내 브라우저` `사이트 데이터 지우기` (Android only).
+    BrowserWipe,
     /// S04 `복구 단어 보고 백업 확인`.
     BackupCheck,
     /// `잠금`.

@@ -266,6 +266,7 @@ fn start_screen(folder: &Path) {
             // "모두 본 뒤 arm" rule on and waits for the window's first display facts.
             seen_all: crate::ui_host::ANDROID_FLAGS.seen_all,
             biometrics: true,
+            session_localhost: true,
         },
         false,
         loaded.settings,

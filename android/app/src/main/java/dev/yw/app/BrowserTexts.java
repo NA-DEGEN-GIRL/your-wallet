@@ -61,7 +61,7 @@ final class BrowserTexts {
 
     /**
      * The CONFIG for {@code :browser} of Rust's UI frame {@code b_config} ({@code localhost}, {@code modes},
-     * {@code texts}), or null when any member is missing or out of its bounds (then nothing is sent: fail closed).
+     * {@code texts}; since 2026-12-06 A4-8b {@code sb}), or null when any member is missing or out of its bounds (then nothing is sent: fail closed).
      */
     static RelayFrame configFrame(Object frame) {
         Boolean localhost = Json.bool(frame, "localhost");
@@ -77,7 +77,20 @@ final class BrowserTexts {
         if (texts == null) {
             return null;
         }
-        return RelayFrame.config(localhost ? RelayFrame.FLAG_LOCALHOST : 0, modeBytes, texts);
+        // 2026-12-06 A4-8b: Safe Browsing (spec/15 §7.3); a missing or odd value is on (the safer side).
+        Boolean safeBrowsing = Json.bool(frame, "sb");
+        int flags = (localhost ? RelayFrame.FLAG_LOCALHOST : 0)
+                | (safeBrowsing == null || safeBrowsing ? RelayFrame.FLAG_SAFE_BROWSING : 0);
+        return RelayFrame.config(flags, modeBytes, texts);
+    }
+
+    /**
+     * The site-data wipe count of a {@code b_config} (2026-12-06 A4-8b, spec/15 §7.3), or -1 when missing or not a
+     * whole number from 0 to 2^31-1 (then no wipe is sent).
+     */
+    static long wipeCount(Object frame) {
+        long count = Json.number(frame, "wipe", -1);
+        return count >= 0 && count <= Integer.MAX_VALUE ? count : -1;
     }
 
     /** The texts of a CONFIG, or null when they are not a JSON object of name → text within the bounds, or none. */

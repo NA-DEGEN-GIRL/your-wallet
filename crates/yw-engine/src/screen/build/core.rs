@@ -2164,6 +2164,87 @@ impl super::Screen<'_> {
         ]));
     }
 
+    /// Settings → 기타 `앱 내 브라우저` (2026-12-06 A4-8b, spec/15 §7.1–§7.3; drawn only with the
+    /// `in_app_browser` flag, so Windows never builds it): the approval notice, the localhost
+    /// toggle (one process long, spec/15 §18 106 (9)), the compatibility modes (new tabs only,
+    /// spec/05 §2.12 Android), Safe Browsing and the site-data wipe.
+    fn in_app_browser_card(&self, items: &mut Vec<Item>) {
+        use crate::settings::CompatChoice;
+        let lang = self.settings.language;
+        let modes = self.settings.browser.modes;
+        items.push(Item::CardStart(Some(
+            text::IN_APP_BROWSER_TITLE.get(lang).to_owned(),
+        )));
+        items.push(Item::Help(text::IN_APP_BROWSER_HELP.get(lang).to_owned()));
+        items.push(Item::Row(vec![Ctl::check(
+            CorePress::LocalhostToggle(None),
+            text::LOCALHOST.get(lang),
+            self.settings.allow_localhost_dapps,
+        )]));
+        items.push(Item::Help(
+            text::LOCALHOST_SESSION_HELP.get(lang).to_owned(),
+        ));
+        items.push(Item::Subtitle(text::COMPAT_TITLE.get(lang).to_owned()));
+        items.push(Item::Help(text::COMPAT_HELP.get(lang).to_owned()));
+        let rows: [(
+            &yw_core::lang::Text,
+            &[(CompatChoice, &yw_core::lang::Text)],
+        ); 3] = [
+            (
+                &text::COMPAT_EVM,
+                &[
+                    (CompatChoice::EvmOff, &text::COMPAT_OFF),
+                    (CompatChoice::EvmMetamask, &text::COMPAT_METAMASK),
+                    (CompatChoice::EvmRabby, &text::COMPAT_RABBY),
+                ],
+            ),
+            (
+                &text::COMPAT_SOL,
+                &[
+                    (CompatChoice::SolOff, &text::COMPAT_OFF),
+                    (CompatChoice::SolPhantom, &text::COMPAT_PHANTOM),
+                ],
+            ),
+            (
+                &text::COMPAT_BTC,
+                &[
+                    (CompatChoice::BtcOff, &text::COMPAT_OFF),
+                    (CompatChoice::BtcUnisat, &text::COMPAT_UNISAT),
+                    (CompatChoice::BtcXverse, &text::COMPAT_XVERSE),
+                ],
+            ),
+        ];
+        for (label, choices) in rows {
+            items.push(Item::Text(label.get(lang).to_owned()));
+            items.push(Item::Row(
+                choices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (choice, name))| {
+                        Ctl::radio(
+                            CorePress::BrowserMode(*choice),
+                            name.get(lang),
+                            modes.has(*choice),
+                            index == 0,
+                        )
+                    })
+                    .collect(),
+            ));
+        }
+        items.push(Item::Row(vec![Ctl::check(
+            CorePress::SafeBrowsingToggle(None),
+            text::SAFE_BROWSING.get(lang),
+            self.settings.browser.safe_browsing,
+        )]));
+        items.push(Item::Help(text::SAFE_BROWSING_HELP.get(lang).to_owned()));
+        items.push(Item::Row(vec![Ctl::button(
+            CorePress::BrowserWipe,
+            text::BROWSER_WIPE.get(lang),
+        )]));
+        items.push(Item::Help(text::BROWSER_WIPE_HELP.get(lang).to_owned()));
+        items.push(Item::CardEnd);
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "the cards of the Other settings section in order (2026-11-24 S5-4: longer by its press names)"
@@ -2202,6 +2283,9 @@ impl super::Screen<'_> {
             text::WC_OPEN_SITES.get(lang),
         )]));
         items.push(Item::CardEnd);
+        if flags.in_app_browser {
+            self.in_app_browser_card(items);
+        }
         if flags.browser_extension {
             items.push(Item::CardStart(Some(
                 text::BROWSER_LINK_TITLE.get(lang).to_owned(),

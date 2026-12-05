@@ -237,6 +237,7 @@ fn host(clock: &Arc<ManualClock>) -> UiHost {
             ua_platform: "android",
             seen_all: true,
             biometrics: false,
+            session_localhost: false,
         },
         false,
         Settings::default(),

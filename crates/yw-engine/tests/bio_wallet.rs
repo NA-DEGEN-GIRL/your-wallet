@@ -159,6 +159,7 @@ fn wallet_on(store: Box<dyn AppStore>, biometrics: bool) -> Wallet {
             ua_platform: "test",
             seen_all: false,
             biometrics,
+            session_localhost: false,
         },
         false,
         Settings::default(),

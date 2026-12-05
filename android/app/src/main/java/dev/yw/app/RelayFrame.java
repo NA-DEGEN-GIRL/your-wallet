@@ -63,6 +63,15 @@ final class RelayFrame {
     static final int COUNT_MAX = 64;
     /** {@link #CONFIG} flag: the localhost toggle (spec/05 §4.6) is on. */
     static final int FLAG_LOCALHOST = 1;
+    /** {@link #CONFIG} flag: WebView Safe Browsing is on (spec/15 §7.3; 2026-12-06 A4-8b). */
+    static final int FLAG_SAFE_BROWSING = 2;
+    /**
+     * {@link #CONFIG} flag: clear the browser's site data before anything else of this CONFIG (spec/15 §7.3;
+     * 2026-12-06 A4-8b). The main process sets it on one CONFIG per new wipe count of Rust's {@code b_config}.
+     */
+    static final int FLAG_WIPE = 4;
+    /** Every {@link #CONFIG} flag; any other bit refuses the frame. */
+    static final int CONFIG_FLAGS = FLAG_LOCALHOST | FLAG_SAFE_BROWSING | FLAG_WIPE;
 
     /** The primitive reads of one transaction. A failed read sets the reader bad; the frame is then refused. */
     interface Reader {
@@ -140,6 +149,11 @@ final class RelayFrame {
         return new RelayFrame(CONFIG, 0, 0, 0, flags, null, null, modes, texts);
     }
 
+    /** This CONFIG with {@code set} flags (2026-12-06 A4-8b: {@link #FLAG_WIPE} on one, off on the kept copy). */
+    RelayFrame withFlags(int set) {
+        return config(set, modes, texts);
+    }
+
     /** Whether {@code kind} is a frame {@code :browser} sends to the main process (HELLO is the service's own). */
     static boolean toMain(int kind) {
         return kind >= COUNT && kind <= MESSAGE;
@@ -204,7 +218,7 @@ final class RelayFrame {
             }
             case CONFIG: {
                 int flags = in.i32();
-                if ((flags & ~FLAG_LOCALHOST) != 0) {
+                if ((flags & ~CONFIG_FLAGS) != 0) {
                     return null;
                 }
                 int modesLength = in.i32();

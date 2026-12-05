@@ -65,6 +65,11 @@ pub struct PlatformFlags {
     /// E-PIPE-001, the default [`PipeStatus`]; Android's browser line comes with its in-app browser,
     /// A4). 2026-11-24 (S5-3 review): before, this doc named that line too.
     pub browser_extension: bool,
+    /// The in-app browser exists (2026-12-06 A4-8b, spec/15 §7; Android `true`, Windows `false`):
+    /// the settings card `앱 내 브라우저` (the localhost toggle, the compatibility modes, Safe
+    /// Browsing, the site-data wipe and the connected-site list). Windows keeps the extension's
+    /// cards (`browser_extension`).
+    pub in_app_browser: bool,
     /// The platform opens folders: the data, log and extension folder buttons, and (2026-11-28
     /// A3-5b) the data folder's path line (S09, `정보`) — a platform that opens no folder shows no
     /// folder path; before, the log buttons of T-META-FAILED and T-WAIT-STALLED were not guarded.
@@ -104,6 +109,7 @@ impl PlatformFlags {
         secret_word_paste: true,
         rpc_json_import: true,
         browser_extension: true,
+        in_app_browser: false,
         open_folders: true,
         seen_all: false,
         loopback_ai: true,
@@ -147,6 +153,7 @@ mod tests {
             secret_word_paste,
             rpc_json_import,
             browser_extension,
+            in_app_browser,
             open_folders,
             seen_all,
             loopback_ai,
@@ -161,6 +168,10 @@ mod tests {
                 && open_folders
                 && loopback_ai
                 && key_shortcuts
+        );
+        assert!(
+            !in_app_browser,
+            "Windows has the extension, not an in-app browser"
         );
         assert!(
             !seen_all,

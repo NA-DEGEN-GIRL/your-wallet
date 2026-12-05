@@ -126,6 +126,7 @@ impl Run {
                 ua_platform: "test",
                 seen_all: false,
                 biometrics: false,
+                session_localhost: false,
             },
             true,
             Settings::default(),

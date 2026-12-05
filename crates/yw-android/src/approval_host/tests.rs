@@ -88,6 +88,7 @@ fn wallet_on(clock: &Arc<ManualClock>) -> Wallet {
             ua_platform: "android",
             seen_all: true,
             biometrics: false,
+            session_localhost: false,
         },
         false,
         Settings::default(),

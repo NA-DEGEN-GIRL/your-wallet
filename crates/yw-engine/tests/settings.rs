@@ -327,6 +327,58 @@ fn received_history_is_an_optional_top_level_key() {
     );
 }
 
+/// 2026-12-06 (A4-8b, spec/04 §6.1, spec/15 §7.2–§7.3): the in-app browser's keys are optional
+/// top-level keys after `language`, written only when not the default (a default file is
+/// byte-identical to before); a malformed value is the default with a banner.
+#[test]
+fn browser_keys_are_optional_top_level_keys() {
+    use yw_engine::settings::{BrowserModes, BrowserPrefs, CompatChoice};
+    let default = Settings::default();
+    assert_eq!(default.browser, BrowserPrefs::DEFAULT);
+    let text = String::from_utf8(default.to_json()).unwrap();
+    assert!(!text.contains("browserModes") && !text.contains("browserSafeBrowsing"));
+    let loaded = with(
+        r#""language":"en","browserModes":"rabby,phantom,xverse","browserSafeBrowsing":false"#,
+    );
+    assert!(loaded.banners.is_empty(), "{:?}", loaded.banners);
+    assert!(loaded.settings.compat.unknown_keys().is_empty());
+    assert_eq!(
+        loaded.settings.browser.modes.words(),
+        "rabby,phantom,xverse"
+    );
+    assert!(!loaded.settings.browser.safe_browsing);
+    let bytes = loaded.settings.to_json();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert!(
+        text.ends_with(
+            r#""language":"en","browserModes":"rabby,phantom,xverse","browserSafeBrowsing":false}"#
+        ),
+        "{text}"
+    );
+    assert_eq!(load(Some(&bytes)).settings.to_json(), bytes);
+    for bad in [
+        r#""browserModes":"metamask,off""#,
+        r#""browserModes":"off,off,off,off""#,
+        r#""browserModes":"phantom,off,off""#,
+        r#""browserModes":"MetaMask,off,off""#,
+        r#""browserModes":1"#,
+        r#""browserSafeBrowsing":"no""#,
+    ] {
+        let loaded = with(bad);
+        assert_eq!(loaded.settings.browser, BrowserPrefs::DEFAULT, "{bad}");
+        assert_eq!(loaded.banners.len(), 1, "{bad}");
+        assert!(loaded.settings.compat.unknown_keys().is_empty(), "{bad}");
+    }
+    let mut modes = BrowserModes::OFF;
+    for choice in CompatChoice::ALL {
+        modes = modes.with(choice);
+        assert!(modes.has(choice), "{choice:?}");
+        assert_eq!(BrowserModes::parse(&modes.words()), Some(modes));
+    }
+    assert_eq!(modes.words(), "rabby,phantom,xverse");
+}
+
+/// spec/04 §6.1, spec/14 §1 (2026-11-14): `language` is an optional top-level string, `"ko"`
 /// spec/04 §6.1, spec/14 §1 (2026-11-14): `language` is an optional top-level string, `"ko"`
 /// (default, not written) or `"en"`, written last among the known keys; anything else is Korean
 /// with a banner. Not in the security snapshot.

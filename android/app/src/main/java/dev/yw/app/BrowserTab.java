@@ -170,6 +170,8 @@ final class BrowserTab implements BrowserLink.Tab {
         // 2026-12-05 A4-8 (§7.3): window.open is a new tab (onCreateWindow); before, no windows (A4-6).
         settings.setSupportMultipleWindows(true);
         settings.setMediaPlaybackRequiresUserGesture(true);
+        // 2026-12-06 A4-8b (§7.3): Safe Browsing as the settings say (on by default; the CONFIG decides).
+        settings.setSafeBrowsingEnabled(link.safeBrowsing());
         view.setWebViewClient(new Client());
         view.setWebChromeClient(new Chrome());
         view.setDownloadListener(this::download);
@@ -208,6 +210,10 @@ final class BrowserTab implements BrowserLink.Tab {
 
     /** The localhost toggle went off: the loopback origin is forgotten and a loopback page leaves (§7.2 A4-1 review). */
     void toggleChanged() {
+        // 2026-12-06 A4-8b (§7.3): Safe Browsing follows the setting in every open tab at once.
+        if (web != null) {
+            web.getSettings().setSafeBrowsingEnabled(link.safeBrowsing());
+        }
         if (link.localhost()) {
             return;
         }

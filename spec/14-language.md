@@ -2197,6 +2197,24 @@
 | AUTOLAUNCH_HELP | 끄면 앱이 꺼져 있을 때 사이트의 지갑 요청은 실패합니다. | When off, a site's wallet requests fail while the app is not running. |
 | LOCALHOST | localhost dApp 허용 (개발용) | Allow localhost dApps (development) |
 | LOCALHOST_HELP | dApp을 직접 개발할 때만 켜세요. http://localhost·127.0.0.1 페이지가 연결을 요청할 수 있게 됩니다. | Turn on only when you develop a dApp yourself. Pages on http://localhost and 127.0.0.1 can then request a connection. |
+| IN_APP_BROWSER_TITLE | 앱 내 브라우저 | In-app browser |
+| IN_APP_BROWSER_HELP | 웹 페이지 안의 어떤 단추도 승인이 아닙니다. 사이트의 연결·서명 요청은 언제나 이 앱의 승인 화면에서 확인합니다. 연결된 사이트는 위 WalletConnect 카드의 단추로 봅니다. | No button inside a web page is an approval. Site connection and signing requests are always checked on this app's own approval screen. Connected sites are under the button of the WalletConnect card above. |
+| LOCALHOST_SESSION_HELP | dApp을 직접 개발할 때만 켜세요. 이 브라우저의 http://localhost·127.0.0.1 페이지가 연결을 요청할 수 있게 됩니다. 폰에서는 어느 앱이든 그 주소의 포트를 열 수 있어서, 이 설정은 앱을 다시 시작하면 꺼지고, 끄거나 다시 시작하면 그런 사이트의 연결도 모두 끊깁니다. | Turn on only when you develop a dApp yourself. Pages on http://localhost and 127.0.0.1 in this browser can then request a connection. On a phone any app can open a port at those addresses, so this setting turns off when the app restarts, and turning it off or restarting also disconnects every such site. |
+| COMPAT_TITLE | dApp에 보이는 지갑 (호환 모드) | The wallet dApps see (compatibility mode) |
+| COMPAT_HELP | 바꾼 모드는 그 뒤에 새로 여는 탭부터 적용됩니다(열린 탭은 닫고 새로 여세요). 호환 모드에서도 연결·서명은 언제나 이 앱의 승인 화면에서 하고, 승인 화면에 호환 모드가 표시됩니다. | A changed mode applies to tabs opened after it (close an open tab and open a new one). In a compatibility mode, connecting and signing still always happen on this app's approval screen, which shows the mode. |
+| COMPAT_EVM | EVM | EVM |
+| COMPAT_SOL | Solana | Solana |
+| COMPAT_BTC | Bitcoin | Bitcoin |
+| COMPAT_OFF | 기본 (Your Wallet) | Default (Your Wallet) |
+| COMPAT_METAMASK | MetaMask처럼 | Like MetaMask |
+| COMPAT_RABBY | Rabby처럼 | Like Rabby |
+| COMPAT_PHANTOM | Phantom처럼 | Like Phantom |
+| COMPAT_UNISAT | UniSat처럼 | Like UniSat |
+| COMPAT_XVERSE | Xverse처럼 | Like Xverse |
+| SAFE_BROWSING | Safe Browsing (위험한 사이트 경고) | Safe Browsing (warn about dangerous sites) |
+| SAFE_BROWSING_HELP | 켜 두기를 권합니다. 여는 주소를 Google의 위험한 사이트 목록과 대조해 피싱·악성 사이트면 경고 화면을 먼저 보입니다. 대조하려고 주소의 해시 일부가 Google로 갑니다. 끄면 이 경고가 없습니다. 바꾸면 열린 탭에도 곧바로 적용됩니다. | Keeping this on is recommended. Addresses you open are checked against Google's list of dangerous sites, and a phishing or malware site shows a warning page first. For the check, part of a hash of the address goes to Google. When off, there is no such warning. A change applies to open tabs at once. |
+| BROWSER_WIPE | 사이트 데이터 지우기 | Clear site data |
+| BROWSER_WIPE_HELP | 이 브라우저의 쿠키·사이트 저장소·캐시·입력 기록을 모두 지웁니다(사이트의 로그인이 풀립니다). 지갑과 연결된 사이트 목록은 그대로입니다. | Clears all cookies, site storage, cache and form data of this browser (sites log you out). The wallet and the connected-site list stay as they are. |
 | DIAGNOSTICS_TITLE | 진단 | Diagnostics |
 | DIAGNOSTICS_HELP | 로그에는 비밀번호·니모닉·개인키·API 키·RPC 엔드포인트 URL이 없습니다. 주소와 거래 해시는 있을 수 있습니다. | Logs contain no passwords, mnemonics, private keys, API keys or RPC endpoint URLs. They may contain addresses and transaction hashes. |
 | OPEN_LOG_FOLDER | 로그 폴더 열기 | Open log folder |
@@ -4109,6 +4127,7 @@
 | TIMEOUT_YK_WORDS | (닫히면 이 단어는 지워집니다) | (when it closes, these words are erased) |
 | TIMEOUT_MNEMONICS | (설정 → 복구 단어에서 다시 볼 수 있습니다) | (Settings → Recovery words shows them again) |
 | IDLE_WIPED | 오래 입력이 없어 입력하던 비밀번호·복구 단어·개인키를 지웠습니다. 처음부터 다시 진행하세요. | Nothing was typed for a long time, so the password, recovery words and private key being entered were erased. Start again from the beginning. |
+| BROWSER_WIPED | 앱 내 브라우저의 사이트 데이터(쿠키, 사이트 저장소, 캐시, 입력 기록)를 지웁니다. 브라우저가 열려 있으면 지금, 아니면 다음에 열 때 지웁니다. 지갑의 파일과 연결된 사이트 목록은 그대로입니다. | The in-app browser's site data (cookies, site storage, cache, form data) is being cleared: now if the browser is open, otherwise the next time it opens. The wallet's files and the connected-site list stay as they are. |
 | PASSPHRASE_FOR | 복구 단어 {0}개 중 {1}번째의 passphrase를 입력하세요. | Enter the passphrase of recovery phrase {1} of {0}. |
 | LOADING | 불러오는 중… | Loading… |
 | RECOVERED_KEPT |  열리지 않던 지갑 파일은 데이터 폴더에 {0} 이름으로 옮겨 두었습니다. 직접 되돌리는 방법은 복구 안내(recovery-guide)를 보세요. |  The wallet file that would not open was moved in the data folder to the name {0}. To undo this yourself, see the recovery guide (recovery-guide). |

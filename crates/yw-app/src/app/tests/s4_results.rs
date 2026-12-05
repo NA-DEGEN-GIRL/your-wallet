@@ -4887,7 +4887,7 @@ fn wallet_chains_on_made_up_code() {
 /// §11.4 S5-10): `timer_tail`, the window timer's tail after its `Tick` (`ApprovalSignal::TimerTail`;
 /// was the shell's `Step::TimerTail` arm); `toggle_ai_panel` and `hold_shown_ai_for_ack` above
 /// are reached through `ApprovalSignal::AiExpand`/`AiPaint` since, no longer from the shell.
-static WALLET_FNS: [(&str, &str); 1028] = [
+static WALLET_FNS: [(&str, &str); 1031] = [
     ("W3", "key"),
     ("W3", "set_mode"),
     ("W3", "passphrase_unverified"),
@@ -5945,6 +5945,11 @@ static WALLET_FNS: [(&str, &str); 1028] = [
     // request-id order and the shown one last; the queue part of `cancel_site`, which they share.
     ("A4-4", "cancel_closed"),
     ("A4-4", "drop_queued_site"),
+    // 2026-12-06 A4-8b (spec/15 §7.2–§7.3, §18 106 (9)): the in-app browser's settings — loopback
+    // grants end with the one-process localhost toggle; the site-data wipe count the shell sends.
+    ("A4-8b", "disconnect_session_loopback_sites"),
+    ("A4-8b", "browser_wipe"),
+    ("A4-8b", "browser_wipes"),
 ];
 
 /// The `self.` field names `body` reads or writes: the first segment of each `self.` chain that

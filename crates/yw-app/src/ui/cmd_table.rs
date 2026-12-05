@@ -452,7 +452,8 @@ mod tests {
         ids
     }
 
-    /// 2026-12-04 (A5-4, spec/15 §6.3): the fingerprint presses are Android only. Their ids are
+    /// 2026-12-04 (A5-4, spec/15 §6.3): the fingerprint presses are Android only (2026-12-06
+    /// A4-8b: and the in-app browser's settings presses). Their ids are
     /// no control id of a `FIXED` list or range (so the census does not change), and no Windows id
     /// maps to them (a press that arrives as data is refused by the lowering, which finds no id that
     /// maps back).
@@ -467,7 +468,15 @@ mod tests {
             CorePress::BioOff,
             CorePress::BioConfirmOn,
             CorePress::BioConfirmOff,
-        ] {
+            CorePress::SafeBrowsingToggle(None),
+            CorePress::BrowserWipe,
+        ]
+        .into_iter()
+        .chain(
+            yw_engine::settings::CompatChoice::ALL
+                .into_iter()
+                .map(CorePress::BrowserMode),
+        ) {
             let id = id_of(Press::Core(press));
             assert!(!ids.contains(&id), "{press:?} has a Windows control id");
             assert_eq!(press_of(id, &controls), None, "{press:?}");
@@ -482,6 +491,9 @@ mod tests {
                             | CorePress::BioOff
                             | CorePress::BioConfirmOn
                             | CorePress::BioConfirmOff
+                            | CorePress::BrowserMode(_)
+                            | CorePress::SafeBrowsingToggle(_)
+                            | CorePress::BrowserWipe
                     ))
                 ),
                 "{id}"

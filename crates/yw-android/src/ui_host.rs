@@ -149,6 +149,7 @@ pub const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     secret_word_paste: false,
     rpc_json_import: false,
     browser_extension: false,
+    in_app_browser: true,
     open_folders: false,
     seen_all: true,
     loopback_ai: false,
@@ -276,7 +277,7 @@ pub struct UiHost {
     doc: Option<DocHost<CoreLink>>,
     /// The localhost toggle and language of the last `b_config` frame (2026-12-05 A4-8,
     /// [`browser_config_frame`]); `None`: none sent since the start or the last resync.
-    browser_sent: Option<(bool, Lang)>,
+    browser_sent: Option<BrowserConfig>,
 }
 
 impl core::fmt::Debug for UiHost {
@@ -442,15 +443,17 @@ impl UiHost {
     /// `crate::shell` posts it after each entry's frames; Java keeps it and hands it to
     /// `:browser` (`WalletService`), which makes no `WebView` before it has one.
     pub fn take_browser_config(&mut self) -> Option<Vec<u8>> {
-        let now = (
-            self.wallet.settings.allow_localhost_dapps,
-            self.wallet.settings.language,
-        );
+        let now = BrowserConfig {
+            localhost: self.wallet.settings.allow_localhost_dapps,
+            lang: self.wallet.settings.language,
+            prefs: self.wallet.settings.browser,
+            wipes: self.wallet.browser_wipes(),
+        };
         if self.browser_sent == Some(now) {
             return None;
         }
         self.browser_sent = Some(now);
-        Some(browser_config_frame(now.0, now.1))
+        Some(browser_config_frame(&now))
     }
 
     /// The last `b_config` frame taken was not queued (a full UI queue): the next
@@ -1243,15 +1246,28 @@ fn field_frame(rev: u64, slot: u32, shown: &str, seen: u64) -> Vec<u8> {
     ])
 }
 
-/// The compatibility modes `:browser` registers its page bridge with (spec/05 §2.12 Android):
-/// every mode off until the browser settings' switches come (A4-8b).
-pub const BROWSER_MODES: &str = "off,off,off";
+/// What a `b_config` frame carries (2026-12-06 A4-8b; [`browser_config_frame`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrowserConfig {
+    /// The wallet's localhost toggle (one process long on Android, spec/15 §18 106 (9)).
+    pub localhost: bool,
+    /// The app language of the texts.
+    pub lang: Lang,
+    /// The compatibility modes and Safe Browsing (`Settings::browser`).
+    pub prefs: yw_engine::settings::BrowserPrefs,
+    /// The site-data wipes asked since the start (`Wallet::browser_wipes`): Java sends
+    /// `:browser` one wipe for each new count.
+    pub wipes: u32,
+}
 
-/// `{"t":"b_config","localhost":B,"modes":"…","texts":{NAME:"…",…}}` (2026-12-05 A4-8, spec/15
-/// §7.4 `CONFIG`): the wallet's localhost toggle, the compatibility modes and every text of
-/// `yw_engine::browser::tab::text` in `lang`, by the constant's name. No page or wallet data.
+/// `{"t":"b_config","localhost":B,"modes":"…","sb":B,"wipe":N,"texts":{NAME:"…",…}}` (2026-12-05
+/// A4-8, spec/15 §7.4 `CONFIG`): the wallet's localhost toggle, the compatibility modes and every
+/// text of `yw_engine::browser::tab::text` in `lang`, by the constant's name; since 2026-12-06
+/// (A4-8b) the modes are the settings' (before, always `off,off,off`), `sb` is Safe Browsing and
+/// `wipe` the site-data wipe count. No page or wallet data.
 #[must_use]
-pub fn browser_config_frame(localhost: bool, lang: Lang) -> Vec<u8> {
+pub fn browser_config_frame(config: &BrowserConfig) -> Vec<u8> {
+    let lang = config.lang;
     let texts = Object::from_pairs(
         yw_engine::browser::tab::text::ALL
             .iter()
@@ -1261,8 +1277,10 @@ pub fn browser_config_frame(localhost: bool, lang: Lang) -> Vec<u8> {
     .map_or(Value::Null, Value::Object);
     frame(vec![
         ("t", text("b_config")),
-        ("localhost", Value::Bool(localhost)),
-        ("modes", text(BROWSER_MODES)),
+        ("localhost", Value::Bool(config.localhost)),
+        ("modes", text(&config.prefs.modes.words())),
+        ("sb", Value::Bool(config.prefs.safe_browsing)),
+        ("wipe", number(u64::from(config.wipes))),
         ("texts", texts),
     ])
 }

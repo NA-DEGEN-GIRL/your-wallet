@@ -153,6 +153,10 @@ final class RelayTests {
         check(config != null && config.flags == 1 && new String(config.modes, StandardCharsets.US_ASCII)
                 .equals("off,metamask,off"), "config");
         check(roundTrip(RelayFrame.config(0, new byte[0], new byte[0])) != null, "an empty config");
+        // 2026-12-06 A4-8b: Safe Browsing and the wipe are CONFIG flags; any other bit refuses the frame.
+        RelayFrame flagged = roundTrip(RelayFrame.config(RelayFrame.CONFIG_FLAGS, ascii("off,off,off"), new byte[0]));
+        check(flagged != null && flagged.flags == 7, "every CONFIG flag");
+        check(roundTrip(RelayFrame.config(8, ascii("off,off,off"), new byte[0])) == null, "an unknown flag");
         check(RelayFrame.toMain(RelayFrame.MESSAGE) && !RelayFrame.toMain(RelayFrame.REPLY)
                 && !RelayFrame.toMain(RelayFrame.HELLO) && !RelayFrame.toMain(RelayFrame.CONFIG), "to main");
         check(RelayFrame.toBrowser(RelayFrame.REPLY) && RelayFrame.toBrowser(RelayFrame.CONFIG)
@@ -220,7 +224,8 @@ final class RelayTests {
         byte[] surrogate = {(byte) 0xed, (byte) 0xa0, (byte) 0x80};
         check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, 19, origin, RelayFrame.INLINE, 3, surrogate)) == null,
                 "an encoded surrogate");
-        check(RelayFrame.read(RelayFrame.CONFIG, tape(2, 0, new byte[0], 0, new byte[0])) == null, "an unknown flag");
+        // 2026-12-06 A4-8b: 2 is Safe Browsing and 4 the wipe now; the first unknown bit is 8 (before, 2 was).
+        check(RelayFrame.read(RelayFrame.CONFIG, tape(8, 0, new byte[0], 0, new byte[0])) == null, "an unknown flag");
         byte[] upper = ascii("OFF");
         check(RelayFrame.read(RelayFrame.CONFIG, tape(0, 3, upper, 0, new byte[0])) == null, "a capital mode");
         byte[] modes = text(RelayFrame.MODES_MAX + 1, 'a');

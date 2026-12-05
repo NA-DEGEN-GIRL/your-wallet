@@ -425,6 +425,11 @@ pub struct Settings {
     /// `language` (spec/04 §6.1, spec/14 §1; 2026-11-14): the UI language. Korean by default;
     /// the top-level key is written only when it is not Korean.
     pub language: yw_core::lang::Lang,
+    /// The in-app browser's settings (2026-12-06 A4-8b, spec/04 §6.1, spec/15 §7.2–§7.3; Android
+    /// only: no Windows screen draws or changes them): the compatibility modes and Safe Browsing.
+    /// Their top-level keys are written only when not the default, so existing files stay
+    /// byte-identical; an older build keeps them as unknown keys and writes them back (§6.6).
+    pub browser: BrowserPrefs,
     /// Log level.
     pub log_level: LogLevel,
     /// Block explorer overrides (2026-11-11, spec/04 §2.11 "블록 탐색기"): the top-level key
@@ -506,6 +511,7 @@ impl Default for Settings {
             walletconnect_project: String::new(),
             received_history: false,
             language: yw_core::lang::Lang::Ko,
+            browser: BrowserPrefs::DEFAULT,
             log_level: LogLevel::Info,
             explorers: Vec::new(),
             compat: SettingsCompat::default(),
@@ -1034,6 +1040,7 @@ pub fn load(bytes: Option<&[u8]>) -> SettingsLoad {
     }
     load_received_history(&mut settings, &mut banners);
     load_language(&mut settings, &mut banners);
+    load_browser(&mut settings, &mut banners);
     SettingsLoad { settings, banners }
 }
 
@@ -1280,6 +1287,7 @@ impl Settings {
         }
         members.extend(received_history_member(self));
         members.extend(language_member(self));
+        members.extend(browser_members(self));
         members
     }
 
@@ -1354,6 +1362,199 @@ fn load_language(settings: &mut Settings, banners: &mut Vec<String>) {
 fn language_member(settings: &Settings) -> Option<(&'static str, Value)> {
     (settings.language != yw_core::lang::Lang::Ko)
         .then(|| (LANGUAGE_KEY, json_str(settings.language.tag())))
+}
+
+// ----- in-app browser (spec/04 §6.1, spec/15 §7.2–§7.3, 2026-12-06 A4-8b) --------------------
+
+/// The top-level key of [`BrowserPrefs::modes`]: the compatibility modes' words
+/// `<EVM>,<Solana>,<Bitcoin>` (spec/05 §2.12 Android), written only when one is not `off`.
+pub const BROWSER_MODES_KEY: &str = "browserModes";
+/// The top-level key of [`BrowserPrefs::safe_browsing`]: `false`, written only when off.
+pub const SAFE_BROWSING_KEY: &str = "browserSafeBrowsing";
+
+/// The EVM modes' words, index = [`BrowserModes::evm`] (the extension's `COMPAT_MODES`).
+pub const EVM_MODE_WORDS: [&str; 3] = ["off", "metamask", "rabby"];
+/// The Solana modes' words (the extension's `SOL_COMPAT_MODES`).
+pub const SOL_MODE_WORDS: [&str; 2] = ["off", "phantom"];
+/// The Bitcoin modes' words (the extension's `BTC_COMPAT_MODES`).
+pub const BTC_MODE_WORDS: [&str; 3] = ["off", "unisat", "xverse"];
+
+/// The in-app browser's compatibility modes (spec/05 §2.12–§2.13 Android): one per family, each an
+/// index into its word table; out-of-range indices cannot be built (only [`BrowserModes::parse`]
+/// and [`BrowserModes::with`] make one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrowserModes {
+    evm: u8,
+    sol: u8,
+    btc: u8,
+}
+
+impl BrowserModes {
+    /// Every family `off`.
+    pub const OFF: Self = Self {
+        evm: 0,
+        sol: 0,
+        btc: 0,
+    };
+
+    /// `<EVM>,<Solana>,<Bitcoin>`, e.g. `metamask,off,off` (the page bridge's `__YW_COMPAT_MODES__`).
+    #[must_use]
+    pub fn words(self) -> String {
+        let pick = |words: &[&'static str], index: u8| {
+            words.get(usize::from(index)).copied().unwrap_or("off")
+        };
+        format!(
+            "{},{},{}",
+            pick(&EVM_MODE_WORDS, self.evm),
+            pick(&SOL_MODE_WORDS, self.sol),
+            pick(&BTC_MODE_WORDS, self.btc)
+        )
+    }
+
+    /// Exactly three known words separated by commas; anything else is `None`.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split(',');
+        let index = |words: &[&str], part: Option<&str>| {
+            part.and_then(|word| words.iter().position(|known| *known == word))
+                .and_then(|index| u8::try_from(index).ok())
+        };
+        let evm = index(&EVM_MODE_WORDS, parts.next())?;
+        let sol = index(&SOL_MODE_WORDS, parts.next())?;
+        let btc = index(&BTC_MODE_WORDS, parts.next())?;
+        parts.next().is_none().then_some(Self { evm, sol, btc })
+    }
+
+    /// These modes with `choice` taken.
+    #[must_use]
+    pub const fn with(self, choice: CompatChoice) -> Self {
+        let (family, index) = choice.slot();
+        match family {
+            0 => Self { evm: index, ..self },
+            1 => Self { sol: index, ..self },
+            _ => Self { btc: index, ..self },
+        }
+    }
+
+    /// Whether `choice` is the mode of its family.
+    #[must_use]
+    pub const fn has(self, choice: CompatChoice) -> bool {
+        let (family, index) = choice.slot();
+        match family {
+            0 => self.evm == index,
+            1 => self.sol == index,
+            _ => self.btc == index,
+        }
+    }
+}
+
+/// One compatibility mode of one family (2026-12-06 A4-8b): what a press of the browser settings'
+/// mode rows names (`CorePress::BrowserMode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CompatChoice {
+    /// EVM `off` (Your Wallet EVM).
+    EvmOff,
+    /// EVM `metamask`.
+    EvmMetamask,
+    /// EVM `rabby`.
+    EvmRabby,
+    /// Solana `off`.
+    SolOff,
+    /// Solana `phantom`.
+    SolPhantom,
+    /// Bitcoin `off`.
+    BtcOff,
+    /// Bitcoin `unisat`.
+    BtcUnisat,
+    /// Bitcoin `xverse`.
+    BtcXverse,
+}
+
+impl CompatChoice {
+    /// Every choice, in screen order.
+    pub const ALL: [Self; 8] = [
+        Self::EvmOff,
+        Self::EvmMetamask,
+        Self::EvmRabby,
+        Self::SolOff,
+        Self::SolPhantom,
+        Self::BtcOff,
+        Self::BtcUnisat,
+        Self::BtcXverse,
+    ];
+
+    /// (family 0 EVM / 1 Solana / 2 Bitcoin, index into its word table).
+    #[must_use]
+    pub const fn slot(self) -> (u8, u8) {
+        match self {
+            Self::EvmOff => (0, 0),
+            Self::EvmMetamask => (0, 1),
+            Self::EvmRabby => (0, 2),
+            Self::SolOff => (1, 0),
+            Self::SolPhantom => (1, 1),
+            Self::BtcOff => (2, 0),
+            Self::BtcUnisat => (2, 1),
+            Self::BtcXverse => (2, 2),
+        }
+    }
+
+    /// The position in [`Self::ALL`].
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The in-app browser's settings (2026-12-06 A4-8b; spec/04 §6.1, spec/15 §7.2–§7.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrowserPrefs {
+    /// The compatibility modes the page bridge is registered with (new tabs only, spec/05 §2.12
+    /// Android).
+    pub modes: BrowserModes,
+    /// `WebView` Safe Browsing (spec/15 §7.3): on by default.
+    pub safe_browsing: bool,
+}
+
+impl BrowserPrefs {
+    /// Every mode off, Safe Browsing on.
+    pub const DEFAULT: Self = Self {
+        modes: BrowserModes::OFF,
+        safe_browsing: true,
+    };
+}
+
+/// Moves the browser keys from the unknown keys [`load`] kept into [`Settings::browser`]; a
+/// malformed value is the default with a banner (like [`load_language`]).
+fn load_browser(settings: &mut Settings, banners: &mut Vec<String>) {
+    let unknown = &mut settings.compat.unknown;
+    if let Some(position) = unknown.iter().position(|(key, _)| key == BROWSER_MODES_KEY) {
+        let (key, value) = unknown.remove(position);
+        match value.as_str().and_then(BrowserModes::parse) {
+            Some(modes) => settings.browser.modes = modes,
+            None => banners.push(key),
+        }
+    }
+    let unknown = &mut settings.compat.unknown;
+    if let Some(position) = unknown.iter().position(|(key, _)| key == SAFE_BROWSING_KEY) {
+        let (key, value) = unknown.remove(position);
+        match value.as_bool() {
+            Some(flag) => settings.browser.safe_browsing = flag,
+            None => banners.push(key),
+        }
+    }
+}
+
+/// The serialized members of [`Settings::browser`] (after `language`), each only when not the
+/// default.
+fn browser_members(settings: &Settings) -> Vec<(&'static str, Value)> {
+    let mut members = Vec::new();
+    if settings.browser.modes != BrowserModes::OFF {
+        members.push((BROWSER_MODES_KEY, json_str(&settings.browser.modes.words())));
+    }
+    if !settings.browser.safe_browsing {
+        members.push((SAFE_BROWSING_KEY, Value::Bool(false)));
+    }
+    members
 }
 
 // ----- security settings snapshot (review M1, L15) -------------------------------------------

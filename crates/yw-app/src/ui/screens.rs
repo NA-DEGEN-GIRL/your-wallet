@@ -232,6 +232,15 @@ pub mod ids {
     pub const BIO_CONFIRM_ON: u16 = 16_793;
     /// Settings → 보안 지문 승인 `끄기` (Android only, as above).
     pub const BIO_CONFIRM_OFF: u16 = 16_794;
+    /// The in-app browser's settings presses (2026-12-06 A4-8b, spec/15 §7.2–§7.3): Android only,
+    /// like the fingerprint presses above — in no `FIXED` list or range, never returned by
+    /// [`press_of`] (`ui::cmd_table` test `the_fingerprint_presses_have_no_windows_control`). The
+    /// compatibility-mode choices are `BROWSER_MODE_BASE` + `CompatChoice::index` (8 ids).
+    pub const BROWSER_MODE_BASE: u16 = 16_800;
+    /// Settings → 기타 `앱 내 브라우저` Safe Browsing (Android only, above).
+    pub const SAFE_BROWSING_TOGGLE: u16 = 16_810;
+    /// Settings → 기타 `앱 내 브라우저` `사이트 데이터 지우기` (Android only, above).
+    pub const BROWSER_WIPE: u16 = 16_811;
 
     /// Every fixed id of this module (`ui::command_ids` checks them against all ranges).
     pub const FIXED: &[u16] = &[
@@ -449,6 +458,10 @@ pub mod ids {
     /// `ui::cmd_table`'s `c10_c12_payloads_round_trip_or_are_undrawn`; a press that arrives as
     /// data must refuse it).
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per core press (2026-12-06 A4-8b: the Android-only browser settings presses)"
+    )]
     pub const fn id_of(press: yw_engine::cmd::CorePress) -> u16 {
         use yw_core::lang::Lang;
         use yw_engine::cmd::{CorePress, Row, RpcRowAction};
@@ -538,6 +551,9 @@ pub mod ids {
             CorePress::BioOff => BIO_OFF,
             CorePress::BioConfirmOn => BIO_CONFIRM_ON,
             CorePress::BioConfirmOff => BIO_CONFIRM_OFF,
+            CorePress::BrowserMode(choice) => BROWSER_MODE_BASE.wrapping_add(choice as u16),
+            CorePress::SafeBrowsingToggle(_) => SAFE_BROWSING_TOGGLE,
+            CorePress::BrowserWipe => BROWSER_WIPE,
             CorePress::Network(Row(row)) => NETWORK_BASE.wrapping_add(row),
             CorePress::Account(Row(row)) => ACCOUNT_BASE.wrapping_add(row),
             CorePress::RpcRowOpen(Row(row)) => RPC_ROW_OPEN_BASE.wrapping_add(row),
