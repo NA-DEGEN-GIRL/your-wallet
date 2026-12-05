@@ -77,6 +77,7 @@ pub mod clock;
 pub mod cred;
 pub mod device;
 pub mod device_key;
+pub mod doc_host;
 pub mod http_io;
 pub mod interim;
 pub mod io_request;

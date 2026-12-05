@@ -1,13 +1,16 @@
 package dev.yw.app;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -56,6 +59,17 @@ import java.util.Map;
  * <p>2026-12-05 A4-6 (spec/15 §5.4, §7.4): the started count is {@link StartedCount}, the main process's Activities and
  * {@code :browser}'s count from the relay link ({@link #browserCount}; 0 when the link died): the app is in the
  * background only when neither has a started Activity. Before, {@link SecretWindows} counted the main process's only.
+ *
+ * <p>2026-12-05 A4-7 (spec/15 §7.4, §7.5, §18 99 (2)): a secret or approval window that a page's request asked for while
+ * only {@code :browser} is in front (no started Activity of the main process to start it from) is started from the
+ * application context in a task of its own ({@code FLAG_ACTIVITY_NEW_TASK}; the window's own {@code taskAffinity}), which
+ * Android allows while the app has a visible window ({@code BAL_ALLOW_VISIBLE_WINDOW}, the A4-1 spike); when it finishes,
+ * the tab is in front again. A start Android blocks returns without an error, so a window is open only on its ready
+ * (§8.4). And a window waiting for a starter is started when {@code :browser}'s count goes above 0. Before, such a window
+ * waited for the main process's next {@code onStart}. Such a window is in its own task, which the launcher does not bring
+ * back (it brings the app's task, the tab on top): when the app comes to the front again ({@code life front}), every live
+ * secret and approval window's task is moved to the front ({@link #bringBack}; {@code ActivityManager.AppTask}, the app's
+ * own tasks, no permission), so Home and the launcher icon bring back the window and, after it, the screen that asked.
  */
 final class Screen {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -136,6 +150,73 @@ final class Screen {
      */
     static void browserCount(int count) {
         place(COUNT.browser(count));
+        // 2026-12-05 A4-7: a window waiting for a starter, now that :browser is in front.
+        if (count > 0) {
+            long serial = WINDOWS.takePending();
+            if (serial >= 0) {
+                launch(serial);
+            }
+            long approval = APPROVALS.takePending();
+            if (approval >= 0) {
+                launchApproval(approval);
+            }
+        }
+    }
+
+    /**
+     * The Activity to start a window from (2026-11-28 A3-10 review: never a finishing one), or, with none of the main
+     * process started but {@code :browser}'s count above 0, the application context (2026-12-05 A4-7, class doc); null
+     * when the app is not in front (the open waits).
+     */
+    private static Context starter() {
+        Activity from = TOP.from(Activity::isFinishing);
+        if (from != null) {
+            return from;
+        }
+        return COUNT.browserCount() > 0 ? app : null;
+    }
+
+    /**
+     * Moves the task of every live approval window, then of every live secret window, to the front (2026-12-05 A4-7, class
+     * doc): a window started from the application context is in a task of its own that the launcher does not bring back.
+     * A window in the app's task is moved with it (no change). Nothing is started: a window that is gone stays gone, and a
+     * window Rust closed is finishing and is not moved. Any failure leaves the window where it is (its request then ends
+     * by its own deadline, as before).
+     */
+    private static void bringBack() {
+        if (app == null) {
+            return;
+        }
+        try {
+            ActivityManager manager = app.getSystemService(ActivityManager.class);
+            if (manager == null) {
+                return;
+            }
+            List<Activity> windows = new ArrayList<>(APPROVALS.liveWindows());
+            windows.addAll(WINDOWS.liveWindows());
+            for (Activity window : windows) {
+                if (window.isFinishing()) {
+                    continue;
+                }
+                int task = window.getTaskId();
+                for (ActivityManager.AppTask appTask : manager.getAppTasks()) {
+                    if (appTask.getTaskInfo().taskId == task) {
+                        appTask.moveToFront();
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // The window stays where it is (doc).
+        }
+    }
+
+    /** {@code window}'s intent from {@code start}: in a task of its own when {@code start} is no Activity. */
+    private static Intent intent(Context start, Class<? extends Activity> window) {
+        Intent intent = new Intent(start, window);
+        if (!(start instanceof Activity)) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        return intent;
     }
 
     /** The app came to the front or went to the background ({@link StartedCount}). */
@@ -143,6 +224,8 @@ final class Screen {
         if (change == StartedCount.FRONT) {
             GATE.front();
             send(UiWire.life("front"));
+            // 2026-12-05 A4-7: a window in a task of its own comes back with the app (class doc).
+            bringBack();
         } else if (change == StartedCount.BACK) {
             // 2026-11-25 A2-8: hidden until the time-away check of the next front (FrontGate).
             GATE.back();
@@ -215,9 +298,9 @@ final class Screen {
      * review: never from a finishing Activity ({@link StartFrom}); the open then waits for the next start.
      */
     private static void launchApproval(long shown) {
-        Activity from = TOP.from(Activity::isFinishing);
-        if (APPROVALS.launch(shown, from != null)) {
-            from.startActivity(new Intent(from, ApprovalActivity.class).putExtra(ApprovalActivity.EXTRA_SHOWN, shown));
+        Context start = starter();
+        if (APPROVALS.launch(shown, start != null)) {
+            start.startActivity(intent(start, ApprovalActivity.class).putExtra(ApprovalActivity.EXTRA_SHOWN, shown));
         }
     }
 
@@ -226,9 +309,9 @@ final class Screen {
      * never from a finishing Activity (2026-11-28 A3-10 review).
      */
     private static void launch(long serial) {
-        Activity from = TOP.from(Activity::isFinishing);
-        if (WINDOWS.launch(serial, from != null)) {
-            from.startActivity(new Intent(from, SecretActivity.class).putExtra(SecretActivity.EXTRA_SERIAL, serial));
+        Context start = starter();
+        if (WINDOWS.launch(serial, start != null)) {
+            start.startActivity(intent(start, SecretActivity.class).putExtra(SecretActivity.EXTRA_SERIAL, serial));
         }
     }
 

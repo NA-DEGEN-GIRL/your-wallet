@@ -58,7 +58,6 @@
   const listenToApp = listener.addEventListener.bind(listener);
   const postToWindow = pageRoot.postMessage.bind(pageRoot);
   const listenToWindow = pageRoot.addEventListener.bind(pageRoot);
-  const listenToDocument = pageRoot.document.addEventListener.bind(pageRoot.document);
   const setTimer = pageRoot.setTimeout.bind(pageRoot);
   const clearTimer = pageRoot.clearTimeout.bind(pageRoot);
   const getRandomValues = pageRoot.crypto.getRandomValues.bind(pageRoot.crypto);
@@ -210,11 +209,12 @@
       bridge.closeForDocument("document-pagehide");
     }
   }, true);
-  listenToDocument("freeze", (event) => {
-    if (event.isTrusted === true) {
-      bridge.closeForDocument("document-freeze");
-    }
-  }, true);
+  // 2026-12-05 A4-7 (spec/15 §7.5, §18 104 (8)): `freeze` no longer closes the port here. WebView freezes a hidden page
+  // 60 s after it was hidden (measured on sp37), and on Android the page is hidden by every approval and unlock window
+  // the app shows for it, so the extension's rule ended every request whose approval took longer than a minute (4900).
+  // A frozen document is still the same document: its answers wait in its own proxy until it resumes, and every real
+  // end of it (navigation, a closed tab, a gone renderer, a lost link) still ends its requests in the app. Before
+  // A4-7 a trusted `freeze` closed the port like `pagehide` (reason `document-freeze`).
 
   bridge.announce();
 

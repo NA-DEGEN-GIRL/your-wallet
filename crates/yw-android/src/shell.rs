@@ -30,6 +30,13 @@
 //!   `KeyJob::Load`); the screen is `Starting` until the key worker answers. There is no browser
 //!   bridge (A4), no `WalletConnect` (A7) and no orderly shutdown: Android ends the process, which
 //!   ends the DEK with it (spec/15 §5.4). The threads are not joined.
+//! - 2026-12-05 A4-7 (spec/15 §7.5): the in-app browser's bridge, as Windows' `main.rs` step 7:
+//!   the dispatcher (`BrowserUi`, the wallet's), its [`READ_WORKERS`] read workers (`yw-read-N`, on
+//!   their own HTTPS transport over the broker's HTTP lane) and, in place of Windows' pipe server,
+//!   the document host (`crate::doc_host`) over one dispatcher connection for the process's life,
+//!   whose doorbell rings the events doorbell. Its page inputs ([`page_input`]) run under the host
+//!   lock; the texts it made go out after every entry ([`post_pages`], the page lane of
+//!   [`BROKER`]). Before A4-7 the main process only counted the page messages (A4-6).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +46,9 @@ use std::time::Duration;
 use yw_core::error::VaultError;
 use yw_core::secret::Zeroizing;
 use yw_core::vault::LockedSlot;
+use yw_engine::browser::READ_WORKERS;
+use yw_engine::browser::read::run_worker;
+use yw_engine::browser::router::{CoreLink, DocumentRouter, RouterConfig, RouterInbox, os_ids};
 use yw_engine::cmd::PlatformNote;
 use yw_engine::errors::ErrorCode;
 use yw_engine::events::{EventQueue, UiEvent};
@@ -48,6 +58,7 @@ use yw_engine::rpc::RPC_TIMEOUTS;
 use yw_engine::services::Services;
 use yw_engine::settings::{self, Settings, SettingsLoad};
 use yw_engine::wallet::Wallet;
+use yw_engine::wallet::app_browser::BrowserUi;
 use yw_engine::wire::WireError;
 use yw_engine::workers::key::platform::{KdfRuns, KeyDeps};
 use yw_engine::workers::key::{KeyWorker, run as run_key_worker};
@@ -61,6 +72,7 @@ use crate::android_files::AndroidFiles;
 use crate::bio::AndroidBio;
 use crate::clock::{AndroidClock, SharedClock};
 use crate::device_key::{BrokerKey, FACTS_TIMEOUT, memory_facts};
+use crate::doc_host::{self, DocHost};
 use crate::http_io::HttpIo;
 use crate::io_request::{IoBroker, UiKind};
 use crate::kdf_gate;
@@ -207,6 +219,21 @@ fn fingerprint(
     ))
 }
 
+/// The browser bridge of the started wallet (2026-12-05 A4-7, module doc): the dispatcher with
+/// its read workers on the broker's HTTP, the wallet's browser half, and the document host over
+/// the dispatcher's one connection (a failure to open it is a log line; the page's requests then
+/// end by their deadlines in the bridge).
+fn attach_browser(host: &mut UiHost, events: &Arc<EventQueue>, clock: &Arc<dyn Clock>) {
+    let reads: Arc<dyn Transport> = Arc::new(HttpIo::new(&BROKER, RPC_TIMEOUTS));
+    let browser = BrowserUi::new(events, Some(reads), Arc::clone(clock));
+    start_reads(&browser);
+    let doc = doc_host_on(&browser, clock);
+    host.wallet_mut().browser_attached(browser, None);
+    match doc {
+        Some(doc) => host.attach_doc(doc),
+        None => logging::warn("browser", "router.failed", &[]),
+    }
+}
 /// Makes the wallet, its workers and the screen host on the started data folder, and posts the
 /// first frames (module doc; 2026-11-25 A2-6, A2-8).
 fn start_screen(folder: &Path) {
@@ -309,6 +336,8 @@ fn start_screen(folder: &Path) {
         logging::warn("app", "threads.failed", &[]);
         return;
     }
+    // 2026-12-05 A4-7: the browser bridge (module doc), before the vault's load as on Windows.
+    attach_browser(&mut host, &events, &clock);
     host.wallet_mut().workers_attached(events, rpc_tx);
     // Step 8: the language, then the vault's load.
     host.wallet()
@@ -318,6 +347,72 @@ fn start_screen(folder: &Path) {
     post_frames(&mut host, frames);
     if let Ok(mut slot) = HOST.lock() {
         *slot = Some(host);
+    }
+}
+
+/// The dispatcher's read workers (2026-12-05 A4-7; Windows `PipeHost::start`'s). They end with the
+/// process (not joined).
+fn start_reads(browser: &BrowserUi) {
+    for index in 0..READ_WORKERS {
+        let core = Arc::clone(&browser.core);
+        let context = Arc::clone(&browser.reads);
+        let started = std::thread::Builder::new()
+            .name(format!("yw-read-{index}"))
+            .spawn(move || run_worker(&core, &context));
+        if started.is_err() {
+            logging::warn("browser", "reads.failed", &[]);
+        }
+    }
+}
+
+/// The document host over one connection of `browser`'s dispatcher (2026-12-05 A4-7); `None` when
+/// no identifier could be drawn.
+fn doc_host_on(browser: &BrowserUi, clock: &Arc<dyn Clock>) -> Option<DocHost<CoreLink>> {
+    let due = Arc::new(AtomicBool::new(false));
+    let inbox = RouterInbox::new(doc_host::bell(Arc::clone(&due), ring_events));
+    let link = CoreLink::open(Arc::clone(&browser.core), &inbox);
+    let router = DocumentRouter::new(
+        link,
+        inbox,
+        RouterConfig {
+            extension_id: yw_engine::browser::pinned_extension_id()
+                .unwrap_or_default()
+                .to_owned(),
+            clock: Arc::clone(clock),
+            ids: os_ids(),
+        },
+    )?;
+    Some(DocHost::new(router, due))
+}
+
+/// One page input from `call` (2026-12-05 A4-7, `crate::doc_host`): the document host takes it
+/// under the host lock; the texts for the pages go out. One `page.refused` line (no bytes) for
+/// an input that is no page input.
+pub(crate) fn page_input(bytes: &[u8]) {
+    let Ok(mut slot) = HOST.lock() else {
+        return;
+    };
+    let Some(host) = slot.as_mut() else {
+        return;
+    };
+    resync_if_due(host);
+    if !host.on_page_input(bytes) {
+        logging::warn("browser", "page.refused", &[]);
+    }
+    post_pages(host);
+}
+
+/// Posts the texts the document host made for `:browser`'s pages (2026-12-05 A4-7); a full page
+/// lane drops the rest with one line (their count).
+fn post_pages(host: &mut UiHost) {
+    let mut dropped = 0_u64;
+    for reply in host.take_page_out() {
+        if !BROKER.post_page(reply.link, reply.tab, reply.generation, &reply.text) {
+            dropped = dropped.saturating_add(1);
+        }
+    }
+    if dropped > 0 {
+        logging::warn("browser", "page.dropped", &[("n", Field::Num(dropped))]);
     }
 }
 
@@ -340,6 +435,8 @@ pub(crate) fn ui_input(bytes: &[u8]) {
             &[("why", Field::Word(wire_word(error)))],
         ),
     }
+    // 2026-12-05 A4-7: an answer the entry gave a page (an approval's end, an events input).
+    post_pages(host);
 }
 
 /// One `secretKey(field, codeUnit)` (2026-11-25 A2-7): the host feeds the open secret window it
@@ -354,6 +451,7 @@ pub(crate) fn secret_key(field: i32, code_unit: i32) {
     resync_if_due(host);
     let frames = host.on_secret_key(field, code_unit);
     post_frames(host, frames);
+    post_pages(host);
 }
 
 /// The units a `secretFill(handle, …)` writes (2026-11-25 A2-7, `crate::secret_host`), a copy

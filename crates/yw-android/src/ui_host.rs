@@ -92,12 +92,22 @@
 //! with its drain; every entry ends with the host's draw (`take_frames`); the main tick fails an
 //! open whose window did not get ready in 10 s; the resync adds `a_keep`. The open waits while a
 //! secret or credential window is open or asked, or the app is in the background.
+//!
+//! 2026-12-05 A4-7 (spec/15 §7.5): the in-app browser's document host (`crate::doc_host`), over
+//! the wallet's dispatcher. A page input (`crate::doc_host::PAGE_TAG`) goes to it with the
+//! wallet's localhost toggle; the texts it made for the pages are taken after every entry
+//! ([`UiHost::take_page_out`], which first pumps the dispatcher's answers its doorbell announced);
+//! the main tick ends the page requests whose deadline passed. A page input is never the user's
+//! input (D28: the idle clock runs on). The approval windows a page's request opens wait under the
+//! same rule as every other (above: a secret window, the background — the started count includes
+//! `:browser`'s, spec/15 §5.4).
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
 
 use yw_core::lang::Lang;
 use yw_core::secret::Zeroizing;
+use yw_engine::browser::router::CoreLink;
 use yw_engine::cmd::{Cmd, CopyMark};
 use yw_engine::effect::{Effect, Folder, RevealTarget, TimerId};
 use yw_engine::form::CredField;
@@ -115,6 +125,7 @@ use yw_json::{Number, Object, Value};
 use crate::approval_host::{ApprovalHost, Step};
 use crate::away::{Away, BACKGROUND_LOCK_MS};
 use crate::cred::CredHost;
+use crate::doc_host::{DocHost, PageReply};
 use crate::io_request::{IoBroker, IoError, UiKind};
 use crate::secret_host::{Reply, SecretHost, Shape};
 use crate::secret_wire::SecretInput;
@@ -254,6 +265,8 @@ pub struct UiHost {
     /// The broker whose paste ids the secret windows' paste uses (2026-12-04 A5-6,
     /// `crate::clip`); `None` (tests that set none): every paste fails (E-SEC-002).
     clip: Option<&'static IoBroker>,
+    /// The in-app browser's document host (2026-12-05 A4-7); `None` before the shell attached it.
+    doc: Option<DocHost<CoreLink>>,
 }
 
 impl core::fmt::Debug for UiHost {
@@ -286,7 +299,37 @@ impl UiHost {
             background_ms: BACKGROUND_LOCK_MS,
             last_flush_ms: 0,
             clip: None,
+            doc: None,
         }
+    }
+
+    /// Attaches the in-app browser's document host (2026-12-05 A4-7, `crate::shell`).
+    pub fn attach_doc(&mut self, doc: DocHost<CoreLink>) {
+        self.doc = Some(doc);
+    }
+
+    /// The document host (tests).
+    #[must_use]
+    pub const fn doc(&self) -> Option<&DocHost<CoreLink>> {
+        self.doc.as_ref()
+    }
+
+    /// One page input (2026-12-05 A4-7, `crate::doc_host::decode`), with the localhost toggle now.
+    /// `false` when it is no page input or no document host is attached (dropped).
+    pub fn on_page_input(&mut self, bytes: &[u8]) -> bool {
+        let allow_localhost = self.wallet.settings.allow_localhost_dapps;
+        self.doc
+            .as_mut()
+            .is_some_and(|doc| doc.input(bytes, allow_localhost))
+    }
+
+    /// The texts for `:browser`'s pages made since they were last taken, after the dispatcher's
+    /// waiting answers were pumped (2026-12-05 A4-7).
+    pub fn take_page_out(&mut self) -> Vec<PageReply> {
+        self.doc.as_mut().map_or_else(Vec::new, |doc| {
+            doc.pump();
+            doc.take_out()
+        })
     }
 
     /// The same host with the broker of the paste ids (2026-12-04 A5-6; `crate::shell`'s).
@@ -532,6 +575,10 @@ impl UiHost {
                 // 2026-11-25 A2-8: the workers' events first (Windows: first thing in the main
                 // timer).
                 self.events();
+                // 2026-12-05 A4-7: the page requests whose deadline passed.
+                if let Some(doc) = self.doc.as_mut() {
+                    doc.tick();
+                }
                 let now_ms = self.wallet.clock.now_ms();
                 for part in wire::TICK_PARTS {
                     self.wallet.on_cmd(Cmd::Tick { now_ms, part });

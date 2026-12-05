@@ -619,4 +619,36 @@ final class RelayTests {
         check(!ProcessRule.isBrowserProcess(":browser", ""), "no package name");
         check(!ProcessRule.isBrowserProcess(null, "dev.yw.app"), "no process name");
     }
+
+    /**
+     * 2026-12-05 A4-7: the page inputs are the bytes Rust's {@code doc_host::decode} reads (the same pinned arrays as
+     * its test {@code the_java_bytes_are_read}), and a page text is read only whole and with a tab and generation.
+     */
+    static void pageWire() {
+        byte[] gen = PageWire.control(RelayFrame.GEN_UP, 1, 2, 3);
+        check(Arrays.equals(gen, new byte[] {(byte) 0xB7, 5, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0, 0}), "gen_up bytes");
+        byte[] message = PageWire.message(1, 2, 3, "https://a.example".getBytes(StandardCharsets.US_ASCII),
+                "{}".getBytes(StandardCharsets.UTF_8));
+        byte[] head = {(byte) 0xB7, 7, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 17, 0};
+        check(Arrays.equals(Arrays.copyOf(message, head.length), head), "message header");
+        check(new String(message, head.length, message.length - head.length, StandardCharsets.US_ASCII)
+                .equals("https://a.example{}"), "message body");
+        check(Arrays.equals(PageWire.link(4), new byte[] {(byte) 0xB7, 1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}),
+                "link bytes");
+        check(PageWire.lost(4)[1] == 2, "lost kind");
+        byte[] frame = {3, 4, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, '{', '}'};
+        PageWire.Reply reply = PageWire.reply(frame);
+        check(reply != null && reply.link == 4 && reply.tab == 2 && reply.gen == 3
+                && new String(reply.text, StandardCharsets.UTF_8).equals("{}"), "page text read");
+        check(PageWire.reply(Arrays.copyOf(frame, PageWire.REPLY_HEADER - 1)) == null, "short page text");
+        byte[] other = frame.clone();
+        other[0] = 2;
+        check(PageWire.reply(other) == null, "a UI frame is no page text");
+        byte[] noTab = frame.clone();
+        noTab[5] = 0;
+        check(PageWire.reply(noTab) == null, "tab 0");
+        byte[] negative = frame.clone();
+        negative[12] = (byte) 0x80;
+        check(PageWire.reply(negative) == null, "a negative generation");
+    }
 }

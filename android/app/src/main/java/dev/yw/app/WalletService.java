@@ -27,11 +27,16 @@ import java.util.zip.CRC32;
  * {@link RelayParcel}'s bounded primitive reads. The frame then goes to the main thread whole.
  *
  * <p>The browser's started count goes to {@link Screen#browserCount}; when {@code :browser}'s binder dies the count is 0
- * (a dead process holds the app in the front no longer) and every tab and generation it had is ended. In A4-6 the
- * page messages are counted and dropped: the document host that answers them (A4-7) is not there yet, and the main
+ * (a dead process holds the app in the front no longer) and every tab and generation it had is ended. The main
  * process sends {@code :browser} its defaults (the localhost toggle off, every compatibility mode off, no texts) on
  * HELLO. A page message waits for the main thread only within {@link RelayBudget} (A4-6 review): past it, it is dropped
  * unread on the Binder thread.
+ *
+ * <p>2026-12-05 A4-7 (spec/15 §7.5): every frame the link takes goes on to Rust's document host as a page input
+ * ({@link PageWire}, through {@link Screen#send}) with the link's number, and so do the link's start and end; Rust's
+ * texts for the pages come back from {@link Native#next} ({@link IoLoop}, {@link #reply}) and go to {@code :browser}
+ * as REPLY only while their link is the current one (a text for a {@code :browser} that died is dropped). Before, the
+ * page messages were counted and dropped here (A4-6).
  *
  * <p>Nothing here writes to the log (D28, §7.3). A debuggable build answers {@code dumpsys activity service} with the
  * link's counters (frame counts, the last message's length and CRC-32, drops), never an origin or a text.
@@ -52,6 +57,17 @@ public final class WalletService extends Service {
     @Override
     public boolean onUnbind(Intent intent) {
         return false;
+    }
+
+    /**
+     * A page text from {@link Native#next} (2026-12-05 A4-7; the I/O thread): to the main thread, then to
+     * {@code :browser} if its link is still the current one.
+     */
+    static void reply(byte[] frame) {
+        PageWire.Reply reply = PageWire.reply(frame);
+        if (reply != null) {
+            MAIN.post(() -> RELAY.reply(reply));
+        }
     }
 
     @Override
@@ -143,6 +159,8 @@ public final class WalletService extends Service {
         private int lastLength = -1;
         private long lastCrc;
         private int count;
+        private int replies;
+        private int repliesDropped;
 
         void hello(Binder from, IBinder binder) {
             if (browser != null) {
@@ -164,6 +182,8 @@ public final class WalletService extends Service {
             linked = from;
             death = recipient;
             links++;
+            // 2026-12-05 A4-7: Rust's document host starts this link (every tab of an older one ended).
+            Screen.send(PageWire.link(links));
             // A4-6: the defaults until the settings reach :browser (A4-8): localhost toggle off, every mode off, no text.
             RelayParcel.send(binder, RelayFrame.config(0, "off,off,off".getBytes(StandardCharsets.US_ASCII), new byte[0]));
         }
@@ -187,27 +207,32 @@ public final class WalletService extends Service {
                     count = frame.count;
                     Screen.browserCount(frame.count);
                     break;
+                // 2026-12-05 A4-7: each frame the link takes goes on to Rust's document host with the link's number
+                // (PageWire), which checks it again; before, the messages were only counted here.
                 case RelayFrame.TAB_OPEN:
-                    if (tabs.size() < TABS_MAX) {
+                    if (tabs.size() < TABS_MAX || tabs.containsKey(frame.tab)) {
                         tabs.putIfAbsent(frame.tab, 0);
+                        Screen.send(PageWire.control(kind, links, frame.tab, 0));
                     } else {
                         dropped++;
                     }
                     break;
                 case RelayFrame.TAB_CLOSE:
                     tabs.remove(frame.tab);
+                    Screen.send(PageWire.control(kind, links, frame.tab, 0));
                     break;
                 case RelayFrame.GEN_UP:
                     if (tabs.containsKey(frame.tab) && frame.gen > tabs.get(frame.tab)) {
                         tabs.put(frame.tab, frame.gen);
+                        Screen.send(PageWire.control(kind, links, frame.tab, frame.gen));
                     } else {
                         dropped++;
                     }
                     break;
                 case RelayFrame.CANCEL:
+                    Screen.send(PageWire.control(kind, links, frame.tab, frame.gen));
                     break;
                 case RelayFrame.MESSAGE: {
-                    // A4-7's document host answers these; until then the main process only counts them.
                     Integer gen = tabs.get(frame.tab);
                     if (gen == null || gen != frame.gen) {
                         dropped++;
@@ -217,6 +242,7 @@ public final class WalletService extends Service {
                     crc.update(frame.text);
                     lastLength = frame.text.length;
                     lastCrc = crc.getValue();
+                    Screen.send(PageWire.message(links, frame.tab, frame.gen, frame.origin, frame.text));
                     break;
                 }
                 default:
@@ -224,8 +250,27 @@ public final class WalletService extends Service {
             }
         }
 
-        /** {@code :browser} is gone: its count is 0, its tabs and generations end (A4-7 ends their requests). */
+        /**
+         * A page text of Rust's document host (2026-12-05 A4-7): sent to {@code :browser} only when its link is the
+         * current one; otherwise dropped (counted).
+         */
+        void reply(PageWire.Reply reply) {
+            if (reply.link != links || browser == null
+                    || !RelayParcel.send(browser, RelayFrame.reply(reply.tab, reply.gen, reply.text))) {
+                repliesDropped++;
+                return;
+            }
+            replies++;
+        }
+
+        /**
+         * {@code :browser} is gone: its count is 0, its tabs and generations end (2026-12-05 A4-7: Rust's document host
+         * ends their requests, as a lost native host's on Windows).
+         */
         private void lost() {
+            if (browser != null) {
+                Screen.send(PageWire.lost(links));
+            }
             if (browser != null && death != null) {
                 browser.unlinkToDeath(death, 0);
             }
@@ -251,6 +296,7 @@ public final class WalletService extends Service {
                     + refused[REFUSED_HELLO] + " refused_frame=" + refused[REFUSED_FRAME] + " over_budget="
                     + budget.refused() + " waiting=" + budget.frames() + " bad_regions=" + RelayParcel.badRegions());
             writer.println("relay last_message length=" + lastLength + " crc32=" + Long.toHexString(lastCrc));
+            writer.println("relay replies sent=" + replies + " dropped=" + repliesDropped);
             for (Map.Entry<Integer, Integer> tab : tabs.entrySet()) {
                 writer.println("relay tab " + tab.getKey() + " gen=" + tab.getValue());
             }

@@ -730,3 +730,131 @@ fn a_table_is_not_the_users_input() {
     let _ = host.on_wire_input(br#"{"t":"tick"}"#).unwrap();
     assert_eq!(host.wallet().mode, AppMode::Locked);
 }
+
+/// 2026-12-05 A4-7 (spec/15 §7.5): the relay scripted over the host, under the deferred schedule
+/// (the dispatcher's events reach the wallet only with the events input that its doorbell asks
+/// for). A locked wallet: a page's connect asks for the unlock window; the page's next document
+/// ends its request (taken out of the queue); a replayed message of the old document, another
+/// link's or the localhost toggle's refusal is never answered.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scripted relay from the port's open to the refusals, step after step"
+)]
+fn the_relay_scripted_over_the_host() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use yw_engine::browser::router::{CoreLink, DocumentRouter, RouterConfig, RouterInbox};
+    use yw_engine::wallet::app_browser::BrowserUi;
+
+    use crate::doc_host::{self, DocHost, KIND_GEN_UP, KIND_LINK, KIND_MESSAGE, KIND_TAB_OPEN};
+
+    static RINGS: AtomicUsize = AtomicUsize::new(0);
+    fn ring() {
+        RINGS.fetch_add(1, Ordering::SeqCst);
+    }
+    let (mut host, clock) = unlocked_host();
+    host.wallet_mut().mode = AppMode::Locked;
+    host.wallet_mut().screen = Screen::Locked;
+    let events = Arc::new(yw_engine::events::EventQueue::new(Box::new(ring)));
+    let (rpc_tx, _rpc_rx) = std::sync::mpsc::channel();
+    let browser = BrowserUi::new(
+        &events,
+        None,
+        Arc::clone(&clock) as Arc<dyn yw_platform::clock::Clock>,
+    );
+    let due = Arc::new(AtomicBool::new(false));
+    let inbox = RouterInbox::new(doc_host::bell(Arc::clone(&due), ring));
+    let link = CoreLink::open(Arc::clone(&browser.core), &inbox);
+    let router = DocumentRouter::new(
+        link,
+        inbox,
+        RouterConfig {
+            extension_id: yw_engine::browser::pinned_extension_id()
+                .unwrap_or_default()
+                .to_owned(),
+            clock: Arc::clone(&clock) as Arc<dyn yw_platform::clock::Clock>,
+            ids: yw_engine::browser::router::os_ids(),
+        },
+    )
+    .unwrap();
+    host.wallet_mut().browser_attached(browser, None);
+    host.wallet_mut().workers_attached(events, rpc_tx);
+    host.attach_doc(DocHost::new(router, due));
+    // The dispatcher learns the locked wallet with the next refresh.
+    let _ = host.on_wire_input(br#"{"t":"tick"}"#).unwrap();
+    let site = "https://dapp.example";
+    let control = |kind, tab, generation| doc_host::encode(kind, 1, tab, generation, &[], &[]);
+    let message = |link, generation, origin: &str, text: &str| {
+        doc_host::encode(
+            KIND_MESSAGE,
+            link,
+            1,
+            generation,
+            origin.as_bytes(),
+            text.as_bytes(),
+        )
+    };
+    let open = |port: &str| {
+        format!(r#"{{"namespace":"your-wallet","version":1,"kind":"port-open","port":"{port}"}}"#)
+    };
+    let port = "0123456789abcdef0123456789abcdef";
+    assert!(host.on_page_input(&control(KIND_LINK, 0, 0)));
+    assert!(host.on_page_input(&control(KIND_TAB_OPEN, 1, 0)));
+    assert!(host.on_page_input(&control(KIND_GEN_UP, 1, 1)));
+    assert!(host.on_page_input(&message(1, 1, site, &open(port))));
+    let replies = host.take_page_out();
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    let activated = String::from_utf8(replies[0].text.clone()).unwrap();
+    assert!(activated.contains(r#""kind":"activated""#), "{activated}");
+    let nonce = activated
+        .split(r#""activationNonce":""#)
+        .nth(1)
+        .and_then(|rest| rest.get(..64))
+        .unwrap()
+        .to_owned();
+    let request = |id: u64| {
+        format!(
+            r#"{{"namespace":"your-wallet","version":1,"kind":"request","activationNonce":"{nonce}","id":"{id:032x}","method":"eth_requestAccounts","params":[]}}"#
+        )
+    };
+    let rings = RINGS.load(Ordering::SeqCst);
+    assert!(host.on_page_input(&message(1, 1, site, &request(1))));
+    assert!(host.take_page_out().is_empty(), "a connect waits");
+    assert!(
+        RINGS.load(Ordering::SeqCst) > rings,
+        "the events doorbell rang"
+    );
+    // Deferred: only the events input brings the request to the wallet, which asks for the
+    // unlock window (spec/04 §2.5).
+    assert_eq!(host.wallet().evm.queue.len(), 0);
+    let (_, frames) = host.on_wire_input(super::EVENTS_INPUT).unwrap();
+    assert_eq!(host.wallet().evm.queue.len(), 1);
+    assert!(
+        texts(&frames)
+            .iter()
+            .any(|frame| frame.starts_with(r#"{"t":"s_open""#)),
+        "{:?}",
+        texts(&frames)
+    );
+    // The tab's next document: the request ends (no answer to either document).
+    assert!(host.on_page_input(&control(KIND_GEN_UP, 1, 2)));
+    assert!(host.take_page_out().is_empty());
+    let _ = host.on_wire_input(super::EVENTS_INPUT).unwrap();
+    assert_eq!(host.wallet().evm.queue.len(), 0);
+    // The old document's replayed request, another link's frame, an http origin with the toggle
+    // off: never answered, nothing queued.
+    assert!(host.on_page_input(&message(1, 1, site, &request(2))));
+    assert!(host.on_page_input(&message(2, 2, site, &open(port))));
+    assert!(host.on_page_input(&message(1, 2, "http://localhost:5173", &open(port))));
+    assert!(host.take_page_out().is_empty());
+    let _ = host.on_wire_input(super::EVENTS_INPUT).unwrap();
+    assert_eq!(host.wallet().evm.queue.len(), 0);
+    let drops = host.doc().unwrap().drops();
+    assert_eq!(
+        (drops.stale_document, drops.stale_link, drops.origin),
+        (1, 1, 1)
+    );
+    // No page input is the user's input, and no frame of the host carries the page's text.
+    assert!(!host.on_page_input(b"{\"t\":\"tick\"}"));
+}

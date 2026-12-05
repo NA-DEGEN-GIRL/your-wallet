@@ -87,6 +87,7 @@ public final class JvmTests {
         run("relay budget: page messages wait for the main thread within 64 and 8 MiB", RelayTests::relayBudget);
         run("page rate: 40 messages and 4 MiB a second per tab", RelayTests::pageRate);
         run("origin of a navigation's URL", RelayTests::originOf);
+        run("page inputs and texts are the bytes Rust reads and writes", RelayTests::pageWire);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);

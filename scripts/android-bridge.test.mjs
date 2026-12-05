@@ -294,7 +294,8 @@ test("an https top document gets the provider; the page sees no bridge global an
   // The bridge's own listeners are capture listeners.
   assert.equal(doc.windowListeners.get("message").some((entry) => entry.capture), true);
   assert.equal(doc.windowListeners.get("pagehide").every((entry) => entry.capture), true);
-  assert.deepEqual(doc.documentListeners.get("freeze").map((entry) => entry.options), [true]);
+  // 2026-12-05 A4-7 (spec/15 §18 104 (8)): no document listener at all; before, a capture `freeze` listener.
+  assert.equal(doc.documentListeners.size, 0);
 });
 
 test("eth_requestAccounts end to end: port-open, activated, the request, the response", async () => {
@@ -497,20 +498,23 @@ test("over-limit, unknown and Bitcoin-off requests are answered in the page and 
   assert.deepEqual(doc.app.sent, []);
 });
 
-test("the page's lifecycle: only the browser's own pagehide or freeze closes the port", async () => {
+// 2026-12-05 A4-7 (spec/15 §7.5, §18 104 (8)): was "only the browser's own pagehide or freeze closes the port"; a frozen
+// page (WebView freezes a hidden one after 60 s, as behind every approval window) keeps its port and its requests.
+test("the page's lifecycle: only the browser's own pagehide closes the port; a freeze does not", async () => {
   const doc = page();
   await settle();
-  void request(doc, "eth_chainId");
+  const pending = request(doc, "eth_chainId");
+  let settled = false;
+  pending.then(() => { settled = true; }, () => { settled = true; });
   await settle();
   const port = activate(doc);
   await settle();
   const before = doc.app.sent.length;
   doc.run(`dispatchEvent(new Event("pagehide"))`);
-  for (const { callback } of doc.documentListeners.get("freeze")) {
-    callback({ type: "freeze", isTrusted: false });
-  }
   await settle();
   assert.equal(doc.app.sent.length, before);
+  assert.equal(settled, false);
+  assert.equal(doc.documentListeners.size, 0);
   doc.run(`{ const event = new Event("pagehide"); event.isTrusted = true; dispatchEvent(event); }`);
   const [disconnect, close] = doc.messages().slice(before);
   assert.deepEqual(disconnect, { ...header, kind: "disconnect", activationNonce: ACTIVATION, reason: "document-pagehide" });

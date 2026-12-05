@@ -37,6 +37,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use yw_core::secret::Zeroizing;
 use yw_engine::protection::Surface;
 
+use crate::doc_host;
 use crate::interim::{self, Interim};
 use crate::io_request;
 use crate::jni_table::{JNI_ERR, JNI_OK, JNI_VERSION_1_6, METHODS, NATIVE_CLASS, env, vm};
@@ -141,11 +142,25 @@ const INPUT_READ_MAX: usize = if yw_engine::wire::INPUT_MAX > interim::START_MAX
 /// [`INPUT_READ_MAX`] bytes) is a screen input of the wire format (yw-engine `wire`, spec/15 §18 8):
 /// the screen host takes it (`crate::shell::ui_input`) and `call` answers null; the
 /// frames it makes go out through `next`.
+///
+/// 2026-12-05 A4-7 (spec/15 §7.5): a page input of the relay link (`crate::doc_host`, first byte
+/// [`doc_host::PAGE_TAG`]) is read up to [`doc_host::PAGE_INPUT_MAX`] bytes — only that kind: a
+/// longer input of any other first byte is still not read — and goes to the document host
+/// (`crate::shell::page_input`); `call` answers null.
 extern "C" fn call(jni: JniEnv, _class: JObject, input: JObject) -> JObject {
     when_loaded(core::ptr::null_mut(), || {
-        let Some(bytes) = read_bytes(jni, input, INPUT_READ_MAX) else {
+        let max = if first_byte(jni, input) == Some(doc_host::PAGE_TAG) {
+            doc_host::PAGE_INPUT_MAX
+        } else {
+            INPUT_READ_MAX
+        };
+        let Some(bytes) = read_bytes(jni, input, max) else {
             return core::ptr::null_mut();
         };
+        if bytes.first() == Some(&doc_host::PAGE_TAG) {
+            crate::shell::page_input(&bytes);
+            return core::ptr::null_mut();
+        }
         match interim::classify(&bytes) {
             Interim::Status => {
                 #[cfg(yw_device_test)]
@@ -191,6 +206,30 @@ extern "C" fn call(jni: JniEnv, _class: JObject, input: JObject) -> JObject {
             }
         }
     })
+}
+
+/// The first byte of a Java `byte[]` (2026-12-05 A4-7); `None` for null, an empty array or a
+/// failed copy.
+fn first_byte(jni: JniEnv, array: JObject) -> Option<u8> {
+    if array.is_null() {
+        return None;
+    }
+    let length_of = table_fn!(jni, env::GET_ARRAY_LENGTH, GetArrayLengthFn)?;
+    // SAFETY: `jni` is the current thread's `JNIEnv*` inside a native call; `array` is the non-null
+    // local reference of the `byte[]` parameter Java passed.
+    let length = unsafe { length_of(jni, array) };
+    if length < 1 {
+        return None;
+    }
+    let region = table_fn!(jni, env::GET_BYTE_ARRAY_REGION, GetByteArrayRegionFn)?;
+    let mut byte = 0_u8;
+    // SAFETY: As above; index 0 is inside the array (its length is at least 1) and `byte` has room
+    // for exactly one element.
+    unsafe { region(jni, array, 0, 1, (&raw mut byte).cast()) };
+    if exception_pending(jni) {
+        return None;
+    }
+    Some(byte)
 }
 
 /// Copies a Java `byte[]` of at most `max` bytes into a buffer wiped on drop; `None` for null, a

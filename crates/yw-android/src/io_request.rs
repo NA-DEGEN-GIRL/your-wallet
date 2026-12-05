@@ -58,6 +58,15 @@
 //! pasted text so never goes through `call`'s JSON; an answer of an id that no longer waits is
 //! dropped and wiped like any other.
 
+//!
+//! 2026-12-05 A4-7 (spec/15 §7.4, §7.5): a fifth lane, the in-app browser's page texts. The
+//! document host (`crate::doc_host`) hands each text for a page to [`IoBroker::post_page`]; `next`
+//! gives it out as `0x03` ‖ link (4) ‖ tab (4) ‖ generation (4) ‖ text ([`FRAME_PAGE`]), after
+//! the UI frames, and Java's I/O thread hands it to the relay link (`WalletService`), which sends
+//! it to `:browser` only while that link is the one named. At most [`PAGE_QUEUE_MAX`] texts and
+//! [`PAGE_BYTES_MAX`] bytes wait; a text past either is dropped (the page's request then ends by
+//! the bridge's own wait; nothing else waits on it).
+
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -71,6 +80,14 @@ pub const FRAME_IO: u8 = 0x01;
 pub const FRAME_UI: u8 = 0x02;
 /// The most UI frames waiting for Java (2026-11-25 A2-6).
 pub const UI_MAX: usize = 256;
+/// The first byte of a page text for `:browser` (2026-12-05 A4-7).
+pub const FRAME_PAGE: u8 = 0x03;
+/// The page frame's header: tag, link, tab, generation (2026-12-05 A4-7).
+pub const PAGE_HEADER: usize = 1 + 4 + 4 + 4;
+/// The most page texts waiting for Java (2026-12-05 A4-7).
+pub const PAGE_QUEUE_MAX: usize = 256;
+/// The most page text bytes waiting for Java (2026-12-05 A4-7): eight answers of the largest size.
+pub const PAGE_BYTES_MAX: usize = 8 * 1_048_576;
 /// The frame header: kind byte, op, kind, id.
 pub const FRAME_HEADER: usize = 1 + 1 + 1 + 8;
 /// The largest body Rust reads from the `ioComplete` of a Keystore-lane request (the ops' answers
@@ -284,6 +301,9 @@ struct State {
     prompt_queue: VecDeque<Queued>,
     /// UI frames for Java, tagged, with their kind (2026-11-25 A2-6).
     ui: VecDeque<(UiKind, Vec<u8>)>,
+    /// Page frames for Java, tagged (2026-12-05 A4-7), and their bytes.
+    page: VecDeque<Vec<u8>>,
+    page_bytes: usize,
     waiting: BTreeMap<u64, Entry>,
 }
 
@@ -347,6 +367,8 @@ impl IoBroker {
                 cancels: VecDeque::new(),
                 prompt_queue: VecDeque::new(),
                 ui: VecDeque::new(),
+                page: VecDeque::new(),
+                page_bytes: 0,
                 waiting: BTreeMap::new(),
             }),
             queued: Condvar::new(),
@@ -658,6 +680,11 @@ impl IoBroker {
             if let Some((_, frame)) = state.ui.pop_front() {
                 return Some(Zeroizing::new(frame));
             }
+            // 2026-12-05 A4-7: then a page text.
+            if let Some(frame) = state.page.pop_front() {
+                state.page_bytes = state.page_bytes.saturating_sub(frame.len());
+                return Some(Zeroizing::new(frame));
+            }
             let left = deadline
                 .checked_duration_since(Instant::now())
                 .filter(|left| !left.is_zero())?;
@@ -698,6 +725,32 @@ impl IoBroker {
         frame.push(FRAME_UI);
         frame.extend_from_slice(json);
         state.ui.push_back((kind, frame));
+        self.queued.notify_one();
+        true
+    }
+
+    /// Queues one text for a page of `:browser` (2026-12-05 A4-7, module doc), tagged here with
+    /// [`FRAME_PAGE`]. `false` (and nothing queued) when the queue holds [`PAGE_QUEUE_MAX`] texts
+    /// or the text would pass [`PAGE_BYTES_MAX`] waiting bytes, or the lock is poisoned.
+    #[must_use]
+    pub fn post_page(&self, link: u32, tab: u32, generation: u32, text: &[u8]) -> bool {
+        let Ok(mut state) = self.lock() else {
+            return false;
+        };
+        let size = PAGE_HEADER.saturating_add(text.len());
+        if state.page.len() >= PAGE_QUEUE_MAX
+            || state.page_bytes.saturating_add(size) > PAGE_BYTES_MAX
+        {
+            return false;
+        }
+        let mut frame = Vec::with_capacity(size);
+        frame.push(FRAME_PAGE);
+        frame.extend_from_slice(&link.to_le_bytes());
+        frame.extend_from_slice(&tab.to_le_bytes());
+        frame.extend_from_slice(&generation.to_le_bytes());
+        frame.extend_from_slice(text);
+        state.page_bytes = state.page_bytes.saturating_add(size);
+        state.page.push_back(frame);
         self.queued.notify_one();
         true
     }
@@ -1383,5 +1436,50 @@ mod tests {
         assert!(broker.take(Duration::ZERO).is_none(), "all dropped");
         assert!(broker.post_ui(UiKind::Model, b"fresh"));
         assert_eq!(drain_ui(&broker), [b"fresh".to_vec()]);
+    }
+    /// 2026-12-05 A4-7: the page lane comes after the UI frames, tagged, and is bounded.
+    #[test]
+    fn page_texts_follow_the_ui_frames_and_are_bounded() {
+        let broker = IoBroker::new();
+        assert!(broker.post_page(2, 3, 4, b"{}"));
+        assert!(broker.post_ui(UiKind::Other, b"ui"));
+        let first = broker.take(Duration::ZERO).unwrap();
+        assert_eq!(first.first(), Some(&FRAME_UI));
+        let second = broker.take(Duration::ZERO).unwrap();
+        assert_eq!(
+            second.as_slice(),
+            &[
+                super::FRAME_PAGE,
+                2,
+                0,
+                0,
+                0,
+                3,
+                0,
+                0,
+                0,
+                4,
+                0,
+                0,
+                0,
+                b'{',
+                b'}'
+            ]
+        );
+        assert!(broker.take(Duration::ZERO).is_none());
+        let big = vec![b' '; 1_048_576];
+        for _ in 0..7 {
+            assert!(broker.post_page(1, 1, 1, &big));
+        }
+        // An eighth answer of the largest size passes the byte bound with the headers.
+        assert!(!broker.post_page(1, 1, 1, &big));
+        assert!(broker.post_page(1, 1, 1, b"{}"));
+        for _ in 0..8 {
+            assert!(broker.take(Duration::ZERO).is_some());
+        }
+        for _ in 0..super::PAGE_QUEUE_MAX {
+            assert!(broker.post_page(1, 1, 1, b"{}"));
+        }
+        assert!(!broker.post_page(1, 1, 1, b"{}"));
     }
 }

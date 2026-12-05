@@ -26,6 +26,9 @@ import java.util.Arrays;
  *
  * <p>2026-12-04 A5-5 (spec/15 §6.4): fingerprint approval's prompt (op 14) goes to {@link BioKeys} the same way; its
  * key's status, make and delete (ops 11-13) are served here.
+ *
+ * <p>2026-12-05 A4-7 (spec/15 §7.5): a page text ({@link PageWire#FRAME_PAGE}) goes to the relay link
+ * ({@link WalletService#reply}), which sends it to {@code :browser} on the main thread.
  */
 final class IoLoop implements Runnable {
     /** How long one next call waits. */
@@ -58,6 +61,11 @@ final class IoLoop implements Runnable {
         if (frame.length > 0 && (frame[0] & 0xff) == UiWire.FRAME_UI) {
             // 2026-11-25 A2-6: a UI frame goes to the main thread (Screen).
             Screen.post(frame);
+            return;
+        }
+        if (frame.length > 0 && (frame[0] & 0xff) == PageWire.FRAME_PAGE) {
+            // 2026-12-05 A4-7: a text for a page of :browser goes to the relay link (WalletService). Not a secret.
+            WalletService.reply(frame);
             return;
         }
         if (frame.length < IoFrame.HEADER || (frame[0] & 0xff) != IoFrame.FRAME_IO) {
