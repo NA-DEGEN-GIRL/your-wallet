@@ -5,8 +5,11 @@
 //! read, or wait for the wallet, from the document's origin, another, an opaque or a plain-http one,
 //! with the localhost toggle on or off), xorshift64* mutations of all of them — with the wallet
 //! answering some waiting requests, read workers finishing some reads, the lock and the unlock, a
-//! page pouring 100 requests out at one instant, and time moving on (the main timer's tick:
-//! deadlines); a fresh lab (a new main process) every 5,000 steps. Invariants: no panic; every text for the page
+//! page pouring 100 requests out at one instant, time moving on (the main timer's tick:
+//! deadlines) and the router's randomness failing once (since the A4-10 review, 2026-12-07: the
+//! next `port-open` is refused and answered `port-closed`; the host's own inputs cannot make the
+//! router refuse one — a full or evicting router is out of their reach, 64 tabs < 128 documents);
+//! a fresh lab (a new main process) every 5,000 steps. Invariants: no panic; every text for the page
 //! goes to the current link and to a document that is open now, wrapped for the port that document
 //! has open now (a `port-closed` closes it); the host keeps at most 64 tabs and the router at most
 //! 128 documents, 256 tab memories, 512 waiting requests and 64 per document; a request (a read or
@@ -358,6 +361,8 @@ struct Lab {
     /// Activation nonces the page was told (per tab), to build requests the router can read.
     nonces: BTreeMap<u32, String>,
     allow_localhost: bool,
+    /// The router's next id draw fails (the OS CSPRNG failing once).
+    ids_fail: Arc<AtomicBool>,
     seen: Seen,
 }
 
@@ -395,13 +400,22 @@ fn new_lab() -> Option<Lab> {
     let due = Arc::new(AtomicBool::new(false));
     let inbox = RouterInbox::new(doc_host::bell(Arc::clone(&due), rung));
     let link = CoreLink::open(Arc::clone(&core), &inbox);
+    let ids_fail = Arc::new(AtomicBool::new(false));
+    let mut os = yw_engine::browser::router::os_ids();
+    let fail = Arc::clone(&ids_fail);
     let router = DocumentRouter::new(
         link,
         inbox,
         RouterConfig {
             extension_id: EXTENSION.to_owned(),
             clock: Arc::clone(&clock) as Arc<dyn yw_platform::clock::Clock>,
-            ids: yw_engine::browser::router::os_ids(),
+            ids: Box::new(move || {
+                if fail.swap(false, Ordering::SeqCst) {
+                    None
+                } else {
+                    os()
+                }
+            }),
         },
     )?;
     let _ = sink.take();
@@ -415,6 +429,7 @@ fn new_lab() -> Option<Lab> {
         reads: Vec::new(),
         nonces: BTreeMap::new(),
         allow_localhost: false,
+        ids_fail,
         seen: Seen::default(),
     })
 }
@@ -687,6 +702,7 @@ impl Lab {
                     }
                 }
             }
+            7 => self.ids_fail.store(true, Ordering::SeqCst),
             _ => {
                 let bytes = self.input(rng);
                 if let Some(input) = doc_host::decode(&bytes) {
@@ -749,13 +765,15 @@ fn fuzz_lite_android_doc_host() {
         "an empty run: {seen:?}"
     );
     // The gate's 20,000 steps met every limit and deadline (2026-12-06: 11,319 rate-limited, 36
-    // timed out, 19 documents at once).
+    // timed out, 19 documents at once; since the A4-10 review, 2026-12-07, with the id failures:
+    // 9,047 rate-limited, 22 timed out, 125 ports closed, 16 documents at once).
     assert!(
         runs() < 20_000
             || (seen.limited > 0
                 && seen.timed_out > 0
                 && seen.queued > 0
                 && seen.events > 0
+                && seen.closed > 0
                 && seen.most_documents >= 8),
         "a thin run: {seen:?}"
     );

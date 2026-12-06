@@ -680,14 +680,38 @@ fn the_clipboard_is_read_only_by_the_paste() {
 /// The one `WebChromeClient` of the app is `BrowserTab`'s, and its `onConsoleMessage` only
 /// consumes the message (`return true`, so the web view writes nothing under the tag `chromium`), and
 /// no other Java line names `ConsoleMessage`.
+/// Since the A4-10 review (2026-12-07): a web view with no chrome client logs the page console under
+/// `chromium` too, so every line naming `WebChromeClient` is pinned (an anonymous
+/// `new WebChromeClient() { … }` or another `setWebChromeClient` call fails), the app makes web
+/// views at exactly two places, `BrowserTab`'s page view, which gets `new Chrome()` before its first
+/// load, and `BrowserSiteData`'s throwaway view, which only clears the HTTP cache and is destroyed
+/// (it loads nothing), and no class extends `WebView`; before, only `extends WebChromeClient` lines.
 #[test]
 fn the_page_console_never_reaches_logcat() {
     let mut clients = Vec::new();
     let mut consoles = Vec::new();
+    let mut views = Vec::new();
     for (name, lines) in java_sources() {
         for (at, line) in lines.iter().enumerate() {
-            if line.contains("extends WebChromeClient") {
+            if line.contains("WebChromeClient") && !line.starts_with("import ") {
                 clients.push(format!("{name}: {line}"));
+            }
+            if line.contains("new WebView(")
+                || line.contains("extends WebView ")
+                || line.contains("extends WebView{")
+            {
+                // What the view's next lines do, up to and with its first load or its end.
+                let mut next = Vec::new();
+                for line in lines.iter().skip(at + 1).take(40) {
+                    let ends = line.contains(".load") || line.contains("destroy()");
+                    if ends || line.contains("WebChromeClient") || line.contains("clearCache") {
+                        next.push(line.as_str());
+                    }
+                    if ends {
+                        break;
+                    }
+                }
+                views.push(format!("{name}: {line} {}", next.join(" ")));
             }
             if line.contains("ConsoleMessage") && !line.starts_with("import ") {
                 let next: Vec<&str> = lines
@@ -702,7 +726,17 @@ fn the_page_console_never_reaches_logcat() {
     }
     assert_eq!(
         clients,
-        ["BrowserTab.java: private final class Chrome extends WebChromeClient {"]
+        [
+            "BrowserTab.java: view.setWebChromeClient(new Chrome());",
+            "BrowserTab.java: private final class Chrome extends WebChromeClient {",
+        ]
+    );
+    assert_eq!(
+        views,
+        [
+            "BrowserSiteData.java: WebView view = new WebView(app); view.clearCache(true); view.destroy();",
+            "BrowserTab.java: WebView view = new WebView(context); view.setWebChromeClient(new Chrome()); web.loadUrl(url);",
+        ]
     );
     assert_eq!(
         consoles,
