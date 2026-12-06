@@ -517,7 +517,7 @@ fn a_navigation_or_a_page_cancel_ends_the_approval() {
         lab.sink
             .take()
             .iter()
-            .any(|event| matches!(event, DappEvent::Cancel(_)))
+            .any(|event| matches!(event, DappEvent::Closed(keys) if keys.len() == 1))
     );
     // The same by CANCEL (the generation ends with no new one yet).
     let _ = lab.feed(&message(1, 1, 2, SITE, &port_open(PORT_B)), false);
@@ -542,7 +542,7 @@ fn a_navigation_or_a_page_cancel_ends_the_approval() {
         lab.sink
             .take()
             .iter()
-            .any(|event| matches!(event, DappEvent::Cancel(_)))
+            .any(|event| matches!(event, DappEvent::Closed(keys) if keys.len() == 1))
     );
     // The ended generation takes nothing more.
     assert!(
@@ -566,7 +566,7 @@ fn a_closed_tab_or_a_lost_link_ends_its_requests() {
         lab.sink
             .take()
             .iter()
-            .any(|event| matches!(event, DappEvent::Cancel(_)))
+            .any(|event| matches!(event, DappEvent::Closed(keys) if keys.len() == 1))
     );
     let nonce = lab.open(1, 1, PORT_A);
     let _ = lab.feed(
@@ -582,12 +582,140 @@ fn a_closed_tab_or_a_lost_link_ends_its_requests() {
         lab.sink
             .take()
             .iter()
-            .any(|event| matches!(event, DappEvent::Cancel(_)))
+            .any(|event| matches!(event, DappEvent::Closed(keys) if keys.len() == 1))
     );
     assert!(
         lab.feed(&message(1, 1, 1, SITE, &port_open(PORT_A)), false)
             .is_empty()
     );
+}
+
+/// A `personal_sign` of the granted account (a request the wallet shows a window for).
+fn sign_request(nonce: &str, id: u64) -> String {
+    format!(
+        r#"{{"namespace":"your-wallet","version":1,"kind":"request","activationNonce":"{nonce}","id":"{id:032x}","method":"personal_sign","params":["0x68656c6c6f","0x1111111111111111111111111111111111111111"]}}"#
+    )
+}
+
+/// The one `Closed` batch among `events` (none: `None`), and that nothing came as `Cancel`.
+fn closed_batch(events: &[DappEvent]) -> Option<Vec<yw_engine::browser::RequestKey>> {
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, DappEvent::Cancel(_))),
+        "a document's end is never one Cancel per request"
+    );
+    let batches: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            DappEvent::Closed(keys) => Some(keys.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(batches.len() <= 1, "one batch: {}", batches.len());
+    batches.into_iter().next()
+}
+
+/// 2026-12-07 android-a4 phase review (spec/15 §18 10·110 (1)): the requests one input ends — a
+/// document's two waiting approvals at its navigation, or every tab's at a lost link — reach the
+/// wallet as one `Closed` in request-id order, so the wallet closes the shown window last and
+/// opens no window of an ending document. Before, each became its own `Cancel` in arrival order,
+/// and the shown request (the first to arrive) closed first, which opened the next one's window
+/// only for the next `Cancel` to close it (yw-engine `tests/site_closed.rs` pins the wallet's
+/// half over this same router).
+#[test]
+fn a_documents_end_cancels_its_requests_in_one_batch() {
+    let mut lab = lab(VaultView::Unlocked);
+    let account =
+        yw_core::evm::address::parse_address("0x1111111111111111111111111111111111111111").unwrap();
+    let origin = yw_core::policy::BrowserOrigin::parse(SITE).unwrap();
+    lab.core
+        .upsert_grant(yw_core::policy::ConnectedSite::new(origin, vec![account], 1, 0).unwrap());
+    let nonce = lab.open(1, 1, PORT_A);
+    for id in [7, 2] {
+        assert!(
+            lab.feed(&message(1, 1, 1, SITE, &sign_request(&nonce, id)), false)
+                .is_empty()
+        );
+    }
+    let asked = lab.sink.take();
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|event| matches!(event, DappEvent::Request(_)))
+            .count(),
+        2
+    );
+    // The navigation: one batch, request 2 before request 7.
+    let _ = lab.feed(&control(KIND_GEN_UP, 1, 1, 2), false);
+    let keys = closed_batch(&lab.sink.take()).unwrap();
+    assert_eq!(keys.len(), 2);
+    assert!(keys[0].request < keys[1].request, "request-id order");
+    // Two tabs with one waiting approval each, then the link is lost: one batch for both.
+    let replies = lab.feed(&message(1, 1, 2, SITE, &port_open(PORT_B)), false);
+    let second = nonce_of(&unwrap(&replies[0]).2.unwrap_or(Value::Null));
+    assert!(
+        lab.feed(&message(1, 1, 2, SITE, &sign_request(&second, 3)), false)
+            .is_empty()
+    );
+    let _ = lab.feed(&control(KIND_TAB_OPEN, 1, 2, 0), false);
+    let _ = lab.feed(&control(KIND_GEN_UP, 1, 2, 1), false);
+    let replies = lab.feed(&message(1, 2, 1, SITE, &port_open(PORT_A)), false);
+    let third = nonce_of(&unwrap(&replies[0]).2.unwrap_or(Value::Null));
+    assert!(
+        lab.feed(&message(1, 2, 1, SITE, &sign_request(&third, 4)), false)
+            .is_empty()
+    );
+    let _ = lab.sink.take();
+    let _ = lab.feed(&control(KIND_LOST, 1, 0, 0), false);
+    let keys = closed_batch(&lab.sink.take()).unwrap();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(lab.host.router().pending_count(), 0);
+}
+
+/// 2026-12-07 android-a4 phase review (spec/05 §2.12 Android, spec/15 §18 110 (2)): the page
+/// bridge runs in the page's world, so a request's `compatMode` is the page's word. It reaches
+/// the dispatcher (the windows' badge) only when it is its family's mode in the settings; until
+/// the host is told the modes, every family is `off`.
+#[test]
+fn a_compat_mode_reaches_the_badge_only_when_chosen() {
+    let mut lab = lab(VaultView::Unlocked);
+    let nonce = lab.open(1, 1, PORT_A);
+    let connect = |id: u64, mode: &str| {
+        format!(
+            r#"{{"namespace":"your-wallet","version":1,"kind":"request","activationNonce":"{nonce}","id":"{id:032x}","method":"eth_requestAccounts","params":[],"compatMode":"{mode}"}}"#
+        )
+    };
+    let badge = |lab: &mut Lab, id: u64, mode: &str| {
+        let _ = lab.feed(&message(1, 1, 1, SITE, &connect(id, mode)), false);
+        let requests: Vec<_> = lab
+            .sink
+            .take()
+            .into_iter()
+            .filter_map(|event| match event {
+                DappEvent::Request(site) => Some(site.compat_mode),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(requests.len(), 1, "{id}: the request still goes on");
+        // The page cancels it, so the origin's next connect is a new request.
+        let cancel = format!(
+            r#"{{"namespace":"your-wallet","version":1,"kind":"cancel","activationNonce":"{nonce}","id":"{id:032x}","reason":"page-cancel"}}"#
+        );
+        let _ = lab.feed(&message(1, 1, 1, SITE, &cancel), false);
+        let _ = lab.sink.take();
+        requests[0]
+    };
+    // The host's start: every family off, the page's word is dropped.
+    assert_eq!(badge(&mut lab, 1, "metamask"), None);
+    let chosen = yw_engine::settings::BrowserModes::parse("metamask,off,off").unwrap();
+    lab.host.set_compat_modes(chosen);
+    assert_eq!(
+        badge(&mut lab, 2, "metamask"),
+        Some(yw_engine::browser::envelope::CompatMode::MetaMask)
+    );
+    // Another mode of the same family than the one chosen: dropped.
+    assert_eq!(badge(&mut lab, 3, "rabby"), None);
 }
 
 #[test]

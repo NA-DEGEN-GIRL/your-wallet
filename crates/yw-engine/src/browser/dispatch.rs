@@ -581,7 +581,7 @@ impl BrowserCore {
             let mut state = self.lock();
             state.conns.remove(&conn);
             state.documents.retain(|_, (_, owner)| *owner != conn);
-            let mut keys: Vec<RequestKey> = state
+            let keys: Vec<RequestKey> = state
                 .approvals
                 .keys()
                 .filter(|key| key.conn == conn)
@@ -590,16 +590,52 @@ impl BrowserCore {
             for key in &keys {
                 state.approvals.remove(key);
             }
-            keys.sort_unstable_by_key(|key| (key.request, key.activation));
             state.virtual_conns.remove(&conn);
             (keys, state.pipe_count())
         };
+        self.push_closed(conn, cancelled);
+        let _ = self.sink.push(DappEvent::Connections(count));
+    }
+
+    /// Several `cancel` frames of one step on connection `conn` (2026-12-07 android-a4 phase
+    /// review, spec/15 §18 10·110 (1), §7.5): on Android the whole process shares one dispatcher
+    /// connection ([`super::router::CoreLink`]), so a document's end (a navigation, its `CANCEL`, a
+    /// closed tab, a lost `:browser` link) is not a closed connection but the document router's
+    /// `cancel` for each of its waiting requests. Each frame is checked exactly as
+    /// [`Self::handle_frame`] checks it (session, sequence, the waiting request); the
+    /// approval-class requests they end go to the UI as one [`DappEvent::Closed`] in request-id
+    /// order, as a closed connection's do, so the wallet cancels the waiting ones first and the
+    /// shown one last and no next window of the same dying document opens only to close. Before,
+    /// each frame went through [`Self::handle_frame`] and became its own [`DappEvent::Cancel`]: the
+    /// shown request, usually the first to arrive, closed its window first and the next waiting
+    /// request of the same document opened its window only to close it at the next cancel. A
+    /// frame that is no `cancel` (never sent here) is handled as [`Self::handle_frame`] handles it.
+    pub fn handle_cancels(&self, conn: ConnId, frames: &[Vec<u8>]) {
+        let allow_localhost = self.lock().wallet.allow_localhost;
+        let mut keys = Vec::new();
+        for frame in frames {
+            match parse_inbound(frame, &self.pinned_id, allow_localhost) {
+                Ok(Inbound::Cancel(cancel)) => keys.extend(self.cancel_key(conn, &cancel)),
+                _ => self.handle_frame(conn, frame),
+            }
+        }
+        self.push_closed(conn, keys);
+    }
+
+    /// The approval-class requests `keys` that ended without an answer, to the UI as one
+    /// [`DappEvent::Closed`] in request-id order (`requestId`, then `activationNonce`); nothing
+    /// when there are none.
+    fn push_closed(&self, conn: ConnId, mut keys: Vec<RequestKey>) {
+        if keys.is_empty() {
+            return;
+        }
+        keys.sort_unstable_by_key(|key| (key.request, key.activation));
         // A refused push (the dApp lane full, `DAPP_EVENT_CAP`) loses the whole batch: those
         // requests stay in the wallet's queue, and an answer to them has nowhere to go. That is
         // written down as a fixed event with the count only, so it can be seen (2026-12-05 A4-4
         // review, spec/15 §18 10; before, the loss was silent, as a refused `Cancel` still is).
-        let count_cancelled = u64::try_from(cancelled.len()).unwrap_or(u64::MAX);
-        if !cancelled.is_empty() && !self.sink.push(DappEvent::Closed(cancelled)) {
+        let count_cancelled = u64::try_from(keys.len()).unwrap_or(u64::MAX);
+        if !self.sink.push(DappEvent::Closed(keys)) {
             logging::warn(
                 "browser",
                 "closed.dropped",
@@ -609,7 +645,6 @@ impl BrowserCore {
                 ],
             );
         }
-        let _ = self.sink.push(DappEvent::Connections(count));
     }
 
     /// Number of live connections.
@@ -1306,16 +1341,23 @@ impl BrowserCore {
     }
 
     fn cancel(&self, conn: ConnId, cancel: &CancelEnvelope) {
+        if let Some(key) = self.cancel_key(conn, cancel) {
+            let _ = self.sink.push(DappEvent::Cancel(key));
+        }
+    }
+
+    /// The steps of a `cancel` (spec/05 §6.2): the waiting request leaves the connection; the key
+    /// of an approval-class one is returned for the UI (2026-12-07: split out of
+    /// [`Self::cancel`] for [`Self::handle_cancels`]).
+    fn cancel_key(&self, conn: ConnId, cancel: &CancelEnvelope) -> Option<RequestKey> {
         let approval = {
             let mut state = self.lock();
             if !Self::session_matches(&state, conn, cancel.session_id)
                 || !Self::advance_sequence(&mut state, conn, cancel.sequence)
             {
-                return;
+                return None;
             }
-            let Some(entry) = state.conns.get_mut(&conn) else {
-                return;
-            };
+            let entry = state.conns.get_mut(&conn)?;
             let key = (cancel.activation_nonce, cancel.request_id);
             match entry.pending.get(&key) {
                 Some(pending) if pending.sequence == cancel.request_sequence => {
@@ -1333,9 +1375,7 @@ impl BrowserCore {
             }
         };
         logging::info("browser", "request.cancel", &[("conn", Field::Num(conn))]);
-        if let Some(key) = approval {
-            let _ = self.sink.push(DappEvent::Cancel(key));
-        }
+        approval
     }
 
     /// `chain`: the chain a virtual request runs on ([`BrowserCore::submit`]); `None` for the

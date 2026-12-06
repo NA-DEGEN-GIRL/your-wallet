@@ -843,7 +843,8 @@ impl Wallet {
     /// The last key goes through [`Self::cancel_site`] (the one call that may open the next
     /// window, at the end of this fn: spec/04 §1.3, source check S5); the ones before it are not
     /// shown, so they only leave the queue, and that last call's card-step check and repaint
-    /// cover them too.
+    /// cover them too. Since 2026-12-07 (android-a4 phase review, spec/15 §18 110 (1)) also the
+    /// requests of the documents one Android page input ended (`BrowserCore::handle_cancels`).
     fn cancel_closed(&mut self, keys: Vec<RequestKey>) {
         let shown = self.evm.queue.shown().and_then(|item| match &item.payload {
             QueuedItem::Site(site) => Some(site.reply.key()),

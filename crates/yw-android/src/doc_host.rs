@@ -27,7 +27,13 @@
 //!   the link's end disconnect the documents in the router with `document-pagehide` (the lost link:
 //!   `content-port-disconnect`): their waiting requests are cancelled at the dispatcher, which
 //!   closes an approval window of theirs as a page cancel (4001 recorded, nothing signed, a card
-//!   step still waiting for its PIN ended; yw-engine `Wallet::cancel_site`).
+//!   step still waiting for its PIN ended; yw-engine `Wallet::cancel_site`). Since 2026-12-07
+//!   (android-a4 phase review, spec/15 §18 110 (1)) the requests one input ends reach the wallet
+//!   as one batch (`DappEvent::Closed`, `Wallet::cancel_closed`): the waiting ones leave first,
+//!   the shown window closes last, and no next window of an ending document opens only to close.
+//! - **Compatibility mode** (2026-12-07 android-a4 phase review, spec/05 §2.12 Android): a
+//!   request's `compatMode` reaches the windows' badge only when it is its family's mode in the
+//!   settings ([`DocHost::set_compat_modes`], `off` until set); any other is dropped.
 //! - **Answers** leave as [`PageReply`] (the shell posts them for `next` as the page frame
 //!   `crate::io_request::FRAME_PAGE`); `:browser` posts one only to its tab's proxy of that
 //!   generation (`BrowserActivity.reply`), the third check after the router's (activation, origin)
@@ -55,6 +61,7 @@ use yw_engine::browser::envelope::MAX_SAFE_INTEGER;
 use yw_engine::browser::router::{
     DEFAULT_DISCONNECT_REASON, DocKey, DocumentRouter, NAVIGATED_REASON, NativeLink, PageOut,
 };
+use yw_engine::settings::BrowserModes;
 use yw_json::{Limits, Value};
 
 /// The first byte of a page input (no JSON input, no interim input begins with it).
@@ -434,9 +441,12 @@ fn doc_key(router_tab: u64, generation: u32) -> DocKey {
 }
 
 impl<L: NativeLink> DocHost<L> {
-    /// A host over `router`, whose inbox doorbell sets `due` ([`bell`]).
+    /// A host over `router`, whose inbox doorbell sets `due` ([`bell`]). Until
+    /// [`DocHost::set_compat_modes`] every family's mode is `off`, so no request carries a
+    /// compatibility badge (2026-12-07 android-a4 phase review, spec/15 §18 110 (2)).
     #[must_use]
-    pub const fn new(router: DocumentRouter<L>, due: Arc<AtomicBool>) -> Self {
+    pub fn new(mut router: DocumentRouter<L>, due: Arc<AtomicBool>) -> Self {
+        router.set_compat_modes(Some(BrowserModes::OFF));
         Self {
             router,
             link: 0,
@@ -452,6 +462,14 @@ impl<L: NativeLink> DocHost<L> {
                 control: 0,
             },
         }
+    }
+
+    /// The compatibility modes of the settings now (spec/05 §2.12 Android): a request's
+    /// `compatMode` reaches the dispatcher (the windows' badge) only when it is its family's
+    /// mode here; any other is dropped, since the page bridge runs in the page's world and a page
+    /// can send any word (2026-12-07 android-a4 phase review, spec/15 §18 110 (2)).
+    pub const fn set_compat_modes(&mut self, modes: BrowserModes) {
+        self.router.set_compat_modes(Some(modes));
     }
 
     /// What was dropped so far.
@@ -664,13 +682,13 @@ impl<L: NativeLink> DocHost<L> {
         self.router.receive(key, &origin, text);
     }
 
-    /// Ends every tab's documents (a new or a lost link).
+    /// Ends every tab's documents (a new or a lost link), all in one batch at the dispatcher
+    /// (2026-12-07 android-a4 phase review, spec/15 §18 110 (1): before, one batch per tab, so the
+    /// next tab's waiting request could open its window only to close at the next tab's end).
     fn end_all(&mut self, reason: &str) {
         let tabs: Vec<u64> = self.tabs.values().map(|doc| doc.router_tab).collect();
         self.tabs.clear();
-        for tab in tabs {
-            self.router.disconnect_tab(tab, reason);
-        }
+        self.router.disconnect_tabs(&tabs, reason);
         // The router's messages for them go nowhere.
         drop(self.router.take_out());
     }

@@ -30,6 +30,15 @@
 //!   (an [`Outlet`] queue with a doorbell) and are matched by `(activationNonce, requestId)` and
 //!   the request's sequence; anything else is dropped. Page messages leave as [`PageOut`] for
 //!   the caller to post to that document only.
+//! - **Document ends.** (2026-12-07 android-a4 phase review, spec/15 §18 10·110 (1).) The
+//!   `cancel` frames of every document one entry ends go to the dispatcher together
+//!   ([`NativeLink::send_cancels`]), which ends their approvals as one batch: the shown window
+//!   closes last and no next window of the same document opens only to close.
+//! - **Compatibility mode.** (2026-12-07 android-a4 phase review, spec/05 §2.12 Android, spec/15
+//!   §18 110 (2).) The page bridge runs in the page's world, so a request's `compatMode` is the
+//!   page's word. With [`DocumentRouter::set_compat_modes`] (the Android host: the settings'
+//!   modes) a mode that is not its family's there is dropped, so a page cannot put a badge the
+//!   user did not choose on its windows.
 //!
 //! The router never blocks and never calls back into its caller: the inbox's doorbell must only
 //! schedule a later [`DocumentRouter::pump`] (the dispatcher rings it while holding its own lock).
@@ -48,6 +57,7 @@ use super::{BrowserCore, ConnId, Outbound, Outlet};
 /// The deadlines of spec/05 §2.8 step 6 and §6.4, the dispatcher's own (one value each).
 pub use super::{INTERACTIVE_DEADLINE_MS, READ_DEADLINE_MS};
 use crate::flow::evm::Clock;
+use crate::settings::BrowserModes;
 use crate::text::{json_object, json_str, json_u64};
 
 /// Documents with an activation (`background-core.js` `MAX_ACTIVE_DOCUMENTS`).
@@ -127,6 +137,15 @@ impl core::fmt::Debug for PageOut {
 pub trait NativeLink: Send {
     /// Delivers one envelope v1 frame (a `request` or a `cancel`).
     fn send(&self, frame: &[u8]);
+    /// Delivers the `cancel` frames of one step that ended documents (a document's end, a closed
+    /// tab, a lost link), in order. The default sends them one by one; [`CoreLink`] hands them to
+    /// the dispatcher together, so their approvals end as one batch (2026-12-07 android-a4 phase
+    /// review, spec/15 §18 10·110 (1)).
+    fn send_cancels(&self, frames: &[Vec<u8>]) {
+        for frame in frames {
+            self.send(frame);
+        }
+    }
     /// Whether the dispatcher still takes requests (`false` once stopped: 4900
     /// `Wallet is unavailable.`, like a native host that cannot be reached).
     fn available(&self) -> bool;
@@ -211,6 +230,10 @@ impl CoreLink {
 impl NativeLink for CoreLink {
     fn send(&self, frame: &[u8]) {
         self.core.handle_frame(self.conn, frame);
+    }
+
+    fn send_cancels(&self, frames: &[Vec<u8>]) {
+        self.core.handle_cancels(self.conn, frames);
     }
 
     fn available(&self) -> bool {
@@ -318,6 +341,12 @@ pub struct DocumentRouter<L: NativeLink> {
     created_counter: u64,
     closed: bool,
     out: Vec<PageOut>,
+    /// The `cancel` frames of the documents the current step ended, sent together at its end
+    /// ([`NativeLink::send_cancels`]; 2026-12-07 android-a4 phase review, spec/15 §18 110 (1)).
+    ending: Vec<Vec<u8>>,
+    /// The compatibility modes a request's `compatMode` must equal (`None`: the page's word, as
+    /// the extension's router takes the content script's; module docs, "Compatibility mode").
+    compat_modes: Option<BrowserModes>,
 }
 
 impl<L: NativeLink> core::fmt::Debug for DocumentRouter<L> {
@@ -350,6 +379,17 @@ fn prefix_family(method: &str) -> Family {
     } else {
         Family::Evm
     }
+}
+
+/// Whether `mode` is the mode of its family in `modes` (`BrowserModes::words`: EVM, Solana,
+/// Bitcoin).
+fn mode_is_chosen(modes: BrowserModes, mode: CompatMode) -> bool {
+    let slot = match mode.family() {
+        Family::Evm => 0,
+        Family::Solana => 1,
+        Family::Bitcoin => 2,
+    };
+    modes.words().split(',').nth(slot) == Some(mode.as_str())
 }
 
 /// The keys every content→background message has.
@@ -477,7 +517,17 @@ impl<L: NativeLink> DocumentRouter<L> {
             created_counter: 0,
             closed: false,
             out: Vec::new(),
+            ending: Vec::new(),
+            compat_modes: None,
         })
+    }
+
+    /// Takes a request's `compatMode` only when it is the mode of its family in `modes` (the
+    /// Android host passes the settings' modes, spec/05 §2.12 Android); any other is dropped and
+    /// the request goes on without a badge. `None` (the default) takes the page's word, as the
+    /// extension's router takes the content script's (the shared golden's scenarios).
+    pub const fn set_compat_modes(&mut self, modes: Option<BrowserModes>) {
+        self.compat_modes = modes;
     }
 
     /// Takes the page messages produced so far, in order.
@@ -559,6 +609,7 @@ impl<L: NativeLink> DocumentRouter<L> {
         if !connected {
             self.out.push(PageOut::Closed { doc });
         }
+        self.flush_ending();
         self.pump();
         connected
     }
@@ -662,27 +713,40 @@ impl<L: NativeLink> DocumentRouter<L> {
             Some(ContentMessage::Disconnect { reason }) => self.detach(doc, &reason),
             None => {}
         }
+        self.flush_ending();
         self.pump();
     }
 
     /// `doc`'s port closed, its generation ended or its tab closed (spec/15 §7.5): its waiting
-    /// requests are cancelled with `reason` (an invalid reason is `content-port-disconnect`).
+    /// requests are cancelled with `reason` (an invalid reason is `content-port-disconnect`), in
+    /// one batch ([`NativeLink::send_cancels`]).
     pub fn disconnect(&mut self, doc: DocKey, reason: &str) {
         self.detach(doc, reason);
+        self.flush_ending();
         self.pump();
     }
 
     /// Every document of `tab` ends (the tab closed), as [`DocumentRouter::disconnect`].
     pub fn disconnect_tab(&mut self, tab: u64, reason: &str) {
-        let keys: Vec<DocKey> = self
+        self.disconnect_tabs(&[tab], reason);
+    }
+
+    /// Every document of every tab in `tabs` ends (a lost or replaced link), as
+    /// [`DocumentRouter::disconnect`]: all their waiting requests are cancelled in one batch, so
+    /// no window of one ending tab opens only to close when the next tab's requests end
+    /// (2026-12-07 android-a4 phase review, spec/15 §18 110 (1)).
+    pub fn disconnect_tabs(&mut self, tabs: &[u64], reason: &str) {
+        let mut keys: Vec<DocKey> = self
             .docs
             .keys()
-            .filter(|key| key.tab == tab)
+            .filter(|key| tabs.contains(&key.tab))
             .copied()
             .collect();
+        keys.sort_unstable();
         for key in keys {
             self.detach(key, reason);
         }
+        self.flush_ending();
         self.pump();
     }
 
@@ -819,6 +883,13 @@ impl<L: NativeLink> DocumentRouter<L> {
         let Some(activation) = self.docs.get(&doc) else {
             return;
         };
+        // The badge's mode (spec/05 §2.12 Android): only the family's mode in the settings the
+        // host passed; the page's own word otherwise reaches the window (2026-12-07 android-a4
+        // phase review, spec/15 §18 110 (2)).
+        let compat = compat.filter(|mode| {
+            self.compat_modes
+                .is_none_or(|modes| mode_is_chosen(modes, *mode))
+        });
         let envelope = self.request_envelope(
             activation,
             doc,
@@ -846,7 +917,7 @@ impl<L: NativeLink> DocumentRouter<L> {
             due_ms: now.saturating_add(deadline_ms),
         });
         self.pending_count = self.pending_count.saturating_add(1);
-        self.link.send(&frame);
+        self.send_now(&frame);
     }
 
     #[expect(
@@ -923,6 +994,10 @@ impl<L: NativeLink> DocumentRouter<L> {
     }
 
     /// `detach`: the activation ends and its waiting requests are cancelled in arrival order.
+    /// The `cancel` frames wait in [`Self::ending`] until the public entry ends
+    /// ([`Self::flush_ending`]), so the dispatcher gets every document the step ended as one
+    /// batch (2026-12-07 android-a4 phase review, spec/15 §18 110 (1); before, each frame was
+    /// sent here, and each became its own `DappEvent::Cancel`).
     fn detach(&mut self, doc: DocKey, reason: &str) {
         let Some(activation) = self.docs.remove(&doc) else {
             return;
@@ -935,8 +1010,25 @@ impl<L: NativeLink> DocumentRouter<L> {
         };
         self.pending_count = self.pending_count.saturating_sub(activation.pending.len());
         for record in &activation.pending {
-            self.send_cancel_for(&activation.nonce, record, reason);
+            if let Some(frame) = self.cancel_frame(&activation.nonce, record, reason) {
+                self.ending.push(frame);
+            }
         }
+    }
+
+    /// Sends the step's waiting `cancel` frames ([`Self::detach`]) as one batch.
+    fn flush_ending(&mut self) {
+        if self.ending.is_empty() {
+            return;
+        }
+        let frames = std::mem::take(&mut self.ending);
+        self.link.send_cancels(&frames);
+    }
+
+    /// Sends one frame now, after any waiting `cancel` frames (their sequences are lower).
+    fn send_now(&mut self, frame: &[u8]) {
+        self.flush_ending();
+        self.link.send(frame);
     }
 
     /// `evictIdleActivation`: the idle document used longest ago; `false` when none is idle.
@@ -973,15 +1065,23 @@ impl<L: NativeLink> DocumentRouter<L> {
     }
 
     fn send_cancel_for(&mut self, nonce: &Id32, record: &Record, reason: &str) {
+        if let Some(frame) = self.cancel_frame(nonce, record, reason) {
+            self.send_now(&frame);
+        }
+    }
+
+    /// The `cancel` frame for `record` with the next sequence; `None` once closed or past the
+    /// largest sequence.
+    fn cancel_frame(&mut self, nonce: &Id32, record: &Record, reason: &str) -> Option<Vec<u8>> {
         if self.closed {
-            return;
+            return None;
         }
         let sequence = self.out_sequence.saturating_add(1);
         if sequence > MAX_SAFE_INTEGER {
-            return;
+            return None;
         }
         self.out_sequence = sequence;
-        let frame = yw_json::to_vec(&json_object(vec![
+        Some(yw_json::to_vec(&json_object(vec![
             ("namespace", json_str(NAMESPACE)),
             ("version", json_u64(PROTOCOL_VERSION)),
             ("role", json_str("extension")),
@@ -992,8 +1092,7 @@ impl<L: NativeLink> DocumentRouter<L> {
             ("requestId", json_str(&record.id.hex())),
             ("requestSequence", json_u64(record.sequence)),
             ("reason", json_str(reason)),
-        ]));
-        self.link.send(&frame);
+        ])))
     }
 
     /// `receiveNative` for the in-process dispatcher: a response only for a waiting request of

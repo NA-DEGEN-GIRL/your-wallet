@@ -336,6 +336,11 @@ impl UiHost {
     /// same entry (`Wallet::cancel_site`), before any approval fact queued behind it. The frames
     /// both made wait for [`UiHost::take_frames`]. Before, the page input only reached the
     /// dispatcher, and the cancel waited for the events input's round trip through Java.
+    ///
+    /// 2026-12-07 (android-a4 phase review, spec/15 §18 110): the requests a document's end
+    /// cancels arrive as one `DappEvent::Closed` (`Wallet::cancel_closed`: the shown window closes
+    /// last, no window of the ending document opens), and the settings' compatibility modes go to
+    /// the host first, so a request's badge is never a mode the user did not choose.
     pub fn on_page_input(&mut self, bytes: &[u8]) -> bool {
         if self.doc.is_none() || crate::doc_host::decode(bytes).is_none() {
             return false;
@@ -347,10 +352,11 @@ impl UiHost {
         });
         self.drain();
         let allow_localhost = self.wallet.settings.allow_localhost_dapps;
-        let taken = self
-            .doc
-            .as_mut()
-            .is_some_and(|doc| doc.input(bytes, allow_localhost));
+        let modes = self.wallet.settings.browser.modes;
+        let taken = self.doc.as_mut().is_some_and(|doc| {
+            doc.set_compat_modes(modes);
+            doc.input(bytes, allow_localhost)
+        });
         self.events();
         taken
     }

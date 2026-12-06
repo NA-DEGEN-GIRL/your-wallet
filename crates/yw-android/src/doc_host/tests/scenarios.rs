@@ -184,7 +184,7 @@ fn every_tab_gets_only_its_own_answers() {
 /// A) asks for a signature, both with request id 1 and in flight together. The wallet answers them
 /// in the reverse order; each answer reaches only its own document and a second answer reaches
 /// none. When tab 1 navigates first, the Android generation step ends its request at the
-/// dispatcher (`DappEvent::Cancel`), so the late answer has nothing to deliver and reaches neither
+/// dispatcher (`DappEvent::Closed`), so the late answer has nothing to deliver and reaches neither
 /// the old nor the new document (2026-12-06 A4-9 review: that step pins the dispatcher's drop
 /// through the generation step, not the host's routing), and the old nonce's replay queues nothing.
 #[test]
@@ -215,12 +215,13 @@ fn an_approval_answer_reaches_only_the_document_that_asked() {
     assert!(responses(&lab.answer(&connect, Ok(Value::Null))).is_empty());
     // Tab 1 navigates before its signature's answer: the request ends at the dispatcher, and the
     // late answer reaches neither document.
+    // (2026-12-07 android-a4 phase review: a document's end is one `Closed`, spec/15 §18 110 (1).)
     let _ = lab.feed(&control(KIND_GEN_UP, 1, 1, 2), false);
     assert!(
         lab.sink
             .take()
             .iter()
-            .any(|event| matches!(event, DappEvent::Cancel(_)))
+            .any(|event| matches!(event, DappEvent::Closed(keys) if keys.len() == 1))
     );
     let replies = lab.feed(&message(1, 1, 2, A, &port_open(&port_of_tab(9))), false);
     assert_eq!(inner_kind(&replies[0]), "activated");

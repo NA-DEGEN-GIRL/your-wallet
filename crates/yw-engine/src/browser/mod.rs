@@ -467,7 +467,9 @@ pub enum DappEvent {
     /// A connection closed with these approval-class requests pending, in request-id order: each
     /// is cancelled like [`DappEvent::Cancel`], the waiting ones first in this order and the
     /// shown one last, so no next window opens only to close (2026-12-05 A4-4, spec/15 §18 10;
-    /// never empty).
+    /// never empty). Since 2026-12-07 (android-a4 phase review, spec/15 §18 110 (1)) also the
+    /// requests the Android document router ends in one step (a document's end,
+    /// [`BrowserCore::handle_cancels`]).
     Closed(Vec<RequestKey>),
     /// Persist a grant change.
     GrantChanged {

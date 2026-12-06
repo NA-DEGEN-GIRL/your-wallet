@@ -13,6 +13,10 @@
 //! and the next window, if any, is the other connection's request. The dispatcher's own order is
 //! `browser_dispatch::r_d3_a_closed_connection_cancels_in_request_id_order`; each scenario ends
 //! by checking that the event it fed is the one the dispatcher sends when it really closes.
+//!
+//! (e) (2026-12-07 android-a4 phase review, spec/15 §18 110 (1)) runs Android's path whole: the
+//! document router over `CoreLink`, where a document's end is the router's `cancel` frames on the
+//! one shared connection, not a closed connection.
 
 mod common;
 
@@ -20,7 +24,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::browser::{Harness, NOW_UNIX, Recorder, RequestSpec, json, request_frame};
+use common::browser::{GOLDEN_ID, Harness, NOW_UNIX, Recorder, RequestSpec, json, request_frame};
 use yw_core::evm::address::parse_address;
 use yw_core::evm::chain::SEPOLIA;
 use yw_core::lang::Lang;
@@ -375,6 +379,140 @@ fn closed_while_the_other_connections_request_is_shown() {
             "{schedule:?}: cancelled, nothing answered"
         );
     }
+}
+
+/// A `personal_sign` page message with request id byte `request` (`Id16([request; 16])`).
+fn page_sign(nonce: &Id32, request: u8) -> Vec<u8> {
+    let id = format!("{request:02x}").repeat(16);
+    format!(
+        r#"{{"namespace":"your-wallet","version":1,"kind":"request","activationNonce":"{}","id":"{id}","method":"personal_sign","params":["0x68656c6c6f","{A0}"]}}"#,
+        nonce.hex()
+    )
+    .into_bytes()
+}
+
+/// (e) Android (2026-12-07 android-a4 phase review, spec/15 §18 10·110 (1), §7.5): the whole
+/// process shares one dispatcher connection, so a document's end is not a closed connection but
+/// the document router's `cancel` for each of its waiting requests. Through the real router
+/// (`CoreLink`) and dispatcher, document 1 asks twice (2 shown, 7 waiting) and document 2 once
+/// (4 waiting). `both` false: document 1 navigates (`GEN_UP` → `disconnect`, `document-pagehide`);
+/// `both` true: the link is lost and both tabs end (`disconnect_tabs`). Each event is fed as its
+/// own entry, as `UiHost::events` drains them. Pinned: one `Closed` and no `Cancel`; only the shown
+/// window closes, once; no window of an ending document opens; the next window, if any, is
+/// document 2's; nothing is answered. Before the review the router's frames each became a
+/// `Cancel`, and the log was `close#1, open#2, …, close#2`: request 7's window opened and closed.
+#[expect(
+    clippy::unwrap_used,
+    reason = "test helper: fixed origin, documents and requests"
+)]
+fn document_end_through_the_router(both: bool) {
+    use yw_engine::browser::router::{
+        CoreLink, DocKey, DocumentRouter, NAVIGATED_REASON, RouterConfig, RouterInbox, os_ids,
+    };
+    for schedule in SCHEDULES {
+        let mut run = Run::new(schedule);
+        let inbox = RouterInbox::new(Arc::new(|| {}));
+        let link = CoreLink::open(Arc::clone(&run.h.core), &inbox);
+        let mut router = DocumentRouter::new(
+            link,
+            inbox,
+            RouterConfig {
+                extension_id: GOLDEN_ID.to_owned(),
+                clock: Arc::clone(&run.h.clock) as Arc<dyn yw_engine::flow::evm::Clock>,
+                ids: os_ids(),
+            },
+        )
+        .unwrap();
+        let origin = BrowserOrigin::parse(SITE).unwrap();
+        let ending = DocKey {
+            tab: 1,
+            generation: 1,
+        };
+        let other = DocKey {
+            tab: 2,
+            generation: 1,
+        };
+        assert!(router.connect(ending, origin.clone()));
+        assert!(router.connect(other, origin.clone()));
+        let _ = router.take_out();
+        let _ = run.h.sink.take();
+        let mut keys = HashMap::new();
+        for (doc, request) in [(ending, 2_u8), (ending, 7), (other, 4)] {
+            let nonce = router.activation_of(doc).unwrap();
+            router.receive(doc, &origin, &page_sign(&nonce, request));
+            let mut requests = run.h.sink.requests();
+            assert_eq!(requests.len(), 1, "{schedule:?} {request}");
+            let site = requests.pop().unwrap();
+            keys.insert(request, site.reply.key());
+            run.shell.entry(&mut run.wallet, |wallet| {
+                wallet.on_dapp_event(DappEvent::Request(Box::new(site)));
+            });
+            let _ = run.shell.take_log();
+        }
+        let (shown_key, shown_id) = run.shown().unwrap();
+        assert_eq!(shown_key, keys[&2], "{schedule:?}");
+        if both {
+            router.disconnect_tabs(&[ending.tab, other.tab], NAVIGATED_REASON);
+        } else {
+            router.disconnect(ending, NAVIGATED_REASON);
+        }
+        let events = run.h.sink.take();
+        let expected = if both {
+            vec![keys[&2], keys[&4], keys[&7]]
+        } else {
+            vec![keys[&2], keys[&7]]
+        };
+        assert_eq!(
+            events,
+            vec![DappEvent::Closed(expected)],
+            "{schedule:?} {both}"
+        );
+        let mut log = Vec::new();
+        for event in events {
+            run.shell
+                .entry(&mut run.wallet, |wallet| wallet.on_dapp_event(event));
+            log.extend(run.shell.take_log());
+        }
+        assert_eq!(
+            closes(&log),
+            vec![&format!("close#{shown_id}")],
+            "{schedule:?} {both}: only the shown window closes, once: {log:?}"
+        );
+        if both {
+            assert!(opens(&log).is_empty(), "{schedule:?}: {log:?}");
+            assert_eq!(run.shown(), None, "{schedule:?}");
+            assert!(run.queued().is_empty(), "{schedule:?}");
+        } else {
+            let next = run.shown().unwrap();
+            assert_eq!(
+                next.0, keys[&4],
+                "{schedule:?}: the next window is document 2's"
+            );
+            assert_eq!(
+                opens(&log),
+                vec![&format!("open#{}", next.1)],
+                "{schedule:?}: one open, for document 2's request only: {log:?}"
+            );
+            assert_eq!(run.queued(), vec![keys[&4]], "{schedule:?}");
+        }
+        router.pump();
+        assert!(
+            router.take_out().is_empty(),
+            "{schedule:?} {both}: cancelled, nothing answered"
+        );
+    }
+}
+
+/// (e) A navigation ends one document's two requests; the other document's request is next.
+#[test]
+fn a_documents_end_in_the_router_opens_no_window_of_that_document() {
+    document_end_through_the_router(false);
+}
+
+/// (e) A lost link ends both tabs' documents in one batch: no window opens at all.
+#[test]
+fn a_lost_link_in_the_router_ends_every_tab_in_one_batch() {
+    document_end_through_the_router(true);
 }
 
 /// (d) Keys the queue does not hold (requests already ended in the wallet): nothing changes —
