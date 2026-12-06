@@ -5,7 +5,8 @@
 //! event reaches, and that the page sees the canonical error codes and texts of spec/05 §5.
 
 use yw_core::policy::{BrowserOrigin, ConnectedSite};
-use yw_engine::browser::{DappEvent, SiteRequest, VaultView};
+use yw_engine::browser::params::TxParams;
+use yw_engine::browser::{DappEvent, SiteKind, SiteRequest, VaultView};
 use yw_json::Value;
 
 use super::{
@@ -17,6 +18,10 @@ const A: &str = "https://dapp.example";
 const B: &str = "https://other.example";
 const ACCOUNT: &str = "0x1111111111111111111111111111111111111111";
 const SEPOLIA: u64 = 11_155_111;
+/// spec/05 §5 `Invalid params: <rule>` of a type other than 0 and 2 (EIP-7702's 0x4 among them).
+const TYPE_RULE: &str = "Invalid params: transaction type is not supported (only 0 and 2).";
+/// spec/05 §5 `Invalid params: <rule>` of a `chainId` other than the origin's chain.
+const CHAIN_RULE: &str = "Invalid params: chainId does not match the site's network.";
 
 /// A tab's open document: its tab, origin and activation nonce.
 struct Doc {
@@ -146,9 +151,12 @@ impl Lab {
     }
 }
 
-/// Two tabs of two origins and a third tab of the first origin, open at once: each answer goes to
-/// the document that asked, even when two documents use the same request id; a connected origin's
-/// documents read its account, the other origin's document reads none.
+/// Two tabs of two origins and a third tab of the first origin, open at once: each read's answer
+/// goes to the document that asked, each document using the same request id in turn (the reads are
+/// answered at once, so no two of them are in flight together; two documents' same id in flight at
+/// once is `an_approval_answer_reaches_only_the_document_that_asked`; 2026-12-06 A4-9 review: before,
+/// this said "even when two documents use the same request id"); a connected origin's documents
+/// read its account, the other origin's document reads none.
 #[test]
 fn every_tab_gets_only_its_own_answers() {
     let mut lab = lab(VaultView::Unlocked);
@@ -173,9 +181,12 @@ fn every_tab_gets_only_its_own_answers() {
 }
 
 /// Approval from another tab (spec/15 §7.5): tab 2 (origin B) asks to connect while tab 1 (origin
-/// A) asks for a signature. The wallet answers them in the order it chose; each answer reaches
-/// only its own document, a late or second answer reaches none, and an answer for a document that
-/// navigated meanwhile reaches neither the old nor the new document.
+/// A) asks for a signature, both with request id 1 and in flight together. The wallet answers them
+/// in the reverse order; each answer reaches only its own document and a second answer reaches
+/// none. When tab 1 navigates first, the Android generation step ends its request at the
+/// dispatcher (`DappEvent::Cancel`), so the late answer has nothing to deliver and reaches neither
+/// the old nor the new document (2026-12-06 A4-9 review: that step pins the dispatcher's drop
+/// through the generation step, not the host's routing), and the old nonce's replay queues nothing.
 #[test]
 fn an_approval_answer_reaches_only_the_document_that_asked() {
     let mut lab = lab(VaultView::Unlocked);
@@ -291,6 +302,106 @@ fn a_switch_or_a_revoke_reaches_every_document_of_the_origin_only() {
     assert!(lab.asked().is_empty());
 }
 
+/// A send queued before another tab of the same origin switches the chain keeps the chain it was
+/// asked on (spec/05 §4.3: `SiteRequest.chain_id` is the origin chain at request time), the
+/// page's fee values reach no `SiteRequest` (spec/03 §3.2 E31: `TxParams` holds only that fee
+/// fields were present; the wallet computes the fees) and, after the switch, a send that still
+/// names the old chain is refused with no window while one without `chainId` is asked on the new
+/// chain (2026-12-06 A4-9 review: before, the stale chain and the page fee rested on the lab run and
+/// the engine's own tests only).
+#[test]
+fn a_queued_send_keeps_its_chain_and_takes_no_page_fee() {
+    let mut lab = lab(VaultView::Unlocked);
+    lab.link_up();
+    grant(&lab, A);
+    let one = lab.tab(1, A);
+    let three = lab.tab(3, A);
+    for doc in [&one, &three] {
+        let replies = lab.ask(doc, 2, "eth_chainId", "[]");
+        assert_eq!(
+            responses(&replies)[0].2.as_ref().unwrap().as_str(),
+            Some("0xaa36a7")
+        );
+    }
+    // The controls of the error-code test's two sends: type 0x2 and the origin's chainId, with
+    // page fees (gasPrice too) that must not be used.
+    let fees = r#""gasPrice":"0x1","maxFeePerGas":"0x1","maxPriorityFeePerGas":"0x1""#;
+    let send = |chain: &str| {
+        format!(
+            r#"[{{"from":"{ACCOUNT}","to":"{ACCOUNT}","value":"0x1","type":"0x2","gas":"0x5208"{chain},{fees}}}]"#
+        )
+    };
+    assert!(
+        lab.ask(
+            &one,
+            1,
+            "eth_sendTransaction",
+            &send(r#","chainId":"0xaa36a7""#)
+        )
+        .is_empty()
+    );
+    // Tab 3 switches the origin's chain while tab 1's send waits.
+    let replies = lab.ask(
+        &three,
+        3,
+        "wallet_switchEthereumChain",
+        r#"[{"chainId":"0x1"}]"#,
+    );
+    assert_eq!(responses(&replies)[0].2, Ok(Value::Null));
+    let mut tabs: Vec<u32> = events(&replies)
+        .iter()
+        .filter(|(_, name, _)| name == "chainChanged")
+        .map(|(tab, _, _)| *tab)
+        .collect();
+    tabs.sort_unstable();
+    assert_eq!(tabs, [1, 3]);
+    let asked = lab.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].origin, origin(A));
+    assert_eq!(asked[0].chain_id, SEPOLIA, "the chain it was asked on");
+    let tx = match &asked[0].kind {
+        SiteKind::Send(tx) => Some(tx),
+        _ => None,
+    }
+    .expect("a send");
+    // Every field named: a fee value added to `TxParams` fails to compile here.
+    let TxParams {
+        from,
+        to,
+        value: _,
+        data,
+        gas,
+        nonce,
+        chain_id,
+        fee_fields,
+        access_list,
+    } = tx.as_ref();
+    let account = yw_core::evm::address::parse_address(ACCOUNT).unwrap();
+    assert_eq!((*from, *to), (account, account));
+    assert!(data.is_empty() && access_list.is_empty() && nonce.is_none());
+    assert_eq!((*gas, *chain_id), (Some(0x5208), Some(SEPOLIA)));
+    assert!(*fee_fields, "seen, never used");
+    // After the switch: the old chain is refused at once, no chainId is asked on the new one.
+    let replies = lab.ask(
+        &one,
+        4,
+        "eth_sendTransaction",
+        &send(r#","chainId":"0xaa36a7""#),
+    );
+    assert_eq!(
+        responses(&replies)[0].2,
+        Err((-32602, CHAIN_RULE.to_owned()))
+    );
+    assert!(lab.asked().is_empty());
+    assert!(
+        lab.ask(&one, 5, "eth_sendTransaction", &send(""))
+            .is_empty()
+    );
+    let asked = lab.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].chain_id, 1);
+}
+
 /// The page sees spec/05 §5's codes and texts exactly (the canonical table; `yw-core`
 /// `tests/policy.rs` pins the same strings and docs/dapp-integration.md §7 lists them), through
 /// the Android path: router, dispatcher, host.
@@ -331,31 +442,27 @@ fn the_page_sees_the_canonical_error_codes() {
             "eth_sendTransaction",
             format!(r#"[{{"from":"{ACCOUNT}","to":"{ACCOUNT}","type":"0x4"}}]"#),
             -32602,
-            "",
+            TYPE_RULE,
         ),
         (
             &one,
             "eth_sendTransaction",
             format!(r#"[{{"from":"{ACCOUNT}","to":"{ACCOUNT}","value":"0x1","chainId":"0x1"}}]"#),
             -32602,
-            "",
+            CHAIN_RULE,
         ),
     ];
+    // 2026-12-06 A4-9 review: the two sends' full `Invalid params: <rule>` texts (spec/05 §5, the
+    // engine's `params` tests and `TxRule::ChainId`); before, only the prefix was checked, so a
+    // refusal for another rule passed. Their controls, the same sends with type 0x2 and the
+    // origin's chainId, are accepted in `a_queued_send_keeps_its_chain_and_takes_no_page_fee`.
     for (id, (doc, method, params, code, text)) in (10_u64..).zip(cases) {
         let replies = lab.ask(doc, id, method, &params);
         let said = responses(&replies);
         assert_eq!(said.len(), 1, "{method}: {replies:?}");
         let (got_code, got_text) = said[0].2.clone().unwrap_err();
         assert_eq!(got_code, code, "{method}");
-        if text.is_empty() {
-            // `Invalid params: <rule>` (spec/05 §5).
-            assert!(
-                got_text.starts_with("Invalid params"),
-                "{method}: {got_text}"
-            );
-        } else {
-            assert_eq!(got_text, text, "{method}");
-        }
+        assert_eq!(got_text, text, "{method}");
     }
     assert!(lab.asked().is_empty(), "no window for any of them");
     // A second connect of the origin while one waits: -32002 at once.

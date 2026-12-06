@@ -72,11 +72,15 @@ public final class MainActivity extends Activity {
         bands.setOrientation(LinearLayout.VERTICAL);
         root.addView(bands);
         // 2026-12-05 A4-8 (spec/15 §7.1): the in-app browser's button, labelled by Rust's b_config (no text until then:
-        // hidden); it starts :browser's Activity with no address (an empty tab).
+        // hidden); it starts :browser's Activity with no address (an empty tab). 2026-12-06 A4-9 review (spec/15 §18
+        // 108 (4)): FLAG_ACTIVITY_REORDER_TO_FRONT, so a browser already in this task below the main screen (another app
+        // started MainActivity on top of it) is brought back (its onNewIntent ignores an intent with no address) instead
+        // of a second BrowserActivity whose start left the first one's tabs stopped; before, a plain start.
         browser = new Button(this);
         browser.setAllCaps(false);
         browser.setVisibility(android.view.View.GONE);
-        browser.setOnClickListener(view -> startActivity(new Intent(this, BrowserActivity.class)));
+        browser.setOnClickListener(view -> startActivity(
+                new Intent(this, BrowserActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)));
         LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         place.setMargins(padding, padding / 2, padding, 0);

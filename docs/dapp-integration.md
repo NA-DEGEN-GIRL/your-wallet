@@ -491,9 +491,11 @@ and UniSat/Xverse compatibility modes; a mode applies to tabs opened after it is
 2. Open `http://127.0.0.1:<port>` or `http://localhost:<port>` by typing it in the address bar: the wallet answers a loopback
    page only in the tab where its address was opened by the app. On an emulator, `adb reverse tcp:<port> tcp:<port>` makes
    your PC's server reachable.
-3. Only the tab on screen talks to the wallet. A tab in the background, or every tab while an approval or unlock window covers
-   the browser, sends nothing; its requests are delivered in order when the tab is shown again (a request that waited longer
-   than the provider's 605 s ends at the page with -32603 `Request timed out.`).
+3. On the WebView tested (WebView 145), a tab in the background, or every tab while an approval or unlock window covered the
+   browser, sent nothing; its requests were delivered in order when the tab was shown again (a request that waited longer
+   than the provider's 605 s ends at the page with -32603 `Request timed out.`). This is WebView's behaviour, not a wallet
+   rule: a background page that WebView does not pause (for example one playing audio) may still send requests, and their
+   approval window names that page's origin, as on Windows. Rely on neither.
 4. Bitcoin is off by default: turn it on in Settings → Bitcoin (it needs a Bitcoin RPC address) and, for a UniSat- or
    Xverse-only page, choose that compatibility mode. Only message signing (BIP-322, BIP-137) is supported; transaction
    methods answer 4200.

@@ -1270,7 +1270,7 @@ response 프로필 사례: `array` n=262,141 ok, n=262,142 거부(nodes 262,145.
 2. 읽기, `wallet_switchEthereumChain`(Sepolia↔mainnet↔HyperEVM, yw-app 설정에서 추가한 사용자 체인으로 전환 후 읽기가 그 체인 RPC로 감, 미등록 4902 → 이어서 dApp의 `wallet_addEthereumChain` 4200, `RpcMismatch` 상태 체인 4901), 다른 탭 `chainChanged`(사용자 체인 포함).
 3. ETH·ERC-20 송금(시뮬레이션 실패·미지원이면 고위험 경고 + 확인 후 승인 가능, dApp은 tx hash를 받고 시뮬레이션 기인 오류 코드는 없음), `personal_sign`, SIWE(도메인 불일치 거부), `eth_signTypedData_v4`(Permit2 포함).
 4. 키를 지운 사본 폴더(다른 ID)로 로드한 확장의 `connectNative` 거부.
-5. 오류 요청(잘못된 params, 4200, 2 MiB 요청) 뒤 같은 탭의 다음 요청 성공. 승인 창이 열린 동안 다른 탭 읽기 응답(2026-12-06 A4-9, [15] §18 108 (3): Android에서는 창이 브라우저를 덮는 동안 모든 탭의 메시지를 WebView가 쥐었다가 창이 닫힌 뒤 건네므로, 그 읽기는 창이 닫힌 뒤 응답한다; 보이지 않는 탭도 다시 보일 때), 탭을 닫으면 창 닫힘. 승인 창 120 s 방치 → 4001 "Request expired."(D23). 대기열에서 600 s 초과 → -32603 "Request timed out.".
+5. 오류 요청(잘못된 params, 4200, 2 MiB 요청) 뒤 같은 탭의 다음 요청 성공. 승인 창이 열린 동안 다른 탭 읽기 응답(2026-12-06 A4-9, [15] §18 108 (3): Android의 앱 내 브라우저에서는 창이 브라우저를 덮는 동안 WebView 145가 탭의 메시지를 쥐었다가 창이 닫힌 뒤 건넸으므로 그 읽기는 창이 닫힌 뒤 응답했다; 보이지 않는 탭도 다시 보일 때. 2026-12-06 A4-9 검토: 이것은 본 WebView의 동작이지 앱이 강제하는 규칙이 아니어서, WebView가 멈추지 않는 페이지는 그동안에도 물을 수 있다), 탭을 닫으면 창 닫힘. 승인 창 120 s 방치 → 4001 "Request expired."(D23). 대기열에서 600 s 초과 → -32603 "Request timed out.".
 6. `chrome://serviceworker-internals`에서 worker 중지 후 새로고침 없이 다음 요청 성공. 잠금·해제·연결 해제 시 `accountsChanged`. localhost 토글 꺼짐 → 4100.
 7. `chrome://flags#launch-windows-native-hosts-directly` 켬·끔 각각에서 1–2 반복.
 8. 호환 모드(§2.12): 팝업 상태·모드 저장, 모드마다 test-dapp C01–C05와 실제 MetaMask 전용 Sepolia dApp(연결·SIWE), 실제 MetaMask·Rabby를 끈 상태와 켠 상태 각각. 판정 절차는 [09](09-testing.md) §5.6 M5-15–M5-20.
