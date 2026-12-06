@@ -497,6 +497,13 @@ impl<L: NativeLink> DocumentRouter<L> {
         self.pending_count
     }
 
+    /// Tabs whose newest generation and token bucket are remembered (at most
+    /// [`MAX_TRACKED_TABS`]; 2026-12-06 A4-10: read by the Android host's bound checks).
+    #[must_use]
+    pub fn tracked_tabs(&self) -> usize {
+        self.tabs.len()
+    }
+
     /// Requests of `doc` waiting for the dispatcher.
     #[must_use]
     pub fn pending_of(&self, doc: DocKey) -> usize {

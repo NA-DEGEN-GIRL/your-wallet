@@ -466,6 +466,12 @@ impl<L: NativeLink> DocHost<L> {
         &self.router
     }
 
+    /// The tabs the host keeps (at most [`TABS_MAX`]; 2026-12-06 A4-10, tests).
+    #[must_use]
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
     /// The router's key of this link's `tab` at `generation` (tests; module doc, "Router tabs").
     #[must_use]
     pub fn router_key(&self, tab: u32, generation: u32) -> Option<DocKey> {

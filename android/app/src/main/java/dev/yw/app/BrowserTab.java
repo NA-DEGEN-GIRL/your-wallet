@@ -7,6 +7,7 @@ import android.net.http.SslError;
 import android.os.Message;
 import android.os.SystemClock;
 import android.view.View;
+import android.webkit.ConsoleMessage;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
@@ -513,6 +514,14 @@ final class BrowserTab implements BrowserLink.Tab {
     }
 
     private final class Chrome extends WebChromeClient {
+        // 2026-12-06 A4-10 (spec/15 §7.4, §18 109 (6)): every console message of a page (its own console calls and
+        // WebView's reports, e.g. a CSP refusal naming the framed URL) is consumed here, so WebView never writes it to
+        // logcat with the page's URLs or text; before, the lab's logcat held such lines under the tag chromium.
+        @Override
+        public boolean onConsoleMessage(ConsoleMessage message) {
+            return true;
+        }
+
         @Override
         public void onPermissionRequest(PermissionRequest request) {
             request.deny();

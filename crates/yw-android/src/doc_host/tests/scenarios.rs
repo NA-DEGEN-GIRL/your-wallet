@@ -14,7 +14,7 @@ use super::{
     inner_kind, kind_of, lab, message, nonce_of, port_open, unwrap,
 };
 
-const A: &str = "https://dapp.example";
+pub(super) const A: &str = "https://dapp.example";
 const B: &str = "https://other.example";
 const ACCOUNT: &str = "0x1111111111111111111111111111111111111111";
 const SEPOLIA: u64 = 11_155_111;
@@ -24,28 +24,28 @@ const TYPE_RULE: &str = "Invalid params: transaction type is not supported (only
 const CHAIN_RULE: &str = "Invalid params: chainId does not match the site's network.";
 
 /// A tab's open document: its tab, origin and activation nonce.
-struct Doc {
-    tab: u32,
-    origin: &'static str,
-    nonce: String,
+pub(super) struct Doc {
+    pub(super) tab: u32,
+    pub(super) origin: &'static str,
+    pub(super) nonce: String,
 }
 
 /// The tab's own port (32 hex digits, one per tab).
-fn port_of_tab(tab: u32) -> String {
+pub(super) fn port_of_tab(tab: u32) -> String {
     format!("{tab:032x}")
 }
 
-fn ask_text(nonce: &str, id: u64, method: &str, params: &str) -> String {
+pub(super) fn ask_text(nonce: &str, id: u64, method: &str, params: &str) -> String {
     format!(
         r#"{{"namespace":"your-wallet","version":1,"kind":"request","activationNonce":"{nonce}","id":"{id:032x}","method":"{method}","params":{params}}}"#
     )
 }
 
 /// What a response says: `Ok(result)` or `Err((code, message))`.
-type Said = Result<Value, (i64, String)>;
+pub(super) type Said = Result<Value, (i64, String)>;
 
 /// The responses among `replies`: (tab, request id, what it says).
-fn responses(replies: &[PageReply]) -> Vec<(u32, u64, Said)> {
+pub(super) fn responses(replies: &[PageReply]) -> Vec<(u32, u64, Said)> {
     replies
         .iter()
         .filter_map(|reply| {
@@ -88,24 +88,24 @@ fn origin(text: &str) -> BrowserOrigin {
     BrowserOrigin::parse(text).unwrap()
 }
 
-fn grant(lab: &Lab, site: &str) {
+pub(super) fn grant(lab: &Lab, site: &str) {
     let account = yw_core::evm::address::parse_address(ACCOUNT).unwrap();
     lab.core
         .upsert_grant(ConnectedSite::new(origin(site), vec![account], SEPOLIA, 0).unwrap());
 }
 
-fn sign_params() -> String {
+pub(super) fn sign_params() -> String {
     format!(r#"["0x48656c6c6f","{ACCOUNT}"]"#)
 }
 
 impl Lab {
     /// Link 1 (once per lab).
-    fn link_up(&mut self) {
+    pub(super) fn link_up(&mut self) {
         let _ = self.feed(&control(KIND_LINK, 1, 0, 0), false);
     }
 
     /// Tab `tab` of link 1 at generation 1 with `origin`, its port open.
-    fn tab(&mut self, tab: u32, origin: &'static str) -> Doc {
+    pub(super) fn tab(&mut self, tab: u32, origin: &'static str) -> Doc {
         let _ = self.feed(&control(KIND_TAB_OPEN, 1, tab, 0), false);
         let _ = self.feed(&control(KIND_GEN_UP, 1, tab, 1), false);
         let replies = self.feed(
@@ -122,13 +122,13 @@ impl Lab {
         }
     }
 
-    fn ask(&mut self, doc: &Doc, id: u64, method: &str, params: &str) -> Vec<PageReply> {
+    pub(super) fn ask(&mut self, doc: &Doc, id: u64, method: &str, params: &str) -> Vec<PageReply> {
         let text = ask_text(&doc.nonce, id, method, params);
         self.feed(&message(1, doc.tab, 1, doc.origin, &text), false)
     }
 
     /// The approval-class requests the dispatcher handed the wallet since the last call.
-    fn asked(&self) -> Vec<SiteRequest> {
+    pub(super) fn asked(&self) -> Vec<SiteRequest> {
         self.sink
             .take()
             .into_iter()

@@ -675,3 +675,39 @@ fn the_clipboard_is_read_only_by_the_paste() {
         ]
     );
 }
+
+/// 2026-12-06 A4-10 (spec/15 §7.4, §18 109 (6)): a page's console messages never reach logcat.
+/// The one `WebChromeClient` of the app is `BrowserTab`'s, and its `onConsoleMessage` only
+/// consumes the message (`return true`, so the web view writes nothing under the tag `chromium`), and
+/// no other Java line names `ConsoleMessage`.
+#[test]
+fn the_page_console_never_reaches_logcat() {
+    let mut clients = Vec::new();
+    let mut consoles = Vec::new();
+    for (name, lines) in java_sources() {
+        for (at, line) in lines.iter().enumerate() {
+            if line.contains("extends WebChromeClient") {
+                clients.push(format!("{name}: {line}"));
+            }
+            if line.contains("ConsoleMessage") && !line.starts_with("import ") {
+                let next: Vec<&str> = lines
+                    .iter()
+                    .skip(at + 1)
+                    .take(2)
+                    .map(String::as_str)
+                    .collect();
+                consoles.push(format!("{name}: {line} {}", next.join(" ")));
+            }
+        }
+    }
+    assert_eq!(
+        clients,
+        ["BrowserTab.java: private final class Chrome extends WebChromeClient {"]
+    );
+    assert_eq!(
+        consoles,
+        [
+            "BrowserTab.java: public boolean onConsoleMessage(ConsoleMessage message) { return true; }"
+        ]
+    );
+}

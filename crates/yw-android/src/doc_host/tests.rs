@@ -666,4 +666,5 @@ fn the_java_bytes_are_read() {
     assert_eq!(encode(KIND_GEN_UP, 1, 2, 3, &[], &[]), gen_up);
 }
 
+mod limits;
 mod scenarios;
