@@ -236,4 +236,51 @@ final class BrowserTests {
         }
         check(tabs.current() == null && tabs.size() == 0, "none left");
     }
+
+    /**
+     * The site-data wipe (2026-12-06 A4-8b review, spec/15 §7.3, §18 107 (4)): the main process keeps FLAG_WIPE on its
+     * CONFIG until one send delivered it — no link, a failed send, then the HELLO's — and the marker file stays until
+     * {@code :browser}'s wipe ran.
+     */
+    static void wipe() {
+        byte[] modes = "off,off,off".getBytes(StandardCharsets.US_ASCII);
+        RelayFrame plain = RelayFrame.config(RelayFrame.FLAG_SAFE_BROWSING, modes, new byte[0]);
+        RelayFrame asked = plain.withFlags(plain.flags | RelayFrame.FLAG_WIPE);
+        // No link: nothing sent, the kept copy keeps the wipe.
+        RelayFrame out = RelayFrame.carryWipe(asked, null);
+        RelayFrame kept = RelayFrame.keptAfter(out, false);
+        check((kept.flags & RelayFrame.FLAG_WIPE) != 0, "kept with no link");
+        // Rust's next b_config (no new count) while it waits: the wipe rides along; the send fails, still kept.
+        out = RelayFrame.carryWipe(plain, kept);
+        check((out.flags & RelayFrame.FLAG_WIPE) != 0 && (out.flags & RelayFrame.FLAG_SAFE_BROWSING) != 0,
+                "carried on a newer CONFIG, its other flags kept");
+        kept = RelayFrame.keptAfter(out, false);
+        check((kept.flags & RelayFrame.FLAG_WIPE) != 0, "kept after a failed send");
+        // The HELLO's send delivers it: the kept copy loses it, so a later link and CONFIG do not wipe again.
+        kept = RelayFrame.keptAfter(kept, true);
+        check(kept.flags == RelayFrame.FLAG_SAFE_BROWSING, "dropped once delivered");
+        check((RelayFrame.carryWipe(plain, kept).flags & RelayFrame.FLAG_WIPE) == 0, "not sent twice");
+        check((RelayFrame.carryWipe(plain, null).flags & RelayFrame.FLAG_WIPE) == 0, "no wipe asked, none sent");
+        // A wipe asked while linked goes with that CONFIG and is not kept.
+        check((RelayFrame.keptAfter(RelayFrame.carryWipe(asked, kept), true).flags & RelayFrame.FLAG_WIPE) == 0,
+                "a wipe delivered at once is not kept");
+        java.io.File folder;
+        try {
+            folder = java.nio.file.Files.createTempDirectory("yw-wipe").toFile();
+        } catch (java.io.IOException failed) {
+            throw new AssertionError("a temp folder", failed);
+        }
+        try {
+            check(!WipeMarker.pending(folder), "none at first");
+            check(WipeMarker.set(folder) && WipeMarker.pending(folder), "marked");
+            check(WipeMarker.set(folder) && WipeMarker.pending(folder), "marked twice: still one mark");
+            check(WipeMarker.clear(folder) && !WipeMarker.pending(folder), "cleared after the wipe");
+            check(WipeMarker.clear(folder), "clearing nothing is fine");
+            java.io.File missing = new java.io.File(folder, "gone");
+            check(!WipeMarker.set(missing) && !WipeMarker.pending(missing), "a missing folder: not marked");
+        } finally {
+            new java.io.File(folder, WipeMarker.NAME).delete();
+            folder.delete();
+        }
+    }
 }

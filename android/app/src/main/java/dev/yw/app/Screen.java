@@ -425,6 +425,11 @@ final class Screen {
                     long wipes = BrowserTexts.wipeCount(frame);
                     if (wipes > wipesSent) {
                         wipesSent = wipes;
+                        // 2026-12-06 A4-8b review: the marker first, so the wipe outlives this process and a :browser
+                        // that died or refused the CONFIG (it goes only after :browser's wipe ran); before, memory only.
+                        if (app != null) {
+                            WipeMarker.set(app.getDir(WipeMarker.FOLDER, Context.MODE_PRIVATE));
+                        }
                         config = config.withFlags(config.flags | RelayFrame.FLAG_WIPE);
                     }
                     browserLabel = Json.string(Json.get(frame, "texts"), "OPEN");

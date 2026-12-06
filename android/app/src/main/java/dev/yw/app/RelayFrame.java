@@ -154,6 +154,25 @@ final class RelayFrame {
         return config(set, modes, texts);
     }
 
+    /**
+     * The CONFIG the main process sends for Rust's newest {@code frame} while {@code kept} is the one it kept before,
+     * or null (2026-12-06 A4-8b review: was inline in {@code WalletService.Relay.config}): a wipe that was not
+     * delivered yet stays on.
+     */
+    static RelayFrame carryWipe(RelayFrame frame, RelayFrame kept) {
+        boolean wipe = (frame.flags & FLAG_WIPE) != 0 || (kept != null && (kept.flags & FLAG_WIPE) != 0);
+        return frame.withFlags(wipe ? frame.flags | FLAG_WIPE : frame.flags & ~FLAG_WIPE);
+    }
+
+    /**
+     * What the main process keeps of the CONFIG {@code out} after one send (2026-12-06 A4-8b review): without
+     * {@link #FLAG_WIPE} once delivered (a new {@code :browser} life does not get it again — {@link WipeMarker}
+     * covers a delivered CONFIG that {@code :browser} did not apply), unchanged when not.
+     */
+    static RelayFrame keptAfter(RelayFrame out, boolean delivered) {
+        return delivered ? out.withFlags(out.flags & ~FLAG_WIPE) : out;
+    }
+
     /** Whether {@code kind} is a frame {@code :browser} sends to the main process (HELLO is the service's own). */
     static boolean toMain(int kind) {
         return kind >= COUNT && kind <= MESSAGE;

@@ -379,9 +379,9 @@ fn browser_keys_are_optional_top_level_keys() {
 }
 
 /// spec/04 §6.1, spec/14 §1 (2026-11-14): `language` is an optional top-level string, `"ko"`
-/// spec/04 §6.1, spec/14 §1 (2026-11-14): `language` is an optional top-level string, `"ko"`
-/// (default, not written) or `"en"`, written last among the known keys; anything else is Korean
-/// with a banner. Not in the security snapshot.
+/// (default, not written) or `"en"`, written after the other known keys but the two browser keys
+/// (2026-12-06 A4-8b: `browserModes` and `browserSafeBrowsing` follow it; before, it was written
+/// last); anything else is Korean with a banner. Not in the security snapshot.
 #[test]
 fn language_is_an_optional_top_level_key() {
     use yw_core::lang::Lang;

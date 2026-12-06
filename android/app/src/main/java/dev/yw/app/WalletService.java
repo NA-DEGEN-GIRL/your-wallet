@@ -199,9 +199,9 @@ public final class WalletService extends Service {
             Screen.send(PageWire.link(links));
             // 2026-12-05 A4-8: Rust's last settings and texts (Screen's b_config); none yet, none sent — :browser draws
             // and opens nothing until they come (config). Before (A4-6), the defaults: toggle off, modes off, no text.
-            if (config != null && RelayParcel.send(binder, config)) {
-                // 2026-12-06 A4-8b: a waiting wipe goes once (the kept copy loses FLAG_WIPE).
-                config = config.withFlags(config.flags & ~RelayFrame.FLAG_WIPE);
+            if (config != null) {
+                // 2026-12-06 A4-8b: a waiting wipe goes once (the kept copy loses FLAG_WIPE once delivered).
+                config = RelayFrame.keptAfter(config, RelayParcel.send(binder, config));
             }
         }
 
@@ -210,16 +210,15 @@ public final class WalletService extends Service {
             configs++;
             // 2026-12-06 A4-8b (spec/15 §7.3): a wipe goes with the next CONFIG that reaches :browser — this one, or,
             // when it is not delivered now, the next one or the next HELLO's (the kept copy keeps FLAG_WIPE); once
-            // delivered it is not sent again (a new :browser life does not wipe twice).
-            boolean wipe = (frame.flags & RelayFrame.FLAG_WIPE) != 0
-                    || (config != null && (config.flags & RelayFrame.FLAG_WIPE) != 0);
-            RelayFrame out = frame.withFlags(wipe ? frame.flags | RelayFrame.FLAG_WIPE
-                    : frame.flags & ~RelayFrame.FLAG_WIPE);
+            // delivered it is not sent again (a new :browser life does not wipe twice). Since the A4-8b review the
+            // flag only makes it run now: WipeMarker, made by Screen before this call, keeps it past this process and
+            // past a :browser that died or refused the CONFIG; the two rules are RelayFrame's (JVM tested).
+            RelayFrame out = RelayFrame.carryWipe(frame, config);
             boolean sent = browser != null && RelayParcel.send(browser, out);
             if (browser != null && !sent) {
                 configsFailed++;
             }
-            config = sent ? out.withFlags(out.flags & ~RelayFrame.FLAG_WIPE) : out;
+            config = RelayFrame.keptAfter(out, sent);
         }
 
         void refused(int why) {

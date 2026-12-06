@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
+import java.io.File;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -74,6 +75,8 @@ final class BrowserLink implements LinkCore.Wire {
     private boolean safeBrowsing = true;
     /** Site-data wipes done (a debuggable build's dump). */
     private int wipes;
+    /** Wipes after which {@link WipeMarker}'s file could not be removed (2026-12-06 A4-8b review; the dump). */
+    private int wipeMarksKept;
     private BrowserTexts texts = BrowserTexts.NONE;
     /** Told on every CONFIG taken (the browser Activities, 2026-12-05 A4-8). */
     private final List<Runnable> listeners = new ArrayList<>();
@@ -266,10 +269,17 @@ final class BrowserLink implements LinkCore.Wire {
                 refused++;
                 return;
             }
-            // 2026-12-06 A4-8b (§7.3): the wipe first, before any listener makes or redraws a tab.
-            if ((frame.flags & RelayFrame.FLAG_WIPE) != 0) {
+            // 2026-12-06 A4-8b (§7.3): the wipe first, before any listener makes or redraws a tab. Since the A4-8b
+            // review also while WipeMarker's file is there (a wipe asked while no :browser took it — the main process
+            // may have died since — or one whose CONFIG an earlier :browser got but did not apply); the file goes
+            // only after the wipe ran, so a wipe cut short runs again at the next CONFIG.
+            File state = app.getDir(WipeMarker.FOLDER, Context.MODE_PRIVATE);
+            if ((frame.flags & RelayFrame.FLAG_WIPE) != 0 || WipeMarker.pending(state)) {
                 BrowserSiteData.wipe(app);
                 wipes++;
+                if (!WipeMarker.clear(state)) {
+                    wipeMarksKept++;
+                }
             }
             configured = true;
             localhost = (frame.flags & RelayFrame.FLAG_LOCALHOST) != 0;
@@ -293,7 +303,7 @@ final class BrowserLink implements LinkCore.Wire {
                 + core.losses + " started=" + core.started() + " tabs=" + core.tabs());
         writer.println("link sent=" + core.sent + " failed=" + core.failed + " relinks=" + core.relinks
                 + " refused_hellos=" + core.refusedHellos + " refused=" + refused + " replies=" + replies
-                + " wipes=" + wipes + " safe_browsing=" + safeBrowsing);
+                + " wipes=" + wipes + " wipe_marks_kept=" + wipeMarksKept + " safe_browsing=" + safeBrowsing);
     }
 
     /** {@code :browser}'s binder: CONFIG and REPLY from the main process. Runs on a Binder thread. */

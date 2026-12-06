@@ -96,6 +96,8 @@ public final class JvmTests {
         run("the address bar shows the origin only, in full, or no origin", BrowserTests::shown);
         run("downloads: https only, at most 256 MiB", BrowserTests::downloads);
         run("eight tabs at most, the shown tab moves on", BrowserTests::tabList);
+        // 2026-12-06 A4-8b review (spec/15 §7.3): the site-data wipe is kept until delivered and marked until done.
+        run("site-data wipe: kept until delivered, marked until :browser wiped", BrowserTests::wipe);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);
