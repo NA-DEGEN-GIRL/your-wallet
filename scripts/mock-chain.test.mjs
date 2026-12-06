@@ -11,8 +11,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { base58Decode, base58Encode, blake2b, hex, keccak256, onCurve, rlpDecode, rlpEncode, segwitScript } from "./lib/mock-crypto.mjs";
 import {
-  ALL_HOSTS, APP_HOST, BIND, BTC, LAB_FILE, LAB_PAGE, BTC_FUNDED, EVM_GENESIS, FIXED_HOSTS, GUEST, LEAF_HOSTS, MOCK_HOST, SOL_GENESIS, UNTRUSTED_HOST, WRONG_HOST, ZEC,
-  EVM_DEPOSIT_BLOCK, EVM_DEPOSIT_SENDER, SOL_T22_MINT, SPL_MINTS, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, associatedTokenAddress, solDepositSignature, createMock, decodeBtc, decodeZec, fundingTx, listText, parseArguments, solBlockhash, solMessageBlockhash, solMessageFee, startMock,
+  ALL_HOSTS, APP_HOST, BIND, BTC, ECRECOVER, LAB_FILE, LAB_PAGE, TEST_DAPP_FILES, BTC_FUNDED, EVM_GENESIS, FIXED_HOSTS, GUEST, LEAF_HOSTS, MOCK_HOST, SOL_GENESIS, UNTRUSTED_HOST, WRONG_HOST, ZEC,
+  EVM_DEPOSIT_BLOCK, EVM_DEPOSIT_SENDER, SOL_T22_MINT, SPL_MINTS, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, associatedTokenAddress, solDepositSignature, createMock, decodeBtc, ecrecover, decodeZec, fundingTx, listText, parseArguments, solBlockhash, solMessageBlockhash, solMessageFee, startMock,
 } from "./mock-chain.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -682,6 +682,55 @@ test("the lab page and file: GET /lab/page and /lab/file only (2026-12-05 A4-6, 
     assert.equal((await ask(port, { method: "POST", target: "/lab/file", body: {} })).status, 404);
     assert.equal((await ask(port, { method: "GET", target: "/lab/page/x" })).status, 404);
     assert.equal(state.sends.length, 0);
+  });
+});
+
+test("the test-dapp's https copy: the repository's bytes, a fixed table, GET only (2026-12-06 A4-9)", async () => {
+  await withServer(async ({ port, state }) => {
+    const index = await ask(port, { method: "GET", host: APP_HOST, target: "/test-dapp/" });
+    assert.deepEqual([index.status, index.headers["content-type"], index.headers["cache-control"], index.headers["x-content-type-options"]],
+      [200, "text/html; charset=utf-8", "no-store", "nosniff"]);
+    assert.equal(index.text, await read("extension/test-dapp/index.html"));
+    for (const name of ["index.html", "app.js", "sol.js", "keccak.js"]) {
+      const file = await ask(port, { method: "GET", target: `/test-dapp/${name}` });
+      assert.equal(file.status, 200, name);
+      assert.equal(file.text, await read(`extension/test-dapp/${name}`), name);
+      assert.equal(file.headers["content-type"], TEST_DAPP_FILES.get(name), name);
+    }
+    for (const target of ["/test-dapp", "/test-dapp/serve.mjs", "/test-dapp/app.js/", "/test-dapp/../mock-chain.mjs", "/test-dapp/%2e%2e/scripts/mock-chain.mjs",
+      "/test-dapp/x/app.js", "/test-dapp/APP.JS", "/test-dapp//app.js"]) {
+      assert.equal((await ask(port, { method: "GET", target })).status, 404, target);
+    }
+    assert.equal((await ask(port, { method: "POST", target: "/test-dapp/app.js", body: {} })).status, 404);
+    assert.equal(state.sends.length, 0);
+  });
+});
+
+test("the ecrecover precompile answers eth_call to address 1 (2026-12-06 A4-9)", async () => {
+  // A signature made here with a throwaway key: the precompile gives back its address.
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "secp256k1" });
+  const point = publicKey.export({ format: "jwk" });
+  const raw = Buffer.concat([Buffer.from(point.x, "base64url"), Buffer.from(point.y, "base64url")]);
+  const address = `0x${hex(keccak256(raw).subarray(12))}`;
+  // Node's ECDSA signs the SHA-256 of what it is given: that hash is the digest the precompile reads.
+  const message = Buffer.from("hello");
+  const digest = createHash("sha256").update(message).digest();
+  const der = sign("sha256", message, { key: privateKey, dsaEncoding: "ieee-p1363" });
+  const r = der.subarray(0, 32);
+  let s = BigInt(`0x${hex(der.subarray(32))}`);
+  const n = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+  if (s > n / 2n) s = n - s;
+  const word = (value) => value.toString(16).padStart(64, "0");
+  const inputs = [27n, 28n].map((v) => `0x${hex(digest)}${word(v)}${hex(r)}${word(s)}`);
+  const answers = inputs.map((input) => ecrecover(input));
+  assert.ok(answers.includes(`0x${address.slice(2).padStart(64, "0")}`), JSON.stringify({ answers, address }));
+  assert.equal(ecrecover(`0x${hex(digest)}${word(29n)}${hex(r)}${word(s)}`), "0x");
+  assert.equal(ecrecover("0x1234"), "0x");
+  await withServer(async ({ port }) => {
+    const answer = await rpc(port, "/evm/11155111", "eth_call", [{ to: ECRECOVER, input: inputs[0] }, "latest"]);
+    assert.equal(answer.result, answers[0]);
+    // Address 1 is no token afterwards.
+    assert.equal((await rpc(port, "/evm/11155111", "eth_getCode", [ECRECOVER, "latest"])).result, "0x");
   });
 });
 

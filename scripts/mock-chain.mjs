@@ -130,6 +130,17 @@ function evmCallResult(call) {
     default: return "0x";
   }
 }
+// 2026-12-06 A4-9: the ecrecover precompile (address 1): hash ‖ v ‖ r ‖ s → the 32-byte address word, or empty for a bad
+// signature, as a node answers.
+export const ECRECOVER = "0x0000000000000000000000000000000000000001";
+export function ecrecover(input) {
+  const bytes = Buffer.from(String(input ?? "0x").replace(/^0x/u, ""), "hex");
+  if (bytes.length !== 128) return "0x";
+  const big = (from) => BigInt(`0x${hex(bytes.subarray(from, from + 32))}`);
+  const v = big(32);
+  if (v !== 27n && v !== 28n) return "0x";
+  try { return `0x${recoverAddress(bytes.subarray(0, 32), Number(v - 27n), big(64), big(96)).slice(2).padStart(64, "0")}`; } catch { return "0x"; }
+}
 const isContractCall = (call) => (call.input ?? call.data ?? "0x").length > 2;
 function simulatedLogs(call) {
   const input = call.input ?? "0x";
@@ -186,6 +197,8 @@ function evm(state, chain, method, params, variant = "") {
     case "eth_getCode": return ledger.tokens.has(String(params[0]).toLowerCase()) ? "0x6080" : "0x";
     case "eth_getLogs": return evmDeposits(chain, params[0]);
     case "eth_call": {
+      // 2026-12-06 A4-9: the ecrecover precompile, which the test-dapp asks to check its own signatures (spec/09 §5.7).
+      if (String(params[0]?.to).toLowerCase() === ECRECOVER) return ecrecover(params[0].input ?? params[0].data);
       const result = evmCallResult(params[0]);
       if (result !== "0x") ledger.tokens.add(String(params[0].to).toLowerCase());
       return result;
@@ -961,6 +974,16 @@ async function readBody(request) {
 export const LAB_PAGE = "<!doctype html><html><head><meta charset=\"utf-8\"><title>lab</title></head><body><p>lab page</p></body></html>";
 /** The lab's attachment (`GET /lab/file`, any of our names; 2026-12-06 A4-8 review). */
 export const LAB_FILE = "lab file\n";
+/**
+ * 2026-12-06 A4-9 (spec/09 §2.6, §5.7): the test-dapp's https copy, `GET /test-dapp/` and its scripts on any of our names —
+ * the bytes of the repository's `extension/test-dapp/` read anew for every answer, so the page itself stays unchanged (its own server
+ * `serve.mjs` is not served). A fixed table: no other name, no path below it, no listing.
+ */
+export const TEST_DAPP_FILES = new Map([
+  ["index.html", "text/html; charset=utf-8"], ["app.js", "text/javascript; charset=utf-8"],
+  ["sol.js", "text/javascript; charset=utf-8"], ["keccak.js", "text/javascript; charset=utf-8"],
+]);
+const TEST_DAPP_DIR = fileURLToPath(new URL("../extension/test-dapp/", import.meta.url));
 
 /** The request handler and its state; `options.record(line)` gets one JSON-able entry per request. */
 export function createMock(options = {}) {
@@ -1012,6 +1035,16 @@ export function createMock(options = {}) {
           response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment; filename=\"lab.bin\"", "content-length": body.length, "x-mock": "1" });
           response.end(body);
         } else send(404, "text/plain", "not found");
+        return;
+      }
+      if (parts[0] === "test-dapp") {
+        const prefix = "/test-dapp/";
+        const name = url.pathname === prefix ? "index.html" : url.pathname.slice(prefix.length);
+        const type = url.pathname.startsWith(prefix) ? TEST_DAPP_FILES.get(name) : undefined;
+        if (request.method !== "GET" || type === undefined) { send(404, "text/plain", "not found"); return; }
+        const file = readFileSync(path.join(TEST_DAPP_DIR, name));
+        response.writeHead(200, { "content-type": type, "content-length": file.length, "cache-control": "no-store", "x-content-type-options": "nosniff", "x-mock": "1" });
+        response.end(file);
         return;
       }
       if (host.startsWith("api.hyperliquid")) {

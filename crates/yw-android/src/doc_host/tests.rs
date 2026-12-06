@@ -665,3 +665,5 @@ fn the_java_bytes_are_read() {
     assert!(matches!(decode(&link), Some(PageInput::Link { link: 4 })));
     assert_eq!(encode(KIND_GEN_UP, 1, 2, 3, &[], &[]), gen_up);
 }
+
+mod scenarios;

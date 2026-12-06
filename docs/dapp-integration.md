@@ -481,3 +481,20 @@ The app can also act as a WalletConnect v2 (Reown) wallet. The user connects by:
 2. Serve your page on `http://localhost:<port>` or `http://127.0.0.1:<port>`.
 3. The repository's own manual test page is `node extension/test-dapp/serve.mjs` → `http://127.0.0.1:5173`. It covers EVM and Solana calls (no Bitcoin section).
 4. Use Sepolia or Solana devnet and small amounts.
+
+**Android (in-app browser, 2026-12-06).** The Android app has no extension; dApps run in its in-app browser, which injects
+the same providers (EIP-1193, EIP-6963, Wallet Standard and, per Settings → `브라우저·정보`, the MetaMask/Rabby, Phantom
+and UniSat/Xverse compatibility modes; a mode applies to tabs opened after it is chosen).
+
+1. The localhost toggle is in Settings → `브라우저·정보` (`localhost dApp 허용 (개발용)`) and lasts for one app process: it is
+   off again after the app restarts, and turning it off ends the loopback sites' connections.
+2. Open `http://127.0.0.1:<port>` or `http://localhost:<port>` by typing it in the address bar: the wallet answers a loopback
+   page only in the tab where its address was opened by the app. On an emulator, `adb reverse tcp:<port> tcp:<port>` makes
+   your PC's server reachable.
+3. Only the tab on screen talks to the wallet. A tab in the background, or every tab while an approval or unlock window covers
+   the browser, sends nothing; its requests are delivered in order when the tab is shown again (a request that waited longer
+   than the provider's 605 s ends at the page with -32603 `Request timed out.`).
+4. Bitcoin is off by default: turn it on in Settings → Bitcoin (it needs a Bitcoin RPC address) and, for a UniSat- or
+   Xverse-only page, choose that compatibility mode. Only message signing (BIP-322, BIP-137) is supported; transaction
+   methods answer 4200.
+
