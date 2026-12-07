@@ -107,14 +107,17 @@ pub const BIO_CONFIRM_ROLLBACK_KEY: &str = "android_bio_confirm_rollback";
 /// The optional top-level key of the in-app browser's bookmarks (2026-12-07 A4-11, spec/02
 /// §5.3, spec/15 §7.1, §18 65): an array of at most 50 `https` URLs
 /// (`crate::browser::bookmark`). Android only; written only when not empty. A value this build
-/// cannot read is no bookmark (a view preference, like `hw_card_names`); the document is kept.
-/// Kept unread (as an unknown key) by earlier versions.
+/// cannot read shows no bookmark and is kept as read, written back unchanged (2026-12-07 A4-11
+/// review; before, it read as none and was gone at the next save); the document is kept. Kept
+/// unread (as an unknown key) by earlier versions.
 pub const BROWSER_BOOKMARKS_KEY: &str = "android_browser_bookmarks";
 
 /// The optional top-level key of the in-app browser's first-run notice (2026-12-07 A4-11,
 /// spec/02 §5.3, spec/15 §7.4): `true` once the person acknowledged it. Android only; written
 /// only when `true`. Any other value reads as not seen (the notice shows again; the document is
-/// kept). Kept unread (as an unknown key) by earlier versions.
+/// kept) and is written back unchanged until the notice is acknowledged (2026-12-07 A4-11
+/// review; before, it was dropped at the next save). Kept unread (as an unknown key) by earlier
+/// versions.
 pub const BROWSER_NOTICE_KEY: &str = "android_browser_notice";
 
 /// Fingerprint approval's switch in the meta (spec/15 §6.4: three states and "never").
@@ -864,6 +867,9 @@ pub struct Meta {
     /// `android_browser_notice` (optional key, 2026-12-07 A4-11, spec/15 §7.4): the in-app
     /// browser's first-run notice was acknowledged ([`BROWSER_NOTICE_KEY`]).
     pub browser_notice: bool,
+    /// A value of `android_browser_notice` this build does not read as acknowledged, kept as
+    /// read and written back while [`Self::browser_notice`] is false (2026-12-07 A4-11 review).
+    pub browser_notice_unread: Option<Value>,
     /// Top-level keys this version does not know (a newer minor version's), in file order; written
     /// back after the known keys while the plaintext stays within 8 MiB (spec/04 §6.6).
     pub unknown: Vec<(String, Value)>,
@@ -918,6 +924,7 @@ impl Default for Meta {
             bio_confirm_rollback: None,
             bookmarks: crate::browser::bookmark::Bookmarks::default(),
             browser_notice: false,
+            browser_notice_unread: None,
             unknown: Vec::new(),
         }
     }
@@ -1630,12 +1637,17 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         Some(_) => return Err(MetaError),
     };
     // 2026-12-07 A4-11 (spec/15 §7.1, §7.4): view preferences of the in-app browser; a value this
-    // build cannot read is none (the document is kept, like `hw_card_names`).
+    // build cannot read is none (the document is kept, like `hw_card_names`). Since the A4-11
+    // review (the same day) that value is also kept as read and written back unchanged.
     let bookmarks = object
         .get(BROWSER_BOOKMARKS_KEY)
-        .and_then(crate::browser::bookmark::Bookmarks::from_json)
+        .map(crate::browser::bookmark::Bookmarks::from_meta)
         .unwrap_or_default();
-    let browser_notice = matches!(object.get(BROWSER_NOTICE_KEY), Some(Value::Bool(true)));
+    let (browser_notice, browser_notice_unread) = match object.get(BROWSER_NOTICE_KEY) {
+        None => (false, None),
+        Some(Value::Bool(true)) => (true, None),
+        Some(other) => (false, Some(other.clone())),
+    };
     // A view preference: an invalid value falls back to the default like `prefs`.
     let (token_view, token_view_reset) = match object.get(TOKEN_VIEW_KEY) {
         None => (TokenView::default(), false),
@@ -1695,6 +1707,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         bio_confirm_rollback,
         bookmarks,
         browser_notice,
+        browser_notice_unread,
         unknown,
     };
     // Names of accounts the document no longer has go (an earlier build removed the account).
@@ -1888,11 +1901,13 @@ impl Meta {
                 Value::Array(vec![json_u64(seen), json_u64(found)]),
             ));
         }
-        if !self.bookmarks.is_empty() {
-            members.push((BROWSER_BOOKMARKS_KEY, self.bookmarks.to_json()));
+        if let Some(bookmarks) = self.bookmarks.meta_value() {
+            members.push((BROWSER_BOOKMARKS_KEY, bookmarks));
         }
         if self.browser_notice {
             members.push((BROWSER_NOTICE_KEY, Value::Bool(true)));
+        } else if let Some(unread) = &self.browser_notice_unread {
+            members.push((BROWSER_NOTICE_KEY, unread.clone()));
         }
         members
     }
@@ -3949,7 +3964,8 @@ mod tests {
             "\"android_browser_bookmarks\":[\"https://app.example/swap?x=1#y\",\"https://10.0.2.2:8443/test-dapp/\"]"
         ));
         assert!(changed_text.contains("\"android_browser_notice\":true"));
-        // A value this build cannot read: no bookmarks, not seen; the document is kept.
+        // A value this build cannot read: no bookmarks, not seen; the document is kept (and the
+        // value too, `unreadable_browser_values_are_written_back_byte_for_byte`).
         for (pair, bad) in [
             (
                 "\"android_browser_bookmarks\":[\"https://app.example/swap?x=1#y\",\"https://10.0.2.2:8443/test-dapp/\"]",
@@ -3979,6 +3995,74 @@ mod tests {
         let debug = format!("{android:?}");
         assert!(!debug.contains("app.example"), "{debug}");
         assert!(!debug.contains("10.0.2.2"), "{debug}");
+    }
+
+    /// 2026-12-07 A4-11 review (spec/02 §5.3, spec/15 §18 111 (5)): a bookmark or notice value
+    /// this build cannot read (a later build's 51st bookmark or object entries, another notice
+    /// value) is written back byte for byte, also after a change elsewhere, and acknowledging the
+    /// notice over one writes `true` alone. Before, it read as none and was gone at the next save.
+    #[test]
+    fn unreadable_browser_values_are_written_back_byte_for_byte() {
+        use crate::browser::bookmark::{Bookmarks, check_url};
+        let mut bookmarks = Bookmarks::default();
+        for url in [
+            "https://app.example/swap?x=1#y",
+            "https://10.0.2.2:8443/test-dapp/",
+        ] {
+            let _ = bookmarks.add(check_url(url).unwrap());
+        }
+        let android = Meta {
+            bookmarks,
+            browser_notice: true,
+            ..Meta::default()
+        };
+        let bytes = android.to_json();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        // A value this build cannot read: no bookmarks, not seen; the document is kept, and
+        // (2026-12-07 A4-11 review) so is the value: it is written back byte for byte, also after
+        // a change elsewhere. Before, it read as none and was gone at the next save.
+        let fifty_one = (0..=crate::browser::bookmark::MAX_BOOKMARKS)
+            .map(|index| format!("\"https://site{index}.example/\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let fifty_one = format!("\"android_browser_bookmarks\":[{fifty_one}]");
+        for (pair, bad) in [
+            (
+                "\"android_browser_bookmarks\":[\"https://app.example/swap?x=1#y\",\"https://10.0.2.2:8443/test-dapp/\"]",
+                fifty_one.as_str(),
+            ),
+            (
+                "\"android_browser_bookmarks\":[\"https://app.example/swap?x=1#y\",\"https://10.0.2.2:8443/test-dapp/\"]",
+                "\"android_browser_bookmarks\":[{\"url\":\"https://app.example/\",\"title\":\"x\"}]",
+            ),
+            (
+                "\"android_browser_notice\":true",
+                "\"android_browser_notice\":{\"seen\":1}",
+            ),
+        ] {
+            let bad_text = text.replacen(pair, bad, 1);
+            assert_ne!(bad_text, text);
+            let read = parse(bad_text.as_bytes()).unwrap().meta;
+            assert!(read.unknown.is_empty(), "{bad}");
+            assert_eq!(read.to_json(), bad_text.as_bytes(), "{bad}");
+            let mut changed = read.clone();
+            changed.prefs.sol_account = 3;
+            let changed_text = String::from_utf8(changed.to_json()).unwrap();
+            assert!(changed_text.contains(bad), "{bad}");
+            let debug = format!("{read:?}");
+            assert!(!debug.contains("site0"), "{debug}");
+            assert!(!debug.contains("app.example"), "{debug}");
+        }
+        // The notice acknowledged over a value this build could not read: `true` alone.
+        let bad_text = text.replacen(
+            "\"android_browser_notice\":true",
+            "\"android_browser_notice\":1",
+            1,
+        );
+        let mut read = parse(bad_text.as_bytes()).unwrap().meta;
+        assert!(!read.browser_notice);
+        read.browser_notice = true;
+        assert_eq!(read.to_json(), bytes);
     }
 
     /// 2026-12-04 A5-5 (spec/02 §5.3, spec/15 §6.4): `android_bio_confirm` is `"on"`, `"off"` or

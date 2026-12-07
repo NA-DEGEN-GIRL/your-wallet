@@ -80,8 +80,19 @@ pub fn check_url(text: &str) -> Result<Bookmark, BookmarkError> {
 
 /// The bookmark list (meta `android_browser_bookmarks`): at most [`MAX_BOOKMARKS`] checked URLs,
 /// each once, in the order they were added. `Debug` prints the count only.
+///
+/// 2026-12-07 (A4-11 review, spec/02 §5.3): a meta value this build cannot read (a later build's
+/// larger limit or another entry shape, or a damaged value) is kept as it was read
+/// ([`Self::from_meta`], [`Self::meta_value`]) and written back unchanged, so a meta save of this
+/// build (Windows included) or of an older Android build never drops the person's list; while it
+/// is kept, the list shows no bookmark and [`Self::add`] refuses ([`AddOutcome::Unreadable`]).
+/// Before, such a value read as no bookmarks and the key was gone at the next save.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct Bookmarks(Vec<Bookmark>);
+pub struct Bookmarks {
+    list: Vec<Bookmark>,
+    /// The meta value as read when this build cannot read it (never drawn, logged or printed).
+    unread: Option<yw_json::Value>,
+}
 
 /// What [`Bookmarks::add`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +103,8 @@ pub enum AddOutcome {
     Exists,
     /// The list is full (nothing changed).
     Full,
+    /// The meta holds a list this build cannot read; it is kept as it is (nothing changed).
+    Unreadable,
 }
 
 impl Bookmarks {
@@ -106,63 +119,93 @@ impl Bookmarks {
         let mut list = Self::default();
         for item in items {
             let bookmark = check_url(item.as_str()?).ok()?;
-            if list.0.contains(&bookmark) {
+            if list.list.contains(&bookmark) {
                 return None;
             }
-            list.0.push(bookmark);
+            list.list.push(bookmark);
         }
         Some(list)
+    }
+
+    /// The list from the meta key's value: [`Self::from_json`], or, when this build cannot read
+    /// it, no bookmark with the value kept as read ([`Self::is_unread`]).
+    #[must_use]
+    pub fn from_meta(value: &yw_json::Value) -> Self {
+        Self::from_json(value).unwrap_or_else(|| Self {
+            list: Vec::new(),
+            unread: Some(value.clone()),
+        })
+    }
+
+    /// What the meta key holds: the value as read when this build could not read it, else the
+    /// list (an array of URL strings); `None` (no key) for an empty list.
+    #[must_use]
+    pub fn meta_value(&self) -> Option<yw_json::Value> {
+        if let Some(unread) = &self.unread {
+            return Some(unread.clone());
+        }
+        (!self.list.is_empty()).then(|| self.to_json())
+    }
+
+    /// Whether the meta holds a list this build cannot read (kept as it is).
+    #[must_use]
+    pub const fn is_unread(&self) -> bool {
+        self.unread.is_some()
     }
 
     /// The meta value (an array of URL strings).
     #[must_use]
     pub fn to_json(&self) -> yw_json::Value {
         yw_json::Value::Array(
-            self.0
+            self.list
                 .iter()
                 .map(|bookmark| yw_json::Value::String(bookmark.0.clone()))
                 .collect(),
         )
     }
 
-    /// Adds `bookmark` at the end unless it is there or the list is full.
+    /// Adds `bookmark` at the end unless it is there, the list is full or the kept list is one
+    /// this build cannot read.
     pub fn add(&mut self, bookmark: Bookmark) -> AddOutcome {
-        if self.0.contains(&bookmark) {
+        if self.unread.is_some() {
+            AddOutcome::Unreadable
+        } else if self.list.contains(&bookmark) {
             AddOutcome::Exists
-        } else if self.0.len() >= MAX_BOOKMARKS {
+        } else if self.list.len() >= MAX_BOOKMARKS {
             AddOutcome::Full
         } else {
-            self.0.push(bookmark);
+            self.list.push(bookmark);
             AddOutcome::Added
         }
     }
 
-    /// Removes and returns the bookmark at `index` (`None`: no such row).
+    /// Removes and returns the bookmark at `index` (`None`: no such row; always while the kept
+    /// list is unreadable, which has no row).
     pub fn remove(&mut self, index: usize) -> Option<Bookmark> {
-        (index < self.0.len()).then(|| self.0.remove(index))
+        (index < self.list.len()).then(|| self.list.remove(index))
     }
 
     /// The bookmark at `index`.
     #[must_use]
     pub fn get(&self, index: usize) -> Option<&Bookmark> {
-        self.0.get(index)
+        self.list.get(index)
     }
 
     /// The bookmarks in order.
     pub fn iter(&self) -> impl Iterator<Item = &Bookmark> {
-        self.0.iter()
+        self.list.iter()
     }
 
     /// How many there are.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.list.len()
     }
 
     /// Whether there are none.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.list.is_empty()
     }
 }
 
@@ -170,7 +213,8 @@ impl fmt::Debug for Bookmarks {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Bookmarks")
-            .field("count", &self.0.len())
+            .field("count", &self.list.len())
+            .field("unread", &self.unread.is_some())
             .finish()
     }
 }
@@ -287,5 +331,20 @@ mod tests {
             Some("https://site0.example/".to_owned())
         );
         assert_eq!(list.len(), MAX_BOOKMARKS - 1);
+        // 2026-12-07 A4-11 review: a value this build cannot read is kept as read, shows no
+        // bookmark, refuses an add and has no row to remove; `Debug` prints no URL of it.
+        let mut kept = Bookmarks::from_meta(&over);
+        assert!(kept.is_unread() && kept.is_empty());
+        assert_eq!(kept.meta_value(), Some(over.clone()));
+        assert_eq!(
+            kept.add(check_url("https://new.example/").unwrap()),
+            AddOutcome::Unreadable
+        );
+        assert_eq!(kept.remove(0), None);
+        assert_eq!(kept.meta_value(), Some(over));
+        let debug = format!("{kept:?}");
+        assert!(!debug.contains("site"), "{debug}");
+        assert_eq!(Bookmarks::default().meta_value(), None);
+        assert!(!Bookmarks::from_meta(&list.to_json()).is_unread());
     }
 }

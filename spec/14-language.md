@@ -2219,6 +2219,7 @@
 | BOOKMARKS_HELP | 브라우저 위쪽의 '북마크' 단추로 넣은 https 주소입니다. 지갑의 잠긴 데이터에만 저장되고, 열면 새 탭에서 열립니다. | https addresses added with the browser's 'Bookmark' button at the top. They are kept only in the wallet's locked data, and each opens in a new tab. |
 | BOOKMARKS_NONE | 북마크가 없습니다. | No bookmarks. |
 | BOOKMARKS_LOCKED | 잠금을 해제하면 북마크가 보입니다. | Unlock the wallet to see the bookmarks. |
+| BOOKMARKS_UNREADABLE | 저장된 북마크 목록을 이 버전이 읽을 수 없습니다. 목록은 지우지 않고 그대로 둡니다. | This version cannot read the saved bookmark list. The list is kept as it is. |
 | BOOKMARK_OPEN | 열기 | Open |
 | BOOKMARK_REMOVE | 삭제 | Delete |
 | BROWSER_NOTICE_TITLE | 앱 내 브라우저를 열기 전에 | Before you open the in-app browser |
@@ -2451,6 +2452,7 @@
 | 이름 | 한국어 | English |
 |---|---|---|
 | EXPLORER_CARD | 활동·보내기 결과의 '탐색기에서 열기'와 계정 카드의 '탐색기에서 주소 보기'가 기본 브라우저로 여는 주소입니다. 거래 해시와 주소는 공개 정보지만, 여는 순간 그 사이트는 내 IP와 함께 그 거래·주소를 봅니다. 앱은 탐색기 페이지를 읽지 않습니다. | The addresses that 'Open in explorer' (activity, send result) and 'View address in explorer' (account cards) open in your default browser. Transaction hashes and addresses are public, but the moment you open one, that site sees the transaction or address together with your IP. The app never reads explorer pages. |
+| EXPLORER_CARD_IN_APP | 활동·보내기 결과의 '탐색기에서 열기'와 계정 카드의 '탐색기에서 주소 보기'가 이 앱의 브라우저에서 새 탭으로 여는 주소입니다(기본 브라우저로는 보내지 않습니다). 거래 해시와 주소는 공개 정보지만, 여는 순간 그 사이트는 내 IP와 함께 그 거래·주소를 봅니다. 앱은 탐색기 페이지를 읽지 않습니다. | The addresses that 'Open in explorer' (activity, send result) and 'View address in explorer' (account cards) open in a new tab of this app's own browser (never in your default browser). Transaction hashes and addresses are public, but the moment you open one, that site sees the transaction or address together with your IP. The app never reads explorer pages. |
 | EXPLORER_RULES | https:// 로 시작하고 거래 페이지에는 {hash}, 주소 페이지에는 {address}를 한 번씩 넣으세요(예: https://etherscan.io/tx/{hash}). 비워 두면 기본값을 씁니다. 256자 이하, 영문·숫자와 - . _ ~ : / ? & = + 만 쓸 수 있습니다(사용자 정보 …@·# 뒤 부분 없음). | Start with https:// and put {hash} once in the transaction page and {address} once in the address page (e.g. https://etherscan.io/tx/{hash}). Leave empty to use the default. Up to 256 characters; only letters, digits and - . _ ~ : / ? & = + (no user info …@, nothing after #). |
 | OPEN | 탐색기에서 열기 | Open in explorer |
 | COPY_LINK | 탐색기 링크 복사 | Copy explorer link |
@@ -3721,6 +3723,8 @@
 | EXPLORER_FAILED | 브라우저를 열지 못했습니다. '탐색기 링크 복사'로 주소를 복사해 브라우저에 붙여넣으세요. | Could not open the browser. Copy the address with 'Copy explorer link' and paste it into your browser. |
 | OPENED | 브라우저에서 탐색기를 열었습니다. | Opened the explorer in your browser. |
 | OPENED_HOST | 브라우저에서 {0} 페이지를 열었습니다. 주소창의 사이트 이름이 맞는지 확인하세요. | Opened a {0} page in your browser. Check that the site name in the address bar is right. |
+| SENT | 탐색기 주소를 앱 내 브라우저로 보냈습니다. 새 탭에서 열립니다. | Sent the explorer address to the in-app browser. It opens in a new tab. |
+| SENT_HOST | {0} 페이지 주소를 앱 내 브라우저로 보냈습니다. 새 탭에서 열립니다. 주소창의 사이트 이름이 맞는지 확인하세요. | Sent the address of a {0} page to the in-app browser. It opens in a new tab. Check that the site name in the address bar is right. |
 | SAVED | {0}의 블록 탐색기 주소를 저장했습니다. | Saved the block explorer address of {0}. |
 | RESET | {0}의 블록 탐색기 주소를 기본값으로 되돌렸습니다. | Reset the block explorer address of {0} to the default. |
 
@@ -4150,6 +4154,7 @@
 | BOOKMARK_REFUSED | 이 주소는 북마크에 넣을 수 없습니다. https 주소만 넣을 수 있습니다. | This address cannot be bookmarked. Only https addresses can be. |
 | BOOKMARK_LOCKED | 북마크는 지갑의 잠긴 데이터에 저장됩니다. 잠금을 해제한 뒤 다시 넣으세요. | Bookmarks are kept in the wallet's locked data. Unlock the wallet, then add it again. |
 | BOOKMARK_REMOVED | 북마크를 지웠습니다. | Deleted the bookmark. |
+| BOOKMARK_UNREADABLE | 저장된 북마크 목록을 이 버전이 읽을 수 없어 넣지 않았습니다. 목록은 지우지 않고 그대로 둡니다. | The saved bookmark list cannot be read by this version, so nothing was added. The list is kept as it is. |
 | PASSPHRASE_FOR | 복구 단어 {0}개 중 {1}번째의 passphrase를 입력하세요. | Enter the passphrase of recovery phrase {1} of {0}. |
 | LOADING | 불러오는 중… | Loading… |
 | RECOVERED_KEPT |  열리지 않던 지갑 파일은 데이터 폴더에 {0} 이름으로 옮겨 두었습니다. 직접 되돌리는 방법은 복구 안내(recovery-guide)를 보세요. |  The wallet file that would not open was moved in the data folder to the name {0}. To undo this yourself, see the recovery guide (recovery-guide). |

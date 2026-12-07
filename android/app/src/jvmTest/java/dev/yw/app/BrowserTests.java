@@ -320,5 +320,21 @@ final class BrowserTests {
         }
         RelayFrame missing = BrowserTexts.configFrame(Json.parse(utf8("{\"localhost\":false" + texts)));
         check(missing != null && (missing.flags & RelayFrame.FLAG_NOTICE) == 0, "a missing notice is not acknowledged");
+        // 2026-12-07 A4-11 review: an address the wallet sends goes through the address bar's check unchanged (the
+        // wallet's explorer URLs and bookmarks are already in its form); one it refuses is not opened.
+        for (String sent : new String[] {
+            "https://etherscan.io/tx/0x00000000000000000000000000000000000000000000000000000000000000aa",
+            "https://sepolia.etherscan.io/address/0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+            "https://example.com/a?b#c", longest.substring(0, RelayFrame.BOOKMARK_MAX),
+        }) {
+            check(sent.equals(BrowserUrl.typed(sent)), "sent unchanged: " + sent.length());
+        }
+        for (String bad : new String[] {"https://example.com/a b", "https://example.com/‮", "https://u@example.com/"}) {
+            check(BrowserUrl.typed(bad) == null, "sent refused: " + bad.length());
+        }
+        // 2026-12-07 A4-11 review: at most one bookmark frame a second reaches the wallet.
+        check(RelayFrame.bookmarkDue(-1, 0) && RelayFrame.bookmarkDue(-1, 5), "the first bookmark");
+        check(!RelayFrame.bookmarkDue(1_000, 1_999) && RelayFrame.bookmarkDue(1_000, 2_000), "one a second");
+        check(!RelayFrame.bookmarkDue(5_000, 4_000), "a clock that went back");
     }
 }

@@ -35,6 +35,13 @@ pub mod text {
         OPENED = "브라우저에서 탐색기를 열었습니다." / "Opened the explorer in your browser.";
         OPENED_HOST(1) = "브라우저에서 {0} 페이지를 열었습니다. 주소창의 사이트 이름이 맞는지 확인하세요."
             / "Opened a {0} page in your browser. Check that the site name in the address bar is right.";
+        /// The band when the link went to the in-app browser (2026-12-07 A4-11 review, spec/15
+        /// §7.1; Android): the shell asked the browser to open it and does not learn whether it
+        /// opened, so the band says it was sent.
+        SENT = "탐색기 주소를 앱 내 브라우저로 보냈습니다. 새 탭에서 열립니다."
+            / "Sent the explorer address to the in-app browser. It opens in a new tab.";
+        SENT_HOST(1) = "{0} 페이지 주소를 앱 내 브라우저로 보냈습니다. 새 탭에서 열립니다. 주소창의 사이트 이름이 맞는지 확인하세요."
+            / "Sent the address of a {0} page to the in-app browser. It opens in a new tab. Check that the site name in the address bar is right.";
         SAVED(1) = "{0}의 블록 탐색기 주소를 저장했습니다." / "Saved the block explorer address of {0}.";
         RESET(1) = "{0}의 블록 탐색기 주소를 기본값으로 되돌렸습니다."
             / "Reset the block explorer address of {0} to the default.";
@@ -207,8 +214,15 @@ impl Wallet {
     /// `Cmd::Opened` (S4 P3): the `explorer.open` log line (the network only: never the URL,
     /// the host, the hash or the address), then the band (the host when the browser was started)
     /// and the repaint, as `open_explorer` did after its launch before.
+    ///
+    /// 2026-12-07 (A4-11 review, spec/15 §7.1): with the in-app browser (Android) `ok` means the
+    /// link was handed to the browser (the `b_open` frame was queued), not that a tab opened —
+    /// Java may still drop it (the main screen not in front, eight tabs open) and answers nothing.
+    /// So the log word is `sent` and the band says it was sent ([`text::SENT_HOST`]); before
+    /// (A4-11) they said `yes` and "opened". Windows is unchanged.
     pub(crate) fn on_opened(&mut self, ok: bool, which: LinkTarget) {
         let LinkTarget::Explorer { net, host } = which;
+        let in_app = self.services.in_app_browser;
         let net_field = match (net.network_id(), net) {
             (Some(id), _) => Field::Net(id),
             (None, ExplorerNet::HyperCore(network)) => {
@@ -222,11 +236,23 @@ impl Wallet {
             "explorer.open",
             &[
                 ("net", net_field),
-                ("ok", Field::Word(if ok { "yes" } else { "no" })),
+                (
+                    "ok",
+                    Field::Word(match (ok, in_app) {
+                        (false, _) => "no",
+                        (true, false) => "yes",
+                        (true, true) => "sent",
+                    }),
+                ),
             ],
         );
         let lang = self.settings.language;
-        self.info = Some(if ok {
+        self.info = Some(if ok && in_app {
+            host.map_or_else(
+                || text::SENT.get(lang).to_owned(),
+                |host| text::SENT_HOST.fill(lang, [&host]),
+            )
+        } else if ok {
             host.map_or_else(
                 || text::OPENED.get(lang).to_owned(),
                 |host| text::OPENED_HOST.fill(lang, [&host]),

@@ -1807,6 +1807,15 @@ impl Wallet {
                                 .fill(lang, [&MAX_BOOKMARKS.to_string()]),
                             crate::screen::Tone::Warn,
                         ),
+                        // 2026-12-07 A4-11 review: the meta's list is one this build cannot
+                        // read; it is kept as it is, so nothing is added over it.
+                        AddOutcome::Unreadable => (
+                            "unreadable",
+                            crate::wallet::text::BOOKMARK_UNREADABLE
+                                .get(lang)
+                                .to_owned(),
+                            crate::screen::Tone::Warn,
+                        ),
                     }
                 }
                 _ => (

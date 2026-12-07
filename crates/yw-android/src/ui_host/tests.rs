@@ -1001,6 +1001,11 @@ fn the_browser_config_follows_the_toggle_and_the_language() {
 
 /// An unlocked wallet with the in-app browser (2026-12-07 A4-11) and an empty meta.
 fn browser_host() -> UiHost {
+    browser_host_at().0
+}
+
+/// [`browser_host`] with its clock (2026-12-07 A4-11 review).
+fn browser_host_at() -> (UiHost, Arc<ManualClock>) {
     let clock = Arc::new(ManualClock::default());
     let mut wallet = Wallet::new(
         Box::new(NoFiles),
@@ -1026,7 +1031,7 @@ fn browser_host() -> UiHost {
     wallet.meta = Some(yw_engine::meta::Meta::default());
     let mut host = UiHost::new(wallet);
     let _ = host.start();
-    host
+    (host, clock)
 }
 
 fn core_press(host: &mut UiHost, press: CorePress) -> Vec<String> {
@@ -1182,4 +1187,110 @@ fn bookmarks_are_kept_only_in_the_unlocked_meta() {
         .on_wire_input(br#"{"t":"b_mark","url":"https://b.example/"}"#)
         .unwrap();
     assert!(host.wallet().meta.as_ref().unwrap().bookmarks.is_empty());
+}
+
+/// The key worker loaded `meta` (2026-12-07 A4-11 review).
+fn meta_loaded(host: &mut UiHost, meta: yw_engine::meta::Meta) {
+    use yw_engine::events::{KeyOutcome, KeyResult, MetaLoaded, UiEvent};
+    use yw_engine::testkit::WalletTestExt as _;
+    let epoch = host.wallet().lock_epoch();
+    host.wallet_mut()
+        .worker_event(UiEvent::Key(Box::new(KeyResult {
+            epoch,
+            outcome: KeyOutcome::Meta(Ok(MetaLoaded {
+                meta: Box::new(meta),
+                mismatch: false,
+                prefs_reset: false,
+                has_mnemonic: true,
+                zec_keys: Vec::new(),
+                mnemonics: Vec::new(),
+            })),
+        })));
+    host.drain();
+}
+
+/// 2026-12-07 A4-11 review (spec/15 §7.4, §18 111 (4)): an acknowledgement given while locked
+/// (no meta, as before the first unlock of a new process) is written into the meta that the
+/// next unlock loads; an acknowledgement read from a meta becomes the process's, so a lock (the
+/// meta gone) does not bring the notice back and `b_config` keeps `notice: true`.
+#[test]
+fn the_notice_acknowledgement_moves_between_the_process_and_the_meta() {
+    let notice = yw_engine::testkit::screen::core::text::BROWSER_NOTICE_TITLE.ko;
+    // Acknowledged while locked: the next loaded meta takes it.
+    let mut host = browser_host();
+    host.wallet_mut().mode = AppMode::Locked;
+    host.wallet_mut().meta = None;
+    let frames = texts(&host.on_wire_input(super::BROWSER_OPEN_INPUT).unwrap().1);
+    assert!(frames.iter().any(|f| f.contains(notice)), "{frames:?}");
+    let frames = core_press(&mut host, CorePress::BrowserNoticeOk);
+    assert!(
+        frames.iter().any(|f| f == r#"{"t":"b_open"}"#),
+        "{frames:?}"
+    );
+    host.wallet_mut().mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    meta_loaded(&mut host, yw_engine::meta::Meta::default());
+    assert!(host.wallet().meta.as_ref().unwrap().browser_notice);
+    // Read from the meta: the process's; a lock keeps it.
+    let mut host = browser_host();
+    host.wallet_mut().meta = None;
+    meta_loaded(
+        &mut host,
+        yw_engine::meta::Meta {
+            browser_notice: true,
+            ..yw_engine::meta::Meta::default()
+        },
+    );
+    let _ = host
+        .on_wire_input(br#"{"t":"life","e":"screen_off"}"#)
+        .unwrap();
+    assert_eq!(host.wallet().mode, AppMode::Locked);
+    host.wallet_mut().meta = None;
+    let frames = texts(&host.on_wire_input(super::BROWSER_OPEN_INPUT).unwrap().1);
+    assert!(
+        frames.iter().any(|f| f == r#"{"t":"b_open"}"#),
+        "{frames:?}"
+    );
+    assert!(!frames.iter().any(|f| f.contains(notice)), "{frames:?}");
+    host.forget_browser_config();
+    let config = String::from_utf8(host.take_browser_config().unwrap()).unwrap();
+    assert!(config.contains(r#""notice":true"#), "{config}");
+}
+
+/// 2026-12-07 A4-11 review (spec/15 §7.1): a bookmark is opened or removed only while unlocked,
+/// even when the meta is still there; a bookmark that `:browser` sends after the idle time
+/// finds the wallet locked and is not kept.
+#[test]
+fn bookmarks_are_not_opened_removed_or_kept_after_a_lock() {
+    let mut host = browser_host();
+    let _ = host
+        .on_wire_input(br#"{"t":"b_mark","url":"https://a.example/"}"#)
+        .unwrap();
+    assert_eq!(host.wallet().meta.as_ref().unwrap().bookmarks.len(), 1);
+    let _ = host.take_frames();
+    host.wallet_mut().mode = AppMode::Locked;
+    let frames = core_press(&mut host, CorePress::BookmarkOpen(yw_engine::cmd::Row(0)));
+    assert!(
+        !frames.iter().any(|f| f.starts_with(r#"{"t":"b_open""#)),
+        "{frames:?}"
+    );
+    let notice = yw_engine::testkit::screen::core::text::BROWSER_NOTICE_TITLE.ko;
+    assert!(!frames.iter().any(|f| f.contains(notice)), "{frames:?}");
+    let _ = core_press(&mut host, CorePress::BookmarkRemove(yw_engine::cmd::Row(0)));
+    assert_eq!(host.wallet().meta.as_ref().unwrap().bookmarks.len(), 1);
+    // After the idle time: locked first, nothing kept.
+    let (mut host, clock) = browser_host_at();
+    let idle_ms = u64::from(host.wallet().settings.auto_lock_minutes) * 60_000;
+    at(&clock, idle_ms + 1_000);
+    let _ = host
+        .on_wire_input(br#"{"t":"b_mark","url":"https://b.example/"}"#)
+        .unwrap();
+    assert_eq!(host.wallet().mode, AppMode::Locked);
+    assert!(
+        host.wallet()
+            .meta
+            .as_ref()
+            .is_none_or(|meta| meta.bookmarks.is_empty())
+    );
 }

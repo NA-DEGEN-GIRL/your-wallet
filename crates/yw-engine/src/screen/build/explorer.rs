@@ -19,6 +19,10 @@ pub mod text {
         /// The S15 card's help (what it is for and what leaves the PC).
         EXPLORER_CARD = "활동·보내기 결과의 '탐색기에서 열기'와 계정 카드의 '탐색기에서 주소 보기'가 기본 브라우저로 여는 주소입니다. 거래 해시와 주소는 공개 정보지만, 여는 순간 그 사이트는 내 IP와 함께 그 거래·주소를 봅니다. 앱은 탐색기 페이지를 읽지 않습니다."
             / "The addresses that 'Open in explorer' (activity, send result) and 'View address in explorer' (account cards) open in your default browser. Transaction hashes and addresses are public, but the moment you open one, that site sees the transaction or address together with your IP. The app never reads explorer pages.";
+        /// The same help where the links open in the in-app browser (2026-12-07 A4-11 review,
+        /// spec/15 §7.1, §18 64; Android, the `in_app_browser` flag): never the default browser.
+        EXPLORER_CARD_IN_APP = "활동·보내기 결과의 '탐색기에서 열기'와 계정 카드의 '탐색기에서 주소 보기'가 이 앱의 브라우저에서 새 탭으로 여는 주소입니다(기본 브라우저로는 보내지 않습니다). 거래 해시와 주소는 공개 정보지만, 여는 순간 그 사이트는 내 IP와 함께 그 거래·주소를 봅니다. 앱은 탐색기 페이지를 읽지 않습니다."
+            / "The addresses that 'Open in explorer' (activity, send result) and 'View address in explorer' (account cards) open in a new tab of this app's own browser (never in your default browser). Transaction hashes and addresses are public, but the moment you open one, that site sees the transaction or address together with your IP. The app never reads explorer pages.";
         /// The rules under the open form.
         EXPLORER_RULES = "https:// 로 시작하고 거래 페이지에는 {hash}, 주소 페이지에는 {address}를 한 번씩 넣으세요(예: https://etherscan.io/tx/{hash}). 비워 두면 기본값을 씁니다. 256자 이하, 영문·숫자와 - . _ ~ : / ? & = + 만 쓸 수 있습니다(사용자 정보 …@·# 뒤 부분 없음)."
             / "Start with https:// and put {hash} once in the transaction page and {address} once in the address page (e.g. https://etherscan.io/tx/{hash}). Leave empty to use the default. Up to 256 characters; only letters, digits and - . _ ~ : / ? & = + (no user info …@, nothing after #).";
@@ -151,7 +155,14 @@ impl Screen<'_> {
     pub fn explorer_settings_card(&self, items: &mut Vec<Item>) {
         let lang = self.settings.language;
         items.push(Item::CardStart(Some(text::CARD_TITLE.get(lang).to_owned())));
-        items.push(Item::Help(text::EXPLORER_CARD.get(lang).to_owned()));
+        // 2026-12-07 (A4-11 review): where the links open in the in-app browser (Android), the
+        // card says so; Windows keeps its text.
+        let help = if crate::screen::facts::ScreenFacts::flags(&self.facts()).in_app_browser {
+            text::EXPLORER_CARD_IN_APP
+        } else {
+            text::EXPLORER_CARD
+        };
+        items.push(Item::Help(help.get(lang).to_owned()));
         let networks = self.explorer_networks();
         let last = networks.len().saturating_sub(1);
         for (row, net) in networks.into_iter().enumerate() {

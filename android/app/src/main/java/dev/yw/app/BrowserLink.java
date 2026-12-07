@@ -265,6 +265,10 @@ final class BrowserLink implements LinkCore.Wire {
         session = null;
         own = null;
         death = null;
+        // 2026-12-07 A4-11 review (spec/15 §7.4, §18 111 (2)): the acknowledgement was the lost link's main process's;
+        // a browser Activity made from now on waits for the next link's CONFIG (a new main process that is still locked
+        // says no). The open tabs stay: they were opened after the acknowledgement. Before, the stale yes was kept.
+        noticed = false;
     }
 
     @Override

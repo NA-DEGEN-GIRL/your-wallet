@@ -58,6 +58,10 @@ yw_core::texts! {
         / "Bookmarks are kept in the wallet's locked data. Unlock the wallet, then add it again.";
     /// A bookmark was deleted.
     BOOKMARK_REMOVED = "북마크를 지웠습니다." / "Deleted the bookmark.";
+    /// The meta's bookmark list is one this version cannot read (2026-12-07 A4-11 review): kept
+    /// as it is, nothing added.
+    BOOKMARK_UNREADABLE = "저장된 북마크 목록을 이 버전이 읽을 수 없어 넣지 않았습니다. 목록은 지우지 않고 그대로 둡니다."
+        / "The saved bookmark list cannot be read by this version, so nothing was added. The list is kept as it is.";
     /// Which passphrase is asked for: {0} count, {1} position.
     PASSPHRASE_FOR(2) = "복구 단어 {0}개 중 {1}번째의 passphrase를 입력하세요."
         / "Enter the passphrase of recovery phrase {1} of {0}.";

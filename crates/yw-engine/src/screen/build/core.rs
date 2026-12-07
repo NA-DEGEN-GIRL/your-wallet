@@ -2268,6 +2268,11 @@ impl super::Screen<'_> {
             items.push(Item::Muted(text::BOOKMARKS_LOCKED.get(lang).to_owned()));
             return;
         };
+        // 2026-12-07 A4-11 review: a list this build cannot read is kept as it is, unshown.
+        if meta.bookmarks.is_unread() {
+            items.push(Item::Muted(text::BOOKMARKS_UNREADABLE.get(lang).to_owned()));
+            return;
+        }
         if meta.bookmarks.is_empty() {
             items.push(Item::Muted(text::BOOKMARKS_NONE.get(lang).to_owned()));
             return;

@@ -8,10 +8,13 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
+import android.os.SystemClock;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
@@ -120,6 +123,11 @@ public final class WalletService extends Service {
                 MAIN.post(() -> RELAY.refused(Relay.REFUSED_FRAME));
                 return false;
             }
+            // 2026-12-07 A4-11 review (spec/15 §7.1, §18 111 (6)): at most one bookmark a second, decided here before
+            // the parcel is read; the rest are dropped (counted) — :browser cannot flood the wallet's list and screen.
+            if (code == RelayFrame.BOOKMARK && !RELAY.takeBookmark()) {
+                return true;
+            }
             if (code != RelayFrame.MESSAGE) {
                 RelayFrame frame = RelayParcel.read(code, data);
                 MAIN.post(() -> RELAY.frame(this, code, frame));
@@ -156,6 +164,10 @@ public final class WalletService extends Service {
 
         final AtomicReference<Binder> session = new AtomicReference<>();
         final RelayBudget budget = new RelayBudget();
+        /** When the last bookmark frame was taken (uptime ms, -1: none; 2026-12-07 A4-11 review). Binder threads. */
+        private final AtomicLong lastBookmark = new AtomicLong(-1);
+        /** Bookmark frames dropped for coming within {@link RelayFrame#BOOKMARK_GAP_MS} of the last. */
+        private final AtomicInteger bookmarksDropped = new AtomicInteger();
         private Binder linked;
         private IBinder browser;
         private IBinder.DeathRecipient death;
@@ -223,6 +235,17 @@ public final class WalletService extends Service {
 
         void refused(int why) {
             refused[why]++;
+        }
+
+        /** Whether a bookmark frame arriving now is taken ({@link RelayFrame#bookmarkDue}); a Binder thread's call. */
+        boolean takeBookmark() {
+            long now = SystemClock.uptimeMillis();
+            long last = lastBookmark.get();
+            if (RelayFrame.bookmarkDue(last, now) && lastBookmark.compareAndSet(last, now)) {
+                return true;
+            }
+            bookmarksDropped.incrementAndGet();
+            return false;
         }
 
         void frame(Binder from, int kind, RelayFrame frame) {
@@ -330,7 +353,7 @@ public final class WalletService extends Service {
             writer.println("relay frames count=" + frames[RelayFrame.COUNT] + " tab_open=" + frames[RelayFrame.TAB_OPEN]
                     + " tab_close=" + frames[RelayFrame.TAB_CLOSE] + " gen_up=" + frames[RelayFrame.GEN_UP]
                     + " cancel=" + frames[RelayFrame.CANCEL] + " message=" + frames[RelayFrame.MESSAGE]
-                    + " bookmark=" + frames[RelayFrame.BOOKMARK]
+                    + " bookmark=" + frames[RelayFrame.BOOKMARK] + " bookmark_dropped=" + bookmarksDropped.get()
                     + " dropped=" + dropped + " refused_call=" + refused[REFUSED_CALL] + " refused_hello="
                     + refused[REFUSED_HELLO] + " refused_frame=" + refused[REFUSED_FRAME] + " over_budget="
                     + budget.refused() + " waiting=" + budget.frames() + " bad_regions=" + RelayParcel.badRegions());

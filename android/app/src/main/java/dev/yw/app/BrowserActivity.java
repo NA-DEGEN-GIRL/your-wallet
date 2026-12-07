@@ -177,6 +177,13 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         link = BrowserLink.get(this);
         link.listen(configured);
         link.bind();
+        // 2026-12-07 A4-11 review (§18 111 (2)): the wait for the notice's CONFIG starts here, so a browser that never
+        // gets a usable CONFIG (no link, texts that do not read) closes too; before, it started with the first CONFIG
+        // that had texts and such a browser stayed an empty window. The "update WebView" screen does not close.
+        if (supported) {
+            noticeWait = true;
+            main.postDelayed(noNotice, NOTICE_WAIT_MS);
+        }
         if (link.configured()) {
             configured();
         }
@@ -242,9 +249,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
                 finish();
                 return;
             }
-            if (url != null) {
-                tab.openTyped(url);
-            } else {
+            if (url == null || !openSent(tab, url)) {
                 editAddress();
             }
         }
@@ -264,11 +269,31 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         if (url == null || !opened || !supported) {
             return;
         }
+        // 2026-12-07 A4-11 review: the address bar's own check first, before a tab is made for it.
+        if (BrowserUrl.typed(url) == null) {
+            showNote("REFUSED");
+            return;
+        }
         BrowserTab tab = addTab();
         if (tab != null) {
-            tab.openTyped(url);
+            openSent(tab, url);
         }
         redraw();
+    }
+
+    /**
+     * Opens an address the wallet sent (an explorer link, a bookmark; {@link #EXTRA_URL}) in {@code tab} as a typed one
+     * (2026-12-07 A4-11 review, spec/15 §7.1): {@link BrowserUrl#typed} (length, no whitespace, control or bidi
+     * character, no user name, an ASCII host) and then the tab's {@link BrowserUrl#verdict}; false when either refuses.
+     * Before, only the verdict ran on it.
+     */
+    private boolean openSent(BrowserTab tab, String url) {
+        String typed = BrowserUrl.typed(url);
+        if (typed == null) {
+            showNote("REFUSED");
+            return false;
+        }
+        return tab.openTyped(typed);
     }
 
     /** The "update WebView" screen (§7.4 '기능 확인'): no tab, no WebView. */

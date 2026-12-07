@@ -66,6 +66,11 @@ final class RelayFrame {
     static final int TEXTS_MAX = 64 * 1024;
     /** The longest bookmark address (yw-engine {@code browser::bookmark::URL_MAX}). */
     static final int BOOKMARK_MAX = 2048;
+    /**
+     * The shortest time between two {@link #BOOKMARK} frames the main process takes (2026-12-07 A4-11 review, spec/15
+     * §18 111 (6)): a person presses the button; anything faster is dropped before it is read.
+     */
+    static final long BOOKMARK_GAP_MS = 1_000;
     /** The most started browser Activities a count may name. */
     static final int COUNT_MAX = 64;
     /** {@link #CONFIG} flag: the localhost toggle (spec/05 §4.6) is on. */
@@ -161,6 +166,14 @@ final class RelayFrame {
     /** A bookmark: {@code url} in {@link #text} (2026-12-07 A4-11). */
     static RelayFrame bookmark(byte[] url) {
         return new RelayFrame(BOOKMARK, 0, 0, 0, 0, null, url, null, null);
+    }
+
+    /**
+     * Whether a {@link #BOOKMARK} frame at {@code nowMs} is taken when the last one was taken at {@code lastMs} (-1:
+     * none): {@link #BOOKMARK_GAP_MS} or more after it (an uptime clock; a clock that went back takes none).
+     */
+    static boolean bookmarkDue(long lastMs, long nowMs) {
+        return lastMs < 0 || (nowMs >= lastMs && nowMs - lastMs >= BOOKMARK_GAP_MS);
     }
 
     /** Whether {@code url} can go in a {@link #BOOKMARK}: 1 to {@link #BOOKMARK_MAX} bytes of printable ASCII. */

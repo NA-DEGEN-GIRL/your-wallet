@@ -582,6 +582,15 @@ impl UiHost {
         }
         if bytes.starts_with(BOOKMARK_HEAD) {
             let url = decode_bookmark(bytes).ok_or(WireError::Shape)?;
+            // 2026-12-07 A4-11 review: the idle lock first, as for a page's request
+            // (`on_page_input`): a bookmark that comes after the idle time finds the wallet
+            // locked and is not kept. Before, it was kept until the next tick locked.
+            let now_ms = self.wallet.clock.now_ms();
+            self.wallet.on_cmd(Cmd::Tick {
+                now_ms,
+                part: TickPart::Idle,
+            });
+            self.drain();
             self.wallet.on_cmd(Cmd::Browser(BrowserStep::Bookmark(url)));
             self.drain();
             return Ok((InputOutcome::Done, self.take_frames()));
@@ -1135,6 +1144,10 @@ impl UiHost {
             // address). The wallet emits it only for its own explorer template's URL and only
             // after the browser's first-run notice. Before (A2–A4-10), every link was refused
             // here (`Opened { ok: false }`; no browser in A2, spec/15 §18 42 N16).
+            // 2026-12-07 A4-11 review: `ok: true` says the frame was queued, not that a tab
+            // opened (Java answers nothing; `Screen.openBrowser` opens only over the main screen
+            // and `:browser` holds at most eight tabs), so the wallet's band and log say "sent"
+            // (`Wallet::on_opened`). `:browser` runs `BrowserUrl.typed` and `verdict` on it.
             Effect::OpenUrl { url, which } => {
                 frames.push(browser_open_frame(Some(&url)));
                 answers.push(Answer::Cmd(Cmd::Opened { ok: true, which }));

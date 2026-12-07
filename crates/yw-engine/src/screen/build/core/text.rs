@@ -726,6 +726,9 @@ yw_core::texts! {
     BOOKMARKS_NONE = "북마크가 없습니다." / "No bookmarks.";
     /// The wallet is locked.
     BOOKMARKS_LOCKED = "잠금을 해제하면 북마크가 보입니다." / "Unlock the wallet to see the bookmarks.";
+    /// The meta's list is one this version cannot read (2026-12-07 A4-11 review).
+    BOOKMARKS_UNREADABLE = "저장된 북마크 목록을 이 버전이 읽을 수 없습니다. 목록은 지우지 않고 그대로 둡니다."
+        / "This version cannot read the saved bookmark list. The list is kept as it is.";
     /// Button.
     BOOKMARK_OPEN = "열기" / "Open";
     /// Button.
