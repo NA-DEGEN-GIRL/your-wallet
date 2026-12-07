@@ -125,6 +125,7 @@ pub fn first_run_wallet() -> Wallet {
             seen_all: false,
             biometrics: false,
             session_localhost: false,
+            in_app_browser: false,
         },
         false,
         Settings::default(),

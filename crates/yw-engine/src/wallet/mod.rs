@@ -533,6 +533,14 @@ pub struct Wallet {
     /// §7.3; Android only): the shell sends `:browser` one wipe per new count
     /// ([`Wallet::browser_wipes`]).
     pub(crate) browser_wipes: u32,
+    /// The in-app browser's first-run notice was acknowledged in this process, or read as
+    /// acknowledged from the meta (2026-12-07 A4-11, spec/15 §7.4; Android only): it is not shown
+    /// again after a lock. Not a secret: it says only that the notice was seen.
+    pub(crate) browser_notice_seen: bool,
+    /// What opens once the first-run notice is acknowledged (2026-12-07 A4-11; `Some` draws the
+    /// notice instead of the screen): the browser button, a bookmark or an explorer link. Dropped
+    /// by a lock and by `닫기`.
+    pub(crate) browser_pending: Option<crate::wallet::app_browser::BrowserOpen>,
     pub events: Option<Arc<crate::events::EventQueue>>,
     /// The time source of every `impl App` time read (2026-11-19, S4 B1a, spec/15 §11.4 S4;
     /// before, per-file `now_ms`/`now_unix_ms` wrappers over yw-win `time::monotonic_ms` and
@@ -777,6 +785,8 @@ impl Wallet {
             services,
             background,
             browser_wipes: 0,
+            browser_notice_seen: false,
+            browser_pending: None,
             events: None,
             clock,
             key_queue: Arc::new(KeyQueue::default()),
@@ -1540,6 +1550,9 @@ impl Wallet {
         // taken it first.
         self.evm.after_open.clear();
         self.evm.open_unanswered = None;
+        // 2026-12-07 (A4-11, spec/15 §7.4): an open waiting behind the browser notice ends with
+        // the lock (the notice was not acknowledged; nothing is opened later by itself).
+        self.browser_pending = None;
         let before = self.lock_signal.count();
         self.key(KeyJob::Lock);
         self.card_lock();
@@ -2163,6 +2176,9 @@ impl Wallet {
                 // 2026-12-04 (A5-5, spec/15 §6.4 (ㄷ)): a meta an E-VLT-006 choice started afresh
                 // or took from `.prev` says "unknown" for fingerprint approval first.
                 self.bio_meta_loaded();
+                // 2026-12-07 (A4-11, spec/15 §7.4): the browser notice's flag follows the
+                // session's acknowledgement, and the session the meta's.
+                self.browser_notice_meta_loaded();
                 // 2026-12-04 (A5-4, spec/15 §6.2): the fingerprint file follows the meta's switch
                 // and the switch a file that is gone (`on_bio_outcome`); nothing on Windows.
                 self.bio_ask();
@@ -3478,6 +3494,8 @@ impl Wallet {
             Cmd::Platform(note) => self.platform_note(note),
             Cmd::SecretClip(note) => self.clip_note(note),
             Cmd::RpcJsonDeleted(deleted) => self.on_rpc_json_deleted(deleted),
+            // 2026-12-07 (A4-11, spec/15 §7.1, §7.4): the in-app browser's shell steps.
+            Cmd::Browser(step) => self.on_browser_step(step),
         }
     }
 
@@ -3942,6 +3960,10 @@ impl Wallet {
                 self.save_settings(settings, crate::settings::SAFE_BROWSING_KEY);
             }
             CorePress::BrowserWipe => self.browser_wipe(),
+            CorePress::BrowserNoticeOk => self.browser_notice_ok(),
+            CorePress::BrowserNoticeCancel => self.browser_notice_cancel(),
+            CorePress::BookmarkOpen(Row(row)) => self.bookmark_open(usize::from(row)),
+            CorePress::BookmarkRemove(Row(row)) => self.bookmark_remove(usize::from(row)),
             CorePress::AutolaunchToggle(checked) => {
                 let mut settings = self.settings.clone();
                 settings.browser_auto_launch = checked.unwrap_or(true);

@@ -158,6 +158,22 @@ final class LinkCore {
         return false;
     }
 
+    /**
+     * Sends a bookmark (2026-12-07 A4-11, spec/15 §7.1): the tab's committed https address; false when the link is
+     * down, the address does not fit a {@link RelayFrame#BOOKMARK} or the send failed (nothing is sent again).
+     */
+    boolean bookmark(byte[] url) {
+        if (!linked || !RelayFrame.bookmarkShape(url)) {
+            return false;
+        }
+        if (wire.send(RelayFrame.bookmark(url))) {
+            sent++;
+            return true;
+        }
+        failed++;
+        return false;
+    }
+
     /** An Activity of {@code :browser} started (the user): the count, and a link try at once if there is none. */
     void activityStarted() {
         started++;

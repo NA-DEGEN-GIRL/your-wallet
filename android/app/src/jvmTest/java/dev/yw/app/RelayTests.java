@@ -154,9 +154,15 @@ final class RelayTests {
                 .equals("off,metamask,off"), "config");
         check(roundTrip(RelayFrame.config(0, new byte[0], new byte[0])) != null, "an empty config");
         // 2026-12-06 A4-8b: Safe Browsing and the wipe are CONFIG flags; any other bit refuses the frame.
+        // 2026-12-07 A4-11: 8 is the first-run notice's acknowledgement (before, the first unknown bit).
         RelayFrame flagged = roundTrip(RelayFrame.config(RelayFrame.CONFIG_FLAGS, ascii("off,off,off"), new byte[0]));
-        check(flagged != null && flagged.flags == 7, "every CONFIG flag");
-        check(roundTrip(RelayFrame.config(8, ascii("off,off,off"), new byte[0])) == null, "an unknown flag");
+        check(flagged != null && flagged.flags == 15, "every CONFIG flag");
+        check(roundTrip(RelayFrame.config(16, ascii("off,off,off"), new byte[0])) == null, "an unknown flag");
+        // 2026-12-07 A4-11: a bookmark, :browser to main.
+        RelayFrame bookmark = roundTrip(RelayFrame.bookmark(ascii("https://example.com/a?b#c")));
+        check(bookmark != null && bookmark.kind == RelayFrame.BOOKMARK
+                && "https://example.com/a?b#c".equals(new String(bookmark.text, StandardCharsets.US_ASCII)), "bookmark");
+        check(RelayFrame.toMain(RelayFrame.BOOKMARK), "a bookmark goes to main");
         check(RelayFrame.toMain(RelayFrame.MESSAGE) && !RelayFrame.toMain(RelayFrame.REPLY)
                 && !RelayFrame.toMain(RelayFrame.HELLO) && !RelayFrame.toMain(RelayFrame.CONFIG), "to main");
         check(RelayFrame.toBrowser(RelayFrame.REPLY) && RelayFrame.toBrowser(RelayFrame.CONFIG)
@@ -225,7 +231,17 @@ final class RelayTests {
         check(RelayFrame.read(RelayFrame.MESSAGE, tape(1, 1, 19, origin, RelayFrame.INLINE, 3, surrogate)) == null,
                 "an encoded surrogate");
         // 2026-12-06 A4-8b: 2 is Safe Browsing and 4 the wipe now; the first unknown bit is 8 (before, 2 was).
-        check(RelayFrame.read(RelayFrame.CONFIG, tape(8, 0, new byte[0], 0, new byte[0])) == null, "an unknown flag");
+        // 2026-12-07 A4-11: 8 is the notice's acknowledgement; the first unknown bit is 16.
+        check(RelayFrame.read(RelayFrame.CONFIG, tape(16, 0, new byte[0], 0, new byte[0])) == null, "an unknown flag");
+        // 2026-12-07 A4-11: a bookmark is 1 to BOOKMARK_MAX bytes of printable ASCII, its length as stated.
+        byte[] longest = text(RelayFrame.BOOKMARK_MAX, 'a');
+        check(RelayFrame.read(RelayFrame.BOOKMARK, tape(longest.length, longest)) != null, "BOOKMARK_MAX");
+        byte[] longer = text(RelayFrame.BOOKMARK_MAX + 1, 'a');
+        check(RelayFrame.read(RelayFrame.BOOKMARK, tape(longer.length, longer)) == null, "BOOKMARK_MAX + 1");
+        check(RelayFrame.read(RelayFrame.BOOKMARK, tape(0, new byte[0])) == null, "an empty bookmark");
+        check(RelayFrame.read(RelayFrame.BOOKMARK, tape(spaced.length, spaced)) == null, "a bookmark with a space");
+        check(RelayFrame.read(RelayFrame.BOOKMARK, tape(1, bad)) == null, "a bookmark byte above ASCII");
+        check(RelayFrame.read(RelayFrame.BOOKMARK, tape(3, ascii("abc"), 1)) == null, "data after the bookmark");
         byte[] upper = ascii("OFF");
         check(RelayFrame.read(RelayFrame.CONFIG, tape(0, 3, upper, 0, new byte[0])) == null, "a capital mode");
         byte[] modes = text(RelayFrame.MODES_MAX + 1, 'a');

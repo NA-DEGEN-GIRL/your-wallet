@@ -717,6 +717,34 @@ yw_core::texts! {
     COMPAT_UNISAT = "UniSat처럼" / "Like UniSat";
     /// Radio.
     COMPAT_XVERSE = "Xverse처럼" / "Like Xverse";
+    /// Subtitle (2026-12-07 A4-11, spec/15 §7.1; Android only).
+    BOOKMARKS_TITLE = "북마크" / "Bookmarks";
+    /// Help.
+    BOOKMARKS_HELP = "브라우저 위쪽의 '북마크' 단추로 넣은 https 주소입니다. 지갑의 잠긴 데이터에만 저장되고, 열면 새 탭에서 열립니다."
+        / "https addresses added with the browser's 'Bookmark' button at the top. They are kept only in the wallet's locked data, and each opens in a new tab.";
+    /// No bookmark yet.
+    BOOKMARKS_NONE = "북마크가 없습니다." / "No bookmarks.";
+    /// The wallet is locked.
+    BOOKMARKS_LOCKED = "잠금을 해제하면 북마크가 보입니다." / "Unlock the wallet to see the bookmarks.";
+    /// Button.
+    BOOKMARK_OPEN = "열기" / "Open";
+    /// Button.
+    BOOKMARK_REMOVE = "삭제" / "Delete";
+    /// The in-app browser's first-run notice (2026-12-07 A4-11, spec/15 §7.4; Android only).
+    BROWSER_NOTICE_TITLE = "앱 내 브라우저를 열기 전에" / "Before you open the in-app browser";
+    /// Its first line.
+    BROWSER_NOTICE_APPROVAL = "웹 페이지 안의 어떤 단추도 승인이 아닙니다. 사이트가 연결이나 서명을 요청하면 이 앱의 승인 화면이 브라우저 위에 따로 뜨고, 승인은 그 화면에서만 합니다. 지갑처럼 보이는 페이지라도 그 안에 비밀번호나 복구 단어를 넣지 마세요."
+        / "No button inside a web page is an approval. When a site asks to connect or sign, this app's own approval screen opens over the browser, and you approve only there. Even if a page looks like the wallet, never type your password or recovery words into it.";
+    /// Its second line.
+    BROWSER_NOTICE_ORIGIN = "주소창에서 사이트 주소를 확인하세요. 승인 화면에도 요청한 사이트의 주소가 나옵니다."
+        / "Check the site's address in the address bar. The approval screen also shows the address of the site that asked.";
+    /// What Safe Browsing sends (spec/15 §18 5).
+    BROWSER_NOTICE_SAFE_BROWSING = "Safe Browsing이 켜져 있으면(기본값), Google Play 서비스가 있는 기기에서는 여는 주소를 위험한 사이트 목록과 대조하려고 주소 해시의 앞부분이 Google로 갑니다. 설정 → 브라우저·정보 → 앱 내 브라우저에서 끌 수 있습니다."
+        / "While Safe Browsing is on (the default), on a device with Google Play services the start of a hash of each address you open goes to Google to check it against its list of dangerous sites. You can turn it off in Settings → Browser · info → In-app browser.";
+    /// Button.
+    BROWSER_NOTICE_OK = "확인하고 열기" / "I understand, open";
+    /// Button.
+    BROWSER_NOTICE_CLOSE = "닫기" / "Close";
     /// Checkbox.
     SAFE_BROWSING = "Safe Browsing (위험한 사이트 경고)" / "Safe Browsing (warn about dangerous sites)";
     /// Help.

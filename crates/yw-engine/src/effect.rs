@@ -125,6 +125,15 @@ pub enum Effect {
         /// What the result applies to.
         which: LinkTarget,
     },
+    /// Open the in-app browser (2026-12-07 A4-11, spec/15 §7.1; Android only, emitted only with
+    /// `Services::in_app_browser`, after its first-run notice): `None` brings the browser up as
+    /// its button did (an empty tab when it opens), `Some` opens that bookmark in a new tab (a
+    /// URL of the sealed bookmarks, `crate::browser::bookmark::check_url`). Not answered.
+    /// `Debug` prints the URL's length only.
+    OpenBrowser {
+        /// The bookmark to open, if any.
+        url: Option<String>,
+    },
     /// Open one of the app's folders in the file manager (S4 P3; Windows only, spec/04 §2.14).
     /// The shell resolves the path; [`Folder::Extension`] not found is answered with
     /// `Cmd::FolderMissing`, the other folders with nothing.
@@ -238,6 +247,10 @@ impl fmt::Debug for Effect {
                 .debug_struct("OpenUrl")
                 .field("len", &url.len())
                 .field("which", which)
+                .finish(),
+            Self::OpenBrowser { url } => formatter
+                .debug_struct("OpenBrowser")
+                .field("len", &url.as_ref().map(String::len))
                 .finish(),
             Self::OpenFolder(folder) => formatter.debug_tuple("OpenFolder").field(folder).finish(),
             Self::Reveal(target) => formatter.debug_tuple("Reveal").field(target).finish(),
@@ -378,6 +391,23 @@ mod tests {
         assert_eq!(
             format!("{:?}", Effect::OpenFolder(Folder::Extension)),
             "OpenFolder(Extension)"
+        ); // 2026-12-07 A4-11: a bookmark's length only.
+        let browser = Effect::OpenBrowser {
+            url: Some("https://a.example/".to_owned()),
+        };
+        assert_eq!(format!("{browser:?}"), "OpenBrowser { len: Some(18) }");
+        assert_eq!(
+            format!("{:?}", Effect::OpenBrowser { url: None }),
+            "OpenBrowser { len: None }"
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                crate::cmd::Cmd::Browser(crate::cmd::BrowserStep::Bookmark(
+                    "https://a.example/".to_owned()
+                ))
+            ),
+            "Browser(Bookmark { len: 18 })"
         );
     }
 

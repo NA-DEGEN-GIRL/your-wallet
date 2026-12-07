@@ -294,6 +294,32 @@ pub enum Cmd {
     /// (2026-11-24, S5-9: before, the typed call `Wallet::on_rpc_json_deleted`). The file, its
     /// path and the delete stay the shell's (owner decision O-13).
     RpcJsonDeleted(Result<(), crate::wallet::app_rpc_plan::DeleteError>),
+    /// The in-app browser's shell steps (2026-12-07 A4-11, spec/15 §7.1, §7.4; Android only: no
+    /// Windows shell sends one, and the wallet does nothing with one unless
+    /// `Services::in_app_browser`).
+    Browser(BrowserStep),
+}
+
+/// An in-app browser step of the shell (2026-12-07 A4-11). `Debug` prints the URL's length only.
+#[derive(Clone, PartialEq, Eq)]
+pub enum BrowserStep {
+    /// The main screen's browser button: open the browser, behind its first-run notice.
+    Open,
+    /// `:browser`'s `북마크` button sent its tab's committed URL (checked again by
+    /// `crate::browser::bookmark::check_url` before it is kept).
+    Bookmark(String),
+}
+
+impl fmt::Debug for BrowserStep {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open => formatter.write_str("Open"),
+            Self::Bookmark(url) => formatter
+                .debug_struct("Bookmark")
+                .field("len", &url.len())
+                .finish(),
+        }
+    }
 }
 
 /// The wallet's parts of the main timer's period, in the order the Windows timer sends them
@@ -391,6 +417,7 @@ impl fmt::Debug for Cmd {
                 .debug_tuple("RpcJsonDeleted")
                 .field(deleted)
                 .finish(),
+            Self::Browser(step) => formatter.debug_tuple("Browser").field(step).finish(),
         }
     }
 }

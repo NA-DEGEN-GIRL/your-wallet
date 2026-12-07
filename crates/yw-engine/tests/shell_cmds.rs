@@ -95,6 +95,7 @@ fn wallet_with(lang: Lang, apikeys: ApiKeys) -> Wallet {
             seen_all: false,
             biometrics: false,
             session_localhost: false,
+            in_app_browser: false,
         },
         true,
         settings,
@@ -345,4 +346,49 @@ fn main_steps_close_drop_downs_and_lay_out() {
 
     wallet.on_cmd(Cmd::Main(MainStep::Relayout));
     assert_eq!(renders(&mut wallet), 1);
+}
+
+/// 2026-12-07 A4-11 (spec/15 §7.1, §7.4, §18 64, §18 111): without the in-app browser (Windows)
+/// an explorer link is `Effect::OpenUrl` at once as before, no notice is drawn, and the browser
+/// steps and the notice and bookmark presses do nothing; a meta's browser keys stay as they were.
+#[test]
+fn without_the_in_app_browser_nothing_changes() {
+    use yw_engine::cmd::{BrowserStep, CorePress, Row};
+    let mut wallet = unlocked(Lang::Ko);
+    wallet.meta = Some(yw_engine::meta::Meta::default());
+    assert!(wallet.browser_notice_acked());
+    while wallet.next_effect().is_some() {}
+    wallet.open_explorer_tx(
+        yw_engine::explorer::ExplorerNet::Evm(1),
+        "0x00000000000000000000000000000000000000000000000000000000000000aa",
+    );
+    let mut opened = 0;
+    while let Some(effect) = wallet.next_effect() {
+        if matches!(effect, Effect::OpenUrl { .. }) {
+            opened += 1;
+        }
+        assert!(!matches!(effect, Effect::OpenBrowser { .. }), "{effect:?}");
+    }
+    assert_eq!(opened, 1);
+    wallet.on_cmd(Cmd::Browser(BrowserStep::Open));
+    wallet.on_cmd(Cmd::Browser(BrowserStep::Bookmark(
+        "https://a.example/".to_owned(),
+    )));
+    for core in [
+        CorePress::BrowserNoticeOk,
+        CorePress::BrowserNoticeCancel,
+        CorePress::BookmarkOpen(Row(0)),
+        CorePress::BookmarkRemove(Row(0)),
+    ] {
+        press(&mut wallet, Press::Core(core));
+    }
+    while let Some(effect) = wallet.next_effect() {
+        assert!(
+            !matches!(effect, Effect::OpenBrowser { .. } | Effect::OpenUrl { .. }),
+            "{effect:?}"
+        );
+    }
+    let meta = wallet.meta.as_ref().unwrap();
+    assert!(meta.bookmarks.is_empty() && !meta.browser_notice);
+    assert!(wallet.banners.is_empty());
 }

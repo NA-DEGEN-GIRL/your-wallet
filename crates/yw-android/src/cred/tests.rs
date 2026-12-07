@@ -96,6 +96,7 @@ fn host_with(
             seen_all: true,
             biometrics: false,
             session_localhost: false,
+            in_app_browser: false,
         },
         false,
         settings,

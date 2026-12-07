@@ -1,7 +1,6 @@
 package dev.yw.app;
 
 import android.app.Activity;
-import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -76,11 +75,13 @@ public final class MainActivity extends Activity {
         // 108 (4)): FLAG_ACTIVITY_REORDER_TO_FRONT, so a browser already in this task below the main screen (another app
         // started MainActivity on top of it) is brought back (its onNewIntent ignores an intent with no address) instead
         // of a second BrowserActivity whose start left the first one's tabs stopped; before, a plain start.
+        // 2026-12-07 A4-11 (spec/15 §7.4): the button asks Rust (UiWire.browserOpen), which shows the first-run notice
+        // until it is acknowledged and then sends the frame b_open (Screen.openBrowser starts the browser as above);
+        // before, the button started it itself.
         browser = new Button(this);
         browser.setAllCaps(false);
         browser.setVisibility(android.view.View.GONE);
-        browser.setOnClickListener(view -> startActivity(
-                new Intent(this, BrowserActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)));
+        browser.setOnClickListener(view -> Screen.send(UiWire.browserOpen()));
         LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         place.setMargins(padding, padding / 2, padding, 0);

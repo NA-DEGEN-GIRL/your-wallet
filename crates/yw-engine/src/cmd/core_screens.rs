@@ -54,6 +54,16 @@ pub enum CorePress {
     SafeBrowsingToggle(Option<bool>),
     /// Settings → 기타 `앱 내 브라우저` `사이트 데이터 지우기` (Android only).
     BrowserWipe,
+    /// The in-app browser's first-run notice `확인하고 열기` (2026-12-07 A4-11, spec/15 §7.4;
+    /// Android only, as the presses above).
+    BrowserNoticeOk,
+    /// The first-run notice's `닫기` (Android only): nothing is opened.
+    BrowserNoticeCancel,
+    /// Settings → 기타 `앱 내 브라우저` a bookmark's `열기` (2026-12-07 A4-11, spec/15 §7.1;
+    /// Android only): the bookmark at that row, as drawn.
+    BookmarkOpen(Row),
+    /// A bookmark's `삭제` (Android only).
+    BookmarkRemove(Row),
     /// S04 `복구 단어 보고 백업 확인`.
     BackupCheck,
     /// `잠금`.

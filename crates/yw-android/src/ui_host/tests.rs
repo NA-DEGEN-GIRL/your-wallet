@@ -59,6 +59,7 @@ fn host() -> UiHost {
             seen_all: true,
             biometrics: false,
             session_localhost: false,
+            in_app_browser: false,
         },
         false,
         Settings::default(),
@@ -477,6 +478,7 @@ fn unlocked_host() -> (UiHost, Arc<ManualClock>) {
             seen_all: true,
             biometrics: false,
             session_localhost: false,
+            in_app_browser: false,
         },
         false,
         Settings::default(),
@@ -953,7 +955,7 @@ fn the_browser_config_follows_the_toggle_and_the_language() {
     let first = String::from_utf8(host.take_browser_config().unwrap()).unwrap();
     assert!(
         first.starts_with(
-            r#"{"t":"b_config","localhost":false,"modes":"off,off,off","sb":true,"wipe":0,"texts":{"#
+            r#"{"t":"b_config","localhost":false,"modes":"off,off,off","sb":true,"wipe":0,"notice":true,"texts":{"#
         ),
         "{first}"
     );
@@ -995,4 +997,189 @@ fn the_browser_config_follows_the_toggle_and_the_language() {
     let _ = host.resync();
     assert!(host.take_browser_config().is_some());
     assert_eq!(ui_kind(on.as_bytes()), UiKind::Other);
+}
+
+/// An unlocked wallet with the in-app browser (2026-12-07 A4-11) and an empty meta.
+fn browser_host() -> UiHost {
+    let clock = Arc::new(ManualClock::default());
+    let mut wallet = Wallet::new(
+        Box::new(NoFiles),
+        Services {
+            llm: Arc::new(|_endpoint| None),
+            walletconnect: None,
+            ua_platform: "android",
+            seen_all: true,
+            biometrics: false,
+            session_localhost: true,
+            in_app_browser: true,
+        },
+        false,
+        Settings::default(),
+        ApiKeys::default(),
+        Arc::clone(&clock) as Arc<dyn yw_platform::clock::Clock>,
+        0,
+    );
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.screen = Screen::Main;
+    wallet.meta = Some(yw_engine::meta::Meta::default());
+    let mut host = UiHost::new(wallet);
+    let _ = host.start();
+    host
+}
+
+fn core_press(host: &mut UiHost, press: CorePress) -> Vec<String> {
+    host.wallet_mut().on_cmd(yw_engine::cmd::Cmd::Press {
+        press: Press::Core(press),
+        input: yw_engine::form::PressInput::default(),
+    });
+    host.drain();
+    texts(&host.take_frames())
+}
+
+const TX: &str = "0x00000000000000000000000000000000000000000000000000000000000000aa";
+
+/// 2026-12-07 A4-11 (spec/15 §7.1, §7.4, §18 64): the browser button and an explorer link wait
+/// behind the first-run notice, which the screen draws alone; `닫기` opens nothing; `확인하고
+/// 열기` opens the waiting one (`b_open`), says so in the meta and in `b_config` (`notice`), and
+/// later opens go at once — an explorer link as a `b_open` with the URL of the wallet's own
+/// template, answered as opened. A lock drops a waiting open.
+#[test]
+fn the_browser_and_explorer_links_open_behind_the_notice() {
+    let mut host = browser_host();
+    let config = String::from_utf8(host.take_browser_config().unwrap()).unwrap();
+    assert!(config.contains(r#""notice":false"#), "{config}");
+    let notice = yw_engine::testkit::screen::core::text::BROWSER_NOTICE_TITLE.ko;
+    let (_, frames) = host.on_wire_input(super::BROWSER_OPEN_INPUT).unwrap();
+    let frames = texts(&frames);
+    assert!(
+        !frames.iter().any(|f| f.starts_with(r#"{"t":"b_open""#)),
+        "{frames:?}"
+    );
+    assert!(frames.iter().any(|f| f.contains(notice)), "{frames:?}");
+    let frames = core_press(&mut host, CorePress::BrowserNoticeCancel);
+    assert!(
+        !frames.iter().any(|f| f.starts_with(r#"{"t":"b_open""#)),
+        "{frames:?}"
+    );
+    assert!(!frames.iter().any(|f| f.contains(notice)), "{frames:?}");
+    // An explorer link waits too; a lock drops it.
+    host.wallet_mut()
+        .open_explorer_tx(yw_engine::explorer::ExplorerNet::Evm(1), TX);
+    host.drain();
+    let frames = texts(&host.take_frames());
+    assert!(
+        !frames.iter().any(|f| f.starts_with(r#"{"t":"b_open""#)),
+        "{frames:?}"
+    );
+    assert!(frames.iter().any(|f| f.contains(notice)), "{frames:?}");
+    let _ = host
+        .on_wire_input(br#"{"t":"life","e":"screen_off"}"#)
+        .unwrap();
+    assert_eq!(host.wallet().mode, AppMode::Locked);
+    let frames = core_press(&mut host, CorePress::BrowserNoticeOk);
+    assert!(
+        !frames.iter().any(|f| f.starts_with(r#"{"t":"b_open""#)),
+        "{frames:?}"
+    );
+    assert!(!frames.iter().any(|f| f.contains(notice)), "{frames:?}");
+    assert!(
+        host.take_browser_config().is_none(),
+        "still not acknowledged"
+    );
+    // Unlocked again: the button, the notice, its OK.
+    host.wallet_mut().mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    host.wallet_mut().screen = Screen::Main;
+    host.wallet_mut().meta = Some(yw_engine::meta::Meta::default());
+    let _ = host.on_wire_input(super::BROWSER_OPEN_INPUT).unwrap();
+    let frames = core_press(&mut host, CorePress::BrowserNoticeOk);
+    assert!(
+        frames.iter().any(|f| f == r#"{"t":"b_open"}"#),
+        "{frames:?}"
+    );
+    assert!(host.wallet().meta.as_ref().unwrap().browser_notice);
+    let config = String::from_utf8(host.take_browser_config().unwrap()).unwrap();
+    assert!(config.contains(r#""notice":true"#), "{config}");
+    // Acknowledged: an explorer link opens at once, in a tab, with the template's URL.
+    host.wallet_mut()
+        .open_explorer_tx(yw_engine::explorer::ExplorerNet::Evm(1), TX);
+    host.drain();
+    let frames = texts(&host.take_frames());
+    let open = frames
+        .iter()
+        .find(|f| f.starts_with(r#"{"t":"b_open","url":"https://"#));
+    assert!(open.is_some_and(|open| open.contains(TX)), "{frames:?}");
+    let _ = host.on_wire_input(super::BROWSER_OPEN_INPUT).unwrap();
+    let frames = texts(&host.take_frames());
+    assert!(!frames.iter().any(|f| f.contains(notice)), "{frames:?}");
+}
+
+/// 2026-12-07 A4-11 (spec/15 §7.1): `:browser`'s bookmark input is two members and a URL of
+/// graphic ASCII; the wallet keeps an https URL with a valid origin in the unlocked meta only,
+/// once, and opens a bookmark behind the notice in a new tab; `삭제` removes it.
+#[test]
+fn bookmarks_are_kept_only_in_the_unlocked_meta() {
+    use super::decode_bookmark;
+    assert_eq!(
+        decode_bookmark(br#"{"t":"b_mark","url":"https://a.example/"}"#).as_deref(),
+        Some("https://a.example/")
+    );
+    for bad in [
+        &br#"{"t":"b_mark","url":"https://a.example/","x":1}"#[..],
+        br#"{"t":"b_mark","url":""}"#,
+        br#"{"t":"b_mark","url":"https://a.example/ b"}"#,
+        b"{\"t\":\"b_mark\",\"url\":\"https://\\u00e4.example/\"}",
+        br#"{"t":"b_mark","url":1}"#,
+        br#"{"t":"b_mark"}"#,
+    ] {
+        assert_eq!(
+            decode_bookmark(bad),
+            None,
+            "{}",
+            String::from_utf8_lossy(bad)
+        );
+    }
+    let long = format!(
+        r#"{{"t":"b_mark","url":"https://a.example/{}"}}"#,
+        "a".repeat(yw_engine::browser::bookmark::URL_MAX)
+    );
+    assert_eq!(decode_bookmark(long.as_bytes()), None);
+    let mut host = browser_host();
+    for url in [
+        "http://a.example/",
+        "https://user@a.example/",
+        "https://A.example/",
+        "https://a.example/",
+        "https://a.example/",
+    ] {
+        let input = format!(r#"{{"t":"b_mark","url":"{url}"}}"#);
+        assert!(host.on_wire_input(input.as_bytes()).is_ok());
+    }
+    assert!(
+        host.on_wire_input(br#"{"t":"b_mark","url":"x","y":1}"#)
+            .is_err()
+    );
+    let meta = host.wallet().meta.as_ref().unwrap();
+    assert_eq!(meta.bookmarks.len(), 1);
+    assert_eq!(meta.bookmarks.get(0).unwrap().url(), "https://a.example/");
+    // Opened behind the notice, in a new tab.
+    let _ = core_press(&mut host, CorePress::BookmarkOpen(yw_engine::cmd::Row(0)));
+    let frames = core_press(&mut host, CorePress::BrowserNoticeOk);
+    assert!(
+        frames
+            .iter()
+            .any(|f| f == r#"{"t":"b_open","url":"https://a.example/"}"#),
+        "{frames:?}"
+    );
+    let _ = core_press(&mut host, CorePress::BookmarkRemove(yw_engine::cmd::Row(0)));
+    assert!(host.wallet().meta.as_ref().unwrap().bookmarks.is_empty());
+    // Locked: nothing is kept.
+    host.wallet_mut().mode = AppMode::Locked;
+    let _ = host
+        .on_wire_input(br#"{"t":"b_mark","url":"https://b.example/"}"#)
+        .unwrap();
+    assert!(host.wallet().meta.as_ref().unwrap().bookmarks.is_empty());
 }

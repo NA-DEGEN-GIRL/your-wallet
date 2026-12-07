@@ -160,7 +160,7 @@ public final class WalletService extends Service {
         private IBinder browser;
         private IBinder.DeathRecipient death;
         private final Map<Integer, Integer> tabs = new HashMap<>();
-        private final int[] frames = new int[RelayFrame.MESSAGE + 1];
+        private final int[] frames = new int[RelayFrame.BOOKMARK + 1];
         private final int[] refused = new int[3];
         private int dropped;
         private int links;
@@ -278,6 +278,11 @@ public final class WalletService extends Service {
                     Screen.send(PageWire.message(links, frame.tab, frame.gen, frame.origin, frame.text));
                     break;
                 }
+                // 2026-12-07 A4-11 (spec/15 §7.1): a bookmark of the user's tab goes to Rust, which checks it by the
+                // address bar's rules and keeps it only in the unlocked meta; Java keeps nothing of it.
+                case RelayFrame.BOOKMARK:
+                    Screen.send(UiWire.bookmark(frame.text));
+                    break;
                 default:
                     break;
             }
@@ -325,6 +330,7 @@ public final class WalletService extends Service {
             writer.println("relay frames count=" + frames[RelayFrame.COUNT] + " tab_open=" + frames[RelayFrame.TAB_OPEN]
                     + " tab_close=" + frames[RelayFrame.TAB_CLOSE] + " gen_up=" + frames[RelayFrame.GEN_UP]
                     + " cancel=" + frames[RelayFrame.CANCEL] + " message=" + frames[RelayFrame.MESSAGE]
+                    + " bookmark=" + frames[RelayFrame.BOOKMARK]
                     + " dropped=" + dropped + " refused_call=" + refused[REFUSED_CALL] + " refused_hello="
                     + refused[REFUSED_HELLO] + " refused_frame=" + refused[REFUSED_FRAME] + " over_budget="
                     + budget.refused() + " waiting=" + budget.frames() + " bad_regions=" + RelayParcel.badRegions());

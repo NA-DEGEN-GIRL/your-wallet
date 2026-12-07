@@ -115,7 +115,7 @@ use std::collections::BTreeMap;
 use yw_core::lang::Lang;
 use yw_core::secret::Zeroizing;
 use yw_engine::browser::router::CoreLink;
-use yw_engine::cmd::{Cmd, CopyMark, TickPart};
+use yw_engine::cmd::{BrowserStep, Cmd, CopyMark, TickPart};
 use yw_engine::effect::{Effect, Folder, RevealTarget, TimerId};
 use yw_engine::form::CredField;
 use yw_engine::logging::{self, Field};
@@ -169,6 +169,18 @@ pub const EVENTS_INPUT: &[u8] = br#"{"t":"events"}"#;
 
 /// Java's answer to the frame `{"t":"wake","ms":N}` when it fires (2026-11-25 A2-8).
 pub const WAKE_INPUT: &[u8] = br#"{"t":"wake"}"#;
+
+/// The main screen's browser button (2026-12-07 A4-11, spec/15 §7.1, §7.4): open the in-app
+/// browser, behind its first-run notice (`Cmd::Browser(BrowserStep::Open)`). Matched byte for byte.
+pub const BROWSER_OPEN_INPUT: &[u8] = br#"{"t":"b_open"}"#;
+
+/// The head of `:browser`'s bookmark input `{"t":"b_mark","url":"…"}` (2026-12-07 A4-11,
+/// [`decode_bookmark`]).
+const BOOKMARK_HEAD: &[u8] = br#"{"t":"b_mark","#;
+
+/// The largest bookmark input: a URL of `yw_engine::browser::bookmark::URL_MAX` bytes, each
+/// escaped at most 6 bytes (`\u00XX`), and the members.
+const BOOKMARK_INPUT_MAX: usize = 6 * yw_engine::browser::bookmark::URL_MAX + 64;
 
 /// The doorbell frame of the workers' events (2026-11-25 A2-8).
 pub const EVENTS_FRAME: &[u8] = br#"{"t":"events"}"#;
@@ -454,6 +466,7 @@ impl UiHost {
             lang: self.wallet.settings.language,
             prefs: self.wallet.settings.browser,
             wipes: self.wallet.browser_wipes(),
+            notice: self.wallet.browser_notice_acked(),
         };
         if self.browser_sent == Some(now) {
             return None;
@@ -557,6 +570,20 @@ impl UiHost {
         }
         if bytes == WAKE_INPUT {
             self.wake();
+            return Ok((InputOutcome::Done, self.take_frames()));
+        }
+        // 2026-12-07 A4-11 (spec/15 §7.1, §7.4): the main screen's browser button (the user's
+        // input) and a bookmark `:browser` sent (not the user's input in the wallet's window).
+        if bytes == BROWSER_OPEN_INPUT {
+            self.user_input();
+            self.wallet.on_cmd(Cmd::Browser(BrowserStep::Open));
+            self.drain();
+            return Ok((InputOutcome::Done, self.take_frames()));
+        }
+        if bytes.starts_with(BOOKMARK_HEAD) {
+            let url = decode_bookmark(bytes).ok_or(WireError::Shape)?;
+            self.wallet.on_cmd(Cmd::Browser(BrowserStep::Bookmark(url)));
+            self.drain();
             return Ok((InputOutcome::Done, self.take_frames()));
         }
         // 2026-11-28 A3-8: an approval window's fact (`a_…`, which no other input begins with).
@@ -1103,10 +1130,17 @@ impl UiHost {
                     ("text", text(&copied)),
                 ]));
             }
-            // No browser in A2 (no network permission, spec/15 §18 42 N16).
-            Effect::OpenUrl { which, .. } => {
-                answers.push(Answer::Cmd(Cmd::Opened { ok: false, which }));
+            // 2026-12-07 A4-11 (spec/15 §7.1, §18 64, D15): a block-explorer link opens in a new
+            // in-app browser tab (`b_open` with its URL, which `:browser` checks again as a typed
+            // address). The wallet emits it only for its own explorer template's URL and only
+            // after the browser's first-run notice. Before (A2–A4-10), every link was refused
+            // here (`Opened { ok: false }`; no browser in A2, spec/15 §18 42 N16).
+            Effect::OpenUrl { url, which } => {
+                frames.push(browser_open_frame(Some(&url)));
+                answers.push(Answer::Cmd(Cmd::Opened { ok: true, which }));
             }
+            // 2026-12-07 A4-11: the browser button's open, or a bookmark's (after the notice).
+            Effect::OpenBrowser { url } => frames.push(browser_open_frame(url.as_deref())),
             Effect::OpenFolder(Folder::Extension) => answers.push(Answer::Cmd(Cmd::FolderMissing)),
             // 2026-11-28 A3-8: the approval window (`crate::approval_host`); an open is answered
             // when Java's window is ready (or fails after 10 s). Before, every open was answered
@@ -1264,6 +1298,10 @@ pub struct BrowserConfig {
     /// The site-data wipes asked since the start (`Wallet::browser_wipes`): Java sends
     /// `:browser` one wipe for each new count.
     pub wipes: u32,
+    /// The first-run notice was acknowledged (2026-12-07 A4-11, spec/15 §7.4;
+    /// `Wallet::browser_notice_acked`): without it `:browser` opens no first tab (a browser the
+    /// system restores from the recent apps closes), so no page shows before the notice.
+    pub notice: bool,
 }
 
 /// `{"t":"b_config","localhost":B,"modes":"…","sb":B,"wipe":N,"texts":{NAME:"…",…}}` (2026-12-05
@@ -1287,8 +1325,44 @@ pub fn browser_config_frame(config: &BrowserConfig) -> Vec<u8> {
         ("modes", text(&config.prefs.modes.words())),
         ("sb", Value::Bool(config.prefs.safe_browsing)),
         ("wipe", number(u64::from(config.wipes))),
+        ("notice", Value::Bool(config.notice)),
         ("texts", texts),
     ])
+}
+
+/// `{"t":"b_open"}` or `{"t":"b_open","url":"…"}` (2026-12-07 A4-11, spec/15 §7.1): Java brings
+/// the in-app browser up, the URL (an explorer link or a bookmark) in a new tab.
+fn browser_open_frame(url: Option<&str>) -> Vec<u8> {
+    let mut members = vec![("t", text("b_open"))];
+    if let Some(url) = url {
+        members.push(("url", text(url)));
+    }
+    frame(members)
+}
+
+/// The URL of `:browser`'s bookmark input `{"t":"b_mark","url":"…"}` (2026-12-07 A4-11): exactly
+/// these two members, the URL 1–`URL_MAX` bytes of graphic ASCII (the wallet checks the rest,
+/// `yw_engine::browser::bookmark::check_url`); `None` for anything else.
+#[must_use]
+pub fn decode_bookmark(bytes: &[u8]) -> Option<String> {
+    use yw_engine::browser::bookmark::URL_MAX;
+    if bytes.len() > BOOKMARK_INPUT_MAX {
+        return None;
+    }
+    let limits = yw_json::Limits {
+        max_bytes: BOOKMARK_INPUT_MAX,
+        max_depth: 2,
+        max_nodes: 8,
+        max_items: 4,
+    };
+    let value = yw_json::parse(bytes, &limits).ok()?;
+    let object = value.as_object()?;
+    if object.len() != 2 || object.get("t").and_then(Value::as_str) != Some("b_mark") {
+        return None;
+    }
+    let url = object.get("url").and_then(Value::as_str)?;
+    (!url.is_empty() && url.len() <= URL_MAX && url.bytes().all(|byte| byte.is_ascii_graphic()))
+        .then(|| url.to_owned())
 }
 
 /// `{"t":"wake","ms":N}`: Java's one-shot wake for the background lock (2026-11-25 A2-8).

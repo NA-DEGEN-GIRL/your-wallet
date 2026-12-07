@@ -98,6 +98,18 @@ pub mod text {
             / "This device's Android System WebView lacks what the in-app browser needs (document-start scripts, message listeners, a separate renderer process), so the browser does not open. Update Android System WebView in the Play Store, then open it again. The rest of the wallet works as before.";
         /// Closes the browser (the "update `WebView`" screen).
         CLOSE = "닫기" / "Close";
+        /// The frame's bookmark button (2026-12-07 A4-11, spec/15 §7.1): sends the tab's
+        /// address to the wallet, which keeps it in its locked data.
+        BOOKMARK = "북마크" / "Bookmark";
+        /// The note after it was sent (the wallet's screen says whether it was added).
+        BOOKMARK_SENT = "지갑으로 보냈습니다. 넣었는지는 지갑 화면에 나옵니다."
+            / "Sent to the wallet. The wallet's screen says whether it was added.";
+        /// The note when the tab has no https address to bookmark.
+        BOOKMARK_NONE = "https 주소의 페이지만 북마크에 넣을 수 있습니다."
+            / "Only a page with an https address can be bookmarked.";
+        /// The note when the wallet could not be reached.
+        BOOKMARK_FAILED = "지갑에 보내지 못했습니다. 잠시 뒤 다시 하세요."
+            / "Could not send it to the wallet. Try again in a moment.";
     }
 }
 

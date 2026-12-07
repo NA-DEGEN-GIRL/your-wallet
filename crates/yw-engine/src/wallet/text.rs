@@ -42,6 +42,22 @@ yw_core::texts! {
     /// The notice after Settings `사이트 데이터 지우기` (2026-12-06 A4-8b, spec/15 §7.3; Android only).
     BROWSER_WIPED = "앱 내 브라우저의 사이트 데이터(쿠키, 사이트 저장소, 캐시, 입력 기록)를 지웁니다. 브라우저가 열려 있으면 지금, 아니면 다음에 열 때 지웁니다. 지갑의 파일과 연결된 사이트 목록은 그대로입니다."
         / "The in-app browser's site data (cookies, site storage, cache, form data) is being cleared: now if the browser is open, otherwise the next time it opens. The wallet's files and the connected-site list stay as they are.";
+    /// A bookmark was added (2026-12-07 A4-11, spec/15 §7.1; Android only).
+    BOOKMARK_ADDED = "북마크에 넣었습니다. 설정 → 브라우저·정보 → 앱 내 브라우저에서 열거나 지울 수 있습니다."
+        / "Bookmarked. You can open or delete it in Settings → Browser · info → In-app browser.";
+    /// The page was already a bookmark.
+    BOOKMARK_EXISTS = "이미 북마크에 있는 주소입니다." / "This address is already bookmarked.";
+    /// The bookmark list is full: {0} the most.
+    BOOKMARK_FULL(1) = "북마크는 {0}개까지입니다. 하나를 지운 뒤 다시 넣으세요."
+        / "There can be at most {0} bookmarks. Delete one, then add it again.";
+    /// A page whose address is no bookmark (not https, a user name, a bad host, too long).
+    BOOKMARK_REFUSED = "이 주소는 북마크에 넣을 수 없습니다. https 주소만 넣을 수 있습니다."
+        / "This address cannot be bookmarked. Only https addresses can be.";
+    /// The wallet is locked: the bookmarks are in the sealed wallet data.
+    BOOKMARK_LOCKED = "북마크는 지갑의 잠긴 데이터에 저장됩니다. 잠금을 해제한 뒤 다시 넣으세요."
+        / "Bookmarks are kept in the wallet's locked data. Unlock the wallet, then add it again.";
+    /// A bookmark was deleted.
+    BOOKMARK_REMOVED = "북마크를 지웠습니다." / "Deleted the bookmark.";
     /// Which passphrase is asked for: {0} count, {1} position.
     PASSPHRASE_FOR(2) = "복구 단어 {0}개 중 {1}번째의 passphrase를 입력하세요."
         / "Enter the passphrase of recovery phrase {1} of {0}.";

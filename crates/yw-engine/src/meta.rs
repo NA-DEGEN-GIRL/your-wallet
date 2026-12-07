@@ -104,6 +104,19 @@ pub const BIO_CONFIRM_KEY: &str = "android_bio_confirm";
 /// key) by earlier versions.
 pub const BIO_CONFIRM_ROLLBACK_KEY: &str = "android_bio_confirm_rollback";
 
+/// The optional top-level key of the in-app browser's bookmarks (2026-12-07 A4-11, spec/02
+/// §5.3, spec/15 §7.1, §18 65): an array of at most 50 `https` URLs
+/// (`crate::browser::bookmark`). Android only; written only when not empty. A value this build
+/// cannot read is no bookmark (a view preference, like `hw_card_names`); the document is kept.
+/// Kept unread (as an unknown key) by earlier versions.
+pub const BROWSER_BOOKMARKS_KEY: &str = "android_browser_bookmarks";
+
+/// The optional top-level key of the in-app browser's first-run notice (2026-12-07 A4-11,
+/// spec/02 §5.3, spec/15 §7.4): `true` once the person acknowledged it. Android only; written
+/// only when `true`. Any other value reads as not seen (the notice shows again; the document is
+/// kept). Kept unread (as an unknown key) by earlier versions.
+pub const BROWSER_NOTICE_KEY: &str = "android_browser_notice";
+
 /// Fingerprint approval's switch in the meta (spec/15 §6.4: three states and "never").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BioConfirm {
@@ -845,6 +858,12 @@ pub struct Meta {
     /// the `(seen, found)` generations of the rollback notice that last made fingerprint approval
     /// "unknown" ([`BIO_CONFIRM_ROLLBACK_KEY`]).
     pub bio_confirm_rollback: Option<(u64, u64)>,
+    /// `android_browser_bookmarks` (optional key, 2026-12-07 A4-11, spec/15 §7.1): the in-app
+    /// browser's bookmarks ([`BROWSER_BOOKMARKS_KEY`]; `Debug` prints the count only).
+    pub bookmarks: crate::browser::bookmark::Bookmarks,
+    /// `android_browser_notice` (optional key, 2026-12-07 A4-11, spec/15 §7.4): the in-app
+    /// browser's first-run notice was acknowledged ([`BROWSER_NOTICE_KEY`]).
+    pub browser_notice: bool,
     /// Top-level keys this version does not know (a newer minor version's), in file order; written
     /// back after the known keys while the plaintext stays within 8 MiB (spec/04 §6.6).
     pub unknown: Vec<(String, Value)>,
@@ -897,6 +916,8 @@ impl Default for Meta {
             bio_unlock: false,
             bio_confirm: BioConfirm::Never,
             bio_confirm_rollback: None,
+            bookmarks: crate::browser::bookmark::Bookmarks::default(),
+            browser_notice: false,
             unknown: Vec::new(),
         }
     }
@@ -1472,6 +1493,8 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
                 && *key != BIO_UNLOCK_KEY
                 && *key != BIO_CONFIRM_KEY
                 && *key != BIO_CONFIRM_ROLLBACK_KEY
+                && *key != BROWSER_BOOKMARKS_KEY
+                && *key != BROWSER_NOTICE_KEY
         })
         .map(|(key, value)| (key.to_owned(), value.clone()))
         .collect();
@@ -1606,6 +1629,13 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         },
         Some(_) => return Err(MetaError),
     };
+    // 2026-12-07 A4-11 (spec/15 §7.1, §7.4): view preferences of the in-app browser; a value this
+    // build cannot read is none (the document is kept, like `hw_card_names`).
+    let bookmarks = object
+        .get(BROWSER_BOOKMARKS_KEY)
+        .and_then(crate::browser::bookmark::Bookmarks::from_json)
+        .unwrap_or_default();
+    let browser_notice = matches!(object.get(BROWSER_NOTICE_KEY), Some(Value::Bool(true)));
     // A view preference: an invalid value falls back to the default like `prefs`.
     let (token_view, token_view_reset) = match object.get(TOKEN_VIEW_KEY) {
         None => (TokenView::default(), false),
@@ -1663,6 +1693,8 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         bio_unlock,
         bio_confirm,
         bio_confirm_rollback,
+        bookmarks,
+        browser_notice,
         unknown,
     };
     // Names of accounts the document no longer has go (an earlier build removed the account).
@@ -1855,6 +1887,12 @@ impl Meta {
                 BIO_CONFIRM_ROLLBACK_KEY,
                 Value::Array(vec![json_u64(seen), json_u64(found)]),
             ));
+        }
+        if !self.bookmarks.is_empty() {
+            members.push((BROWSER_BOOKMARKS_KEY, self.bookmarks.to_json()));
+        }
+        if self.browser_notice {
+            members.push((BROWSER_NOTICE_KEY, Value::Bool(true)));
         }
         members
     }
@@ -3863,6 +3901,84 @@ mod tests {
             );
             assert!(parse(bad.as_bytes()).is_err(), "{bad}");
         }
+    }
+
+    /// 2026-12-07 A4-11 (spec/02 §5.3, spec/15 §7.1, §7.4, §18 111): the in-app browser's two
+    /// keys. A meta without them (every Windows meta) writes neither, so its bytes do not change;
+    /// a meta that has them (written on Android) reads back and writes again byte for byte on
+    /// any build of this version, Windows included, which never draws or changes them; a value
+    /// this build cannot read is none, the rest of the document is kept; `Debug` names no URL.
+    #[test]
+    fn browser_keys_are_optional_and_round_trip_byte_for_byte() {
+        use crate::browser::bookmark::{Bookmarks, check_url};
+        let plain = Meta::default();
+        let plain_text = String::from_utf8(plain.to_json()).unwrap();
+        assert!(!plain_text.contains(super::BROWSER_BOOKMARKS_KEY));
+        assert!(!plain_text.contains(super::BROWSER_NOTICE_KEY));
+        let parsed = parse(plain_text.as_bytes()).unwrap().meta;
+        assert!(parsed.bookmarks.is_empty() && !parsed.browser_notice);
+        assert_eq!(parsed.to_json(), plain.to_json());
+        let mut bookmarks = Bookmarks::default();
+        for url in [
+            "https://app.example/swap?x=1#y",
+            "https://10.0.2.2:8443/test-dapp/",
+        ] {
+            let _ = bookmarks.add(check_url(url).unwrap());
+        }
+        let android = Meta {
+            bookmarks,
+            browser_notice: true,
+            ..Meta::default()
+        };
+        let bytes = android.to_json();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(text.contains(
+            "\"android_browser_bookmarks\":[\"https://app.example/swap?x=1#y\",\"https://10.0.2.2:8443/test-dapp/\"]"
+        ));
+        assert!(text.contains("\"android_browser_notice\":true"));
+        let read = parse(&bytes).unwrap();
+        assert!(!read.prefs_reset);
+        assert!(read.meta.unknown.is_empty());
+        assert_eq!(read.meta, android);
+        assert_eq!(read.meta.to_json(), bytes);
+        // A change the Windows app makes elsewhere keeps both keys as they were.
+        let mut changed = read.meta.clone();
+        changed.prefs.sol_account = 3;
+        let changed_text = String::from_utf8(changed.to_json()).unwrap();
+        assert!(changed_text.contains(
+            "\"android_browser_bookmarks\":[\"https://app.example/swap?x=1#y\",\"https://10.0.2.2:8443/test-dapp/\"]"
+        ));
+        assert!(changed_text.contains("\"android_browser_notice\":true"));
+        // A value this build cannot read: no bookmarks, not seen; the document is kept.
+        for (pair, bad) in [
+            (
+                "\"android_browser_bookmarks\":[\"https://app.example/swap?x=1#y\",\"https://10.0.2.2:8443/test-dapp/\"]",
+                "\"android_browser_bookmarks\":[\"http://app.example/\"]",
+            ),
+            (
+                "\"android_browser_bookmarks\":[\"https://app.example/swap?x=1#y\",\"https://10.0.2.2:8443/test-dapp/\"]",
+                "\"android_browser_bookmarks\":\"https://app.example/\"",
+            ),
+            (
+                "\"android_browser_notice\":true",
+                "\"android_browser_notice\":1",
+            ),
+        ] {
+            let bad_text = text.replacen(pair, bad, 1);
+            assert_ne!(bad_text, text);
+            let meta = parse(bad_text.as_bytes()).unwrap().meta;
+            assert!(meta.unknown.is_empty(), "{bad}");
+            if bad.contains("bookmarks") {
+                assert!(meta.bookmarks.is_empty(), "{bad}");
+                assert!(meta.browser_notice);
+            } else {
+                assert!(!meta.browser_notice);
+                assert_eq!(meta.bookmarks.len(), 2);
+            }
+        }
+        let debug = format!("{android:?}");
+        assert!(!debug.contains("app.example"), "{debug}");
+        assert!(!debug.contains("10.0.2.2"), "{debug}");
     }
 
     /// 2026-12-04 A5-5 (spec/02 §5.3, spec/15 §6.4): `android_bio_confirm` is `"on"`, `"off"` or

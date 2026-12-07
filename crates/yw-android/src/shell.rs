@@ -267,6 +267,7 @@ fn start_screen(folder: &Path) {
             seen_all: crate::ui_host::ANDROID_FLAGS.seen_all,
             biometrics: true,
             session_localhost: true,
+            in_app_browser: true,
         },
         false,
         loaded.settings,
@@ -499,7 +500,13 @@ fn resync_if_due(host: &mut UiHost) {
 ///
 /// 2026-12-05 A4-8 (spec/15 §7.4 `CONFIG`): then the in-app browser's settings and texts when
 /// they changed since the last ones posted, or after a resync (`UiHost::take_browser_config`).
+///
+/// 2026-12-07 A4-11 (spec/15 §7.4): the settings go first as well, so a `b_open` of the same entry
+/// (the first-run notice just acknowledged) reaches Java after the `b_config` that says so, and
+/// `:browser` never starts with the acknowledgement missing; after a resync again (nothing when
+/// unchanged). Before, only after the frames.
 fn post_frames(host: &mut UiHost, frames: Vec<Vec<u8>>) {
+    post_browser_config(host);
     for frame in frames {
         if !BROKER.post_ui(ui_host::ui_kind(&frame), &frame) {
             logging::warn("ui", "ui.resync", &[]);
@@ -509,6 +516,11 @@ fn post_frames(host: &mut UiHost, frames: Vec<Vec<u8>>) {
             break;
         }
     }
+    post_browser_config(host);
+}
+
+/// The in-app browser's settings and texts when they changed (`UiHost::take_browser_config`).
+fn post_browser_config(host: &mut UiHost) {
     if let Some(config) = host.take_browser_config()
         && !BROKER.post_ui(ui_host::ui_kind(&config), &config)
     {

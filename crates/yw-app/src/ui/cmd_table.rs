@@ -470,13 +470,22 @@ mod tests {
             CorePress::BioConfirmOff,
             CorePress::SafeBrowsingToggle(None),
             CorePress::BrowserWipe,
+            CorePress::BrowserNoticeOk,
+            CorePress::BrowserNoticeCancel,
         ]
         .into_iter()
         .chain(
             yw_engine::settings::CompatChoice::ALL
                 .into_iter()
                 .map(CorePress::BrowserMode),
-        ) {
+        )
+        // 2026-12-07 (A4-11): the bookmark rows, every one the list may hold.
+        .chain((0..50_u16).flat_map(|row| {
+            [
+                CorePress::BookmarkOpen(yw_engine::cmd::Row(row)),
+                CorePress::BookmarkRemove(yw_engine::cmd::Row(row)),
+            ]
+        })) {
             let id = id_of(Press::Core(press));
             assert!(!ids.contains(&id), "{press:?} has a Windows control id");
             assert_eq!(press_of(id, &controls), None, "{press:?}");
@@ -494,6 +503,10 @@ mod tests {
                             | CorePress::BrowserMode(_)
                             | CorePress::SafeBrowsingToggle(_)
                             | CorePress::BrowserWipe
+                            | CorePress::BrowserNoticeOk
+                            | CorePress::BrowserNoticeCancel
+                            | CorePress::BookmarkOpen(_)
+                            | CorePress::BookmarkRemove(_)
                     ))
                 ),
                 "{id}"

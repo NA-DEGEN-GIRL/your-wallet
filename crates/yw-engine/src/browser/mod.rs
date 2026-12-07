@@ -20,6 +20,7 @@
 //! (2026-12-05 A4-8, spec/15 §7.1–§7.4) [`tab`] holds the in-app browser's own texts, which the
 //! Android shell sends to `:browser` (no text lives there).
 
+pub mod bookmark;
 pub mod chain_params;
 pub mod dispatch;
 pub mod envelope;

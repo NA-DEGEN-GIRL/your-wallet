@@ -253,6 +253,24 @@ final class Screen {
         }
     }
 
+    /**
+     * Starts the in-app browser from the main screen (2026-12-07 A4-11): {@code url} (null: none) in a new tab.
+     * {@code FLAG_ACTIVITY_REORDER_TO_FRONT} as the button did before (2026-12-06 A4-9 review, spec/15 §18 108 (4)): a
+     * browser already in this task is brought back and takes the address in {@code onNewIntent}. Only from a main screen
+     * that is started and not finishing; otherwise nothing opens (the person presses again).
+     */
+    private static void openBrowser(String url) {
+        Activity from = TOP.from(Activity::isFinishing);
+        if (!(from instanceof MainActivity)) {
+            return;
+        }
+        Intent intent = new Intent(from, BrowserActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        if (url != null) {
+            intent.putExtra(BrowserActivity.EXTRA_URL, url);
+        }
+        from.startActivity(intent);
+    }
+
     /** {@code window}'s intent from {@code start}: in a task of its own when {@code start} is no Activity. */
     private static Intent intent(Context start, Class<? extends Activity> window) {
         Intent intent = new Intent(start, window);
@@ -440,6 +458,12 @@ final class Screen {
                 }
                 break;
             }
+            case "b_open":
+                // 2026-12-07 A4-11 (spec/15 §7.1, §7.4): Rust opens the in-app browser (after its first-run notice):
+                // the browser button's, or an explorer link or a bookmark in a new tab (its address, which the tab
+                // checks again as a typed address).
+                openBrowser(Json.string(frame, "url"));
+                break;
             case "wake": {
                 long ms = Json.number(frame, "ms", -1);
                 MAIN.removeCallbacks(WAKE);

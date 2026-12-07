@@ -1688,6 +1688,7 @@ impl RecordingShell {
             | Effect::ReleaseHold
             | Effect::AwaitKeyLock { .. }
             | Effect::OpenFolder(Folder::Data | Folder::Logs)
+            | Effect::OpenBrowser { .. }
             | Effect::Approval(_)
             | Effect::Secret(_) => None,
         }
@@ -1742,6 +1743,9 @@ pub fn effect_name(effect: &Effect) -> String {
         },
         Effect::OpenUrl { url, .. } => format!("open-url:len={}", url.len()),
         Effect::OpenFolder(folder) => format!("open-folder:{folder:?}"),
+        Effect::OpenBrowser { url } => {
+            format!("open-browser:len={:?}", url.as_ref().map(String::len))
+        }
         Effect::Reveal(_) => "reveal".to_owned(),
         Effect::RaiseMain => "raise-main".to_owned(),
         Effect::ScreenLeaving { .. } => "screen-leaving".to_owned(),

@@ -283,4 +283,42 @@ final class BrowserTests {
             folder.delete();
         }
     }
+
+    /**
+     * 2026-12-07 A4-11 (spec/15 §7.1, §7.4): a bookmark leaves :browser only for a committed https address the bar shows,
+     * of printable ASCII and at most BOOKMARK_MAX characters, and goes to Rust as exactly {@code b_mark}; b_config's
+     * {@code notice} is the CONFIG flag only for a JSON true.
+     */
+    static void bookmarks() {
+        check("https://example.com/a?b#c".equals(new String(BrowserUrl.bookmark("https://example.com/a?b#c"),
+                StandardCharsets.US_ASCII)), "an https address");
+        String[] refused = {
+            null, "", "http://example.com/", "http://127.0.0.1:5173/", "about:blank", "data:text/html,x",
+            "https://example.com/a b", "https://example.com/é", "javascript:alert(1)", "https://example.com\\x",
+        };
+        for (String url : refused) {
+            check(BrowserUrl.bookmark(url) == null, "refused: " + url);
+        }
+        StringBuilder longest = new StringBuilder("https://example.com/");
+        while (longest.length() < RelayFrame.BOOKMARK_MAX) {
+            longest.append('a');
+        }
+        check(BrowserUrl.bookmark(longest.toString()) != null, "BOOKMARK_MAX");
+        check(BrowserUrl.bookmark(longest.append('a').toString()) == null, "BOOKMARK_MAX + 1");
+        check("{\"t\":\"b_mark\",\"url\":\"https://example.com/\\\"x\"}".equals(new String(
+                UiWire.bookmark(utf8("https://example.com/\"x")), StandardCharsets.UTF_8)), "b_mark quoted");
+        check(UiWire.bookmark(utf8("https://example.com/ x")) == null && UiWire.bookmark(new byte[0]) == null
+                && UiWire.bookmark(null) == null, "b_mark refused");
+        check("{\"t\":\"b_open\"}".equals(new String(UiWire.browserOpen(), StandardCharsets.UTF_8)), "b_open");
+        String texts = ",\"modes\":\"off,off,off\",\"texts\":{\"OK\":\"OK\"}}";
+        RelayFrame acked = BrowserTexts.configFrame(Json.parse(utf8("{\"localhost\":false,\"notice\":true" + texts)));
+        check(acked != null && (acked.flags & RelayFrame.FLAG_NOTICE) != 0, "the notice acknowledged");
+        for (String notice : new String[] {"false", "1", "\"true\"", "null"}) {
+            RelayFrame not = BrowserTexts.configFrame(Json.parse(utf8("{\"localhost\":false,\"notice\":" + notice
+                    + texts)));
+            check(not != null && (not.flags & RelayFrame.FLAG_NOTICE) == 0, "not acknowledged: " + notice);
+        }
+        RelayFrame missing = BrowserTexts.configFrame(Json.parse(utf8("{\"localhost\":false" + texts)));
+        check(missing != null && (missing.flags & RelayFrame.FLAG_NOTICE) == 0, "a missing notice is not acknowledged");
+    }
 }

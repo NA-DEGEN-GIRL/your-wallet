@@ -98,6 +98,8 @@ public final class JvmTests {
         run("eight tabs at most, the shown tab moves on", BrowserTests::tabList);
         // 2026-12-06 A4-8b review (spec/15 §7.3): the site-data wipe is kept until delivered and marked until done.
         run("site-data wipe: kept until delivered, marked until :browser wiped", BrowserTests::wipe);
+        // 2026-12-07 A4-11 (spec/15 §7.1, §7.4): the bookmark frame and input, and the notice's CONFIG flag.
+        run("bookmarks: https only, printable ASCII, at most 2048 bytes; the notice flag", BrowserTests::bookmarks);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);

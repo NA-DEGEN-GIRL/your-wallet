@@ -106,6 +106,7 @@ fn wallet_on(clock: &Arc<TestClock>, seen_all: bool) -> Wallet {
             seen_all,
             biometrics: false,
             session_localhost: false,
+            in_app_browser: false,
         },
         true,
         Settings::default(),

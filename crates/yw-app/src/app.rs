@@ -628,6 +628,7 @@ pub fn windows_services() -> Services {
         seen_all: PlatformFlags::WINDOWS.seen_all,
         biometrics: false,
         session_localhost: false,
+        in_app_browser: false,
     }
 }
 

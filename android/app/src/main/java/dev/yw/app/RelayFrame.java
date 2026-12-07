@@ -37,6 +37,11 @@ final class RelayFrame {
     static final int GEN_UP = 5;
     static final int CANCEL = 6;
     static final int MESSAGE = 7;
+    /**
+     * A bookmark (2026-12-07 A4-11, spec/15 §7.1): the committed https address of a tab, printable ASCII of at most
+     * {@link #BOOKMARK_MAX} bytes, for the wallet's sealed bookmarks (Rust checks it again by the address bar's rules).
+     */
+    static final int BOOKMARK = 8;
     /** {@code :browser}'s binder's frames from the main process. */
     static final int CONFIG = 21;
     static final int REPLY = 22;
@@ -59,6 +64,8 @@ final class RelayFrame {
     static final int MODES_MAX = 64;
     /** The browser's texts (UTF-8, from the main process's catalogues; A4-8 fills them). */
     static final int TEXTS_MAX = 64 * 1024;
+    /** The longest bookmark address (yw-engine {@code browser::bookmark::URL_MAX}). */
+    static final int BOOKMARK_MAX = 2048;
     /** The most started browser Activities a count may name. */
     static final int COUNT_MAX = 64;
     /** {@link #CONFIG} flag: the localhost toggle (spec/05 §4.6) is on. */
@@ -70,8 +77,14 @@ final class RelayFrame {
      * 2026-12-06 A4-8b). The main process sets it on one CONFIG per new wipe count of Rust's {@code b_config}.
      */
     static final int FLAG_WIPE = 4;
+    /**
+     * {@link #CONFIG} flag: the in-app browser's first-run notice was acknowledged in the wallet (spec/15 §7.4;
+     * 2026-12-07 A4-11). Without it {@code :browser} opens no first tab: a browser Activity the system brings back
+     * from the recent apps closes, so no page shows before the notice.
+     */
+    static final int FLAG_NOTICE = 8;
     /** Every {@link #CONFIG} flag; any other bit refuses the frame. */
-    static final int CONFIG_FLAGS = FLAG_LOCALHOST | FLAG_SAFE_BROWSING | FLAG_WIPE;
+    static final int CONFIG_FLAGS = FLAG_LOCALHOST | FLAG_SAFE_BROWSING | FLAG_WIPE | FLAG_NOTICE;
 
     /** The primitive reads of one transaction. A failed read sets the reader bad; the frame is then refused. */
     interface Reader {
@@ -145,6 +158,16 @@ final class RelayFrame {
         return new RelayFrame(REPLY, tab, gen, 0, 0, null, text, null, null);
     }
 
+    /** A bookmark: {@code url} in {@link #text} (2026-12-07 A4-11). */
+    static RelayFrame bookmark(byte[] url) {
+        return new RelayFrame(BOOKMARK, 0, 0, 0, 0, null, url, null, null);
+    }
+
+    /** Whether {@code url} can go in a {@link #BOOKMARK}: 1 to {@link #BOOKMARK_MAX} bytes of printable ASCII. */
+    static boolean bookmarkShape(byte[] url) {
+        return url != null && url.length >= 1 && url.length <= BOOKMARK_MAX && printableAscii(url);
+    }
+
     static RelayFrame config(int flags, byte[] modes, byte[] texts) {
         return new RelayFrame(CONFIG, 0, 0, 0, flags, null, null, modes, texts);
     }
@@ -175,7 +198,7 @@ final class RelayFrame {
 
     /** Whether {@code kind} is a frame {@code :browser} sends to the main process (HELLO is the service's own). */
     static boolean toMain(int kind) {
-        return kind >= COUNT && kind <= MESSAGE;
+        return kind >= COUNT && kind <= BOOKMARK;
     }
 
     /** Whether {@code kind} is a frame the main process sends to {@code :browser}. */
@@ -234,6 +257,14 @@ final class RelayFrame {
                 }
                 byte[] text = text(in, REPLY_MAX);
                 return text == null ? null : reply(tab, gen, text);
+            }
+            case BOOKMARK: {
+                int length = in.i32();
+                if (length < 1 || length > BOOKMARK_MAX) {
+                    return null;
+                }
+                byte[] url = in.inline(length);
+                return bookmarkShape(url) ? bookmark(url) : null;
             }
             case CONFIG: {
                 int flags = in.i32();
@@ -300,6 +331,10 @@ final class RelayFrame {
                 out.i32(tab);
                 out.i32(gen);
                 return writeText(out, text);
+            case BOOKMARK:
+                out.i32(text.length);
+                out.inline(text);
+                return true;
             case CONFIG:
                 out.i32(flags);
                 out.i32(modes.length);

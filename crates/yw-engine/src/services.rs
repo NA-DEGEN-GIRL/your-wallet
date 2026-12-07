@@ -50,6 +50,11 @@ pub trait WcPlatform: Send {
 }
 
 /// What the platform gives the application logic to start its optional network workers.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent platform facts the shell sets once (2026-12-07 A4-11: the fourth, \
+              `in_app_browser`); no state machine"
+)]
 pub struct Services {
     /// The LLM explanation transport factory.
     pub llm: LlmFactory,
@@ -80,6 +85,12 @@ pub struct Services {
     /// and at every unlock while it is off — so a loopback site connected in one session is not
     /// connected in the next, when another app may hold its port. Only narrows; not in `Debug`.
     pub session_localhost: bool,
+    /// The shell has the in-app browser (2026-12-07 A4-11, spec/15 §7.1, §7.4; Android `true`,
+    /// Windows `false`): the browser opens only after its first-run notice was acknowledged
+    /// (`Effect::OpenBrowser`, and `Effect::OpenUrl` for an explorer link, wait behind it), and
+    /// the bookmarks exist. Windows opens explorer links with `explorer.exe` as before and never
+    /// draws a notice or a bookmark. Not in `Debug`.
+    pub in_app_browser: bool,
 }
 
 impl Services {

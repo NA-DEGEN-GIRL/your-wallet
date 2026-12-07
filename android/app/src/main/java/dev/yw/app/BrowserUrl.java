@@ -163,6 +163,28 @@ final class BrowserUrl {
         return OriginRule.https(origin) || OriginRule.loopback(origin) ? origin : null;
     }
 
+    /**
+     * The bytes of a bookmark of the document at {@code url} (2026-12-07 A4-11, spec/15 §7.1), or null: only an
+     * address whose origin the bar shows as https, 1 to {@link RelayFrame#BOOKMARK_MAX} characters of printable ASCII without a
+     * backslash (the wallet checks it again by the same rules before it keeps it).
+     */
+    static byte[] bookmark(String url) {
+        if (url == null || url.isEmpty() || url.length() > RelayFrame.BOOKMARK_MAX || !url.startsWith("https://")) {
+            return null;
+        }
+        for (int index = 0; index < url.length(); index++) {
+            char ch = url.charAt(index);
+            if (ch < 0x21 || ch > 0x7e || ch == '\\') {
+                return null;
+            }
+        }
+        String origin = shown(url);
+        if (origin == null || !OriginRule.https(origin)) {
+            return null;
+        }
+        return url.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    }
+
     /** The host's start and end in a shown origin ({@code {start, end}}). */
     static int[] hostSpan(String origin) {
         int start = origin.indexOf("://") + 3;

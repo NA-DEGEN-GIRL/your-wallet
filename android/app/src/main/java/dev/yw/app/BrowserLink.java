@@ -69,6 +69,8 @@ final class BrowserLink implements LinkCore.Wire {
     private IBinder.DeathRecipient death;
     private boolean bound;
     private boolean configured;
+    /** The first-run notice was acknowledged (2026-12-07 A4-11, {@link RelayFrame#FLAG_NOTICE}). */
+    private boolean noticed;
     private boolean localhost;
     private String modes = "off,off,off";
     /** WebView Safe Browsing (2026-12-06 A4-8b, §7.3): on until a CONFIG says otherwise. */
@@ -194,6 +196,16 @@ final class BrowserLink implements LinkCore.Wire {
         return core.message(tab, gen, origin, text);
     }
 
+    /** Sends a bookmark to the wallet (2026-12-07 A4-11); false when it did not go. */
+    boolean bookmark(byte[] url) {
+        return core.bookmark(url);
+    }
+
+    /** The last CONFIG says the first-run notice was acknowledged (2026-12-07 A4-11, spec/15 §7.4). */
+    boolean noticed() {
+        return noticed;
+    }
+
     /** An Activity of {@code :browser} started. */
     void started() {
         core.activityStarted();
@@ -282,6 +294,7 @@ final class BrowserLink implements LinkCore.Wire {
                 }
             }
             configured = true;
+            noticed = (frame.flags & RelayFrame.FLAG_NOTICE) != 0;
             localhost = (frame.flags & RelayFrame.FLAG_LOCALHOST) != 0;
             safeBrowsing = (frame.flags & RelayFrame.FLAG_SAFE_BROWSING) != 0;
             modes = new String(frame.modes, StandardCharsets.US_ASCII);

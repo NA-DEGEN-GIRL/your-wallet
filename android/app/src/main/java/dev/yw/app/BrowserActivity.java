@@ -93,6 +93,15 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable configured = this::configured;
     private final Runnable hideNote = this::hideNote;
+    /**
+     * How long a browser whose link's CONFIG does not (yet) say the first-run notice was acknowledged waits for one
+     * that does before it closes (2026-12-07 A4-11, spec/15 §7.4, §18 111 (2)): the wallet sends that CONFIG before it
+     * starts this Activity, but the CONFIG reaches an already linked {@code :browser} over the relay binder while the
+     * start goes through the system, so the Activity can be created first (seen on the API 37 emulator).
+     */
+    private static final long NOTICE_WAIT_MS = 5_000;
+    private final Runnable noNotice = this::finish;
+    private boolean noticeWait;
     private BrowserLink link;
     private BrowserTexts texts = BrowserTexts.NONE;
     private boolean debuggable;
@@ -113,6 +122,8 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
     private Button reload;
     private Button tabList;
     private Button newTab;
+    /** Sends the tab's address to the wallet's bookmarks (2026-12-07 A4-11, spec/15 §7.1). */
+    private Button bookmark;
     private TextView note;
     private FrameLayout page;
     /** What covers the page now (a dialog, the tab list, the download question), or null. */
@@ -200,6 +211,21 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
             oldWebView();
             return;
         }
+        // 2026-12-07 A4-11 (spec/15 §7.4, §18 111 (2)): no frame and no first tab before the wallet's first-run
+        // notice was acknowledged (RelayFrame FLAG_NOTICE): nothing to press, no page. The wallet starts this
+        // Activity only after the notice and sends the CONFIG that says so first; that CONFIG may come right after
+        // this Activity was made, so it waits NOTICE_WAIT_MS for it (each CONFIG comes here again) and then closes —
+        // a browser the system brings back from the recent apps, or any other start before the notice, shows nothing.
+        // (Before this fix, the same day: finish() at once, which closed the browser the notice's own button opened
+        // whenever :browser was already linked.)
+        if (!opened && !link.noticed()) {
+            if (!noticeWait) {
+                noticeWait = true;
+                main.postDelayed(noNotice, NOTICE_WAIT_MS);
+            }
+            return;
+        }
+        main.removeCallbacks(noNotice);
         if (address == null) {
             buildFrame();
         }
@@ -229,6 +255,12 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         String url = intent.getStringExtra(EXTRA_URL);
+        if (url != null && !opened && supported) {
+            // 2026-12-07 A4-11: a browser still waiting for its first CONFIG (or the notice's) opens this address as
+            // its first tab when it opens; before, the address was dropped.
+            pendingUrl = url;
+            return;
+        }
         if (url == null || !opened || !supported) {
             return;
         }
@@ -343,6 +375,8 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
             }
             redraw();
         });
+        bookmark = navButton(buttons);
+        bookmark.setOnClickListener(view -> bookmark());
         frame.addView(buttons);
         note = text("", 14, INK);
         note.setPadding(padding, padding / 2, padding, padding / 2);
@@ -373,6 +407,22 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         forward.setText(texts.get("FORWARD"));
         reload.setText(texts.get("RELOAD"));
         newTab.setText(texts.get("NEW_TAB"));
+        bookmark.setText(texts.get("BOOKMARK"));
+    }
+
+    /**
+     * The bookmark button (2026-12-07 A4-11, spec/15 §7.1): the current tab's committed https address goes to the wallet
+     * (RelayFrame BOOKMARK), which keeps it in its locked data; {@code :browser} keeps nothing. The wallet's screen says
+     * whether it was added.
+     */
+    private void bookmark() {
+        BrowserTab tab = tabs.current();
+        byte[] url = tab == null ? null : BrowserUrl.bookmark(tab.url());
+        if (url == null) {
+            showNote("BOOKMARK_NONE");
+            return;
+        }
+        showNote(link.bookmark(url) ? "BOOKMARK_SENT" : "BOOKMARK_FAILED");
     }
 
     /** The address bar, the buttons' states and the tab count for the tab shown. */
@@ -389,6 +439,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         // this Activity's own, so a second Activity showed "4/8" and an enabled button while 8 were open.
         tabList.setText(texts.fill("TABS", Integer.toString(openTabs()), Integer.toString(TabList.MAX)));
         newTab.setEnabled(canAddTab());
+        bookmark.setEnabled(tab != null && BrowserUrl.bookmark(tab.url()) != null);
     }
 
     /** The tabs open in {@code :browser} (every Activity's; at least this one's). */
@@ -1026,6 +1077,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
     @Override
     protected void onDestroy() {
         main.removeCallbacks(hideNote);
+        main.removeCallbacks(noNotice);
         if (dialogResult != null) {
             JsResult result = dialogResult;
             dialogResult = null;

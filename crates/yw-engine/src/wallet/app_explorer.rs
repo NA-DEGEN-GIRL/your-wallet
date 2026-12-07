@@ -178,12 +178,25 @@ impl Wallet {
     /// comes back as `Cmd::Opened` ([`Wallet::on_opened`]: the log and the band). Before, this
     /// called the launcher and went on with its `bool`. The host the band names is taken from
     /// the URL here and travels in the [`LinkTarget`].
-    fn open_explorer(&mut self, net: ExplorerNet, kind: LinkKind, value: &str) {
+    ///
+    /// 2026-12-07 (A4-11, spec/15 §7.1, §7.4, §18 64): on Android (`Services::in_app_browser`)
+    /// the link waits behind the in-app browser's first-run notice until it is acknowledged; it
+    /// is then built again here from the template ([`Wallet::open_in_browser`]), so no kept URL
+    /// is opened. The shell opens it in a new in-app browser tab. Windows is unchanged.
+    pub(crate) fn open_explorer(&mut self, net: ExplorerNet, kind: LinkKind, value: &str) {
         let Some(url) = self.explorer_url(net, kind, value) else {
             self.info = Some(text::EXPLORER_NONE.get(self.settings.language).to_owned());
             self.refresh();
             return;
         };
+        if !self.browser_notice_acked() {
+            self.open_in_browser(crate::wallet::app_browser::BrowserOpen::Explorer {
+                net,
+                kind,
+                value: value.to_owned(),
+            });
+            return;
+        }
         let host = explorer::url_host(&url);
         self.emit(Effect::OpenUrl {
             url,

@@ -134,6 +134,7 @@ impl Run {
                 seen_all: false,
                 biometrics,
                 session_localhost: false,
+                in_app_browser: false,
             },
             true,
             Settings::default(),

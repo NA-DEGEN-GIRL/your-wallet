@@ -1485,6 +1485,10 @@
 | OLD_WEBVIEW_TITLE | WebView를 업데이트하세요 | Update WebView |
 | OLD_WEBVIEW_BODY | 이 기기의 Android System WebView에는 앱 내 브라우저가 쓰는 기능(문서 시작 스크립트, 메시지 리스너, 따로 된 렌더러 프로세스)이 없어 브라우저를 열지 않습니다. Play 스토어에서 Android System WebView를 업데이트한 뒤 다시 여세요. 지갑의 다른 기능은 그대로 쓸 수 있습니다. | This device's Android System WebView lacks what the in-app browser needs (document-start scripts, message listeners, a separate renderer process), so the browser does not open. Update Android System WebView in the Play Store, then open it again. The rest of the wallet works as before. |
 | CLOSE | 닫기 | Close |
+| BOOKMARK | 북마크 | Bookmark |
+| BOOKMARK_SENT | 지갑으로 보냈습니다. 넣었는지는 지갑 화면에 나옵니다. | Sent to the wallet. The wallet's screen says whether it was added. |
+| BOOKMARK_NONE | https 주소의 페이지만 북마크에 넣을 수 있습니다. | Only a page with an https address can be bookmarked. |
+| BOOKMARK_FAILED | 지갑에 보내지 못했습니다. 잠시 뒤 다시 하세요. | Could not send it to the wallet. Try again in a moment. |
 
 <!-- catalogue: yw_engine::btc::text -->
 
@@ -2211,6 +2215,18 @@
 | COMPAT_PHANTOM | Phantom처럼 | Like Phantom |
 | COMPAT_UNISAT | UniSat처럼 | Like UniSat |
 | COMPAT_XVERSE | Xverse처럼 | Like Xverse |
+| BOOKMARKS_TITLE | 북마크 | Bookmarks |
+| BOOKMARKS_HELP | 브라우저 위쪽의 '북마크' 단추로 넣은 https 주소입니다. 지갑의 잠긴 데이터에만 저장되고, 열면 새 탭에서 열립니다. | https addresses added with the browser's 'Bookmark' button at the top. They are kept only in the wallet's locked data, and each opens in a new tab. |
+| BOOKMARKS_NONE | 북마크가 없습니다. | No bookmarks. |
+| BOOKMARKS_LOCKED | 잠금을 해제하면 북마크가 보입니다. | Unlock the wallet to see the bookmarks. |
+| BOOKMARK_OPEN | 열기 | Open |
+| BOOKMARK_REMOVE | 삭제 | Delete |
+| BROWSER_NOTICE_TITLE | 앱 내 브라우저를 열기 전에 | Before you open the in-app browser |
+| BROWSER_NOTICE_APPROVAL | 웹 페이지 안의 어떤 단추도 승인이 아닙니다. 사이트가 연결이나 서명을 요청하면 이 앱의 승인 화면이 브라우저 위에 따로 뜨고, 승인은 그 화면에서만 합니다. 지갑처럼 보이는 페이지라도 그 안에 비밀번호나 복구 단어를 넣지 마세요. | No button inside a web page is an approval. When a site asks to connect or sign, this app's own approval screen opens over the browser, and you approve only there. Even if a page looks like the wallet, never type your password or recovery words into it. |
+| BROWSER_NOTICE_ORIGIN | 주소창에서 사이트 주소를 확인하세요. 승인 화면에도 요청한 사이트의 주소가 나옵니다. | Check the site's address in the address bar. The approval screen also shows the address of the site that asked. |
+| BROWSER_NOTICE_SAFE_BROWSING | Safe Browsing이 켜져 있으면(기본값), Google Play 서비스가 있는 기기에서는 여는 주소를 위험한 사이트 목록과 대조하려고 주소 해시의 앞부분이 Google로 갑니다. 설정 → 브라우저·정보 → 앱 내 브라우저에서 끌 수 있습니다. | While Safe Browsing is on (the default), on a device with Google Play services the start of a hash of each address you open goes to Google to check it against its list of dangerous sites. You can turn it off in Settings → Browser · info → In-app browser. |
+| BROWSER_NOTICE_OK | 확인하고 열기 | I understand, open |
+| BROWSER_NOTICE_CLOSE | 닫기 | Close |
 | SAFE_BROWSING | Safe Browsing (위험한 사이트 경고) | Safe Browsing (warn about dangerous sites) |
 | SAFE_BROWSING_HELP | 켜 두기를 권합니다. 여는 주소를 Google의 위험한 사이트 목록과 대조해 피싱·악성 사이트면 경고 화면을 먼저 보입니다. 대조하려고 주소의 해시 일부가 Google로 갑니다. 끄면 이 경고가 없습니다. 바꾸면 열린 탭에도 곧바로 적용됩니다. | Keeping this on is recommended. Addresses you open are checked against Google's list of dangerous sites, and a phishing or malware site shows a warning page first. For the check, part of a hash of the address goes to Google. When off, there is no such warning. A change applies to open tabs at once. |
 | BROWSER_WIPE | 사이트 데이터 지우기 | Clear site data |
@@ -4128,6 +4144,12 @@
 | TIMEOUT_MNEMONICS | (설정 → 복구 단어에서 다시 볼 수 있습니다) | (Settings → Recovery words shows them again) |
 | IDLE_WIPED | 오래 입력이 없어 입력하던 비밀번호·복구 단어·개인키를 지웠습니다. 처음부터 다시 진행하세요. | Nothing was typed for a long time, so the password, recovery words and private key being entered were erased. Start again from the beginning. |
 | BROWSER_WIPED | 앱 내 브라우저의 사이트 데이터(쿠키, 사이트 저장소, 캐시, 입력 기록)를 지웁니다. 브라우저가 열려 있으면 지금, 아니면 다음에 열 때 지웁니다. 지갑의 파일과 연결된 사이트 목록은 그대로입니다. | The in-app browser's site data (cookies, site storage, cache, form data) is being cleared: now if the browser is open, otherwise the next time it opens. The wallet's files and the connected-site list stay as they are. |
+| BOOKMARK_ADDED | 북마크에 넣었습니다. 설정 → 브라우저·정보 → 앱 내 브라우저에서 열거나 지울 수 있습니다. | Bookmarked. You can open or delete it in Settings → Browser · info → In-app browser. |
+| BOOKMARK_EXISTS | 이미 북마크에 있는 주소입니다. | This address is already bookmarked. |
+| BOOKMARK_FULL | 북마크는 {0}개까지입니다. 하나를 지운 뒤 다시 넣으세요. | There can be at most {0} bookmarks. Delete one, then add it again. |
+| BOOKMARK_REFUSED | 이 주소는 북마크에 넣을 수 없습니다. https 주소만 넣을 수 있습니다. | This address cannot be bookmarked. Only https addresses can be. |
+| BOOKMARK_LOCKED | 북마크는 지갑의 잠긴 데이터에 저장됩니다. 잠금을 해제한 뒤 다시 넣으세요. | Bookmarks are kept in the wallet's locked data. Unlock the wallet, then add it again. |
+| BOOKMARK_REMOVED | 북마크를 지웠습니다. | Deleted the bookmark. |
 | PASSPHRASE_FOR | 복구 단어 {0}개 중 {1}번째의 passphrase를 입력하세요. | Enter the passphrase of recovery phrase {1} of {0}. |
 | LOADING | 불러오는 중… | Loading… |
 | RECOVERED_KEPT |  열리지 않던 지갑 파일은 데이터 폴더에 {0} 이름으로 옮겨 두었습니다. 직접 되돌리는 방법은 복구 안내(recovery-guide)를 보세요. |  The wallet file that would not open was moved in the data folder to the name {0}. To undo this yourself, see the recovery guide (recovery-guide). |

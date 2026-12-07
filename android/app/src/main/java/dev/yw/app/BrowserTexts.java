@@ -79,8 +79,12 @@ final class BrowserTexts {
         }
         // 2026-12-06 A4-8b: Safe Browsing (spec/15 §7.3); a missing or odd value is on (the safer side).
         Boolean safeBrowsing = Json.bool(frame, "sb");
+        // 2026-12-07 A4-11 (spec/15 §7.4): the first-run notice's acknowledgement; a missing or odd value is not
+        // acknowledged (the safer side: no first tab).
+        Boolean notice = Json.bool(frame, "notice");
         int flags = (localhost ? RelayFrame.FLAG_LOCALHOST : 0)
-                | (safeBrowsing == null || safeBrowsing ? RelayFrame.FLAG_SAFE_BROWSING : 0);
+                | (safeBrowsing == null || safeBrowsing ? RelayFrame.FLAG_SAFE_BROWSING : 0)
+                | (notice != null && notice ? RelayFrame.FLAG_NOTICE : 0);
         return RelayFrame.config(flags, modeBytes, texts);
     }
 

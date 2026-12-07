@@ -241,6 +241,17 @@ pub mod ids {
     pub const SAFE_BROWSING_TOGGLE: u16 = 16_810;
     /// Settings → 기타 `앱 내 브라우저` `사이트 데이터 지우기` (Android only, above).
     pub const BROWSER_WIPE: u16 = 16_811;
+    /// The in-app browser's first-run notice `확인하고 열기` (2026-12-07 A4-11, spec/15 §7.4;
+    /// Android only, as above).
+    pub const BROWSER_NOTICE_OK: u16 = 16_812;
+    /// The first-run notice's `닫기` (Android only, as above).
+    pub const BROWSER_NOTICE_CANCEL: u16 = 16_813;
+    /// Settings → 브라우저·정보 `앱 내 브라우저` a bookmark's `열기` (2026-12-07 A4-11, spec/15
+    /// §7.1; Android only, as above): `BOOKMARK_OPEN_BASE` + its row (at most 50 rows,
+    /// `yw_engine::browser::bookmark::MAX_BOOKMARKS`).
+    pub const BOOKMARK_OPEN_BASE: u16 = 16_820;
+    /// A bookmark's `삭제` (Android only, as above): `BOOKMARK_REMOVE_BASE` + its row.
+    pub const BOOKMARK_REMOVE_BASE: u16 = 16_870;
 
     /// Every fixed id of this module (`ui::command_ids` checks them against all ranges).
     pub const FIXED: &[u16] = &[
@@ -554,6 +565,10 @@ pub mod ids {
             CorePress::BrowserMode(choice) => BROWSER_MODE_BASE.wrapping_add(choice as u16),
             CorePress::SafeBrowsingToggle(_) => SAFE_BROWSING_TOGGLE,
             CorePress::BrowserWipe => BROWSER_WIPE,
+            CorePress::BrowserNoticeOk => BROWSER_NOTICE_OK,
+            CorePress::BrowserNoticeCancel => BROWSER_NOTICE_CANCEL,
+            CorePress::BookmarkOpen(Row(row)) => BOOKMARK_OPEN_BASE.wrapping_add(row),
+            CorePress::BookmarkRemove(Row(row)) => BOOKMARK_REMOVE_BASE.wrapping_add(row),
             CorePress::Network(Row(row)) => NETWORK_BASE.wrapping_add(row),
             CorePress::Account(Row(row)) => ACCOUNT_BASE.wrapping_add(row),
             CorePress::RpcRowOpen(Row(row)) => RPC_ROW_OPEN_BASE.wrapping_add(row),

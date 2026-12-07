@@ -565,6 +565,13 @@ impl super::Screen<'_> {
     pub fn screen_model(&self) -> Vec<Item> {
         let lang = self.settings.language;
         let mut items = Vec::new();
+        // 2026-12-07 (A4-11, spec/15 §7.4): an open waiting behind the in-app browser's
+        // first-run notice draws the notice alone (Android only: nothing waits without
+        // `Services::in_app_browser`).
+        if self.browser_notice_pending() {
+            self.browser_notice(&mut items);
+            return items;
+        }
         if self.screen == Screen::Main {
             items.push(Item::Toolbar(
                 "Your Wallet".to_owned(),
@@ -2242,6 +2249,68 @@ impl super::Screen<'_> {
             text::BROWSER_WIPE.get(lang),
         )]));
         items.push(Item::Help(text::BROWSER_WIPE_HELP.get(lang).to_owned()));
+        self.bookmarks_part(items);
+        items.push(Item::CardEnd);
+    }
+
+    /// The bookmarks of `앱 내 브라우저` (2026-12-07 A4-11, spec/15 §7.1): each URL as kept
+    /// (checked https, graphic ASCII) with `열기` and `삭제`; only while unlocked, since the list
+    /// is in the sealed meta.
+    fn bookmarks_part(&self, items: &mut Vec<Item>) {
+        let lang = self.settings.language;
+        items.push(Item::Subtitle(text::BOOKMARKS_TITLE.get(lang).to_owned()));
+        items.push(Item::Help(text::BOOKMARKS_HELP.get(lang).to_owned()));
+        let meta = self
+            .meta
+            .as_ref()
+            .filter(|_| matches!(self.mode, AppMode::Unlocked { .. }));
+        let Some(meta) = meta else {
+            items.push(Item::Muted(text::BOOKMARKS_LOCKED.get(lang).to_owned()));
+            return;
+        };
+        if meta.bookmarks.is_empty() {
+            items.push(Item::Muted(text::BOOKMARKS_NONE.get(lang).to_owned()));
+            return;
+        }
+        for (index, bookmark) in meta.bookmarks.iter().enumerate() {
+            let row = Row(u16::try_from(index).unwrap_or(u16::MAX));
+            items.push(Item::Text(bookmark.url().to_owned()));
+            items.push(Item::Row(vec![
+                Ctl::button(CorePress::BookmarkOpen(row), text::BOOKMARK_OPEN.get(lang)),
+                Ctl::button(
+                    CorePress::BookmarkRemove(row),
+                    text::BOOKMARK_REMOVE.get(lang),
+                ),
+            ]));
+        }
+    }
+
+    /// The in-app browser's first-run notice (2026-12-07 A4-11, spec/15 §7.4, §18 5): approvals
+    /// only on the wallet's own approval screen, the address bar's site, and what Safe Browsing
+    /// sends and where it is turned off.
+    fn browser_notice(&self, items: &mut Vec<Item>) {
+        let lang = self.settings.language;
+        items.push(Item::Gap(24));
+        items.push(Item::CardStart(Some(
+            text::BROWSER_NOTICE_TITLE.get(lang).to_owned(),
+        )));
+        items.push(Item::Text(
+            text::BROWSER_NOTICE_APPROVAL.get(lang).to_owned(),
+        ));
+        items.push(Item::Text(text::BROWSER_NOTICE_ORIGIN.get(lang).to_owned()));
+        items.push(Item::Help(
+            text::BROWSER_NOTICE_SAFE_BROWSING.get(lang).to_owned(),
+        ));
+        items.push(Item::Row(vec![
+            Ctl::button(
+                CorePress::BrowserNoticeOk,
+                text::BROWSER_NOTICE_OK.get(lang),
+            ),
+            Ctl::button(
+                CorePress::BrowserNoticeCancel,
+                text::BROWSER_NOTICE_CLOSE.get(lang),
+            ),
+        ]));
         items.push(Item::CardEnd);
     }
 

@@ -1650,6 +1650,213 @@ const fn family_name(family: Family) -> &'static str {
     }
 }
 
+/// What the in-app browser opens once its first-run notice is acknowledged (2026-12-07 A4-11,
+/// spec/15 §7.4; `Wallet::browser_pending`). `Debug` names the kind only, never a URL or value.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum BrowserOpen {
+    /// The main screen's browser button.
+    Front,
+    /// A bookmark (its checked URL).
+    Bookmark(String),
+    /// A block-explorer link: built again from the wallet's own template when it opens
+    /// (`Wallet::open_explorer`), never from a URL kept here.
+    Explorer {
+        /// The network.
+        net: crate::explorer::ExplorerNet,
+        /// Transaction or address page.
+        kind: crate::explorer::LinkKind,
+        /// The hash or address (the network's character set, checked by `build_url`).
+        value: String,
+    },
+}
+
+impl core::fmt::Debug for BrowserOpen {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str(match self {
+            Self::Front => "Front",
+            Self::Bookmark(_) => "Bookmark",
+            Self::Explorer { .. } => "Explorer",
+        })
+    }
+}
+
+/// The in-app browser's first-run notice and bookmarks (2026-12-07 A4-11, spec/15 §7.1, §7.4,
+/// §18 111; Android only: every fn here does nothing without `Services::in_app_browser`, which
+/// Windows leaves off).
+impl Wallet {
+    /// Whether the first-run notice was acknowledged: in this process, or in the meta (always
+    /// on a shell without the in-app browser).
+    #[must_use]
+    pub fn browser_notice_acked(&self) -> bool {
+        !self.services.in_app_browser
+            || self.browser_notice_seen
+            || self.meta.as_ref().is_some_and(|meta| meta.browser_notice)
+    }
+
+    /// Opens `open` now when the notice was acknowledged, else keeps it and draws the notice
+    /// (the screen shows only the notice while one waits, `Wallet::browser_notice_pending`).
+    pub(crate) fn open_in_browser(&mut self, open: BrowserOpen) {
+        if !self.services.in_app_browser {
+            return;
+        }
+        if !self.browser_notice_acked() {
+            self.browser_pending = Some(open);
+            self.refresh();
+            return;
+        }
+        match open {
+            BrowserOpen::Front => self.emit(crate::effect::Effect::OpenBrowser { url: None }),
+            BrowserOpen::Bookmark(url) => {
+                self.emit(crate::effect::Effect::OpenBrowser { url: Some(url) });
+            }
+            BrowserOpen::Explorer { net, kind, value } => self.open_explorer(net, kind, &value),
+        }
+    }
+
+    /// Whether an open waits behind the notice (the screen draws the notice only).
+    #[must_use]
+    pub(crate) const fn browser_notice_pending(&self) -> bool {
+        self.browser_pending.is_some()
+    }
+
+    /// The notice's `확인하고 열기`: acknowledged for this process and, with an unlocked meta,
+    /// for good (else the meta takes it at its next load, [`Self::browser_notice_meta_loaded`]);
+    /// then the waiting open.
+    pub(crate) fn browser_notice_ok(&mut self) {
+        let Some(open) = self.browser_pending.take() else {
+            self.refresh();
+            return;
+        };
+        self.browser_notice_seen = true;
+        if let Some(meta) = self.meta.as_mut()
+            && !meta.browser_notice
+        {
+            meta.browser_notice = true;
+            self.save_meta();
+        }
+        logging::info("app", "browser.notice_ok", &[]);
+        self.open_in_browser(open);
+        self.refresh();
+    }
+
+    /// The notice's `닫기`: nothing opens, and the notice shows again at the next open.
+    pub(crate) fn browser_notice_cancel(&mut self) {
+        self.browser_pending = None;
+        self.refresh();
+    }
+
+    /// A meta was loaded: an acknowledgement of this process goes into it, and its own into the
+    /// process.
+    pub(crate) fn browser_notice_meta_loaded(&mut self) {
+        if !self.services.in_app_browser {
+            return;
+        }
+        let Some(meta) = self.meta.as_mut() else {
+            return;
+        };
+        if meta.browser_notice {
+            self.browser_notice_seen = true;
+        } else if self.browser_notice_seen {
+            meta.browser_notice = true;
+            self.save_meta();
+        }
+    }
+
+    /// `Cmd::Browser`: the main screen's browser button, or a bookmark `:browser` sent.
+    pub(crate) fn on_browser_step(&mut self, step: crate::cmd::BrowserStep) {
+        if !self.services.in_app_browser {
+            return;
+        }
+        match step {
+            crate::cmd::BrowserStep::Open => self.open_in_browser(BrowserOpen::Front),
+            crate::cmd::BrowserStep::Bookmark(url) => self.bookmark_from_browser(&url),
+        }
+    }
+
+    /// `:browser`'s `북마크` (spec/15 §7.1): checked by the address bar's rules, kept only in
+    /// the unlocked meta. The log line names the outcome only, never the URL.
+    fn bookmark_from_browser(&mut self, url: &str) {
+        use crate::browser::bookmark::{AddOutcome, MAX_BOOKMARKS, check_url};
+        let lang = self.settings.language;
+        let unlocked = matches!(self.mode, AppMode::Unlocked { .. });
+        let (word, text, tone) = match check_url(url) {
+            Err(_) => (
+                "refused",
+                crate::wallet::text::BOOKMARK_REFUSED.get(lang).to_owned(),
+                crate::screen::Tone::Warn,
+            ),
+            Ok(bookmark) => match self.meta.as_mut() {
+                Some(meta) if unlocked && self.wait.meta_failed.is_none() => {
+                    match meta.bookmarks.add(bookmark) {
+                        AddOutcome::Added => {
+                            self.save_meta();
+                            (
+                                "added",
+                                crate::wallet::text::BOOKMARK_ADDED.get(lang).to_owned(),
+                                crate::screen::Tone::Info,
+                            )
+                        }
+                        AddOutcome::Exists => (
+                            "exists",
+                            crate::wallet::text::BOOKMARK_EXISTS.get(lang).to_owned(),
+                            crate::screen::Tone::Info,
+                        ),
+                        AddOutcome::Full => (
+                            "full",
+                            crate::wallet::text::BOOKMARK_FULL
+                                .fill(lang, [&MAX_BOOKMARKS.to_string()]),
+                            crate::screen::Tone::Warn,
+                        ),
+                    }
+                }
+                _ => (
+                    "locked",
+                    crate::wallet::text::BOOKMARK_LOCKED.get(lang).to_owned(),
+                    crate::screen::Tone::Warn,
+                ),
+            },
+        };
+        logging::info("app", "browser.bookmark", &[("result", Field::Word(word))]);
+        self.notice(text, tone);
+        self.refresh();
+    }
+
+    /// A bookmark's `열기` (its row as drawn): opens it in a new tab, behind the notice.
+    pub(crate) fn bookmark_open(&mut self, row: usize) {
+        let url = self
+            .meta
+            .as_ref()
+            .filter(|_| matches!(self.mode, AppMode::Unlocked { .. }))
+            .and_then(|meta| meta.bookmarks.get(row))
+            .map(|bookmark| bookmark.url().to_owned());
+        if let Some(url) = url {
+            self.open_in_browser(BrowserOpen::Bookmark(url));
+        }
+    }
+
+    /// A bookmark's `삭제`.
+    pub(crate) fn bookmark_remove(&mut self, row: usize) {
+        if !self.services.in_app_browser
+            || !matches!(self.mode, AppMode::Unlocked { .. })
+            || self.wait.meta_failed.is_some()
+        {
+            return;
+        }
+        let removed = self
+            .meta
+            .as_mut()
+            .and_then(|meta| meta.bookmarks.remove(row))
+            .is_some();
+        if removed {
+            self.save_meta();
+            let text = crate::wallet::text::BOOKMARK_REMOVED
+                .get(self.settings.language)
+                .to_owned();
+            self.notice(text, crate::screen::Tone::Info);
+        }
+        self.refresh();
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::{GRANT_WRITE_INTERVAL_MS, GrantWrite};

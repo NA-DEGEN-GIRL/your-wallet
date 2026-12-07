@@ -135,6 +135,25 @@ final class UiWire {
         return utf8("{\"t\":\"timer\",\"id\":" + Json.quote(id) + "}");
     }
 
+    /**
+     * {@code {"t":"b_open"}}: the main screen's browser button (2026-12-07 A4-11, spec/15 §7.1, §7.4). Rust opens the
+     * browser with the frame {@code b_open}, after its first-run notice; before, the button started it itself.
+     */
+    static byte[] browserOpen() {
+        return utf8("{\"t\":\"b_open\"}");
+    }
+
+    /**
+     * {@code {"t":"b_mark","url":"…"}}: a bookmark {@code :browser} sent (2026-12-07 A4-11), or null when {@code url}
+     * is not 1 to {@link RelayFrame#BOOKMARK_MAX} bytes of printable ASCII.
+     */
+    static byte[] bookmark(byte[] url) {
+        if (!RelayFrame.bookmarkShape(url)) {
+            return null;
+        }
+        return utf8("{\"t\":\"b_mark\",\"url\":" + Json.quote(new String(url, StandardCharsets.US_ASCII)) + "}");
+    }
+
     /** {@code {"t":"events"}}: the answer to the workers' doorbell frame (2026-11-25 A2-8; yw-android ui_host). */
     static byte[] events() {
         return utf8("{\"t\":\"events\"}");
