@@ -847,7 +847,11 @@ test("a blackholed send is held, never recorded and unknown to the chain", async
 
 // 2026-12-07 A4-12: `slowread` answers every read the same as the plain path, only `slowReadMs` late (7 s by default,
 // under the app's 10 s receive limit); a client that gave up first gets nothing.
+// 2026-12-08 A4-12 review: the closed client is checked on the server's side — a send in it is never taken (no
+// `state.sends` entry, no recorded send line) after the held time passed; before, only the client's own close was seen,
+// which holds whatever the server does. A send the late answer takes is recorded like any other.
 test("a slow read is the plain chain's answer, held slowReadMs (2026-12-07 A4-12)", async () => {
+  const recorded = [];
   await withServer(async ({ port, state }) => {
     assert.equal(createMock().state.slowReadMs, 7_000);
     const plain = Date.now();
@@ -860,9 +864,9 @@ test("a slow read is the plain chain's answer, held slowReadMs (2026-12-07 A4-12
       assert.ok(took >= 380 && took < 1_500, `${method} took ${took} ms`);
     }
     const outcome = await new Promise((resolve) => {
-      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] });
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_sendRawTransaction", params: [`0x${BESU}`] });
       const request = httpsRequest({
-        host: BIND, port, servername: MOCK_HOST, ca: leaf.cert, method: "POST", path: "/evm/11155111/slowread", agent: false,
+        host: BIND, port, servername: MOCK_HOST, ca: leaf.cert, method: "POST", path: "/evm/4/slowread", agent: false,
         headers: { host: `${MOCK_HOST}:${port}`, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
       }, () => resolve("answered"));
       request.on("error", () => resolve("closed"));
@@ -870,8 +874,21 @@ test("a slow read is the plain chain's answer, held slowReadMs (2026-12-07 A4-12
       request.end(body);
     });
     assert.equal(outcome, "closed");
-    assert.equal(state.requests.filter((entry) => entry.path === "/evm/11155111/slowread").length, 3);
-  }, { slowReadMs: 400 });
+    await new Promise((done) => { setTimeout(done, 700); });
+    assert.deepEqual(state.sends, []);
+    assert.deepEqual(recorded.filter((line) => line.send !== undefined), []);
+    // The same send on an open connection: answered late with its hash, taken once and recorded.
+    const started = Date.now();
+    const hash = await result(port, "/evm/4/slowread", "eth_sendRawTransaction", [`0x${BESU}`]);
+    assert.ok(Date.now() - started >= 380);
+    assert.equal(hash, `0x${hex(keccak256(Buffer.from(BESU, "hex")))}`);
+    assert.deepEqual(state.sends.map(({ kind, network, id: sent }) => [kind, network, sent]), [["evm", 4, hash]]);
+    const sendLines = recorded.filter((line) => line.send !== undefined);
+    assert.deepEqual(sendLines.map(({ send, network, id: sent }) => [send, network, sent]), [["evm", 4, hash]]);
+    assert.equal(sendLines[0].n, state.requests.at(-1).n);
+    assert.equal(state.requests.filter((entry) => entry.path === "/evm/11155111/slowread").length, 2);
+    assert.equal(state.requests.filter((entry) => entry.path === "/evm/4/slowread").length, 2);
+  }, { slowReadMs: 400, record: (line) => recorded.push(line) });
 });
 
 test("requests never change another network's or another server's state", () => {

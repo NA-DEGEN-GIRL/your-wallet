@@ -1100,14 +1100,22 @@ export function createMock(options = {}) {
         return;
       }
       // 2026-12-07 A4-12: `/evm/<chain>/slowread` is the same chain whose every answer comes `slowReadMs` (7 s) late; the
-      // answer is computed when it is sent, and a client that closed first gets nothing.
+      // answer is computed when it is sent, and a client that closed first gets nothing (its request is never run, so a send
+      // in it is never taken).
+      // 2026-12-08 A4-12 review: a send the late answer takes goes to `options.record` too; before, the record loop after
+      // `route()` ran before the timer, so such a send was in `/control/log` but never in the recorded log.
       if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && (rest.length === 0 || (rest.length === 1 && ["nosim", "regenesis", "slowread", ...HELD_PATHS].includes(rest[0])))) {
         const answer = () => rpc((method, params) => {
           if (rest[0] === "nosim" && method === "eth_simulateV1") throw unknownMethod();
           return evm(state, Number(network), method, params, rest[0] === "regenesis" ? "regenesis" : "");
         });
         if (rest[0] === "slowread") {
-          const timer = setTimeout(() => { if (!response.destroyed && !response.headersSent) answer(); }, state.slowReadMs);
+          const timer = setTimeout(() => {
+            if (response.destroyed || response.headersSent) return;
+            const at = state.sends.length;
+            answer();
+            for (const sent of state.sends.slice(at)) options.record?.({ n: entry.n, send: sent.kind, network: sent.network, id: sent.id });
+          }, state.slowReadMs);
           response.on("close", () => clearTimeout(timer));
         } else answer();
       }
