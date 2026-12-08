@@ -20,6 +20,11 @@ export const GUEST = "10.0.2.2";
 export const DEFAULT_PORT = 18443;
 const MAX_BODY = 1_048_576;
 const CONFIRM_MS = 4_000;
+// 2026-12-07 A4-12 (spec/09 §2.6, spec/15 §7.6): `/evm/<chain>/slowread` holds every answer this long — well under the
+// app's 10 s per-call deadline (yw-engine `CALL_DEADLINE_MS`, which on the lab emulator also counts its own slow I/O: 9.5 s
+// was a timeout there), so each read of the in-app browser keeps one of its read workers for about 7 s and a document's
+// queued reads reach the 60 s read deadline.
+const SLOW_READ_MS = 7_000;
 
 // The leaf certificate's names. `wrong.mock.test` is served with this leaf but is not in it; `untrusted.mock.test` gets a
 // leaf of a CA that is in no store. The fixed hosts are the live hosts the app knows by itself (spec/04 §6.1, spec/08 §4,
@@ -80,7 +85,7 @@ const unknownMethod = () => new RpcError(-32601, "the method does not exist");
 
 function freshState(options) {
   return {
-    started: Date.now(), confirmMs: options.confirmMs ?? CONFIRM_MS, requests: [], sends: [],
+    started: Date.now(), confirmMs: options.confirmMs ?? CONFIRM_MS, slowReadMs: options.slowReadMs ?? SLOW_READ_MS, requests: [], sends: [],
     evm: new Map(), sol: new Map(), btc: new Map(), zec: new Map(), hc: [], solHeldAt: null, solHeldMs: 0, refused: [], simExtra: false, regenesis: false,
   };
 }
@@ -1094,11 +1099,17 @@ export function createMock(options = {}) {
         response.on("close", () => clearTimeout(timer));
         return;
       }
-      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && (rest.length === 0 || (rest.length === 1 && ["nosim", "regenesis", ...HELD_PATHS].includes(rest[0])))) {
-        rpc((method, params) => {
+      // 2026-12-07 A4-12: `/evm/<chain>/slowread` is the same chain whose every answer comes `slowReadMs` (7 s) late; the
+      // answer is computed when it is sent, and a client that closed first gets nothing.
+      if (root === "evm" && /^[1-9]\d{0,9}$/u.test(network ?? "") && (rest.length === 0 || (rest.length === 1 && ["nosim", "regenesis", "slowread", ...HELD_PATHS].includes(rest[0])))) {
+        const answer = () => rpc((method, params) => {
           if (rest[0] === "nosim" && method === "eth_simulateV1") throw unknownMethod();
           return evm(state, Number(network), method, params, rest[0] === "regenesis" ? "regenesis" : "");
         });
+        if (rest[0] === "slowread") {
+          const timer = setTimeout(() => { if (!response.destroyed && !response.headersSent) answer(); }, state.slowReadMs);
+          response.on("close", () => clearTimeout(timer));
+        } else answer();
       }
       else if (root === "sol" && Object.hasOwn(SOL_GENESIS, network ?? "") && (rest.length === 0 || (rest.length === 1 && ["drop", ...HELD_PATHS].includes(rest[0])))) {
         rpc((method, params) => solana(state, network, method, params, rest[0] ?? ""));

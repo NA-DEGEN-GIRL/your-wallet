@@ -845,6 +845,35 @@ test("a blackholed send is held, never recorded and unknown to the chain", async
   });
 });
 
+// 2026-12-07 A4-12: `slowread` answers every read the same as the plain path, only `slowReadMs` late (7 s by default,
+// under the app's 10 s receive limit); a client that gave up first gets nothing.
+test("a slow read is the plain chain's answer, held slowReadMs (2026-12-07 A4-12)", async () => {
+  await withServer(async ({ port, state }) => {
+    assert.equal(createMock().state.slowReadMs, 7_000);
+    const plain = Date.now();
+    assert.equal(await result(port, "/evm/11155111", "eth_chainId"), "0xaa36a7");
+    assert.ok(Date.now() - plain < 300);
+    for (const [method, expected] of [["eth_chainId", /^0xaa36a7$/u], ["eth_blockNumber", /^0x[0-9a-f]+$/u]]) {
+      const started = Date.now();
+      assert.match(await result(port, "/evm/11155111/slowread", method), expected);
+      const took = Date.now() - started;
+      assert.ok(took >= 380 && took < 1_500, `${method} took ${took} ms`);
+    }
+    const outcome = await new Promise((resolve) => {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] });
+      const request = httpsRequest({
+        host: BIND, port, servername: MOCK_HOST, ca: leaf.cert, method: "POST", path: "/evm/11155111/slowread", agent: false,
+        headers: { host: `${MOCK_HOST}:${port}`, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      }, () => resolve("answered"));
+      request.on("error", () => resolve("closed"));
+      request.setTimeout(100, () => { request.destroy(); });
+      request.end(body);
+    });
+    assert.equal(outcome, "closed");
+    assert.equal(state.requests.filter((entry) => entry.path === "/evm/11155111/slowread").length, 3);
+  }, { slowReadMs: 400 });
+});
+
 test("requests never change another network's or another server's state", () => {
   const [first, second] = [createMock(), createMock()];
   first.state.sends.push(1);
