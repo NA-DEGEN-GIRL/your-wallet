@@ -112,6 +112,16 @@ pub enum CardJobError {
         /// The VERIFY was sent.
         pin_sent: bool,
     },
+    /// A one-tap card job ([`card_job`], 2026-12-08 A6-2 review, spec/10 §9.1) found the PIN of
+    /// card `serial` with one try left before its VERIFY: nothing was sent (only the read-only
+    /// counter read) and the approval is unused. The one-tap shell reads no counter before the
+    /// PIN is typed (that read would be a tap of its own), so the warning Windows shows before
+    /// the entry comes here, and the PIN goes to that card only when it is submitted again
+    /// (`last_try`).
+    PinLastTry {
+        /// The card whose PIN has one try left.
+        serial: u32,
+    },
 }
 
 impl CardJobError {
@@ -122,7 +132,7 @@ impl CardJobError {
             Self::Card(error)
             | Self::Enrol(EnrolError::Card(error) | EnrolError::Partial(error)) => Some(error),
             Self::Removed { .. } => Some(CardError::CardRemoved),
-            Self::NoCard | Self::Enrol(_) => None,
+            Self::NoCard | Self::Enrol(_) | Self::PinLastTry { .. } => None,
         }
     }
 
@@ -206,6 +216,10 @@ pub mod text {
         /// A one-tap card job whose card left after the PIN was sent (2026-12-08 A6-2).
         TAP_LOST_PIN = "YubiKey가 PIN을 확인하는 중에 떨어졌습니다. PIN 시도 1회가 쓰였을 수 있습니다. PIN을 다시 입력하고 끝날 때까지 대고 있으세요."
             / "The YubiKey left while checking the PIN. One PIN try may have been used. Enter the PIN again and hold the key until it is done.";
+        /// A one-tap card job that found one PIN try left and sent nothing (2026-12-08 A6-2
+        /// review, spec/10 §9.1).
+        TAP_LAST_TRY = "이 YubiKey의 PIN은 남은 시도가 1회입니다 — 한 번 더 틀리면 PIN이 잠깁니다. PIN은 보내지 않았습니다. 맞는 PIN인지 확인하고 다시 입력하면 그때 보냅니다."
+            / "This YubiKey's PIN has 1 try left — one more mistake locks the PIN. The PIN was not sent. Check it and enter it again; it is sent then.";
         BLOCKED_PUK_RESET = "PIV PUK이 잠겼습니다. 이제 PIV PIN이 잠기면 PIV 초기화(Solana 키 삭제) 말고는 방법이 없으니 PIV PIN을 잊지 마세요."
             / "The PIV PUK is locked. If the PIV PIN now locks, only a PIV reset (erases the Solana keys) is left, so do not forget the PIV PIN.";
     }
@@ -221,6 +235,7 @@ impl CardJobError {
             Self::Enrol(error) => error.text_in(lang),
             Self::Removed { pin_sent: false } => text::TAP_LOST.get(lang).to_owned(),
             Self::Removed { pin_sent: true } => text::TAP_LOST_PIN.get(lang).to_owned(),
+            Self::PinLastTry { .. } => text::TAP_LAST_TRY.get(lang).to_owned(),
         }
     }
 }
@@ -537,19 +552,31 @@ impl CardTransport for PinWatch<'_> {
 ///   SELECT, serial, recorded key, VERIFY, then `job` with [`CardSigner::Session`] on the same
 ///   card. VERIFY is the first frame that changes the card's state and goes out as late as it
 ///   can; a card that leaves before it is [`CardJobError::Removed`] `{ pin_sent: false }` (no
-///   try used), during it `{ pin_sent: true }`. The PIN is never sent twice for one check: the
-///   session ends with the first transport error (yw-android `card_io`). A card that leaves
-///   after the check is the signing step's own failure (the approval is spent and the failure
-///   reported, as for a card pulled during a Windows signature).
+///   try used), during it `{ pin_sent: true }` — any transport failure once the VERIFY went out
+///   counts as the card leaving (2026-12-08 A6-2 review: before, only `CardRemoved` did, and a
+///   tag lost in a VERIFY exchange that timed out said only "I/O error", not that a try may be
+///   used). The PIN is never sent again after a transport error: the session ends with it
+///   (yw-android `card_io`); a successful check is followed by one VERIFY per signature, with the
+///   same PIN ([`CardSigner::Session`]). A card that leaves after the check is the signing step's
+///   own failure (the approval is spent and the failure reported, as for a card pulled during a
+///   Windows signature).
+/// - The last try (one-tap only, 2026-12-08 A6-2 review, spec/10 §9.1): the one-tap shell reads no
+///   counter before the PIN is typed, so right before the VERIFY the job reads the PIN's tries
+///   left (read-only: `OpenPGP` `6E`/`C4`, PIV GET METADATA `80`, no reset needed). With one try
+///   left on a card other than `last_try` nothing more is sent: [`CardJobError::PinLastTry`]
+///   (the approval unused, W11 shows the warning) — the VERIFY goes to that card only when the
+///   person submits the PIN again (`last_try` = its serial). Windows reads the counters when W11
+///   opens and ignores `last_try` (unchanged).
 ///
 /// # Errors
 ///
-/// [`CardJobError::NoCard`], [`CardJobError::Card`] (PIN, wrong card), [`CardJobError::Removed`].
+/// [`CardJobError::NoCard`], [`CardJobError::Card`] (PIN, wrong card), [`CardJobError::Removed`],
+/// [`CardJobError::PinLastTry`].
 pub fn card_job<T>(
     source: &mut dyn CardSource,
     records: &[HwKeyRecord],
     role: KeyRole,
-    pin: &[u8],
+    (pin, last_try): (&[u8], Option<u32>),
     job: &mut dyn FnMut(&mut CardSigner<'_>) -> T,
 ) -> Result<T, CardJobError> {
     if !source.one_tap() {
@@ -563,11 +590,16 @@ pub fn card_job<T>(
     }
     let mut output = None;
     let mut pin_sent = false;
+    let mut held_back = None;
     let visited = on_card(source, records, role, &mut |transport, key| {
         let mut watch = PinWatch {
             inner: transport,
             sent: false,
         };
+        if last_try != Some(key.serial) && pin_tries_left(&mut watch, role)? == Some(1) {
+            held_back = Some(key.serial);
+            return Ok(());
+        }
         let checked = yw_core::yubikey::sign::check_pin(&mut watch, MODE, key, pin);
         pin_sent = watch.sent;
         checked?;
@@ -582,10 +614,42 @@ pub fn card_job<T>(
     if let Some(output) = output {
         return Ok(output);
     }
+    if let Some(serial) = held_back {
+        return Err(CardJobError::PinLastTry { serial });
+    }
     match visited {
         Err(CardJobError::Card(CardError::CardRemoved)) => Err(CardJobError::Removed { pin_sent }),
+        Err(CardJobError::Card(CardError::Transport(_))) if pin_sent => {
+            Err(CardJobError::Removed { pin_sent })
+        }
         Err(error) => Err(error),
         Ok(()) => Err(CardJobError::Card(CardError::Internal)),
+    }
+}
+
+/// The tries left of the PIN that signs for `role` ([`card_job`]'s last-try read, 2026-12-08 A6-2
+/// review): `OpenPGP` PW1 from the application data, the PIV PIN from GET METADATA `80` — both
+/// read-only, no try spent. `None` when the card does not say (a PIV firmware before 5.3 has no
+/// metadata: as on Windows, where the counter line is then missing too).
+///
+/// # Errors
+///
+/// A transport failure or a card that left ([`CardError::CardRemoved`]): nothing more is sent.
+fn pin_tries_left(
+    transport: &mut dyn CardTransport,
+    role: KeyRole,
+) -> Result<Option<u8>, CardError> {
+    let read = match role.curve() {
+        Curve::Secp256k1 => yw_core::yubikey::openpgp::OpenPgp::open(transport, MODE)
+            .map(|session| session.app.retries.first().copied()),
+        Curve::Ed25519 => yw_core::yubikey::piv::Piv::open(transport, MODE)
+            .and_then(|mut session| session.pin_metadata())
+            .map(|(_, retries)| Some(retries)),
+    };
+    match read {
+        Ok(left) => Ok(left),
+        Err(error @ (CardError::CardRemoved | CardError::Transport(_))) => Err(error),
+        Err(_) => Ok(None),
     }
 }
 
@@ -972,7 +1036,9 @@ impl CardJobError {
             Self::Enrol(EnrolError::Card(error) | EnrolError::Partial(error)) => {
                 kind.error_text_in(lang, error, context)
             }
-            Self::NoCard | Self::Enrol(_) | Self::Removed { .. } => self.text_in(lang),
+            Self::NoCard | Self::Enrol(_) | Self::Removed { .. } | Self::PinLastTry { .. } => {
+                self.text_in(lang)
+            }
         }
     }
 }
@@ -1994,6 +2060,13 @@ impl CardTransport for MockJob<'_> {
         }
         self.card.transmit(command)
     }
+
+    /// The emulator's link (2026-12-08 A6-2 review: a wrapper forwards `link`, yw-android
+    /// source check `every_card_transport_wrapper_forwards_its_link`; the emulator is a contact
+    /// card, so nothing changes).
+    fn link(&self) -> CardLink {
+        self.card.link()
+    }
 }
 
 impl CardSource for MockSource {
@@ -2350,6 +2423,9 @@ pub(crate) mod tap {
         On(u8),
         /// Right after the first frame with this instruction was answered.
         After(u8),
+        /// The first frame with this instruction reaches the card but its answer is lost to a
+        /// transport failure (a timed-out exchange, 2026-12-08 A6-2 review).
+        Fail(u8),
     }
 
     pub(crate) struct TapSource {
@@ -2415,6 +2491,13 @@ pub(crate) mod tap {
                 && ins == Some(cue)
             {
                 self.gone = Some(CardError::CardRemoved);
+            }
+            if let Leave::Fail(cue) = self.leave
+                && ins == Some(cue)
+            {
+                let error = CardError::Transport(TransportFault::Io);
+                self.gone = Some(error);
+                return Err(error);
             }
             answer
         }
@@ -2587,15 +2670,21 @@ mod one_tap_tests {
                 let sessions = Arc::clone(&source.sessions);
                 let sent = Arc::clone(&source.sent);
                 let mut runs = 0;
-                let made = card_job(&mut source, &records, role, b"123456", &mut |signer| {
-                    runs += 1;
-                    assert!(matches!(signer, CardSigner::Session { .. }));
-                    // The PIN was checked before the job (the approval is spent in it).
-                    let before = sent.lock().unwrap().clone();
-                    assert!(before.contains(&VERIFY), "{link:?} {sigs:?}");
-                    assert!(!before.iter().any(|ins| SIGN.contains(ins)));
-                    sign(signer, sigs)
-                })
+                let made = card_job(
+                    &mut source,
+                    &records,
+                    role,
+                    (b"123456", None),
+                    &mut |signer| {
+                        runs += 1;
+                        assert!(matches!(signer, CardSigner::Session { .. }));
+                        // The PIN was checked before the job (the approval is spent in it).
+                        let before = sent.lock().unwrap().clone();
+                        assert!(before.contains(&VERIFY), "{link:?} {sigs:?}");
+                        assert!(!before.iter().any(|ins| SIGN.contains(ins)));
+                        sign(signer, sigs)
+                    },
+                )
                 .unwrap()
                 .unwrap();
                 let expected = match sigs {
@@ -2636,7 +2725,7 @@ mod one_tap_tests {
             },
             &records,
             evm(),
-            b"123456",
+            (b"123456", None),
             &mut |signer| {
                 assert!(matches!(signer, CardSigner::Sessions { .. }));
                 sign(signer, Sigs::Btc(2))
@@ -2665,7 +2754,7 @@ mod one_tap_tests {
                 cards: Arc::clone(&cards),
             };
             let source: &mut dyn super::CardSource = if tap { &mut tapped } else { &mut windows };
-            card_job(source, &records, evm(), b"123456", &mut |signer| {
+            card_job(source, &records, evm(), (b"123456", None), &mut |signer| {
                 sign(signer, Sigs::Btc(3))
             })
             .unwrap()
@@ -2687,7 +2776,7 @@ mod one_tap_tests {
                 &mut TapSource::new(&cards, link),
                 &records,
                 evm(),
-                b"654321",
+                (b"654321", None),
                 &mut |_| unreachable!("the job runs only after the PIN check"),
             )
             .unwrap_err();
@@ -2709,20 +2798,22 @@ mod one_tap_tests {
             let retries = cards.lock().unwrap()[0].pgp_retries;
             let mut source = TapSource::new(&cards, link);
             source.leave = Leave::On(0xA4);
-            let error = card_job::<()>(&mut source, &records, evm(), b"123456", &mut |_| {
-                unreachable!("no job without the card")
-            })
-            .unwrap_err();
+            let error =
+                card_job::<()>(&mut source, &records, evm(), (b"123456", None), &mut |_| {
+                    unreachable!("no job without the card")
+                })
+                .unwrap_err();
             assert_eq!(error, CardJobError::Removed { pin_sent: false });
             assert!(!log(&cards).contains(&VERIFY));
             assert_eq!(cards.lock().unwrap()[0].pgp_retries, retries, "no try used");
 
             let mut source = TapSource::new(&cards, link);
             source.leave = Leave::On(VERIFY);
-            let error = card_job::<()>(&mut source, &records, evm(), b"123456", &mut |_| {
-                unreachable!("no job without the PIN check")
-            })
-            .unwrap_err();
+            let error =
+                card_job::<()>(&mut source, &records, evm(), (b"123456", None), &mut |_| {
+                    unreachable!("no job without the PIN check")
+                })
+                .unwrap_err();
             assert_eq!(error, CardJobError::Removed { pin_sent: true });
             assert_eq!(
                 error.text_in(yw_core::lang::Lang::Ko),
@@ -2733,10 +2824,16 @@ mod one_tap_tests {
             let mut source = TapSource::new(&cards, link);
             source.leave = Leave::After(VERIFY);
             let mut runs = 0;
-            let signed = card_job(&mut source, &records, evm(), b"123456", &mut |signer| {
-                runs += 1;
-                sign(signer, Sigs::Btc(2))
-            })
+            let signed = card_job(
+                &mut source,
+                &records,
+                evm(),
+                (b"123456", None),
+                &mut |signer| {
+                    runs += 1;
+                    sign(signer, Sigs::Btc(2))
+                },
+            )
             .unwrap();
             assert_eq!(
                 runs, 1,
@@ -2753,6 +2850,101 @@ mod one_tap_tests {
         }
     }
 
+    /// 2026-12-08 A6-2 review (spec/10 §9.1): a card whose PIN has one try left gets no VERIFY
+    /// on the first submit — only the read-only counter read — and the approval stays unused
+    /// (`PinLastTry` with that card's serial; the try is not spent). Confirmed for another card,
+    /// it is still held back; confirmed for this card, the VERIFY and the signature go. A
+    /// transport failure in the VERIFY says a try may be used. Windows reads the counters when
+    /// W11 opens and is unchanged (it sends the VERIFY; `last_try` is not read).
+    #[test]
+    fn a_last_try_card_gets_no_verify_until_it_is_confirmed() {
+        for (link, role, sigs) in [
+            (CardLink::Nfc, evm(), Sigs::Evm),
+            (CardLink::Contact, evm(), Sigs::Btc(2)),
+            (CardLink::Nfc, sol(), Sigs::Sol),
+            (CardLink::Contact, sol(), Sigs::Sol),
+        ] {
+            let (cards, records) = enrolled();
+            let left = |cards: &Arc<Mutex<Vec<MockCard>>>| {
+                let card = &cards.lock().unwrap()[0];
+                if role == evm() {
+                    card.pgp_retries[0]
+                } else {
+                    card.piv_retries
+                }
+            };
+            {
+                let card = &mut cards.lock().unwrap()[0];
+                card.pgp_retries[0] = 1;
+                card.piv_retries = 1;
+            }
+            for confirmed in [None, Some(SERIAL + 1)] {
+                let mut source = TapSource::new(&cards, link);
+                let sessions = Arc::clone(&source.sessions);
+                let error = card_job::<()>(
+                    &mut source,
+                    &records,
+                    role,
+                    (b"123456", confirmed),
+                    &mut |_| unreachable!("held back"),
+                )
+                .unwrap_err();
+                assert_eq!(error, CardJobError::PinLastTry { serial: SERIAL });
+                assert_eq!(sessions.load(Ordering::SeqCst), 1);
+                let ins = log(&cards);
+                assert!(!ins.contains(&VERIFY), "{link:?} {role:?} {ins:02X?}");
+                assert!(!ins.iter().any(|ins| SIGN.contains(ins)));
+                assert_eq!(left(&cards), 1, "no try spent");
+            }
+            let mut source = TapSource::new(&cards, link);
+            let made = card_job(
+                &mut source,
+                &records,
+                role,
+                (b"123456", Some(SERIAL)),
+                &mut |signer| sign(signer, sigs),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(made >= 1);
+            let ins = log(&cards);
+            let first_verify = ins.iter().position(|ins| *ins == VERIFY).unwrap();
+            let first_sign = ins.iter().position(|ins| SIGN.contains(ins)).unwrap();
+            assert!(first_verify < first_sign);
+            assert_eq!(left(&cards), 3, "the right PIN resets the counter");
+        }
+        // A tag lost during the confirmed VERIFY's exchange (a transport failure, not only
+        // `CardRemoved`): a try may be used, said so.
+        let (cards, records) = enrolled();
+        cards.lock().unwrap()[0].pgp_retries[0] = 1;
+        let mut source = TapSource::new(&cards, CardLink::Nfc);
+        source.leave = Leave::Fail(VERIFY);
+        let error = card_job::<()>(
+            &mut source,
+            &records,
+            evm(),
+            (b"123456", Some(SERIAL)),
+            &mut |_| unreachable!("no job without the PIN check"),
+        )
+        .unwrap_err();
+        assert_eq!(error, CardJobError::Removed { pin_sent: true });
+        // Windows: unchanged, the VERIFY goes (the counter was shown when W11 opened).
+        let (cards, records) = enrolled();
+        cards.lock().unwrap()[0].pgp_retries[0] = 1;
+        card_job(
+            &mut MockSource {
+                cards: Arc::clone(&cards),
+            },
+            &records,
+            evm(),
+            (b"123456", None),
+            &mut |signer| sign(signer, Sigs::Evm),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(log(&cards).contains(&VERIFY));
+    }
+
     /// A stop asked before the card (a lock, or the step's site request ended) sends nothing;
     /// its reason is logged.
     #[test]
@@ -2765,7 +2957,7 @@ mod one_tap_tests {
         let (cards, records) = enrolled();
         let mut source = TapSource::new(&cards, CardLink::Nfc);
         source.stop = Some(stop.clone());
-        let error = card_job::<()>(&mut source, &records, evm(), b"123456", &mut |_| {
+        let error = card_job::<()>(&mut source, &records, evm(), (b"123456", None), &mut |_| {
             unreachable!("stopped")
         })
         .unwrap_err();

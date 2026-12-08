@@ -1115,7 +1115,7 @@
 | ERR_NO_CARD | YubiKey를 찾을 수 없습니다. 연결한 뒤 다시 시도하세요. | No YubiKey found. Connect it and try again. |
 | ERR_BUSY | 다른 프로그램이 YubiKey를 쓰고 있습니다. 그 프로그램을 닫고 다시 시도하세요. | Another program is using the YubiKey. Close that program and try again. |
 | ERR_IO | YubiKey와 통신하지 못했습니다. 다시 연결하고 시도하세요. | Could not talk to the YubiKey. Reconnect it and try again. |
-| ERR_NFC_REFUSED | 이 작업은 USB-C로 연결해서 하세요. NFC는 암호화되지 않습니다 | Connect the YubiKey by USB-C for this. NFC is not encrypted. |
+| ERR_NFC_REFUSED | 이 작업은 USB-C로 연결해서 하세요. NFC는 암호화되지 않습니다. | Connect the YubiKey by USB-C for this. NFC is not encrypted. |
 | ERR_APPLET_MISSING | 이 장치에는 필요한 기능(OpenPGP 또는 PIV)이 없습니다. | This device lacks a function it needs (OpenPGP or PIV). |
 | ERR_WRONG_PIN_LAST | PIN이 틀렸습니다. 남은 시도 1회 — 한 번 더 틀리면 잠깁니다. | Wrong PIN. 1 try left — one more wrong PIN locks it. |
 | ERR_WRONG_PIN | PIN이 틀렸습니다. 남은 시도 {0}회. | Wrong PIN. {0} tries left. |
@@ -4382,6 +4382,7 @@
 | BLOCKED_PUK_ONLY_HERE | PIV PUK이 잠겼습니다. 이제 PIV PIN까지 잠기면 PIV 초기화(Solana 키 삭제)밖에 없고, 이 Solana 키는 복구 단어가 없어 그때 영구히 사라집니다. PIV PIN을 잊지 마세요. | The PIV PUK is locked. If the PIV PIN now locks too, only a PIV reset (erases the Solana keys) is left, and this Solana key has no recovery words, so it would then be lost for good. Do not forget the PIV PIN. |
 | TAP_LOST | YubiKey가 PIN을 받기 전에 떨어졌습니다. PIN 시도는 쓰이지 않았습니다. PIN을 다시 입력하고 끝날 때까지 대고 있으세요. | The YubiKey left before it got the PIN. No PIN try was used. Enter the PIN again and hold the key until it is done. |
 | TAP_LOST_PIN | YubiKey가 PIN을 확인하는 중에 떨어졌습니다. PIN 시도 1회가 쓰였을 수 있습니다. PIN을 다시 입력하고 끝날 때까지 대고 있으세요. | The YubiKey left while checking the PIN. One PIN try may have been used. Enter the PIN again and hold the key until it is done. |
+| TAP_LAST_TRY | 이 YubiKey의 PIN은 남은 시도가 1회입니다 — 한 번 더 틀리면 PIN이 잠깁니다. PIN은 보내지 않았습니다. 맞는 PIN인지 확인하고 다시 입력하면 그때 보냅니다. | This YubiKey's PIN has 1 try left — one more mistake locks the PIN. The PIN was not sent. Check it and enter it again; it is sent then. |
 | BLOCKED_PUK_RESET | PIV PUK이 잠겼습니다. 이제 PIV PIN이 잠기면 PIV 초기화(Solana 키 삭제) 말고는 방법이 없으니 PIV PIN을 잊지 마세요. | The PIV PUK is locked. If the PIV PIN now locks, only a PIV reset (erases the Solana keys) is left, so do not forget the PIV PIN. |
 
 <!-- catalogue: yw_engine::zec::rpc::text -->

@@ -2161,8 +2161,155 @@ fn a_page_cancel_while_a_tap_job_waits_stops_it_before_the_pin() {
         });
         assert_eq!(app.banners.len(), banners, "no card-error band");
         assert_eq!(app.info.as_deref(), Some(T_CARD_SITE_GONE));
-        let _ = answers(&frames);
+        // The closed page has nowhere to be answered, and nothing else went out (2026-12-08 A6-2
+        // review: before, the frames were discarded unread).
+        assert!(answers(&frames).is_empty());
+        assert!(job_names(&app).is_empty(), "nothing signed or retried");
     }
+}
+
+/// 2026-12-08 A6-2 review (spec/10 §9.2, spec/05 §4.5, spec/15 §10): the revoke twin of
+/// [`a_page_cancel_while_a_tap_job_waits_stops_it_before_the_pin`]. An S13 disconnect (the same
+/// path as `wallet_revokePermissions`) while the one-tap job waits for the card asks the job to
+/// stop; the stopped job's unused approval ends the step with 4100, the stop is cleared, the
+/// revoke notice shows and no card-error band, and nothing is signed.
+#[test]
+fn a_revoke_while_a_tap_job_waits_stops_it_before_the_pin() {
+    use yw_core::yubikey::{CardError, TransportFault};
+    use yw_engine::events::{EvmSigned, KeyJob, KeyOutcome, KeyResult, SignFailure};
+    use yw_engine::wallet::Purpose;
+    use yw_engine::wallet::app_browser::SignWaiter;
+    use yw_engine::wallet::app_card::T_CARD_SITE_REVOKED;
+    use yw_engine::yubikey::CardJobError;
+    let mut app = app(true);
+    app.services_mut().card_tap = true;
+    let (events, frames, conn) = recorded(&mut app);
+    let origin = BrowserOrigin::parse("https://app.example").unwrap();
+    let core = core(&app);
+    core.upsert_grant(evm_grant());
+    let site = queued_sol_tx(&app, &events, conn, 1);
+    let ticket = app.push_sign_waiter(SignWaiter::Tx(site.reply, evm_signer()));
+    app.evm
+        .slots
+        .push((yw_core::evm::chain::SEPOLIA, evm_account()));
+    app.dispatch_evm_sign(ticket, approved_card_tx(), card_tx_info(), false);
+    let id = app.card_waiting_id().unwrap();
+    let _ = job_names(&app);
+    app.card_submit(id, yw_core::secret::Zeroizing::new(b"135790".to_vec()));
+    let approved = std::iter::from_fn(|| {
+        (!app.key_queue.is_empty())
+            .then(|| app.key_queue.pop())
+            .flatten()
+    })
+    .find_map(|(_, job)| match job {
+        KeyJob::SignEvmCard { approved, .. } => Some(approved),
+        _ => None,
+    })
+    .expect("SignEvmCard");
+    assert!(!app.key_queue.card_stop_asked());
+    app.disconnect_site(&origin);
+    assert!(app.key_queue.card_stop_asked(), "the revoke stops the job");
+    assert!(
+        answers(&frames).is_empty(),
+        "answered by the stopped job's end"
+    );
+    let no_card = CardJobError::Card(CardError::Transport(TransportFault::NoCard));
+    let epoch = app.lock_epoch();
+    let banners = app.banners.len();
+    app.on_key_result(KeyResult {
+        epoch,
+        outcome: KeyOutcome::CardUnused(approved, no_card),
+    });
+    assert!(
+        !app.key_queue.card_stop_asked(),
+        "the stop ends with its job"
+    );
+    assert_ne!(app.secret_purpose(), Some(Purpose::CardSign(id)));
+    assert!(app.card.step.is_none());
+    assert_eq!(answers(&frames), vec![Err(ProviderError::Unauthorized)]);
+    assert!(app.evm.signing.is_empty());
+    assert_eq!(app.info.as_deref(), Some(T_CARD_SITE_REVOKED));
+    app.on_key_result(KeyResult {
+        epoch,
+        outcome: KeyOutcome::SignedEvm(EvmSigned {
+            ticket,
+            result: Err(SignFailure::Card(no_card)),
+        }),
+    });
+    assert_eq!(app.banners.len(), banners, "no card-error band");
+    assert_eq!(app.info.as_deref(), Some(T_CARD_SITE_REVOKED));
+    assert!(answers(&frames).is_empty());
+    // Only the disconnect's grant write (`SaveMeta`): nothing signed or retried.
+    assert_eq!(job_names(&app), vec!["SaveMeta"]);
+}
+
+/// 2026-12-08 A6-2 review (spec/10 §9.1, spec/15 §10): a one-tap job that found a card with one
+/// PIN try left sent no PIN and came back `PinLastTry`; W11 opens again (its warning before the
+/// PIN is typed again), and only the next submit's job carries that card's serial as the
+/// confirmation (`last_try`), so the first submit never spends the last try.
+#[test]
+fn a_last_try_card_asks_again_before_the_pin_is_sent() {
+    use yw_engine::events::{KeyJob, KeyOutcome, KeyResult};
+    use yw_engine::testkit::CardStepTestExt;
+    use yw_engine::wallet::app_browser::SignWaiter;
+    use yw_engine::yubikey::CardJobError;
+    const SERIAL: u32 = 0x0102_0304;
+    let mut app = app(true);
+    app.services_mut().card_tap = true;
+    let (events, frames, conn) = recorded(&mut app);
+    let core = core(&app);
+    core.upsert_grant(evm_grant());
+    let site = queued_sol_tx(&app, &events, conn, 1);
+    let ticket = app.push_sign_waiter(SignWaiter::Tx(site.reply, evm_signer()));
+    app.evm
+        .slots
+        .push((yw_core::evm::chain::SEPOLIA, evm_account()));
+    app.dispatch_evm_sign(ticket, approved_card_tx(), card_tx_info(), false);
+    let id = app.card_waiting_id().unwrap();
+    let _ = job_names(&app);
+    let sign_job = |app: &App| {
+        std::iter::from_fn(|| {
+            (!app.key_queue.is_empty())
+                .then(|| app.key_queue.pop())
+                .flatten()
+        })
+        .find_map(|(_, job)| match job {
+            KeyJob::SignEvmCard {
+                approved, last_try, ..
+            } => Some((approved, last_try)),
+            _ => None,
+        })
+        .expect("SignEvmCard")
+    };
+    app.card_submit(id, yw_core::secret::Zeroizing::new(b"135790".to_vec()));
+    let (approved, last_try) = sign_job(&app);
+    assert_eq!(last_try, None, "the first submit confirms nothing");
+    let epoch = app.lock_epoch();
+    app.on_key_result(KeyResult {
+        epoch,
+        outcome: KeyOutcome::CardUnused(approved, CardJobError::PinLastTry { serial: SERIAL }),
+    });
+    // W11 is asked again (the step holds the approval) with the warning and that card's
+    // counter line, before the PIN is typed again.
+    let step = app.card.step.as_ref().expect("the step goes on");
+    assert!(step.holds_approval());
+    assert!(
+        step.error
+            .as_deref()
+            .is_some_and(|error| error.contains("남은 시도가 1회")),
+        "{:?}",
+        step.error
+    );
+    let counters = step.counters.expect("the counter line");
+    assert_eq!((counters.serial, counters.pw1), (SERIAL, Some(1)));
+    assert!(answers(&frames).is_empty(), "the site still waits");
+    app.card_submit(id, yw_core::secret::Zeroizing::new(b"135790".to_vec()));
+    let (_, last_try) = sign_job(&app);
+    assert_eq!(
+        last_try,
+        Some(SERIAL),
+        "the second submit confirms that card"
+    );
 }
 
 /// Two frozen tests of this file (`approved_requests_go_to_the_key_worker_or_the_presign_check`,

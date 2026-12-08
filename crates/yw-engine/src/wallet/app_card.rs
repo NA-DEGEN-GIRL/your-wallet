@@ -112,6 +112,10 @@ pub struct CardStep {
     /// A one-tap step whose job runs and whose site's request ended: the job was asked to stop
     /// before its PIN reaches the card (2026-12-08 A6-2, spec/10 §9.2, spec/15 §18 114).
     site_stop: bool,
+    /// The card whose PIN's one try left this step's one-tap job found and held back
+    /// (`CardJobError::PinLastTry`, 2026-12-08 A6-2 review, spec/10 §9.1): W11 showed the
+    /// warning, and the next submit sends the PIN to that card only (`KeyJob::*Card` `last_try`).
+    last_try: Option<u32>,
 }
 
 /// The send form that opened a card step (spec/10 §9.2, 2026-11-10): where its touch prompt and
@@ -582,7 +586,10 @@ const fn retryable(error: CardJobError) -> bool {
     match error {
         CardJobError::Card(error) => error.pin_retryable(),
         // 2026-12-08 A6-2: the card left before the approval was spent (one-tap job).
-        CardJobError::NoCard | CardJobError::Removed { .. } => true,
+        // 2026-12-08 A6-2 review: the last try held back, nothing sent.
+        CardJobError::NoCard | CardJobError::Removed { .. } | CardJobError::PinLastTry { .. } => {
+            true
+        }
         CardJobError::Enrol(_) => false,
     }
 }
@@ -830,6 +837,7 @@ impl Wallet {
             counters: None,
             presence: None,
             site_stop: false,
+            last_try: None,
         };
         if let Some(previous) = self.card.step.take() {
             if previous.approved.is_none() {
@@ -1139,6 +1147,13 @@ impl Wallet {
             .is_some_and(|step| step.id == id && step.approved.is_some())
     }
 
+    /// The card whose last PIN try the running card step's person confirmed ([`CardStep`]
+    /// `last_try`, 2026-12-08 A6-2 review): what a card job dispatched after its network step
+    /// (SOL transfer, dApp send) carries.
+    pub(crate) fn card_last_try(&self) -> Option<u32> {
+        self.card.step.as_ref().and_then(|step| step.last_try)
+    }
+
     /// The id of the card step waiting for its PIN, if any.
     #[must_use]
     pub fn card_waiting_id(&self) -> Option<u64> {
@@ -1153,6 +1168,10 @@ impl Wallet {
     /// step's dApp request can no longer be answered (its page went away or its site's grant no
     /// longer names the signer, [`Self::card_site_check`]): then the PIN is wiped unused and
     /// nothing is signed.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one submit: the checks, then one job per kind (2026-12-08 A6-2 review added `last_try`)"
+    )]
     pub(crate) fn card_submit(&mut self, id: u64, pin: Zeroizing<Vec<u8>>) {
         self.close_secret();
         if self.card_waiting(id) && self.card_site_check() {
@@ -1203,6 +1222,7 @@ impl Wallet {
         step.error = None;
         step.presence = None;
         step.site_stop = false;
+        let last_try = step.last_try;
         let ticket = step.ticket;
         let kind = step.kind.clone();
         let touches = step.touches;
@@ -1216,17 +1236,20 @@ impl Wallet {
                 approved,
                 info,
                 pin,
+                last_try,
             }),
             CardJobKind::EvmMessage { typed } => self.key(KeyJob::SignMessageCard {
                 ticket: ticket.unwrap_or(SignTicket(0)),
                 approved,
                 typed,
                 pin,
+                last_try,
             }),
             CardJobKind::ChainMessage => self.key(KeyJob::SignChainMessageCard {
                 ticket: ticket.unwrap_or(SignTicket(0)),
                 approved,
                 pin,
+                last_try,
             }),
             CardJobKind::SolTransfer { cluster } => {
                 // The SOL signing deadline runs from here: the blockhash is fetched now.
@@ -1247,6 +1270,7 @@ impl Wallet {
                 tip_height,
                 now_unix_ms: self.clock.now_unix_ms(),
                 pin,
+                last_try,
             }),
             CardJobKind::Zec { plan } => self.key(KeyJob::Zec(Box::new(
                 crate::workers::journal::zec::ZecKeyJob::SignCard {
@@ -1254,6 +1278,7 @@ impl Wallet {
                     plan,
                     now_unix_ms: self.clock.now_unix_ms(),
                     pin,
+                    last_try,
                 },
             ))),
         }
@@ -1595,6 +1620,7 @@ impl Wallet {
                     CardJobError::Enrol(_) => "enrol",
                     CardJobError::Removed { pin_sent: false } => "removed",
                     CardJobError::Removed { pin_sent: true } => "removed_pin_sent",
+                    CardJobError::PinLastTry { .. } => "pin_last_try",
                 }),
             )],
         );
@@ -1644,6 +1670,22 @@ impl Wallet {
                 crate::yubikey::PinKind::OpenPgpUser => counters.pw1 = Some(retries),
                 _ => counters.piv_pin = Some(retries),
             }
+        }
+        if let CardJobError::PinLastTry { serial } = error {
+            // 2026-12-08 A6-2 review (spec/10 §9.1): the one-tap job held the PIN back from a card
+            // with one try left. W11 opens again with that card's counter line ("남은 시도 1회 —
+            // 한 번 더 틀리면 잠깁니다") before the PIN is typed again, and the next submit sends
+            // it to that card.
+            let mut counters = crate::yubikey::PinCounters {
+                serial,
+                ..crate::yubikey::PinCounters::default()
+            };
+            match kind {
+                crate::yubikey::PinKind::OpenPgpUser => counters.pw1 = Some(1),
+                _ => counters.piv_pin = Some(1),
+            }
+            step.counters = Some(counters);
+            step.last_try = Some(serial);
         }
         // A blocked PIN says what is safe for this card's keys (2026-11-10).
         let serial = step.counters.map(|counters| counters.serial).or_else(|| {

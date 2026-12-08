@@ -511,6 +511,7 @@ impl Wallet {
                         check,
                         origin,
                         pin: pin.into_inner(),
+                        last_try: self.card_last_try(),
                     }),
                     None => self.key(KeyJob::SignSolDapp {
                         ticket,

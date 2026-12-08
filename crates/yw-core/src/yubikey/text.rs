@@ -13,7 +13,7 @@ crate::texts! {
         / "Could not talk to the YubiKey. Reconnect it and try again.";
     /// An operation that sends a secret to write (a key import, a new PIN, PUK or admin PIN, the
     /// PIV management key) started over NFC: nothing was sent (2026-12-08 A6-2, spec/15 §10).
-    ERR_NFC_REFUSED = "이 작업은 USB-C로 연결해서 하세요. NFC는 암호화되지 않습니다"
+    ERR_NFC_REFUSED = "이 작업은 USB-C로 연결해서 하세요. NFC는 암호화되지 않습니다."
         / "Connect the YubiKey by USB-C for this. NFC is not encrypted.";
     ERR_APPLET_MISSING = "이 장치에는 필요한 기능(OpenPGP 또는 PIV)이 없습니다."
         / "This device lacks a function it needs (OpenPGP or PIV).";

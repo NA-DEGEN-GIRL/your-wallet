@@ -794,7 +794,7 @@ impl KeyWorker {
         ticket: crate::events::SignTicket,
         approved: Box<yw_core::approval::Approved>,
         info: &crate::events::SignInfo,
-        pin: &[u8],
+        pin: (&[u8], Option<u32>),
         alt: bool,
     ) -> Vec<KeyOutcome> {
         use crate::events::SignFailure;
@@ -867,7 +867,7 @@ impl KeyWorker {
         ticket: crate::events::SignTicket,
         approved: Box<yw_core::approval::Approved>,
         typed: bool,
-        pin: &[u8],
+        pin: (&[u8], Option<u32>),
     ) -> Vec<KeyOutcome> {
         use crate::events::{MessageSignFailure, MessageSigned};
         use yw_core::evm::sign::SignError;
@@ -915,7 +915,7 @@ impl KeyWorker {
         &mut self,
         approved: Box<yw_core::approval::Approved>,
         times: SolSignTimes,
-        pin: &[u8],
+        pin: (&[u8], Option<u32>),
         alt: bool,
     ) -> Vec<KeyOutcome> {
         use crate::events::SolSignFailure;
@@ -996,7 +996,7 @@ impl KeyWorker {
         &mut self,
         approved: Box<yw_core::approval::Approved>,
         job: crate::workers::journal::SolDappSignJob,
-        pin: &[u8],
+        pin: (&[u8], Option<u32>),
         alt: bool,
     ) -> Vec<KeyOutcome> {
         use crate::events::{SolDappSigned, SolSignFailure};
@@ -1101,7 +1101,8 @@ impl KeyWorker {
                 plan,
                 now_unix_ms,
                 pin,
-            } => self.sign_zec_card(approved, &plan, now_unix_ms, &pin),
+                last_try,
+            } => self.sign_zec_card(approved, &plan, now_unix_ms, (&pin, last_try)),
             ZecKeyJob::Journal { txid, transition } => match self.vault.as_mut() {
                 Some(vault) => self.journal.apply_zec(vault, txid, transition),
                 None => vec![KeyOutcome::Journal(Err(VaultError::InvalidState))],
@@ -1117,7 +1118,7 @@ impl KeyWorker {
         approved: Box<yw_core::approval::Approved>,
         plan: &yw_core::zec::ZecPlan,
         now_unix_ms: u64,
-        pin: &[u8],
+        pin: (&[u8], Option<u32>),
     ) -> Vec<KeyOutcome> {
         use crate::workers::journal::zec::{ZecKeyOutcome, ZecSignFailure};
         let signed_err = |failure: ZecSignFailure| {
@@ -1176,7 +1177,7 @@ impl KeyWorker {
         approved: Box<yw_core::approval::Approved>,
         plan: &yw_core::btc::SendPlan,
         times: (u32, u64),
-        pin: &[u8],
+        pin: (&[u8], Option<u32>),
         alt: bool,
     ) -> Vec<KeyOutcome> {
         use crate::workers::journal::btc::BtcSignFailure;
@@ -1254,7 +1255,7 @@ impl KeyWorker {
         &mut self,
         ticket: crate::events::SignTicket,
         approved: Box<yw_core::approval::Approved>,
-        pin: &[u8],
+        pin: (&[u8], Option<u32>),
     ) -> Vec<KeyOutcome> {
         use crate::events::{ChainMessageSigned, ChainSignature};
         use yw_core::yubikey::plan::KeyRole;
@@ -1959,7 +1960,8 @@ impl KeyWorker {
                 approved,
                 info,
                 pin,
-            } => self.sign_evm_card(ticket, approved, &info, &pin, alt),
+                last_try,
+            } => self.sign_evm_card(ticket, approved, &info, (&pin, last_try), alt),
             KeyJob::SignEvm {
                 ticket,
                 approved,
@@ -2049,6 +2051,7 @@ impl KeyWorker {
                 check,
                 origin,
                 pin,
+                last_try,
             } => self.sign_sol_dapp_card(
                 approved,
                 crate::workers::journal::SolDappSignJob {
@@ -2059,7 +2062,7 @@ impl KeyWorker {
                     check,
                     origin,
                 },
-                &pin,
+                (&pin, last_try),
                 alt,
             ),
             KeyJob::SignSolCard {
@@ -2069,6 +2072,7 @@ impl KeyWorker {
                 last_valid_block_height,
                 now_unix_ms,
                 pin,
+                last_try,
             } => self.sign_sol_card(
                 approved,
                 SolSignTimes {
@@ -2077,7 +2081,7 @@ impl KeyWorker {
                     last_valid_block_height,
                     now_unix_ms,
                 },
-                &pin,
+                (&pin, last_try),
                 alt,
             ),
             KeyJob::SignBtcCard {
@@ -2086,19 +2090,28 @@ impl KeyWorker {
                 tip_height,
                 now_unix_ms,
                 pin,
-            } => self.sign_btc_card(approved, &plan, (tip_height, now_unix_ms), &pin, alt),
+                last_try,
+            } => self.sign_btc_card(
+                approved,
+                &plan,
+                (tip_height, now_unix_ms),
+                (&pin, last_try),
+                alt,
+            ),
             KeyJob::Zec(zec_job) => self.zec_job(*zec_job),
             KeyJob::SignMessageCard {
                 ticket,
                 approved,
                 typed,
                 pin,
-            } => self.sign_message_card(ticket, approved, typed, &pin),
+                last_try,
+            } => self.sign_message_card(ticket, approved, typed, (&pin, last_try)),
             KeyJob::SignChainMessageCard {
                 ticket,
                 approved,
                 pin,
-            } => self.sign_chain_message_card(ticket, approved, &pin),
+                last_try,
+            } => self.sign_chain_message_card(ticket, approved, (&pin, last_try)),
             KeyJob::RemoveImportedKey { password, id } => self.remove_imported(&password, id),
             KeyJob::Mnemonics(mnemonics::MnJob::Remove { password, id }) => {
                 self.remove_mnemonic(&password, id)
@@ -2933,7 +2946,8 @@ pub(crate) mod tests {
 
     /// spec/10 §13 minimal EVM end to end on the key worker, with the APDU emulator as the card:
     /// import a wallet, enrol a `YubiKey` (SIG = EVM 0, AUT = EVM 1) from the mnemonic, then sign
-    /// an approved Sepolia transfer and a `personal_sign` of the `YubiKey` account on the card —
+    /// an approved Sepolia transfer, a `personal_sign` and (2026-12-08 A6-2 review) an EIP-712
+    /// typed-data signature of the `YubiKey` account on the card —
     /// post-sign verification and the `Signed` journal commit included. Card failures (wrong PIN,
     /// no card, another card) come back as `SignFailure::Card` with nothing journaled.
     #[test]
@@ -3086,6 +3100,7 @@ pub(crate) mod tests {
                     approved: Box::new(approved),
                     info: info.clone(),
                     pin: bytes(pin),
+                    last_try: None,
                 })
                 .into_iter()
                 .find_map(|outcome| match outcome {
@@ -3152,6 +3167,7 @@ pub(crate) mod tests {
             approved: Box::new(message(&mut approve)),
             typed: false,
             pin: bytes("123456"),
+            last_try: None,
         });
         let Some(KeyOutcome::SignedMessage(signed)) = signed.into_iter().next() else {
             unreachable!("message outcome");
@@ -3162,6 +3178,50 @@ pub(crate) mod tests {
                 yw_core::evm::eip191::personal_digest(b"YubiKey"),
                 &signature
             ),
+            Some(account)
+        );
+        // EIP-712 typed data on the card (2026-12-08 A6-2 review: on every card source, the
+        // one-tap ones included).
+        let typed_source = r#"{"types":{"EIP712Domain":[{"name":"name","type":"string"},{"name":"chainId","type":"uint256"}],"Mail":[{"name":"contents","type":"string"}]},"primaryType":"Mail","domain":{"name":"YubiKey","chainId":11155111},"message":{"contents":"one tap"}}"#;
+        let typed_value =
+            yw_json::parse(typed_source.as_bytes(), &yw_json::Limits::REQUEST).unwrap();
+        let typed = yw_core::evm::eip712::validate_typed_data_v4(
+            typed_source.as_bytes(),
+            &typed_value,
+            11_155_111,
+        )
+        .unwrap();
+        let typed_digest = yw_core::evm::eip712::eip712_digest(&typed);
+        let typed_approval = approve(
+            ApprovalKind::EvmTypedData,
+            yw_core::approval::build_typed_request(
+                yw_core::lang::Lang::Ko,
+                ApprovalId::random().unwrap(),
+                ApprovalOrigin::Site(
+                    yw_core::policy::BrowserOrigin::parse("https://app.example").unwrap(),
+                ),
+                source,
+                account,
+                ApprovalKind::EvmTypedData,
+                &chain,
+                &typed,
+                &yw_core::approval::ChainFacts::default(),
+                1_790_000_000_000,
+            )
+            .unwrap(),
+        );
+        let signed = worker.handle(KeyJob::SignMessageCard {
+            ticket: SignTicket(12),
+            approved: Box::new(typed_approval),
+            typed: true,
+            pin: bytes("123456"),
+            last_try: None,
+        });
+        let Some(KeyOutcome::SignedMessage(signed)) = signed.into_iter().next() else {
+            unreachable!("typed-data outcome");
+        };
+        assert_eq!(
+            yw_core::evm::sign::recover_message_signer(typed_digest, &signed.result.unwrap()),
             Some(account)
         );
         // The vault path refuses a YubiKey approval (no PC key).
@@ -3195,7 +3255,7 @@ pub(crate) mod tests {
         // One card session per card job on a one-tap source (2026-12-08 A6-2).
         assert_eq!(
             taps.load(std::sync::atomic::Ordering::SeqCst),
-            if tap.is_some() { 4 } else { 0 },
+            if tap.is_some() { 5 } else { 0 },
             "card sessions"
         );
     }
@@ -3516,6 +3576,7 @@ pub(crate) mod tests {
                 last_valid_block_height: 1_150,
                 now_unix_ms: NOW,
                 pin: Zeroizing::new(pin.as_bytes().to_vec()),
+                last_try: None,
             })
         };
         let journal = |worker: &KeyWorker| {
@@ -3664,6 +3725,7 @@ pub(crate) mod tests {
                 ticket: SignTicket(u64::from(id)),
                 approved: approve(id, hardware),
                 pin: Zeroizing::new(pin.as_bytes().to_vec()),
+                last_try: None,
             })
         };
         let touches = |cards: &std::sync::Mutex<Vec<yw_core::yubikey::mock::MockCard>>| {
@@ -3809,6 +3871,7 @@ pub(crate) mod tests {
             },
             origin: "https://app.example".to_owned(),
             pin: Zeroizing::new(pin.as_bytes().to_vec()),
+            last_try: None,
         };
         let touches = |cards: &std::sync::Mutex<Vec<yw_core::yubikey::mock::MockCard>>| {
             cards
@@ -4016,6 +4079,7 @@ pub(crate) mod tests {
                 tip_height: TIP,
                 now_unix_ms: NOW_MS,
                 pin: Zeroizing::new(pin.as_bytes().to_vec()),
+                last_try: None,
             })
         };
         let records = |worker: &KeyWorker| {

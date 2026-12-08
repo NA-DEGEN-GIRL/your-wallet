@@ -43,6 +43,10 @@ pub enum ZecKeyJob {
         now_unix_ms: u64,
         /// The card PIN for this one operation.
         pin: yw_core::secret::Zeroizing<Vec<u8>>,
+        /// The card whose PIN's last try the person confirmed by submitting again after
+        /// `yubikey::CardJobError::PinLastTry` (one-tap sources only, `yubikey::card_job`; 2026-12-08 A6-2
+        /// review, spec/10 §9.1).
+        last_try: Option<u32>,
     },
     /// Apply a journal transition to the record `txid` (internal order).
     Journal {

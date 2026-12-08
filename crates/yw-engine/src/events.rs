@@ -244,6 +244,10 @@ pub enum KeyJob {
         info: SignInfo,
         /// The card PIN for this one operation (wiped when the job is dropped).
         pin: Zeroizing<Vec<u8>>,
+        /// The card whose PIN's last try the person confirmed by submitting again after
+        /// `CardJobError::PinLastTry` (one-tap sources only, `yubikey::card_job`; 2026-12-08 A6-2
+        /// review, spec/10 §9.1).
+        last_try: Option<u32>,
     },
     /// [`KeyJob::SignMessage`] for a `YubiKey` account (spec/10 §9.2).
     SignMessageCard {
@@ -255,6 +259,10 @@ pub enum KeyJob {
         typed: bool,
         /// The card PIN for this one operation.
         pin: Zeroizing<Vec<u8>>,
+        /// The card whose PIN's last try the person confirmed by submitting again after
+        /// `CardJobError::PinLastTry` (one-tap sources only, `yubikey::card_job`; 2026-12-08 A6-2
+        /// review, spec/10 §9.1).
+        last_try: Option<u32>,
     },
     /// Enrol the inserted `YubiKey` with keys derived from a mnemonic entered once (spec/10 §7):
     /// the mnemonic, passphrase, admin PIN and management key are wiped with the job; the
@@ -288,6 +296,10 @@ pub enum KeyJob {
         approved: Box<Approved>,
         /// The card PIN for this one operation.
         pin: Zeroizing<Vec<u8>>,
+        /// The card whose PIN's last try the person confirmed by submitting again after
+        /// `CardJobError::PinLastTry` (one-tap sources only, `yubikey::card_job`; 2026-12-08 A6-2
+        /// review, spec/10 §9.1).
+        last_try: Option<u32>,
     },
     /// Sign an approved Solana or Bitcoin dApp message (spec/07 §19, spec/08 §17), or the
     /// transactions of a sign-only Solana dApp request (spec/07 §20.8).
@@ -340,6 +352,10 @@ pub enum KeyJob {
         now_unix_ms: u64,
         /// The card PIN for this one operation.
         pin: Zeroizing<Vec<u8>>,
+        /// The card whose PIN's last try the person confirmed by submitting again after
+        /// `CardJobError::PinLastTry` (one-tap sources only, `yubikey::card_job`; 2026-12-08 A6-2
+        /// review, spec/10 §9.1).
+        last_try: Option<u32>,
     },
     /// Sign the one transaction of an approved dApp send and commit its `Pending` version 3
     /// record before anything is sent (spec/07 §20.8, §20.9): after the pre-sign RPC check.
@@ -378,6 +394,10 @@ pub enum KeyJob {
         origin: String,
         /// The card PIN for this one operation.
         pin: Zeroizing<Vec<u8>>,
+        /// The card whose PIN's last try the person confirmed by submitting again after
+        /// `CardJobError::PinLastTry` (one-tap sources only, `yubikey::card_job`; 2026-12-08 A6-2
+        /// review, spec/10 §9.1).
+        last_try: Option<u32>,
     },
     /// Apply a SOL broadcast-loop transition; terminal records move to activity (spec/07 §14.1).
     SolApply {
@@ -417,6 +437,10 @@ pub enum KeyJob {
         now_unix_ms: u64,
         /// The card PIN for this one operation (every input).
         pin: Zeroizing<Vec<u8>>,
+        /// The card whose PIN's last try the person confirmed by submitting again after
+        /// `CardJobError::PinLastTry` (one-tap sources only, `yubikey::card_job`; 2026-12-08 A6-2
+        /// review, spec/10 §9.1).
+        last_try: Option<u32>,
     },
     /// Apply a BTC journal step (spec/08 §11.3, §12.1–§12.4).
     BtcJournal {

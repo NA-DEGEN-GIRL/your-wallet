@@ -1883,6 +1883,7 @@ impl Wallet {
                     last_valid_block_height,
                     now_unix_ms: self.clock.now_unix_ms(),
                     pin: pin.into_inner(),
+                    last_try: self.card_last_try(),
                 }),
                 None => self.key(KeyJob::SignSol {
                     approved: pending.approved,

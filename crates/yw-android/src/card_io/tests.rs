@@ -772,3 +772,247 @@ fn debug_names_no_bytes() {
         format!("AndroidCards {{ allow: {}, .. }}", ALLOW_NFC | ALLOW_USB)
     );
 }
+
+/// The emulator enrolled over USB through the broker (as in
+/// [`the_mock_card_enrols_and_signs_over_both_transports`]), its command log cleared.
+fn enrolled_card() -> (
+    Arc<Mutex<MockCard>>,
+    Vec<yw_core::yubikey::record::HwKeyRecord>,
+) {
+    let card = Arc::new(Mutex::new(MockCard::new(7_700_021)));
+    let queue = Arc::new(KeyQueue::default());
+    let broker = broker();
+    let _java = Java::start(
+        broker,
+        Arc::clone(&card),
+        Found::Usb {
+            extensions: 0,
+            part: 300,
+        },
+        false,
+    );
+    let mut usb = source(broker, &queue);
+    let enrolled = enrol_card_serial(
+        &mut usb,
+        7_700_021,
+        &seed(),
+        &[
+            PlannedSlot::recommended(
+                CardSlot::OpenPgp(PgpKey::Sig),
+                KeyRole::Evm {
+                    index: AccountIndex::ZERO,
+                    btc: None,
+                },
+            ),
+            PlannedSlot::recommended(
+                CardSlot::Piv(PivSlot::new(0x82).unwrap()),
+                KeyRole::Sol {
+                    index: AccountIndex::ZERO,
+                },
+            ),
+        ],
+        &[],
+        &EnrolSecrets {
+            admin_pin: b"12345678",
+            management_key: &yw_core::yubikey::piv::DEFAULT_MANAGEMENT_KEY,
+            piv_pin: b"",
+            admin_last_try: false,
+            overwrite: false,
+        },
+    )
+    .unwrap();
+    card.lock().unwrap().log.clear();
+    (card, vec![enrolled.record])
+}
+
+/// 2026-12-08 A6-2 review (spec/15 §10, spec/10 §5.1): on the real Android source, a tag (NFC)
+/// refuses every operation that writes a secret or erases — enrolment, a new PIN, the PIV
+/// management key, the PIN defaults, re-slotting, clearing — before any frame reaches the
+/// broker's card lane; over USB-C the same operations reach the card. The engine's
+/// `nfc_refuses_every_write_before_any_frame` proves the rule on its test double; this one proves
+/// `AndroidCards` reports its link.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: the six write operations on both links"
+)]
+fn a_tag_refuses_every_write_before_any_frame_and_usb_reaches_the_card() {
+    use yw_engine::yubikey::{LastTries, PinTarget};
+    let refused = |error: &CardJobError| {
+        matches!(
+            error,
+            CardJobError::Card(CardError::NfcRefused)
+                | CardJobError::Enrol(yw_core::yubikey::enrol::EnrolError::Card(
+                    CardError::NfcRefused
+                ))
+        )
+    };
+    for found in [
+        Found::Nfc(261),
+        Found::Usb {
+            extensions: 0,
+            part: 300,
+        },
+    ] {
+        let nfc = matches!(found, Found::Nfc(_));
+        let (card, records) = enrolled_card();
+        let record = &records[0];
+        let queue = Arc::new(KeyQueue::default());
+        let broker = broker();
+        let java = Java::start(broker, Arc::clone(&card), found, false);
+        let mut cards = source(broker, &queue);
+        assert!(cards.one_tap(), "one wait is one card a person brings");
+        let results = [
+            enrol_card_serial(
+                &mut cards,
+                7_700_021,
+                &[8; 64],
+                &[PlannedSlot::recommended(
+                    CardSlot::OpenPgp(PgpKey::Aut),
+                    KeyRole::Evm {
+                        index: AccountIndex::new(1).unwrap(),
+                        btc: None,
+                    },
+                )],
+                &records,
+                &EnrolSecrets {
+                    admin_pin: b"12345678",
+                    management_key: b"",
+                    piv_pin: b"",
+                    admin_last_try: false,
+                    overwrite: false,
+                },
+            )
+            .map(drop),
+            yw_engine::yubikey::change_card_pin(
+                &mut cards,
+                7_700_021,
+                PinTarget::OpenPgpUser,
+                (b"123456", b"24681357"),
+                false,
+            ),
+            yw_engine::yubikey::protect_management_key(&mut cards, 7_700_021, b"123456"),
+            yw_engine::yubikey::set_pins(
+                &mut cards,
+                7_700_021,
+                (true, true),
+                (b"", b"24681357"),
+                LastTries::default(),
+            )
+            .map(drop),
+            yw_engine::yubikey::reslot_card(
+                &mut cards,
+                &[7; 64],
+                record,
+                &[],
+                &[],
+                (b"12345678", false),
+            )
+            .map(drop),
+            yw_engine::yubikey::clear_card(
+                &mut cards,
+                record,
+                yw_core::yubikey::manage::ClearPlan {
+                    openpgp: None,
+                    piv: Some(yw_core::yubikey::manage::ClearMethod::OurSlots),
+                },
+                (b"", false),
+                b"123456",
+            )
+            .map(drop),
+        ];
+        for (index, result) in results.into_iter().enumerate() {
+            let is_refused = result.as_ref().is_err_and(refused);
+            assert_eq!(is_refused, nfc, "op {index}: {result:?}");
+        }
+        let (waits, frames) = java.seen(|seen| (seen.waits, seen.frames));
+        assert_eq!(waits, 6, "each operation waits for its card");
+        if nfc {
+            assert_eq!(frames, 0, "no frame over NFC");
+            assert!(
+                card.lock().unwrap().log.is_empty(),
+                "nothing reached the card"
+            );
+        } else {
+            assert!(frames > 0);
+            assert!(
+                !card.lock().unwrap().log.is_empty(),
+                "USB-C reaches the card"
+            );
+        }
+    }
+}
+
+/// 2026-12-08 A6-2 review (spec/15 §10, spec/10 §9.2): a card signing job on the real Android
+/// source, over NFC and over USB-C, is one wait and one session: the PIN's counter is read, the
+/// PIN check's VERIFY goes before the first signature (and one VERIFY right before each
+/// signature), and the session ends with the reset that clears the verified state.
+#[test]
+fn a_card_job_is_one_wait_and_one_session_with_verify_before_the_signature() {
+    const SIGN: [u8; 2] = [0x2A, 0x87];
+    for found in [
+        Found::Nfc(261),
+        Found::Usb {
+            extensions: 1,
+            part: 64,
+        },
+    ] {
+        let (card, records) = enrolled_card();
+        let queue = Arc::new(KeyQueue::default());
+        let broker = broker();
+        let java = Java::start(broker, Arc::clone(&card), found, false);
+        let mut cards = source(broker, &queue);
+        for role in [
+            KeyRole::Evm {
+                index: AccountIndex::ZERO,
+                btc: None,
+            },
+            KeyRole::Sol {
+                index: AccountIndex::ZERO,
+            },
+        ] {
+            card.lock().unwrap().log.clear();
+            let before = java.seen(|seen| (seen.waits, seen.releases.len()));
+            let made = yw_engine::yubikey::card_job(
+                &mut cards,
+                &records,
+                role,
+                (b"123456", None),
+                &mut |signer| match role {
+                    KeyRole::Sol { .. } => signer.sol(b"one tap").map(drop),
+                    _ => signer.evm([3; 32]).map(drop),
+                },
+            )
+            .unwrap();
+            made.unwrap();
+            let after = java.seen(|seen| (seen.waits, seen.releases.len()));
+            assert_eq!(
+                (after.0 - before.0, after.1 - before.1),
+                (1, 1),
+                "one wait, one session"
+            );
+            let reset = match found {
+                Found::Nfc(_) => RELEASE_RESET,
+                _ => RELEASE_RESET | RELEASE_RESET_DONE,
+            };
+            assert_eq!(java.seen(|seen| *seen.releases.last().unwrap()), reset);
+            let ins: Vec<u8> = card
+                .lock()
+                .unwrap()
+                .log
+                .iter()
+                .map(|[_, ins, _, _]| *ins)
+                .collect();
+            // The PIN check's VERIFY, then one VERIFY right before the one signature (spec/15
+            // §10 item 2): never a VERIFY more.
+            let verifies: usize = ins.iter().map(|ins| usize::from(*ins == VERIFY)).sum();
+            assert_eq!(verifies, 2, "{ins:02x?}");
+            assert_eq!(ins.iter().filter(|ins| SIGN.contains(ins)).count(), 1);
+            let first_verify = ins.iter().position(|ins| *ins == VERIFY).unwrap();
+            let first_sign = ins.iter().position(|ins| SIGN.contains(ins)).unwrap();
+            assert!(first_verify < first_sign, "{ins:02x?}");
+            assert!(!other_program_signs(&card), "nothing left verified");
+        }
+        assert_eq!(java.seen(|seen| seen.cancels), 0);
+    }
+}

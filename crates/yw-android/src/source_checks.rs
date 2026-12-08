@@ -745,3 +745,107 @@ fn the_page_console_never_reaches_logcat() {
         ]
     );
 }
+
+/// 2026-12-08 A6-2 review (spec/15 §10, spec/10 §5.1): the engine refuses a write over NFC by the
+/// transport's `link()`, whose default is `Contact`. A transport that wraps another one and does
+/// not forward `link()` would make a tag look like a contact card and let a secret go over the
+/// air. So every `impl … CardTransport for …` in the workspace's crates defines `fn link(`, but
+/// for the leaf transports listed here, which talk to a card or a reader themselves and are
+/// contact links (spec/10 §5.1).
+#[test]
+fn every_card_transport_wrapper_forwards_its_link() {
+    /// (file under `crates/`, type): leaf transports, each with its reason.
+    const LEAVES: [(&str, &str); 3] = [
+        // The APDU emulator itself: a contact card.
+        ("yw-core/src/yubikey/mock.rs", "MockCard"),
+        // yw-core's APDU unit tests' scripted card.
+        ("yw-core/src/yubikey/apdu.rs", "Script"),
+        // Windows PC/SC: its USB and NFC readers alike are contact links (spec/10 §5.1).
+        ("yw-app/src/card_pcsc.rs", "PcscTransport"),
+    ];
+    fn walk(dir: &std::path::Path, prefix: &str, files: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                walk(&path, &format!("{prefix}{name}/"), files);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push((
+                    format!("{prefix}{name}"),
+                    std::fs::read_to_string(&path).unwrap(),
+                ));
+            }
+        }
+    }
+    let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&crates).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.join("src").is_dir() {
+            walk(&path.join("src"), &format!("{name}/src/"), &mut files);
+        }
+    }
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    for (name, text) in &files {
+        let lines: Vec<&str> = text.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            let code = line.trim();
+            if code.starts_with("//") || !code.starts_with("impl") {
+                continue;
+            }
+            let Some(rest) = code.split("CardTransport for ").nth(1) else {
+                continue;
+            };
+            let ty: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            // The impl block: from its line to the brace that closes it.
+            let mut depth = 0_i32;
+            let mut body = String::new();
+            for block_line in &lines[at..] {
+                let block_code = block_line.trim();
+                if !block_code.starts_with("//") {
+                    body.push_str(block_code);
+                    body.push('\n');
+                }
+                depth += i32::try_from(block_code.matches('{').count()).unwrap();
+                depth -= i32::try_from(block_code.matches('}').count()).unwrap();
+                if depth == 0 && block_code.contains('}') {
+                    break;
+                }
+            }
+            found.push((name.clone(), ty.clone()));
+            let leaf = LEAVES.contains(&(name.as_str(), ty.as_str()));
+            if !leaf && !body.contains("fn link(") {
+                missing.push(format!("{name}: {ty}"));
+            }
+            if leaf {
+                assert!(
+                    !body.contains("fn link("),
+                    "{name}: {ty} is listed as a leaf but answers link()"
+                );
+            }
+        }
+    }
+    assert!(missing.is_empty(), "transports without link(): {missing:?}");
+    for (file, ty) in LEAVES {
+        assert!(
+            found
+                .iter()
+                .any(|(name, found_ty)| name == file && found_ty == ty),
+            "listed leaf {file}: {ty} not found"
+        );
+    }
+    for wrapper in ["PinWatch", "Session", "MockJob"] {
+        assert!(
+            found.iter().any(|(_, ty)| ty == wrapper),
+            "the scan found {wrapper}"
+        );
+    }
+}
