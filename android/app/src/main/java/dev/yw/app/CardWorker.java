@@ -1,102 +1,106 @@
 package dev.yw.app;
 
-import java.util.Arrays;
-import java.util.concurrent.LinkedBlockingQueue;
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
 
 /**
  * The YubiKey card thread (spec/15 §10, §3.2; 2026-12-08 A6-1): every card-lane op (15-19) runs here, never on the
  * I/O thread, so a card wait (a person who has not tapped yet) or a slow card exchange never delays a Keystore write.
- * One thread, the ops one by one in Rust's order (Rust has at most one card request waiting); a full queue answers
- * {@link IoFrame#CARD_BUSY}. A cancel (op 6) drops the queued request of its id (Rust has forgotten it).
+ * The thread's rules are {@link CardLane} (one thread, the ops one by one in Rust's order, a full queue answers
+ * {@link IoFrame#CARD_BUSY}, a cancel drops a queued request, aborts the running one with no answer and lets go a card
+ * found for it or for an answered wait; every frame and answer zeroed).
  *
- * <p>A cancel of the request running here must end it (2026-12-08 A6-1 review, spec/15 §3.2, §10, §18 113 (7)):
- * Rust cancels a wait for a card when a lock waits or its 120 s pass, and a frame before the first one that needs a
- * reset when a lock waits, and has forgotten the id by then. A6-1 runs only the management cipher here (one block,
- * at most 5 s), so nothing is cut short yet; A6-3, whose wait blocks in {@link #serve}, ends a cancelled running
- * wait or exchange at once (reader mode off, the USB request closed), answers nothing, and lets go a card it took
- * for that id; a cancel for a wait already answered OK lets that card go too (no reset: Rust sent nothing to it).
- * Until then a running wait would hold this one thread, and every later card op behind it, until a tap or Java's
- * own end. A6-3 adds the JVM test of a cancelled running wait.
- *
- * <p>A6-1 serves the management cipher ({@link CardCipher}); the wait, the NFC and USB exchanges and the release answer
- * {@link IoFrame#CARD_UNSUPPORTED} until A6-3 adds the transports (IsoDep reader mode, UsbManager bulk pipes). Every
- * frame (an APDU may carry a PIN or a key, the cipher frame carries the management key) and every answer is zeroed
- * after use.
+ * <p>2026-12-08 A6-3: the transports ({@link Ports}). A wait polls every {@link #POLL_MS} for an NFC tag
+ * ({@link NfcReader}: reader mode only while the wait runs and a wallet Activity is in front) and a USB CCID device
+ * ({@link UsbCcid}); neither transport on this phone (no NFC or NFC off, no USB host) answers
+ * {@link IoFrame#CARD_UNSUPPORTED}. A wait that asks for the -DeviceTest loopback ({@link IoFrame#ALLOW_LOOPBACK},
+ * set only by the -DeviceTest Rust build) is served by {@link CardLoop} over {@code Native.call} — only in a
+ * debuggable APK; a release APK answers it {@link IoFrame#BAD_REQUEST}. Before A6-3 only the management cipher
+ * ({@link CardCipher}) was served and every other card op answered {@link IoFrame#CARD_UNSUPPORTED}; a cancel only
+ * dropped a queued request, and a running one ended by its own answer.
  */
-final class CardWorker implements Runnable {
-    /** The most card requests waiting here. */
-    private static final int QUEUE_MAX = 4;
+final class CardWorker {
+    /** How often a wait looks for a card. */
+    static final long POLL_MS = 250;
 
-    private static final LinkedBlockingQueue<byte[]> QUEUE = new LinkedBlockingQueue<>(QUEUE_MAX);
-    private static Thread thread;
+    private static CardLane lane;
 
     private CardWorker() {}
 
-    /** Takes a valid card frame (the I/O thread); this class owns it from here. */
-    static void submit(long id, byte[] frame) {
-        start();
-        if (!QUEUE.offer(frame)) {
-            Arrays.fill(frame, (byte) 0);
-            Native.ioComplete(id, IoFrame.CARD_BUSY, null);
+    private static synchronized CardLane lane(Context context) {
+        if (lane == null) {
+            lane = new CardLane(new Ports(context.getApplicationContext()), Native::ioComplete);
         }
+        return lane;
     }
 
-    /** Drops the queued request of id (a cancel frame). A request already running ends by its own answer. */
+    /** Takes a valid card frame (the I/O thread); the lane owns it from here. */
+    static void submit(Context context, long id, byte[] frame) {
+        lane(context).submit(id, frame);
+    }
+
+    /** A cancel frame of id (the I/O thread). Nothing before the first card frame. */
     static void cancel(long id) {
-        for (byte[] frame : QUEUE.toArray(new byte[0][])) {
-            if (IoFrame.id(frame) == id && QUEUE.remove(frame)) {
-                Arrays.fill(frame, (byte) 0);
+        CardLane current;
+        synchronized (CardWorker.class) {
+            current = lane;
+        }
+        if (current != null) {
+            current.cancel(id);
+        }
+    }
+
+    /** NFC and USB, or the -DeviceTest loopback (class doc). */
+    private static final class Ports implements CardLane.Ports {
+        private final Context context;
+        private final boolean debuggable;
+        private final CardLoop loop = new CardLoop(Native::call);
+
+        Ports(Context context) {
+            this.context = context;
+            this.debuggable = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        }
+
+        @Override
+        public CardLane.Link await(int allow, CardLane.Abort abort) throws CardLane.Fault {
+            if ((allow & IoFrame.ALLOW_LOOPBACK) != 0) {
+                if (!debuggable) {
+                    throw new CardLane.Fault(IoFrame.BAD_REQUEST);
+                }
+                return loop.await(allow, abort);
             }
-        }
-    }
-
-    /**
-     * Starts the card thread once. The field is set only after {@link Thread#start} returned (2026-12-08 A6-1
-     * review): before, a start that threw left a thread that never ran in it, and every later card frame was queued
-     * for nobody until its Rust deadline; now the next submit tries again.
-     */
-    private static synchronized void start() {
-        if (thread == null) {
-            Thread started = new Thread(new CardWorker(), "card");
-            started.setDaemon(true);
-            started.start();
-            thread = started;
-        }
-    }
-
-    @Override
-    public void run() {
-        while (true) {
-            byte[] frame;
+            boolean nfc = (allow & IoFrame.ALLOW_NFC) != 0 && NfcReader.available(context);
+            boolean usb = (allow & IoFrame.ALLOW_USB) != 0 && UsbCcid.available(context);
+            if (!nfc && !usb) {
+                throw new CardLane.Fault(IoFrame.CARD_UNSUPPORTED);
+            }
+            if (nfc) {
+                NfcReader.waiting(true);
+            }
             try {
-                frame = QUEUE.take();
-            } catch (InterruptedException interrupted) {
-                continue;
-            }
-            serve(frame);
-        }
-    }
-
-    private static void serve(byte[] frame) {
-        long id = IoFrame.id(frame);
-        int status = IoFrame.CARD_UNSUPPORTED;
-        byte[] body = null;
-        try {
-            if (IoFrame.op(frame) == IoFrame.OP_CARD_CIPHER) {
-                body = CardCipher.run(frame);
-                status = body == null ? IoFrame.OTHER : IoFrame.OK;
-            }
-        } catch (Throwable error) {
-            status = IoFrame.OTHER;
-            body = null;
-        } finally {
-            Arrays.fill(frame, (byte) 0);
-        }
-        try {
-            Native.ioComplete(id, status, body);
-        } finally {
-            if (body != null) {
-                Arrays.fill(body, (byte) 0);
+                while (!abort.isSet()) {
+                    if (nfc) {
+                        CardLane.Link tag = NfcReader.take();
+                        if (tag != null) {
+                            return tag;
+                        }
+                    }
+                    if (usb) {
+                        CardLane.Link device = UsbCcid.poll(context, abort);
+                        if (device != null) {
+                            return device;
+                        }
+                    }
+                    abort.pause(POLL_MS);
+                }
+                return null;
+            } finally {
+                if (nfc) {
+                    NfcReader.waiting(false);
+                }
+                if (usb) {
+                    UsbCcid.endWait();
+                }
             }
         }
     }

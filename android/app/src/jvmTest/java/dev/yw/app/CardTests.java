@@ -50,6 +50,11 @@ final class CardTests {
                 && IoFrame.OP_CARD_RELEASE == 18 && IoFrame.OP_CARD_CIPHER == 19, "card ops");
         check(IoFrame.CARD_GONE == 18 && IoFrame.CARD_BUSY == 19 && IoFrame.CARD_DENIED == 20
                 && IoFrame.CARD_UNSUPPORTED == 21, "card statuses");
+        // 2026-12-08 A6-3: yw-android card_io ALLOW_*, KIND_*, RELEASE_* and card_loopback CARD_TAG, PENDING.
+        check(IoFrame.ALLOW_NFC == 1 && IoFrame.ALLOW_USB == 2 && IoFrame.ALLOW_LOOPBACK == 0x80, "allow bits");
+        check(IoFrame.KIND_NFC == 1 && IoFrame.KIND_USB == 2 && IoFrame.KIND_USB_READER == 3, "kinds");
+        check(IoFrame.RELEASE_RESET == 1 && IoFrame.RELEASE_RESET_DONE == 2, "release bits");
+        check(CardLoop.TAG == 0xC7 && CardLoop.PENDING == 0xFF, "loopback bytes");
         for (int op = 0; op < 32; op++) {
             check(IoFrame.isCard(op) == (op >= 15 && op <= 19), "card op " + op);
         }
@@ -61,6 +66,10 @@ final class CardTests {
         check(IoFrame.valid(frame(IoFrame.OP_CARD_WAIT, 0, 1, new byte[] {1})), "wait nfc");
         check(!IoFrame.valid(frame(IoFrame.OP_CARD_WAIT, 0, 1, new byte[] {0})), "wait for nothing");
         check(!IoFrame.valid(frame(IoFrame.OP_CARD_WAIT, 0, 1, new byte[] {4})), "wait unknown");
+        // 2026-12-08 A6-3: the -DeviceTest loopback bit, only with a transport.
+        check(IoFrame.valid(frame(IoFrame.OP_CARD_WAIT, 0, 1, new byte[] {(byte) 0x83})), "wait loopback");
+        check(!IoFrame.valid(frame(IoFrame.OP_CARD_WAIT, 0, 1, new byte[] {(byte) 0x80})), "loopback alone");
+        check(!IoFrame.valid(frame(IoFrame.OP_CARD_WAIT, 0, 1, new byte[] {0x41})), "wait bit 6");
         check(!IoFrame.valid(frame(IoFrame.OP_CARD_WAIT, 1, 1, new byte[] {1})), "wait kind");
         check(!IoFrame.valid(frame(IoFrame.OP_CARD_WAIT, 0, 1, new byte[] {1, 1})), "wait long");
         check(IoFrame.valid(frame(IoFrame.OP_CARD_NFC, 0, 1, new byte[4])), "nfc short");

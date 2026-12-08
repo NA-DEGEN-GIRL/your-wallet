@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
-  APP_COMPONENT_FACTORY, COMPONENT_LIST, KOTLIN_TYPE, PERMISSIONS, QUERIES_ACTIONS, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkDex, checkManifest,
+  APP_COMPONENT_FACTORY, COMPONENT_LIST, FEATURES, KOTLIN_TYPE, PERMISSIONS, QUERIES_ACTIONS, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkDex, checkManifest,
   checkNetworkConfig, checkRuntime, configFiles, dexTables, readExpected, resolvedRuntime, zipEntries,
 } from "./check-android-deps.mjs";
 import { ASSET_ENTRY, assembleBridge } from "./android-bridge.mjs";
@@ -443,13 +443,19 @@ const QUERIES = [
   "              E: action (line=10)",
   `                A: ${NS}:name(0x01010003)="android.accessibilityservice.AccessibilityService" (Raw: "android.accessibilityservice.AccessibilityService")`,
 ];
-function manifest({ application = [], components = null, extra = [], debuggable = null, permissions = PERMISSIONS, windows = WINDOWS, queries = QUERIES, others = OTHERS } = {}) {
+const usesFeature = (name, required = "false") => [
+  "      E: uses-feature (line=7)",
+  `        A: ${NS}:name(0x01010003)="${name}" (Raw: "${name}")`,
+  ...(required === null ? [] : [`        A: ${NS}:required(0x0101028e)=${required}`]),
+];
+function manifest({ application = [], components = null, extra = [], debuggable = null, permissions = PERMISSIONS, windows = WINDOWS, queries = QUERIES, others = OTHERS, features = FEATURES.flatMap((name) => usesFeature(name)) } = {}) {
   const lines = [
     `N: android=${NS} (line=2)`,
     "  E: manifest (line=2)",
     `    A: ${NS}:versionCode(0x0101021b)=1`,
     "    A: package=\"dev.yw.app\" (Raw: \"dev.yw.app\")",
     ...permissions.flatMap(usesPermission),
+    ...features,
     ...queries,
     ...extra,
     "      E: uses-sdk (line=12)",
@@ -492,8 +498,8 @@ test("the manifest passes: INTERNET only, no backup, only the launcher exported"
   assert.deepEqual(checkManifest(manifest({ debuggable: "true" }), "release"), ["release build is debuggable"]);
 });
 
-test("the permission list is exact: INTERNET, HIDE_OVERLAY_WINDOWS, USE_BIOMETRIC, DETECT_SCREEN_CAPTURE and DETECT_SCREEN_RECORDING once and nothing else (2026-11-26 A3-2, 2026-11-28 A5-1, 2026-12-04 A5-4, A5-6)", () => {
-  assert.deepEqual(PERMISSIONS, ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING"]);
+test("the permission list is exact: INTERNET, HIDE_OVERLAY_WINDOWS, USE_BIOMETRIC, DETECT_SCREEN_CAPTURE, DETECT_SCREEN_RECORDING and NFC once and nothing else (2026-11-26 A3-2, 2026-11-28 A5-1, 2026-12-04 A5-4, A5-6, 2026-12-08 A6-3)", () => {
+  assert.deepEqual(PERMISSIONS, ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING", "android.permission.NFC"]);
   for (const missing of PERMISSIONS) {
     assert.deepEqual(checkManifest(manifest({ permissions: PERMISSIONS.filter((name) => name !== missing) }), "release"),
       [`permission ${missing} is not requested`]);
@@ -508,6 +514,20 @@ test("the permission list is exact: INTERNET, HIDE_OVERLAY_WINDOWS, USE_BIOMETRI
   const sdk23 = ["      E: uses-permission-sdk-23 (line=6)", `        A: ${NS}:name(0x01010003)="android.permission.INTERNET" (Raw: "android.permission.INTERNET")`];
   assert.deepEqual(checkManifest(manifest({ permissions: PERMISSIONS.filter((name) => name !== "android.permission.INTERNET"), extra: sdk23 }), "release"),
     ["uses-permission-sdk-23 android.permission.INTERNET", "permission android.permission.INTERNET is not requested"]);
+});
+
+test("the features are exactly nfc and usb.host, each once and not required (2026-12-08 A6-3, spec/15 §10)", () => {
+  assert.deepEqual(FEATURES, ["android.hardware.nfc", "android.hardware.usb.host"]);
+  assert.deepEqual(checkManifest(manifest({ features: usesFeature("android.hardware.nfc") }), "release"),
+    ["uses-feature android.hardware.usb.host is missing"]);
+  assert.deepEqual(checkManifest(manifest({ features: [...usesFeature("android.hardware.nfc", "true"), ...usesFeature("android.hardware.usb.host")] }), "release"),
+    ["uses-feature android.hardware.nfc is required"]);
+  assert.deepEqual(checkManifest(manifest({ features: [...usesFeature("android.hardware.nfc", null), ...usesFeature("android.hardware.usb.host")] }), "release"),
+    ["uses-feature android.hardware.nfc is required"]);
+  assert.deepEqual(checkManifest(manifest({ features: [...FEATURES.flatMap((name) => usesFeature(name)), ...usesFeature("android.hardware.camera")] }), "release"),
+    ["uses-feature android.hardware.camera"]);
+  assert.deepEqual(checkManifest(manifest({ features: [...FEATURES.flatMap((name) => usesFeature(name)), ...usesFeature("android.hardware.nfc")] }), "release"),
+    ["uses-feature android.hardware.nfc"]);
 });
 
 test("queries name only the accessibility service intent (2026-11-28 A5-1, spec/15 §8.3)", () => {

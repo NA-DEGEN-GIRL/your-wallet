@@ -111,6 +111,59 @@ fn the_device_test_is_cfg_gated() {
     }
 }
 
+/// 2026-12-08 A6-3 (spec/09 §2.6, spec/15 §10): the card loopback — a mock card behind Java's
+/// loopback ports — exists only in the gate's tests and a `--cfg yw_device_test` build: `lib.rs`
+/// declares `card_loopback` under `#[cfg(any(test, yw_device_test))]`, and only `devtest.rs`
+/// (itself cfg-gated, `the_device_test_is_cfg_gated`), `jni.rs`'s call of `devtest::card_loopback`
+/// (gated by that check) and the loopback's own files name it; the
+/// wait bit that asks Java for its loopback ports (`card_io::ALLOW_LOOPBACK`) is set only by
+/// `devtest.rs` (and the loopback's tests), so the shell's key worker never waits on the loopback;
+/// and the APDU emulator `MockCard` is named only by the loopback and the tests.
+#[test]
+fn the_card_loopback_is_device_test_only() {
+    let mut declared = false;
+    for (name, text) in sources() {
+        let lines: Vec<&str> = code_lines(&text).collect();
+        let test_file = name.ends_with("/tests.rs") || name == "source_checks.rs";
+        for (at, line) in lines.iter().enumerate() {
+            if line.contains("card_loopback") {
+                assert!(
+                    test_file
+                        || matches!(name.as_str(), "lib.rs" | "devtest.rs" | "card_loopback.rs")
+                        || (name == "jni.rs" && line.contains("crate::devtest::card_loopback(")),
+                    "{name} names the card loopback: {line}"
+                );
+                if name == "lib.rs" {
+                    let before = at.checked_sub(1).and_then(|prev| lines.get(prev)).copied();
+                    assert_eq!(
+                        (before, *line),
+                        (
+                            Some("#[cfg(any(test, yw_device_test))]"),
+                            "pub mod card_loopback;"
+                        )
+                    );
+                    declared = true;
+                }
+            }
+            if line.contains("ALLOW_LOOPBACK") {
+                assert!(
+                    test_file
+                        || name == "devtest.rs"
+                        || (name == "card_io.rs"
+                            && line.starts_with("pub const ALLOW_LOOPBACK: u8 = 0x80;")),
+                    "{name} names ALLOW_LOOPBACK: {line}"
+                );
+            }
+            if line.contains("MockCard") {
+                assert!(
+                    test_file || name == "card_loopback.rs",
+                    "{name} names MockCard: {line}"
+                );
+            }
+        }
+    }
+    assert!(declared, "lib.rs declares the loopback");
+}
 /// 2026-11-29 A3-11 (spec/09 §2.1, §2.6): the engine's fault hook is installed only by the
 /// `-DeviceTest` build — in yw-android only `devtest.rs` calls `set_fault_hook` (its own module is
 /// cfg-gated, `the_device_test_is_cfg_gated`), and no other crate's `src` names it but yw-engine's

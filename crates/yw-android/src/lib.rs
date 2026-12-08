@@ -69,6 +69,9 @@
 //! 2026-12-08 A6-1 (spec/15 §10, §3.2): the `YubiKey` — [`card_io`] (the engine's card source and
 //! the management cipher over the broker's card lane) and [`ccid`] (USB CCID messages, checked
 //! whole). Java's NFC and USB transports come in A6-3; until then the shell keeps `NoReaders`.
+//! (2026-12-08 A6-3: they came — Java `CardWorker` over `CardLane`, `NfcReader`, `UsbCcid` — and
+//! the shell's key worker has `AndroidCards` with the USB transport (NFC off until A6-4's switch);
+//! `card_loopback` is the `-DeviceTest` build's mock card behind Java's loopback ports.)
 
 pub mod approval_host;
 pub mod approval_input;
@@ -77,6 +80,8 @@ pub mod away;
 pub mod bio;
 pub mod capture;
 pub mod card_io;
+#[cfg(any(test, yw_device_test))]
+pub mod card_loopback;
 pub mod ccid;
 pub mod clip;
 pub mod clock;

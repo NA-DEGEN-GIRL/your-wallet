@@ -16,13 +16,21 @@
      check-android-deps.mjs manifest checks this exact component list and each one's process.
      2026-12-04 A5-6 (spec/15 §9.1): DETECT_SCREEN_CAPTURE (API 34) and DETECT_SCREEN_RECORDING (API 35), normal
      permissions, for the secret, credential and approval windows' screenshot and recording callbacks, which only bring
-     a warning band. No clipboard permission: a paste reads the clipboard only in a focused secret window (§9.4). -->
+     a warning band. No clipboard permission: a paste reads the clipboard only in a focused secret window (§9.4).
+     2026-12-08 A6-3 (spec/15 §10): NFC, a normal permission, for the YubiKey's reader mode (only while a card step waits
+     and a wallet Activity is in front); the features nfc and usb.host are used but not required (a phone without them
+     installs and says it cannot reach the YubiKey). No intent filter (no TECH_DISCOVERED, no USB_DEVICE_ATTACHED) and
+     no new component: a tag or device intent from another app never reaches the wallet, and the USB permission
+     answer comes to a receiver registered at run time, not exported on API 33+. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
     <uses-permission android:name="android.permission.DETECT_SCREEN_RECORDING" />
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-feature android:name="android.hardware.nfc" android:required="false" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <queries>
         <intent>
             <action android:name="android.accessibilityservice.AccessibilityService" />

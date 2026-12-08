@@ -22,7 +22,7 @@ use yw_engine::yubikey::{
 
 use super::{
     ALLOW_NFC, ALLOW_USB, AndroidCards, BrokerCipher, CIPHER_DECRYPT, CIPHER_ENCRYPT, KIND_NFC,
-    KIND_USB, RELEASE_RESET, RELEASE_RESET_DONE, WAIT_ANSWER_MAX,
+    KIND_USB, KIND_USB_READER, ONE_TAP, RELEASE_RESET, RELEASE_RESET_DONE, WAIT_ANSWER_MAX,
 };
 use crate::io_request::{IoBroker, Op, parse_frame, status};
 
@@ -36,6 +36,8 @@ enum Found {
     Nfc(u32),
     /// A CCID reader: time extensions before each answer, chain part size.
     Usb { extensions: usize, part: usize },
+    /// A USB CCID reader that is not Yubico's (2026-12-08 A6-3, `KIND_USB_READER`).
+    Reader,
     /// Never: the wait is only ended by a cancel.
     Never,
 }
@@ -181,7 +183,7 @@ impl Java {
             move || {
                 let (extensions, part) = match found {
                     Found::Usb { extensions, part } => (extensions, part),
-                    _ => (0, 300),
+                    Found::Reader | Found::Nfc(_) | Found::Never => (0, 300),
                 };
                 let mut reader = Reader {
                     powered: true,
@@ -212,8 +214,13 @@ impl Java {
                                 facts.extend_from_slice(&max.to_le_bytes());
                                 answer(status::OK, facts);
                             }
-                            Found::Usb { .. } => {
-                                let mut facts = vec![KIND_USB];
+                            Found::Usb { .. } | Found::Reader => {
+                                let kind = if matches!(found, Found::Reader) {
+                                    KIND_USB_READER
+                                } else {
+                                    KIND_USB
+                                };
+                                let mut facts = vec![kind];
                                 facts.extend_from_slice(&3_072_u32.to_le_bytes());
                                 facts.extend_from_slice(&0x0004_00BA_u32.to_le_bytes());
                                 answer(status::OK, facts);
@@ -830,7 +837,9 @@ fn enrolled_card() -> (
 /// management key, the PIN defaults, re-slotting, clearing — before any frame reaches the
 /// broker's card lane; over USB-C the same operations reach the card. The engine's
 /// `nfc_refuses_every_write_before_any_frame` proves the rule on its test double; this one proves
-/// `AndroidCards` reports its link.
+/// `AndroidCards` reports its link. 2026-12-08 A6-3 (spec/15 §10 A6-2 item 6, §18 114 (9)): a USB
+/// CCID reader that is not Yubico's refuses them as a tag does — its CCID power cycle runs (bulk
+/// messages), but no APDU reaches the card.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -853,8 +862,9 @@ fn a_tag_refuses_every_write_before_any_frame_and_usb_reaches_the_card() {
             extensions: 0,
             part: 300,
         },
+        Found::Reader,
     ] {
-        let nfc = matches!(found, Found::Nfc(_));
+        let nfc = matches!(found, Found::Nfc(_) | Found::Reader);
         let (card, records) = enrolled_card();
         let record = &records[0];
         let queue = Arc::new(KeyQueue::default());
@@ -927,7 +937,14 @@ fn a_tag_refuses_every_write_before_any_frame_and_usb_reaches_the_card() {
         }
         let (waits, frames) = java.seen(|seen| (seen.waits, seen.frames));
         assert_eq!(waits, 6, "each operation waits for its card");
-        if nfc {
+        if matches!(found, Found::Reader) {
+            // Only the CCID power cycle (slot status, off, on) per session: no APDU.
+            assert_eq!(frames, 6 * 3, "no APDU through another reader");
+            assert!(
+                card.lock().unwrap().log.is_empty(),
+                "nothing reached the card"
+            );
+        } else if nfc {
             assert_eq!(frames, 0, "no frame over NFC");
             assert!(
                 card.lock().unwrap().log.is_empty(),
@@ -1015,4 +1032,17 @@ fn a_card_job_is_one_wait_and_one_session_with_verify_before_the_signature() {
         }
         assert_eq!(java.seen(|seen| seen.cancels), 0);
     }
+}
+
+/// 2026-12-08 A6-3 (spec/15 §10, §18 114 (8)): the source's `one_tap` and the shell's
+/// `Services::card_tap` are one value, [`ONE_TAP`]: the shell names it (this test reads the
+/// shell's source; before, the shell said `true` on its own).
+#[test]
+fn one_tap_is_the_one_value_the_shell_reads() {
+    let queue = Arc::new(KeyQueue::default());
+    let cards = source(broker(), &queue);
+    assert_eq!(cards.one_tap(), ONE_TAP);
+    let shell = include_str!("../shell.rs");
+    assert!(shell.contains("card_tap: crate::card_io::ONE_TAP,"));
+    assert!(!shell.contains("card_tap: true"));
 }

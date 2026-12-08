@@ -157,6 +157,11 @@ extern "C" fn call(jni: JniEnv, _class: JObject, input: JObject) -> JObject {
         let Some(bytes) = read_bytes(jni, input, max) else {
             return core::ptr::null_mut();
         };
+        // 2026-12-08 A6-3: an input of Java's card loopback ports (spec/09 §2.6).
+        #[cfg(yw_device_test)]
+        if let Some(answer) = crate::devtest::card_loopback(&bytes) {
+            return new_byte_array(jni, &answer);
+        }
         if bytes.first() == Some(&doc_host::PAGE_TAG) {
             crate::shell::page_input(&bytes);
             return core::ptr::null_mut();
@@ -185,6 +190,9 @@ extern "C" fn call(jni: JniEnv, _class: JObject, input: JObject) -> JObject {
                         // 2026-11-27 A3-4: the Argon2 memory probe (its own thread), spec/09 §2.6.
                         #[cfg(yw_device_test)]
                         crate::devtest::kdf_probe();
+                        // 2026-12-08 A6-3: the card probe (its own thread), spec/09 §2.6.
+                        #[cfg(yw_device_test)]
+                        crate::devtest::card_probe();
                         new_byte_array(jni, interim::STATUS_LINE.as_bytes())
                     } else {
                         core::ptr::null_mut()

@@ -104,6 +104,14 @@ public final class JvmTests {
         run("card ops and statuses are Rust's", CardTests::constants);
         run("card frames are taken only in their exact shapes", CardTests::frames);
         run("the management cipher is one ECB block, the CNG vectors", CardTests::cipher);
+        // 2026-12-08 A6-3 (spec/15 §10, §18 113 (7)).
+        run("the card thread answers each request in its shape", CardLaneTests::served);
+        run("a card that leaves is gone and let go", CardLaneTests::gone);
+        run("a cancelled running wait ends at once with no answer", CardLaneTests::cancelled);
+        run("a full card queue answers busy", CardLaneTests::busy);
+        run("the loopback ports speak the loopback's bytes", CardLaneTests::loop);
+        run("CCID descriptors and the Yubico kind", CardLaneTests::descriptorsFound);
+        run("reader mode only in front during a card step", CardLaneTests::gate);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);

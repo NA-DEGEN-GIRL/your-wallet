@@ -12,6 +12,11 @@
 //! 2026-11-27 A3-4: the Argon2 memory probe ([`kdf_probe`], read by the start input) and the forced
 //! refusal between two runs ([`refuse_between`], read by the shell's step between them).
 //!
+//! 2026-12-08 A6-3: the card probe ([`card_probe`], read by the start input) and the card
+//! loopback Java's loopback ports call ([`card_loopback`], read by `call`): the probe's card jobs
+//! go through the real `AndroidCards`, the broker and Java's card thread to a mock card
+//! (`crate::card_loopback`), never to NFC or USB.
+//!
 //! 2026-11-25 A2-8: the A2-4b device round trip is gone. It made (or unlocked) a vault from the
 //! public test vector under a fixed synthetic password on its own thread at every start, on the
 //! same data folder the key worker now opens; the real flows (W01 → W08 → W10, W05, W02) and a
@@ -565,4 +570,234 @@ fn vm_rss_kib() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
     line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The card probe file of [`card_probe`] (2026-12-08 A6-3): `<data folder>/devtest.card`,
+/// written with `run-as` on the debuggable `-DeviceTest` APK. Read at most this many bytes.
+const CARD_FILE: &str = "devtest.card";
+const CARD_MAX: u64 = 1_024;
+
+/// The loopback the card probe's current line set up (`None`: no loopback, every loopback input
+/// is refused).
+static LOOP: std::sync::Mutex<Option<crate::card_loopback::Loopback>> = std::sync::Mutex::new(None);
+
+/// A `Native.call` input of Java's loopback ports (2026-12-08 A6-3, spec/09 §2.6): `None` for
+/// any other input; for one whose first byte is [`crate::card_loopback::CARD_TAG`], the answer of
+/// the loopback the card probe set up (`BAD_REQUEST` while none is). Compiled only with
+/// `--cfg yw_device_test`; `call` is its only caller.
+pub(crate) fn card_loopback(input: &[u8]) -> Option<yw_core::secret::Zeroizing<Vec<u8>>> {
+    let rest = input.strip_prefix(&[crate::card_loopback::CARD_TAG])?;
+    let mut guard = LOOP.lock().ok()?;
+    Some(match guard.as_mut() {
+        Some(lane) => lane.answer(rest),
+        None => yw_core::secret::Zeroizing::new(vec![
+            u8::try_from(crate::io_request::status::BAD_REQUEST).unwrap_or(0xFF),
+        ]),
+    })
+}
+
+/// The card probe of A6-3 (2026-12-08; spec/15 §10, §18 113 (6), spec/09 §2.6): when the probe
+/// file exists, one thread runs its lines, one card mode each (`crate::card_loopback::Mode`;
+/// `#` starts a comment), plus `cipher` (the management cipher's known answers through Java's
+/// provider) and `sleep <ms>`. A mode line sets up the loopback and runs the probe's three card
+/// jobs (`crate::card_loopback::probe`) on its own `AndroidCards` over the real broker, with the
+/// wait bit [`crate::card_io::ALLOW_LOOPBACK`] (Java's card thread then serves the wait with its
+/// loopback ports, never NFC or USB) and a 3 s wait; one `devtest.card` line logs the mode, the
+/// three outcome words and what the loopback saw (waits, frames, releases, resets) — never a
+/// byte. The thread starts 2 s after the start input (Java's card thread first serves the
+/// wallet's start). Compiled only with `--cfg yw_device_test`; the start input is its only caller.
+pub(crate) fn card_probe() {
+    let Some(data) = crate::shell::data() else {
+        return;
+    };
+    let Ok(file) = std::fs::File::open(data.join(CARD_FILE)) else {
+        return;
+    };
+    let mut text = Vec::new();
+    if std::io::Read::read_to_end(&mut std::io::Read::take(file, CARD_MAX), &mut text).is_err() {
+        return;
+    }
+    let Ok(text) = String::from_utf8(text) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("devtest-card".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            for (index, line) in text.lines().enumerate() {
+                let number = u64::try_from(index).map_or(0, |at| at.saturating_add(1));
+                run_card_line(number, line);
+            }
+            if let Ok(mut guard) = LOOP.lock() {
+                *guard = None;
+            }
+            logging::info("devtest", "devtest.card_done", &[]);
+            logging::flush();
+        });
+}
+
+fn run_card_line(number: u64, line: &str) {
+    use crate::card_io::{ALLOW_LOOPBACK, ALLOW_NFC, ALLOW_USB, AndroidCards};
+    use crate::card_loopback::{Loopback, Mode, probe};
+
+    let words: Vec<&str> = line.split_whitespace().collect();
+    match words.as_slice() {
+        [] => return,
+        [first, ..] if first.starts_with('#') => return,
+        ["cipher"] => {
+            card_cipher(number);
+            return;
+        }
+        ["sleep", millis] => {
+            let millis = millis.parse::<u64>().unwrap_or(0).min(60_000);
+            std::thread::sleep(std::time::Duration::from_millis(millis));
+            return;
+        }
+        _ => {}
+    }
+    let Some((mode, gone)) = Mode::parse(&words) else {
+        logging::info(
+            "devtest",
+            "devtest.card",
+            &[
+                ("n", Field::Num(number)),
+                ("result", Field::Word("bad_line")),
+            ],
+        );
+        return;
+    };
+    if let Ok(mut guard) = LOOP.lock() {
+        *guard = Some(Loopback::new(mode, gone));
+    }
+    let queue = std::sync::Arc::new(yw_engine::events::KeyQueue::default());
+    let mut cards = AndroidCards::new(
+        &crate::shell::BROKER,
+        yw_engine::yubikey::CardStop::new(queue),
+        ALLOW_NFC | ALLOW_USB | ALLOW_LOOPBACK,
+    )
+    .with_wait_max(std::time::Duration::from_secs(3));
+    let started = std::time::Instant::now();
+    let [identify, verify, change] = probe(&mut cards);
+    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let seen = LOOP
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|lane| lane.seen().clone()))
+        .unwrap_or_default();
+    let flags = seen.releases.iter().fold(0_u64, |all, flags| {
+        all.saturating_mul(10).saturating_add(u64::from(*flags))
+    });
+    logging::info(
+        "devtest",
+        "devtest.card",
+        &[
+            ("n", Field::Num(number)),
+            ("mode", Field::Word(mode.word())),
+            ("gone", Field::Num(gone.unwrap_or(0))),
+            ("identify", Field::Word(identify)),
+            ("verify", Field::Word(verify)),
+            ("change", Field::Word(change)),
+            ("waits", Field::Num(seen.waits)),
+            ("frames", Field::Num(seen.frames)),
+            (
+                "releases",
+                Field::Num(u64::try_from(seen.releases.len()).unwrap_or(u64::MAX)),
+            ),
+            ("release_flags", Field::Num(flags)),
+            ("resets", Field::Num(seen.resets)),
+            ("ms", Field::Num(ms)),
+        ],
+    );
+    logging::flush();
+}
+
+/// The management cipher's known answers through Java's provider (2026-12-08 A6-3, spec/15 §18
+/// 113 (6)): the `YubiKey`'s 3DES factory key (K1 = K2 = K3, single DES under `0102…08`: a
+/// provider that refuses such a key breaks every card on its default key) and FIPS-197 C.1–C.3,
+/// each encrypted and decrypted through `crate::card_io::BrokerCipher` and Java's `CardCipher`.
+/// Public test vectors only. One `devtest.cipher` line per vector: its name and `ok`, `wrong` or
+/// `failed`.
+fn card_cipher(number: u64) {
+    /// A vector: its log word, the algorithm, the key, the plain block and the cipher block.
+    type CipherVector<'a> = (
+        &'static str,
+        MgmtAlgorithm,
+        &'a [u8],
+        Vec<u8>,
+        &'static [u8],
+    );
+
+    use yw_core::yubikey::piv::{MgmtAlgorithm, MgmtCipher};
+
+    let factory = [1_u8, 2, 3, 4, 5, 6, 7, 8].repeat(3);
+    let aes_key: Vec<u8> = (0_u8..32).collect();
+    let plain: Vec<u8> = (0_u8..16).map(|at| at.wrapping_mul(0x11)).collect();
+    let vectors: [CipherVector<'_>; 5] = [
+        (
+            "3des_factory_1",
+            MgmtAlgorithm::TripleDes,
+            &factory,
+            b"The qufc".to_vec(),
+            &[0xbd, 0x0b, 0x28, 0xa8, 0xd8, 0x2c, 0x0d, 0x93],
+        ),
+        (
+            "3des_factory_0",
+            MgmtAlgorithm::TripleDes,
+            &factory,
+            vec![0; 8],
+            &[0xb0, 0x73, 0xdc, 0x3f, 0xb2, 0x09, 0x53, 0x6d],
+        ),
+        (
+            "aes128",
+            MgmtAlgorithm::Aes128,
+            aes_key.get(..16).unwrap_or(&[]),
+            plain.clone(),
+            &[
+                0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4,
+                0xc5, 0x5a,
+            ],
+        ),
+        (
+            "aes192",
+            MgmtAlgorithm::Aes192,
+            aes_key.get(..24).unwrap_or(&[]),
+            plain.clone(),
+            &[
+                0xdd, 0xa9, 0x7c, 0xa4, 0x86, 0x4c, 0xdf, 0xe0, 0x6e, 0xaf, 0x70, 0xa0, 0xec, 0x0d,
+                0x71, 0x91,
+            ],
+        ),
+        (
+            "aes256",
+            MgmtAlgorithm::Aes256,
+            &aes_key,
+            plain,
+            &[
+                0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49,
+                0x60, 0x89,
+            ],
+        ),
+    ];
+    let cipher = crate::card_io::BrokerCipher::new(&crate::shell::BROKER);
+    for (name, algorithm, key, block, want) in vectors {
+        let word = match cipher.encrypt_block(algorithm, key, &block) {
+            Ok(out) if out.as_slice() == want => match cipher.decrypt_block(algorithm, key, want) {
+                Ok(back) if back.as_slice() == block.as_slice() => "ok",
+                Ok(_) => "wrong",
+                Err(_) => "failed",
+            },
+            Ok(_) => "wrong",
+            Err(_) => "failed",
+        };
+        logging::info(
+            "devtest",
+            "devtest.cipher",
+            &[
+                ("n", Field::Num(number)),
+                ("vector", Field::Word(name)),
+                ("result", Field::Word(word)),
+            ],
+        );
+    }
+    logging::flush();
 }

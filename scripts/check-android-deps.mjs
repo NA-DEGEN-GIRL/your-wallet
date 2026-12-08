@@ -344,10 +344,16 @@ const PERMISSION_ELEMENTS = new Set(["uses-permission", "uses-permission-sdk-23"
  * The exact permissions the app requests, each once with uses-permission (2026-11-26 A3-2: INTERNET, the first; before,
  * none). Each later step that needs one adds it here in its own commit (A5-1 HIDE_OVERLAY_WINDOWS — added 2026-11-28 —,
  * A5-4 USE_BIOMETRIC — added 2026-12-04 —, A5-6 DETECT_SCREEN_CAPTURE and DETECT_SCREEN_RECORDING — added 2026-12-04, the
- * normal permissions of the screenshot (API 34) and recording (API 35) callbacks, spec/15 §9.1 —, A6-3 NFC,
- * A7-2 FOREGROUND_SERVICE, A7-3 CAMERA; spec/15 §12, §18 56).
+ * normal permissions of the screenshot (API 34) and recording (API 35) callbacks, spec/15 §9.1 —, A6-3 NFC — added
+ * 2026-12-08, the YubiKey's reader mode, spec/15 §10 —, A7-2 FOREGROUND_SERVICE, A7-3 CAMERA; spec/15 §12, §18 56).
  */
-export const PERMISSIONS = ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING"];
+export const PERMISSIONS = ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING", "android.permission.NFC"];
+/**
+ * The exact hardware features the manifest names (2026-12-08 A6-3, spec/15 §10): NFC and the USB host, each once and
+ * never required (a phone without them installs the wallet; it then says it cannot reach the YubiKey). No other
+ * uses-feature element.
+ */
+export const FEATURES = ["android.hardware.nfc", "android.hardware.usb.host"];
 /** The one intent action a <queries> element may name (2026-11-28 A5-1, spec/15 §8.3: the accessibility services' labels). */
 export const QUERIES_ACTIONS = ["android.accessibilityservice.AccessibilityService"];
 /**
@@ -433,7 +439,14 @@ export function checkManifest(text, variant) {
       }
     }
   }
+  const features = [];
   walk(manifest, (element) => {
+    if (element.name === "uses-feature") {
+      const name = element.attributes.get("name") ?? element.attributes.get("glEsVersion") ?? "";
+      if (!FEATURES.includes(name) || features.includes(name)) problems.push(`uses-feature ${name}`.trim());
+      else if (element.attributes.get("required") !== "false") problems.push(`uses-feature ${name} is required`);
+      features.push(name);
+    }
     if (PERMISSION_ELEMENTS.has(element.name)) {
       const name = element.attributes.get("name") ?? "";
       if (element.name === "uses-permission" && PERMISSIONS.includes(name) && !requested.includes(name)) requested.push(name);
@@ -479,6 +492,9 @@ export function checkManifest(text, variant) {
   }
   for (const name of PERMISSIONS) {
     if (!requested.includes(name)) problems.push(`permission ${name} is not requested`);
+  }
+  for (const name of FEATURES) {
+    if (!features.includes(name)) problems.push(`uses-feature ${name} is missing`);
   }
   const optOut = application.children.find(
     (child) => child.name === "meta-data" && child.attributes.get("name") === "android.webkit.WebView.MetricsOptOut",

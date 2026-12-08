@@ -1,0 +1,314 @@
+//! Loopback tests (2026-12-08 A6-3, spec/09 §2.6): the loopback answers as Java's transports
+//! would, and the probe's three card jobs end as the device run must log them, through the real
+//! `AndroidCards` and a stand-in of Java's card thread that turns each card frame into one
+//! loopback input. No real card (AGENTS rule 3).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use yw_core::secret::Zeroizing;
+use yw_engine::events::KeyQueue;
+use yw_engine::yubikey::CardStop;
+
+use super::{CARD_TAG, Loopback, Mode, PENDING, PROBE_STEPS, SERIAL, Seen, probe, split};
+use crate::card_io::{
+    ALLOW_LOOPBACK, ALLOW_NFC, ALLOW_USB, AndroidCards, KIND_NFC, KIND_USB, KIND_USB_READER,
+    RELEASE_RESET,
+};
+use crate::ccid::{Bulk, Ccid};
+use crate::io_request::{IoBroker, Op, parse_frame, status};
+
+const SELECT_OPENPGP: [u8; 11] = [
+    0x00, 0xA4, 0x04, 0x00, 0x06, 0xD2, 0x76, 0x00, 0x01, 0x24, 0x01,
+];
+
+fn code(value: i32) -> u8 {
+    u8::try_from(value).unwrap()
+}
+
+fn ask(lane: &mut Loopback, op: Op, body: &[u8]) -> (u8, Vec<u8>) {
+    let mut input = vec![op.number()];
+    input.extend_from_slice(body);
+    split(&lane.answer(&input))
+}
+
+#[test]
+fn the_modes_parse_from_their_lines() {
+    assert_eq!(Mode::parse(&["nfc"]), Some((Mode::Nfc(261), None)));
+    assert_eq!(Mode::parse(&["nfc", "128"]), Some((Mode::Nfc(128), None)));
+    assert_eq!(
+        Mode::parse(&["nfc", "gone", "3"]),
+        Some((Mode::Nfc(261), Some(3)))
+    );
+    assert_eq!(
+        Mode::parse(&["usb", "gone", "5"]),
+        Some((Mode::Usb, Some(5)))
+    );
+    assert_eq!(Mode::parse(&["reader"]), Some((Mode::Reader, None)));
+    assert_eq!(Mode::parse(&["never"]), Some((Mode::Never, None)));
+    assert_eq!(Mode::parse(&["none"]), Some((Mode::Unsupported, None)));
+    assert_eq!(Mode::parse(&["denied"]), Some((Mode::Denied, None)));
+    assert_eq!(Mode::parse(&["busy"]), Some((Mode::Busy, None)));
+    for bad in [
+        &["usb", "gone"][..],
+        &["never", "gone", "1"],
+        &["tag"],
+        &[],
+        &["usb", "x"],
+    ] {
+        assert_eq!(Mode::parse(bad), None, "{bad:?}");
+    }
+    assert_ne!(CARD_TAG, crate::doc_host::PAGE_TAG);
+    assert_ne!(CARD_TAG, b'{');
+}
+
+#[test]
+fn a_tag_answers_its_frames_and_a_reset_release_resets_it() {
+    let mut lane = Loopback::new(Mode::Nfc(261), None);
+    let (state, facts) = ask(&mut lane, Op::CardWait, &[ALLOW_NFC]);
+    assert_eq!(state, code(status::OK));
+    assert_eq!(facts, [&[KIND_NFC][..], &261_u32.to_le_bytes()].concat());
+    let (state, answer) = ask(&mut lane, Op::CardNfc, &SELECT_OPENPGP);
+    assert_eq!(state, code(status::OK));
+    assert!(answer.ends_with(&[0x90, 0x00]));
+    // A bulk message to a tag is no frame of it.
+    assert_eq!(
+        ask(&mut lane, Op::CardUsb, &[0x65; 10]).0,
+        code(status::BAD_REQUEST)
+    );
+    assert_eq!(
+        ask(&mut lane, Op::CardRelease, &[RELEASE_RESET]).0,
+        code(status::OK)
+    );
+    assert_eq!(
+        lane.seen(),
+        &Seen {
+            waits: 1,
+            frames: 1,
+            releases: vec![RELEASE_RESET],
+            resets: 1,
+        }
+    );
+}
+
+/// The loopback as the bulk pipes of a USB CCID device, under the production `Ccid`.
+struct LoopBulk<'l>(&'l mut Loopback);
+
+impl Bulk for LoopBulk<'_> {
+    fn exchange(
+        &mut self,
+        out: &[u8],
+        _timeout: Duration,
+    ) -> Result<Zeroizing<Vec<u8>>, yw_core::yubikey::CardError> {
+        let (state, body) = ask(self.0, Op::CardUsb, out);
+        assert_eq!(state, code(status::OK));
+        Ok(Zeroizing::new(body))
+    }
+}
+
+#[test]
+fn a_usb_device_and_another_reader_speak_ccid() {
+    for (mode, kind) in [(Mode::Usb, KIND_USB), (Mode::Reader, KIND_USB_READER)] {
+        let mut lane = Loopback::new(mode, None);
+        let (state, facts) = ask(&mut lane, Op::CardWait, &[ALLOW_USB]);
+        assert_eq!(state, code(status::OK));
+        assert_eq!(facts.len(), 9);
+        assert_eq!(facts[0], kind);
+        let max = u32::from_le_bytes(facts[1..5].try_into().unwrap());
+        let features = u32::from_le_bytes(facts[5..9].try_into().unwrap());
+        {
+            let mut ccid = Ccid::new(LoopBulk(&mut lane), max, features).unwrap();
+            ccid.open().unwrap();
+            let answer = ccid.transmit(&SELECT_OPENPGP).unwrap();
+            assert!(answer.ends_with(&[0x90, 0x00]));
+            ccid.power_off().unwrap();
+        }
+        // Status, off, on, the APDU, off; each power-off resets the card.
+        assert_eq!(lane.seen().frames, 5);
+        assert_eq!(lane.seen().resets, 2);
+    }
+}
+
+#[test]
+fn the_cardless_modes_answer_their_statuses() {
+    for (mode, want) in [
+        (Mode::Unsupported, code(status::CARD_UNSUPPORTED)),
+        (Mode::Denied, code(status::CARD_DENIED)),
+        (Mode::Busy, code(status::CARD_BUSY)),
+        (Mode::Never, PENDING),
+    ] {
+        let mut lane = Loopback::new(mode, None);
+        assert_eq!(
+            ask(&mut lane, Op::CardWait, &[ALLOW_USB]),
+            (want, Vec::new())
+        );
+        assert_eq!(
+            ask(&mut lane, Op::CardNfc, &SELECT_OPENPGP).0,
+            code(status::BAD_REQUEST),
+            "no card, no frame"
+        );
+    }
+}
+
+#[test]
+fn a_card_that_leaves_answers_gone_until_the_next_wait() {
+    let mut lane = Loopback::new(Mode::Nfc(261), Some(1));
+    ask(&mut lane, Op::CardWait, &[ALLOW_NFC]);
+    assert_eq!(
+        ask(&mut lane, Op::CardNfc, &SELECT_OPENPGP).0,
+        code(status::OK)
+    );
+    assert_eq!(
+        ask(&mut lane, Op::CardNfc, &SELECT_OPENPGP).0,
+        code(status::CARD_GONE)
+    );
+    assert_eq!(
+        ask(&mut lane, Op::CardNfc, &SELECT_OPENPGP).0,
+        code(status::CARD_GONE)
+    );
+    assert_eq!(
+        lane.seen().resets,
+        1,
+        "leaving the field resets the card once"
+    );
+    assert_eq!(
+        ask(&mut lane, Op::CardWait, &[ALLOW_NFC]).0,
+        code(status::OK)
+    );
+}
+
+/// A stand-in of Java's card thread over the loopback: each card frame becomes one loopback
+/// input; a pending wait is asked again until Rust cancels it (`CardLane`'s loopback ports).
+struct Java {
+    lane: Arc<Mutex<Loopback>>,
+    cancels: Arc<Mutex<u64>>,
+    done: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Java {
+    fn start(broker: &'static IoBroker, mode: Mode, gone: Option<u64>) -> Self {
+        let lane = Arc::new(Mutex::new(Loopback::new(mode, gone)));
+        let cancels = Arc::new(Mutex::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let thread = std::thread::spawn({
+            let lane = Arc::clone(&lane);
+            let cancels = Arc::clone(&cancels);
+            let done = Arc::clone(&done);
+            move || {
+                let mut pending: Option<u64> = None;
+                while !done.load(Ordering::SeqCst) {
+                    let Some(frame) = broker.take(Duration::from_millis(10)) else {
+                        if let Some(id) = pending {
+                            let answer = lane.lock().unwrap().answer(&[Op::CardWait.number()]);
+                            let (state, body) = split(&answer);
+                            if state != PENDING {
+                                pending = None;
+                                broker.complete(id, i32::from(state), Zeroizing::new(body));
+                            }
+                        }
+                        continue;
+                    };
+                    let (op, _, id, body) = parse_frame(&frame).unwrap();
+                    if op == Op::Cancel.number() {
+                        *cancels.lock().unwrap() += 1;
+                        if pending == Some(id) {
+                            pending = None;
+                        }
+                        continue;
+                    }
+                    let mut input = vec![op];
+                    input.extend_from_slice(body);
+                    let answer = lane.lock().unwrap().answer(&input);
+                    let (state, body) = split(&answer);
+                    if state == PENDING {
+                        pending = Some(id);
+                    } else {
+                        broker.complete(id, i32::from(state), Zeroizing::new(body));
+                    }
+                }
+            }
+        });
+        Self {
+            lane,
+            cancels,
+            done,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Java {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// What the device run of each `devtest.card` mode must log (spec/09 §2.6 A6-3 rows): the
+/// probe's words for identify, verify and change.
+#[test]
+fn the_probe_ends_each_mode_as_the_device_run_must_log_it() {
+    assert_eq!(PROBE_STEPS, ["identify", "verify", "change"]);
+    for (mode, gone, want) in [
+        (Mode::Nfc(261), None, ["ok", "ok", "nfc_refused"]),
+        (Mode::Usb, None, ["ok", "ok", "ok"]),
+        (Mode::Reader, None, ["ok", "ok", "nfc_refused"]),
+        (
+            Mode::Nfc(260),
+            None,
+            ["no_reader", "no_reader", "no_reader"],
+        ),
+        (
+            Mode::Unsupported,
+            None,
+            ["no_reader", "no_reader", "no_reader"],
+        ),
+        (Mode::Denied, None, ["no_card", "no_card", "no_card"]),
+        (Mode::Busy, None, ["busy", "busy", "busy"]),
+        (Mode::Never, None, ["no_card", "no_card", "no_card"]),
+        (
+            Mode::Nfc(261),
+            Some(1),
+            ["removed", "removed", "nfc_refused"],
+        ),
+        (Mode::Usb, Some(4), ["removed", "removed", "removed"]),
+    ] {
+        let broker: &'static IoBroker = Box::leak(Box::new(IoBroker::new()));
+        let java = Java::start(broker, mode, gone);
+        let queue = Arc::new(KeyQueue::default());
+        let mut cards = AndroidCards::new(
+            broker,
+            CardStop::new(queue),
+            ALLOW_NFC | ALLOW_USB | ALLOW_LOOPBACK,
+        )
+        .with_wait_max(Duration::from_millis(300));
+        let words = probe(&mut cards);
+        assert_eq!(words, want, "{mode:?} gone {gone:?}");
+        let seen = java.lane.lock().unwrap().seen().clone();
+        if mode == Mode::Never {
+            // The last cancel frame reaches the stand-in after the probe returned.
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while *java.cancels.lock().unwrap() < 3 && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let cancels = *java.cancels.lock().unwrap();
+        if mode == Mode::Never {
+            assert_eq!(cancels, 3, "each wait ended by Rust's cancel");
+            assert!(seen.releases.is_empty());
+        } else {
+            assert_eq!(cancels, 0);
+        }
+        if matches!(mode, Mode::Nfc(261) | Mode::Usb | Mode::Reader) && gone.is_none() {
+            // One release per session; the PIN check's (and the USB change's) with a reset.
+            assert_eq!(seen.releases.len(), 3, "{mode:?}");
+            assert_eq!(seen.releases[0] & RELEASE_RESET, 0, "a read needs no reset");
+            assert_ne!(seen.releases[1] & RELEASE_RESET, 0, "VERIFY is reset");
+        }
+    }
+    let _ = SERIAL;
+}

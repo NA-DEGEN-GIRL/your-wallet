@@ -59,8 +59,21 @@ pub const ALLOW_NFC: u8 = 0x01;
 pub const ALLOW_USB: u8 = 0x02;
 /// The wait's answer: an NFC tag (then the 4-byte max transceive length).
 pub const KIND_NFC: u8 = 1;
-/// The wait's answer: a USB CCID reader (then `dwMaxCCIDMessageLength` and `dwFeatures`).
+/// The wait's answer: a USB CCID reader (then `dwMaxCCIDMessageLength` and `dwFeatures`) of
+/// Yubico's (USB vendor `0x1050`): the `YubiKey` itself on USB-C, a contact link.
 pub const KIND_USB: u8 = 2;
+/// The wait's answer: any other USB CCID reader, same facts (2026-12-08 A6-3, spec/15 §10 A6-2
+/// item 6, §18 114 (9)): it may be a contactless reader whose frames go over the air in clear, so
+/// its session is [`CardLink::Nfc`] and the engine refuses every write before any frame.
+pub const KIND_USB_READER: u8 = 3;
+/// The wait's body bit of the `-DeviceTest` loopback (2026-12-08 A6-3, spec/09 §2.6): Java's card
+/// thread serves the wait with its loopback ports (`CardLoop`, a debuggable APK only) instead of
+/// NFC and USB. Set only by `crate::devtest` (source check `the_card_loopback_is_device_test_only`).
+pub const ALLOW_LOOPBACK: u8 = 0x80;
+/// Whether one wait is one card a person brings (2026-12-08 A6-3, spec/15 §10 A6-2 item 1, §18
+/// 114 (8)): [`AndroidCards`]' `one_tap` and the shell's `Services::card_tap` both read this one
+/// value (`crate::shell`), so the wallet's flow and the source never disagree.
+pub const ONE_TAP: bool = true;
 /// The release body bit: the session sent a frame that needs a reset.
 pub const RELEASE_RESET: u8 = 0x01;
 /// The release body bit: Rust reset the card itself (USB power-off done).
@@ -171,12 +184,13 @@ impl AndroidCards {
                     max: u32::from_le_bytes(max),
                 })
             }
-            [KIND_USB, rest @ ..] if self.allow & ALLOW_USB != 0 => {
+            [kind @ (KIND_USB | KIND_USB_READER), rest @ ..] if self.allow & ALLOW_USB != 0 => {
                 <[u8; 8]>::try_from(rest).ok().map(|rest| {
                     let [m0, m1, m2, m3, f0, f1, f2, f3] = rest;
                     Facts::Usb {
                         max: u32::from_le_bytes([m0, m1, m2, m3]),
                         features: u32::from_le_bytes([f0, f1, f2, f3]),
+                        contact: *kind == KIND_USB,
                     }
                 })
             }
@@ -215,15 +229,22 @@ impl AndroidCards {
 /// What Java found.
 #[derive(Clone, Copy)]
 enum Facts {
-    Nfc { max: u32 },
-    Usb { max: u32, features: u32 },
+    Nfc {
+        max: u32,
+    },
+    /// `contact`: a Yubico device ([`KIND_USB`]), else any other CCID reader.
+    Usb {
+        max: u32,
+        features: u32,
+        contact: bool,
+    },
 }
 
 impl CardSource for AndroidCards {
     /// One wait is one card a person brings (2026-12-08 A6-2, spec/15 §10): a card signing job
     /// is one tap ([`yw_engine::yubikey::card_job`]).
     fn one_tap(&self) -> bool {
-        true
+        ONE_TAP
     }
 
     fn each_card(&mut self, visit: &mut CardVisit<'_>) -> Result<(), CardError> {
@@ -236,7 +257,11 @@ impl CardSource for AndroidCards {
                 }
                 Link::Nfc
             }
-            Facts::Usb { max, features } => {
+            Facts::Usb {
+                max,
+                features,
+                contact,
+            } => {
                 let bulk = BrokerBulk {
                     broker: self.broker,
                     stop: &self.stop,
@@ -247,7 +272,7 @@ impl CardSource for AndroidCards {
                     Ok(ccid)
                 });
                 match opened {
-                    Ok(ccid) => Link::Usb(ccid),
+                    Ok(ccid) => Link::Usb(ccid, contact),
                     Err(error) => {
                         // The power-on may have begun: a reset is never wrong here.
                         self.release(true, false);
@@ -264,9 +289,7 @@ impl CardSource for AndroidCards {
             ended: None,
             frames: 0,
         };
-        let cipher = BrokerCipher {
-            broker: self.broker,
-        };
+        let cipher = BrokerCipher::new(self.broker);
         let _ = visit(&mut session, &cipher);
         let (reset, done) = session.close();
         logging::info(
@@ -282,10 +305,11 @@ impl CardSource for AndroidCards {
     }
 }
 
-/// The transport under one session.
+/// The transport under one session. A USB link's flag: a contact link (a Yubico device), else a
+/// reader that may be contactless (2026-12-08 A6-3, [`KIND_USB_READER`]).
 enum Link<'s> {
     Nfc,
-    Usb(Ccid<BrokerBulk<'s>>),
+    Usb(Ccid<BrokerBulk<'s>>, bool),
 }
 
 /// One card session (module doc, step 3): the engine's [`CardTransport`].
@@ -308,7 +332,7 @@ impl Session<'_> {
         }
         match &mut self.link {
             Link::Nfc => (true, false),
-            Link::Usb(ccid) => {
+            Link::Usb(ccid, _) => {
                 // The reset is never stopped.
                 ccid.bulk().armed = false;
                 match ccid.power_off() {
@@ -364,7 +388,7 @@ impl CardTransport for Session<'_> {
                     Ok(answer.to_vec())
                 }
             }),
-            Link::Usb(ccid) => {
+            Link::Usb(ccid, _) => {
                 ccid.bulk().armed = stop.is_some();
                 ccid.transmit(command)
             }
@@ -376,11 +400,13 @@ impl CardTransport for Session<'_> {
     }
 
     /// NFC frames go in clear: the engine refuses an operation that writes a secret over it
-    /// before any frame (2026-12-08 A6-2, spec/15 §10). USB-C is a contact link.
+    /// before any frame (2026-12-08 A6-2, spec/15 §10). USB-C is a contact link — only a Yubico
+    /// device's (2026-12-08 A6-3, [`KIND_USB_READER`]): any other USB CCID reader may hold the
+    /// card in its field, so it is [`CardLink::Nfc`] (the closed side).
     fn link(&self) -> CardLink {
         match self.link {
-            Link::Nfc => CardLink::Nfc,
-            Link::Usb(_) => CardLink::Contact,
+            Link::Nfc | Link::Usb(_, false) => CardLink::Nfc,
+            Link::Usb(_, true) => CardLink::Contact,
         }
     }
 }
@@ -455,12 +481,17 @@ fn exchange(
 }
 
 /// The PIV management-key cipher over the broker (op 19, module doc). Made only for a session's
-/// visit.
-struct BrokerCipher {
+/// visit (and, since 2026-12-08 A6-3, by the `-DeviceTest` probe of Java's provider, spec/15 §18
+/// 113 (6)).
+pub(crate) struct BrokerCipher {
     broker: &'static IoBroker,
 }
 
 impl BrokerCipher {
+    pub(crate) const fn new(broker: &'static IoBroker) -> Self {
+        Self { broker }
+    }
+
     fn block(
         &self,
         direction: u8,

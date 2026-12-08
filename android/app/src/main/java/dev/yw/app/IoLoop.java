@@ -29,7 +29,7 @@ import java.util.Arrays;
  *
  * <p>2026-12-08 A6-1 (spec/15 §10): a YubiKey card op (15-19) goes to {@link CardWorker}'s own thread, which owns
  * the frame from here; a card wait (a person who has not tapped yet) never holds this thread. A cancel (op 6) also
- * drops a card request of its id still queued there.
+ * drops a card request of its id still queued there (2026-12-08 A6-3: and ends one running there, CardLane).
  *
  * <p>2026-12-05 A4-7 (spec/15 §7.5): a page text ({@link PageWire#FRAME_PAGE}) goes to the relay link
  * ({@link WalletService#reply}), which sends it to {@code :browser} on the main thread.
@@ -105,7 +105,7 @@ final class IoLoop implements Runnable {
         if (IoFrame.valid(frame) && IoFrame.isCard(IoFrame.op(frame))) {
             // 2026-12-08 A6-1: the card lane, off this thread.
             try {
-                CardWorker.submit(id, frame);
+                CardWorker.submit(context, id, frame);
             } catch (Throwable notRun) {
                 Arrays.fill(frame, (byte) 0);
                 Native.ioComplete(id, IoFrame.OTHER, null);

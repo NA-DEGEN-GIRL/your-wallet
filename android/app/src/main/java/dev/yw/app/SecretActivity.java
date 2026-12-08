@@ -306,6 +306,19 @@ public final class SecretActivity extends Activity implements SecretWindows.Win 
         }
     }
 
+    /** 2026-12-08 A6-3 (spec/15 §10): NFC reader mode and the USB permission window only while in front. */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        CardFront.resumed(this);
+    }
+
+    @Override
+    protected void onPause() {
+        CardFront.paused(this);
+        super.onPause();
+    }
+
     @Override
     protected void onStop() {
         capture.stop();

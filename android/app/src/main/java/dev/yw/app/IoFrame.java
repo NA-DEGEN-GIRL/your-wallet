@@ -76,6 +76,17 @@ final class IoFrame {
     static final int CARD_FRAME_MAX = 261;
     /** The CCID message header. */
     static final int CCID_HEADER = 10;
+    /** The wait's body bits (yw-android card_io ALLOW_*): NFC, USB, and the -DeviceTest loopback (2026-12-08 A6-3). */
+    static final int ALLOW_NFC = 0x01;
+    static final int ALLOW_USB = 0x02;
+    static final int ALLOW_LOOPBACK = 0x80;
+    /** The wait answer's kinds (yw-android card_io KIND_*; 2026-12-08 A6-3: 3, a USB CCID reader not Yubico's). */
+    static final int KIND_NFC = 1;
+    static final int KIND_USB = 2;
+    static final int KIND_USB_READER = 3;
+    /** The release body bits (yw-android card_io RELEASE_*). */
+    static final int RELEASE_RESET = 0x01;
+    static final int RELEASE_RESET_DONE = 0x02;
     /** The approval digest of {@link #OP_CONFIRM} (2026-12-04 A5-5). */
     static final int DIGEST_LEN = 32;
 
@@ -281,7 +292,11 @@ final class IoFrame {
                 return BioFrame.texts(frame) != null;
             // 2026-12-08 A6-1: the card lane.
             case OP_CARD_WAIT:
-                return body == 1 && kind(frame) == 0 && (frame[HEADER] & ~0x03) == 0 && frame[HEADER] != 0;
+                // 2026-12-08 A6-3: also the loopback bit, with at least one transport (CardWorker serves it only in a
+                // debuggable APK).
+                return body == 1 && kind(frame) == 0
+                        && (frame[HEADER] & 0xff & ~(ALLOW_NFC | ALLOW_USB | ALLOW_LOOPBACK)) == 0
+                        && (frame[HEADER] & (ALLOW_NFC | ALLOW_USB)) != 0;
             case OP_CARD_NFC:
                 return body >= 4 && body <= CARD_FRAME_MAX && kind(frame) == 0;
             case OP_CARD_USB:

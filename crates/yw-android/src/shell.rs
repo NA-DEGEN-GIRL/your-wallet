@@ -63,13 +63,14 @@ use yw_engine::wire::WireError;
 use yw_engine::workers::key::platform::{KdfRuns, KeyDeps};
 use yw_engine::workers::key::{KeyWorker, run as run_key_worker};
 use yw_engine::workers::rpc::{RpcWorker, run as run_rpc_worker};
-use yw_engine::yubikey::NoReaders;
+use yw_engine::yubikey::CardStop;
 use yw_platform::clock::Clock;
 use yw_platform::files::{Files, FsError};
 use yw_platform::http::Transport;
 
 use crate::android_files::AndroidFiles;
 use crate::bio::AndroidBio;
+use crate::card_io::{ALLOW_USB, AndroidCards};
 use crate::clock::{AndroidClock, SharedClock};
 use crate::device_key::{BrokerKey, FACTS_TIMEOUT, memory_facts};
 use crate::doc_host::{self, DocHost};
@@ -246,7 +247,7 @@ fn attach_browser(host: &mut UiHost, events: &Arc<EventQueue>, clock: &Arc<dyn C
 /// first frames (module doc; 2026-11-25 A2-6, A2-8).
 #[expect(
     clippy::too_many_lines,
-    reason = "one start composition: the wallet's services are listed field by field (2026-12-08 A6-2 added `card_tap`)"
+    reason = "one start composition: the wallet's services are listed field by field (2026-12-08 A6-2 added `card_tap`, A6-3 the card source)"
 )]
 fn start_screen(folder: &Path) {
     let Some(store) = app_store() else {
@@ -272,7 +273,8 @@ fn start_screen(folder: &Path) {
             biometrics: true,
             session_localhost: true,
             in_app_browser: true,
-            card_tap: true,
+            // 2026-12-08 A6-3 (§18 114 (8)): the card source's own value, not a second fact.
+            card_tap: crate::card_io::ONE_TAP,
         },
         false,
         loaded.settings,
@@ -308,13 +310,16 @@ fn start_screen(folder: &Path) {
     let key_clock = Arc::clone(&clock);
     let dir = folder.to_path_buf();
     let bio_queue = Arc::clone(&queue);
+    // 2026-12-08 A6-3 (spec/15 §10): the YubiKey over Java's USB transport. NFC stays off until
+    // A6-4's sealed switch (§18 66: NFC signing is off by default), so the wait never asks for it.
+    let card_stop = CardStop::new(Arc::clone(&queue));
     let key_thread = std::thread::Builder::new()
         .name("yw-key".to_owned())
         .spawn(move || {
             let deps = KeyDeps {
                 platform: Box::new(platform().with_bio(fingerprint(bio_queue))),
                 clock: Box::new(SharedClock(key_clock)),
-                cards: Box::new(NoReaders),
+                cards: Box::new(AndroidCards::new(&BROKER, card_stop, ALLOW_USB)),
             };
             run_key_worker(
                 KeyWorker::new(&dir, deps),
