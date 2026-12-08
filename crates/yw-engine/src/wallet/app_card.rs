@@ -109,6 +109,9 @@ pub struct CardStep {
     /// What that read found instead (2026-11-10): the card is missing, another program holds
     /// it, or another card is connected — said in W11 before the PIN is entered.
     pub presence: Option<String>,
+    /// A one-tap step whose job runs and whose site's request ended: the job was asked to stop
+    /// before its PIN reaches the card (2026-12-08 A6-2, spec/10 §9.2, spec/15 §18 114).
+    site_stop: bool,
 }
 
 /// The send form that opened a card step (spec/10 §9.2, 2026-11-10): where its touch prompt and
@@ -160,6 +163,10 @@ pub mod text {
         /// cancelled (spec/10 §9.2, 2026-11-13).
         CARD_SITE_GONE = "사이트의 요청이 끝나(페이지를 닫았거나 이동함) YubiKey 서명을 취소했습니다. 아무것도 서명하지 않았습니다."
             / "The site's request ended (the page was closed or left), so YubiKey signing was cancelled. Nothing was signed.";
+        /// The prompt after the PIN on a one-tap shell (2026-12-08 A6-2, spec/15 §10): `{0}` the
+        /// signatures (a USB-C card asks a touch for each).
+        CARD_HOLD(1) = "YubiKey를 휴대폰 뒷면에 대고 끝날 때까지 떼지 마세요(NFC). USB-C로 연결했다면 깜박일 때마다 터치하세요(모두 {0}회)."
+            / "Hold the YubiKey to the back of the phone until it is done (NFC). On USB-C, touch it each time it blinks ({0} in all).";
         TOUCH_PER_INPUT(1) = "YubiKey가 깜박일 때마다 터치하세요 — 모두 {0}회(입력마다 한 번)"
             / "Touch the YubiKey each time it blinks — {0} times in all (once per input)";
         TOUCH_PER_TX(1) = "YubiKey가 깜박일 때마다 터치하세요 — 모두 {0}회(거래마다 한 번)"
@@ -529,6 +536,19 @@ pub fn card_badge(
     role: KeyRole,
     touches: usize,
 ) -> String {
+    card_badge_on(lang, (records, names), role, touches, false)
+}
+
+/// [`card_badge`] of a shell whose card job is one tap (`tap`, 2026-12-08 A6-2, spec/15 §10,
+/// `Services::card_tap`): `NFC 탭 1회 · USB 터치 N회` instead of `터치 N회`.
+#[must_use]
+pub fn card_badge_on(
+    lang: yw_core::lang::Lang,
+    (records, names): (&[HwKeyRecord], &[(u32, String)]),
+    role: KeyRole,
+    touches: usize,
+    tap: bool,
+) -> String {
     use crate::approval::text;
     let serials = crate::yubikey::holders(records, role);
     let mut badge = text::BADGE_YUBIKEY.get(lang).to_owned();
@@ -536,7 +556,12 @@ pub fn card_badge(
         badge.push_str(" · ");
         badge.push_str(&crate::yubikey::card_labels(names, &serials, ", "));
     }
-    badge.push_str(&text::BADGE_TOUCHES.fill(lang, [&touches.max(1).to_string()]));
+    let touches = touches.max(1).to_string();
+    if tap {
+        badge.push_str(&text::BADGE_TAP_TOUCHES.fill(lang, [&touches]));
+    } else {
+        badge.push_str(&text::BADGE_TOUCHES.fill(lang, [&touches]));
+    }
     badge
 }
 
@@ -556,7 +581,8 @@ fn job_error_text(lang: Lang, error: YubiKeyJobError) -> String {
 const fn retryable(error: CardJobError) -> bool {
     match error {
         CardJobError::Card(error) => error.pin_retryable(),
-        CardJobError::NoCard => true,
+        // 2026-12-08 A6-2: the card left before the approval was spent (one-tap job).
+        CardJobError::NoCard | CardJobError::Removed { .. } => true,
         CardJobError::Enrol(_) => false,
     }
 }
@@ -803,6 +829,7 @@ impl Wallet {
             swallow_failure: false,
             counters: None,
             presence: None,
+            site_stop: false,
         };
         if let Some(previous) = self.card.step.take() {
             if previous.approved.is_none() {
@@ -834,6 +861,11 @@ impl Wallet {
         self.card.step = Some(step);
         logging::info("app", "card.step", &[]);
         self.card_open_pin();
+        if self.services.card_tap {
+            // One tap = one job (2026-12-08 A6-2, spec/15 §10): no card is read before the PIN
+            // (the read would be a tap of its own); the PIN check reads the tries left.
+            return Ok(());
+        }
         // The tries left, shown before the PIN is entered (spec/10 §9.1; read-only).
         self.key(KeyJob::YubiKey(
             crate::workers::key::yubikey::YkJob::Counters(
@@ -1170,9 +1202,13 @@ impl Wallet {
         }
         step.error = None;
         step.presence = None;
+        step.site_stop = false;
         let ticket = step.ticket;
         let kind = step.kind.clone();
-        let touch = touch_text_in(self.settings.language, &kind, step.touches);
+        let touches = step.touches;
+        let touch = self.card_prompt(&kind, touches);
+        // This step's job goes out: no stop is asked of it (2026-12-08 A6-2).
+        self.key_queue.card_go();
         let form = self.card_form(&kind, ticket);
         match kind {
             CardJobKind::EvmTx { info } => self.key(KeyJob::SignEvmCard {
@@ -1230,6 +1266,17 @@ impl Wallet {
         self.refresh();
     }
 
+    /// The prompt placed when the PIN went to the card: touch it ([`touch_text_in`]), or, on a
+    /// one-tap shell, hold it until done (2026-12-08 A6-2, [`text::CARD_HOLD`]).
+    fn card_prompt(&self, kind: &CardJobKind, touches: u8) -> String {
+        let lang = self.settings.language;
+        if self.services.card_tap {
+            text::CARD_HOLD.fill(lang, [&touches.max(1).to_string()])
+        } else {
+            touch_text_in(lang, kind, touches)
+        }
+    }
+
     /// W11 cancelled (or closed, or timed out): nothing is signed.
     pub(crate) fn card_cancel(&mut self, id: u64) {
         let Some(step) = self.card.step.take() else {
@@ -1260,6 +1307,11 @@ impl Wallet {
             .as_ref()
             .filter(|step| step.approved.is_some())?
             .ticket?;
+        self.card_ticket_gone(ticket)
+    }
+
+    /// [`Self::card_site_gone`] of the dApp request of waiter `ticket`, whatever the step's state.
+    fn card_ticket_gone(&self, ticket: SignTicket) -> Option<ProviderError> {
         let browser = self.browser.as_ref()?;
         let waiter = browser.waiters.get(&ticket)?;
         let reply = waiter.reply()?;
@@ -1277,6 +1329,7 @@ impl Wallet {
     /// the grant again (spec/05 §4.5). Called on every revoke, account removal and page cancel,
     /// at PIN submission and before W11 opens again after a refused PIN.
     pub(crate) fn card_site_check(&mut self) -> bool {
+        self.card_site_stop();
         let Some(error) = self.card_site_gone() else {
             return false;
         };
@@ -1319,6 +1372,36 @@ impl Wallet {
         self.card_notice_set(CardForm::Site, ended.to_owned(), false);
         self.refresh();
         true
+    }
+
+    /// On a one-tap shell (`Services::card_tap`), a step past its PIN whose site's request ended
+    /// asks its job to stop (2026-12-08 A6-2, spec/10 §9.2, spec/15 §18 114): the card source
+    /// waits for the person's card inside the job, and a job not yet past its VERIFY then ends
+    /// with no card — its approval comes back unused ([`Self::card_unused`]), which ends the step
+    /// like a step waiting for its PIN (4001 / 4100, nothing signed). A job past its VERIFY
+    /// finishes (spec/10 §10) and its answer checks the grant again (spec/05 §4.5). Windows keeps
+    /// a step past its PIN alone: its card job never waits for a person.
+    fn card_site_stop(&mut self) {
+        if !self.services.card_tap {
+            return;
+        }
+        let Some(ticket) = self
+            .card
+            .step
+            .as_ref()
+            .filter(|step| step.approved.is_none() && !step.site_stop)
+            .and_then(|step| step.ticket)
+        else {
+            return;
+        };
+        if self.card_ticket_gone(ticket).is_none() {
+            return;
+        }
+        self.key_queue.stop_card();
+        if let Some(step) = self.card.step.as_mut() {
+            step.site_stop = true;
+        }
+        logging::info("app", "card.site_stop", &[]);
     }
 
     /// The form that opened a step of `kind` (its waiter `ticket`).
@@ -1510,9 +1593,39 @@ impl Wallet {
                     CardJobError::Card(error) => error.log_name(),
                     CardJobError::NoCard => "no_card",
                     CardJobError::Enrol(_) => "enrol",
+                    CardJobError::Removed { pin_sent: false } => "removed",
+                    CardJobError::Removed { pin_sent: true } => "removed_pin_sent",
                 }),
             )],
         );
+        if step.site_stop {
+            // The job stopped for its site (2026-12-08 A6-2): the step ends as one waiting for
+            // its PIN would, whatever its deadline or error (nothing was signed).
+            step.site_stop = false;
+            step.approved = Some(approved);
+            step.swallow_failure = true;
+            self.key_queue.card_go();
+            if self.card_site_check() {
+                return;
+            }
+            let Some(step) = self.card.step.as_mut() else {
+                return;
+            };
+            let Some(approved) = step.approved.take() else {
+                return;
+            };
+            step.swallow_failure = false;
+            self.card_unused_retry(approved, error, now);
+            return;
+        }
+        self.card_unused_retry(approved, error, now);
+    }
+
+    /// [`Self::card_unused`] of a step that may ask for the PIN again.
+    fn card_unused_retry(&mut self, approved: Box<Approved>, error: CardJobError, now: u64) {
+        let Some(step) = self.card.step.as_mut() else {
+            return;
+        };
         if !retryable(error) || now >= step.deadline_ms {
             return;
         }
@@ -1624,6 +1737,10 @@ impl Wallet {
         }
         if step.approved.is_none() {
             // The job ran: its outcome is final (shown by the usual handler).
+            if step.site_stop {
+                // It passed its VERIFY before the stop and finished (2026-12-08 A6-2).
+                self.key_queue.card_go();
+            }
             self.card.step = None;
         }
         Some(outcome)
@@ -1666,6 +1783,7 @@ impl Wallet {
         if self.card.step.as_ref().is_some_and(|step| {
             step.approved.is_none() && matches!(step.kind, CardJobKind::SolTransfer { .. })
         }) {
+            self.key_queue.card_go();
             self.card.step = None;
             self.card_notice_clear();
         }
@@ -1680,6 +1798,7 @@ impl Wallet {
                 && step.ticket == Some(ticket)
                 && matches!(step.kind, CardJobKind::SolDappSend { .. })
         }) {
+            self.key_queue.card_go();
             self.card.step = None;
             self.card_notice_clear();
         }
@@ -1695,6 +1814,7 @@ impl Wallet {
         }
         self.card_notice_clear();
         self.card.clear();
+        self.key_queue.card_go();
     }
 }
 

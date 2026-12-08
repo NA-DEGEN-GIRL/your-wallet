@@ -142,6 +142,7 @@ fn wallet(session: bool) -> (Harness, Wallet) {
             biometrics: false,
             session_localhost: session,
             in_app_browser: session,
+            card_tap: false,
         },
         true,
         file,

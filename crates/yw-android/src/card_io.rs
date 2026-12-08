@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 
 use yw_core::secret::Zeroizing;
 use yw_core::yubikey::piv::{MgmtAlgorithm, MgmtCipher};
-use yw_core::yubikey::{CardError, CardTransport, TransportFault, needs_reset};
+use yw_core::yubikey::{CardError, CardLink, CardTransport, TransportFault, needs_reset};
 use yw_engine::logging::{self, Field};
 use yw_engine::yubikey::{CardSource, CardStop, CardVisit};
 
@@ -135,8 +135,8 @@ impl AndroidCards {
                 Ok(None) => {}
                 Err(error) => return Err(card_error(error, false)),
             }
-            if self.stop.stopped() {
-                return Err(self.end_wait(id, "stop"));
+            if let Some(why) = self.stop.reason() {
+                return Err(self.end_wait(id, why));
             }
             if started.elapsed() >= self.wait_max {
                 return Err(self.end_wait(id, "time"));
@@ -220,6 +220,12 @@ enum Facts {
 }
 
 impl CardSource for AndroidCards {
+    /// One wait is one card a person brings (2026-12-08 A6-2, spec/15 §10): a card signing job
+    /// is one tap ([`yw_engine::yubikey::card_job`]).
+    fn one_tap(&self) -> bool {
+        true
+    }
+
     fn each_card(&mut self, visit: &mut CardVisit<'_>) -> Result<(), CardError> {
         let facts = self.wait_for_card()?;
         let link = match facts {
@@ -367,6 +373,15 @@ impl CardTransport for Session<'_> {
             self.ended = Some(error);
         }
         answer
+    }
+
+    /// NFC frames go in clear: the engine refuses an operation that writes a secret over it
+    /// before any frame (2026-12-08 A6-2, spec/15 §10). USB-C is a contact link.
+    fn link(&self) -> CardLink {
+        match self.link {
+            Link::Nfc => CardLink::Nfc,
+            Link::Usb(_) => CardLink::Contact,
+        }
     }
 }
 

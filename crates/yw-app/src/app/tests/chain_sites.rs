@@ -2073,6 +2073,98 @@ fn a_refused_pin_after_the_site_went_ends_the_step_quietly() {
     assert!(job_names(&app).is_empty());
 }
 
+/// 2026-12-08 A6-2 (spec/10 §9.2, spec/15 §10, §18 114): on a one-tap shell (`card_tap`, Android)
+/// the card job waits for the person's card, so a page cancel while it waits asks the job to stop
+/// (`KeyQueue::stop_card`): the stopped job sends no VERIFY and returns the approval unused
+/// with no card, and the step ends as one waiting for its PIN — 4001, the site notice, no
+/// card-error band, nothing signed. Windows (`card_tap` off) never asks a stop: its job never
+/// waits for a person, and a step past its PIN is left alone as before.
+#[test]
+fn a_page_cancel_while_a_tap_job_waits_stops_it_before_the_pin() {
+    use yw_core::yubikey::{CardError, TransportFault};
+    use yw_engine::events::{EvmSigned, KeyJob, KeyOutcome, KeyResult, SignFailure};
+    use yw_engine::wallet::Purpose;
+    use yw_engine::wallet::app_browser::SignWaiter;
+    use yw_engine::wallet::app_card::T_CARD_SITE_GONE;
+    use yw_engine::yubikey::CardJobError;
+    for tap in [true, false] {
+        let mut app = app(true);
+        app.services_mut().card_tap = tap;
+        let (events, frames, conn) = recorded(&mut app);
+        let core = core(&app);
+        core.upsert_grant(evm_grant());
+        let site = queued_sol_tx(&app, &events, conn, 1);
+        let ticket = app.push_sign_waiter(SignWaiter::Tx(site.reply, evm_signer()));
+        app.evm
+            .slots
+            .push((yw_core::evm::chain::SEPOLIA, evm_account()));
+        app.dispatch_evm_sign(ticket, approved_card_tx(), card_tx_info(), false);
+        let id = app.card_waiting_id().unwrap();
+        let read_first = job_names(&app);
+        // One tap = one job: no card is read before the PIN on the one-tap shell.
+        assert_eq!(read_first.contains(&"YkCounters"), !tap, "{read_first:?}");
+        app.card_submit(id, yw_core::secret::Zeroizing::new(b"135790".to_vec()));
+        assert!(
+            !app.key_queue.card_stop_asked(),
+            "a new job goes out unstopped"
+        );
+        let approved = std::iter::from_fn(|| {
+            (!app.key_queue.is_empty())
+                .then(|| app.key_queue.pop())
+                .flatten()
+        })
+        .find_map(|(_, job)| match job {
+            KeyJob::SignEvmCard { approved, .. } => Some(approved),
+            _ => None,
+        })
+        .expect("SignEvmCard");
+        // The page goes away while the job waits for the card (the connection closes, the
+        // dispatcher cancels the request).
+        core.close_connection(conn);
+        for event in events.drain() {
+            if let yw_engine::events::UiEvent::Dapp(event) = event {
+                app.on_dapp_event(event);
+            }
+        }
+        assert_eq!(app.key_queue.card_stop_asked(), tap);
+        if !tap {
+            // Windows: unchanged, the step past its PIN finishes.
+            assert!(app.card.step.is_some());
+            continue;
+        }
+        // The stopped job: the card source reads the stop before any frame (yw-engine
+        // `yubikey::one_tap_tests::a_stop_before_the_card_sends_nothing`), so no VERIFY goes out
+        // and the approval comes back unused with no card.
+        let stop = yw_engine::yubikey::CardStop::new(std::sync::Arc::clone(&app.key_queue));
+        assert_eq!(stop.reason(), Some("site"));
+        let no_card = CardJobError::Card(CardError::Transport(TransportFault::NoCard));
+        let epoch = app.lock_epoch();
+        let banners = app.banners.len();
+        app.on_key_result(KeyResult {
+            epoch,
+            outcome: KeyOutcome::CardUnused(approved, no_card),
+        });
+        assert!(
+            !app.key_queue.card_stop_asked(),
+            "the stop ends with its job"
+        );
+        assert_ne!(app.secret_purpose(), Some(Purpose::CardSign(id)));
+        assert!(app.card.step.is_none());
+        assert!(app.browser.as_ref().unwrap().waiters.is_empty());
+        assert_eq!(app.info.as_deref(), Some(T_CARD_SITE_GONE));
+        app.on_key_result(KeyResult {
+            epoch,
+            outcome: KeyOutcome::SignedEvm(EvmSigned {
+                ticket,
+                result: Err(SignFailure::Card(no_card)),
+            }),
+        });
+        assert_eq!(app.banners.len(), banners, "no card-error band");
+        assert_eq!(app.info.as_deref(), Some(T_CARD_SITE_GONE));
+        let _ = answers(&frames);
+    }
+}
+
 /// Two frozen tests of this file (`approved_requests_go_to_the_key_worker_or_the_presign_check`,
 /// `signatures_and_hashes_answer_only_while_the_grant_holds`; `frozen-tests.txt` never changes)
 /// call a wallet fn on an `App` with an argument that reads the same `App`

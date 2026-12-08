@@ -14,7 +14,7 @@ use yw_core::yubikey::piv::{ManagementState, MgmtCipher};
 use yw_core::yubikey::plan::{Curve, KeyRole, PlannedSlot, slot_on_card};
 use yw_core::yubikey::record::HwKeyRecord;
 use yw_core::yubikey::sign::{CardKey, sign_evm_checked};
-use yw_core::yubikey::{CardError, CardTransport, TransportFault};
+use yw_core::yubikey::{CardError, CardLink, CardTransport, TransportFault};
 
 /// The framing used with every reader: short APDUs with chaining work on USB and NFC alike
 /// (spec/10 §5.1).
@@ -33,6 +33,15 @@ pub trait CardSource: Send {
     ///
     /// Reader errors before any card was visited (no service, no reader).
     fn each_card(&mut self, visit: &mut CardVisit<'_>) -> Result<(), CardError>;
+
+    /// Whether one [`Self::each_card`] is one card brought to the phone by a person (2026-12-08
+    /// A6-2, spec/15 §10, spec/10 §9.2): Android's source, where a card signing job is one tap —
+    /// the PIN check, the consume and every signature in one card session ([`card_job`]). The
+    /// Windows PC/SC source and the emulator source visit the inserted cards and keep the PIN
+    /// check and each signature a session of its own (`false`, unchanged).
+    fn one_tap(&self) -> bool {
+        false
+    }
 }
 
 /// When a platform card source that waits for a person must stop (2026-12-08 A6-1, spec/15 §10,
@@ -42,7 +51,9 @@ pub trait CardSource: Send {
 /// management-key authentication, a signature, a write); past that frame it never stops (spec/10
 /// §10: a card job past its PIN finishes). Stopped: a `Lock` or `Shutdown` waits in the key queue
 /// ([`crate::events::KeyQueue::lock_waiting`]). The Windows PC/SC source never waits for a person and does not
-/// read it. (A6-2 adds the site cancel of a running card step, spec/15 §17 A6.)
+/// read it. Since 2026-12-08 A6-2 also stopped: the wallet asked the running card signing job to
+/// stop because its site's request ended (page gone, grant revoked;
+/// [`crate::events::KeyQueue::stop_card`], spec/10 §9.2, spec/15 §18 114).
 #[derive(Clone)]
 pub struct CardStop {
     queue: std::sync::Arc<crate::events::KeyQueue>,
@@ -58,7 +69,20 @@ impl CardStop {
     /// Whether the wait must end now.
     #[must_use]
     pub fn stopped(&self) -> bool {
-        self.queue.lock_waiting()
+        self.reason().is_some()
+    }
+
+    /// Why the wait must end (a log word, 2026-12-08 A6-2): `lock` (a lock or shutdown waits),
+    /// `site` (the step's site request ended), or `None`.
+    #[must_use]
+    pub fn reason(&self) -> Option<&'static str> {
+        if self.queue.lock_waiting() {
+            Some("lock")
+        } else if self.queue.card_stop_asked() {
+            Some("site")
+        } else {
+            None
+        }
     }
 }
 
@@ -80,6 +104,14 @@ pub enum CardJobError {
     Card(CardError),
     /// Enrolment refused or failed.
     Enrol(EnrolError),
+    /// The card left during a one-tap card job ([`card_job`], 2026-12-08 A6-2, spec/10 §9.2)
+    /// before its approval was spent: `pin_sent` when the PIN's VERIFY had gone out (one try may
+    /// be used — the card answers it only once the PIN is checked), else no try was used. The
+    /// PIN is never sent again in that session; the person enters it again.
+    Removed {
+        /// The VERIFY was sent.
+        pin_sent: bool,
+    },
 }
 
 impl CardJobError {
@@ -89,6 +121,7 @@ impl CardJobError {
         match self {
             Self::Card(error)
             | Self::Enrol(EnrolError::Card(error) | EnrolError::Partial(error)) => Some(error),
+            Self::Removed { .. } => Some(CardError::CardRemoved),
             Self::NoCard | Self::Enrol(_) => None,
         }
     }
@@ -167,6 +200,12 @@ pub mod text {
             / "The PIV PIN is locked. You can unlock it with the PUK (ykman piv access unblock-pin). If the PUK is locked too, reset PIV (erases the Solana keys) and enrol again with the same recovery words.";
         BLOCKED_PUK_ONLY_HERE = "PIV PUK이 잠겼습니다. 이제 PIV PIN까지 잠기면 PIV 초기화(Solana 키 삭제)밖에 없고, 이 Solana 키는 복구 단어가 없어 그때 영구히 사라집니다. PIV PIN을 잊지 마세요."
             / "The PIV PUK is locked. If the PIV PIN now locks too, only a PIV reset (erases the Solana keys) is left, and this Solana key has no recovery words, so it would then be lost for good. Do not forget the PIV PIN.";
+        /// A one-tap card job whose card left before the PIN was sent (2026-12-08 A6-2).
+        TAP_LOST = "YubiKey가 PIN을 받기 전에 떨어졌습니다. PIN 시도는 쓰이지 않았습니다. PIN을 다시 입력하고 끝날 때까지 대고 있으세요."
+            / "The YubiKey left before it got the PIN. No PIN try was used. Enter the PIN again and hold the key until it is done.";
+        /// A one-tap card job whose card left after the PIN was sent (2026-12-08 A6-2).
+        TAP_LOST_PIN = "YubiKey가 PIN을 확인하는 중에 떨어졌습니다. PIN 시도 1회가 쓰였을 수 있습니다. PIN을 다시 입력하고 끝날 때까지 대고 있으세요."
+            / "The YubiKey left while checking the PIN. One PIN try may have been used. Enter the PIN again and hold the key until it is done.";
         BLOCKED_PUK_RESET = "PIV PUK이 잠겼습니다. 이제 PIV PIN이 잠기면 PIV 초기화(Solana 키 삭제) 말고는 방법이 없으니 PIV PIN을 잊지 마세요."
             / "The PIV PUK is locked. If the PIV PIN now locks, only a PIV reset (erases the Solana keys) is left, so do not forget the PIV PIN.";
     }
@@ -180,6 +219,8 @@ impl CardJobError {
             Self::NoCard => CardError::Transport(TransportFault::NoCard).text_in(lang),
             Self::Card(error) => error.text_in(lang),
             Self::Enrol(error) => error.text_in(lang),
+            Self::Removed { pin_sent: false } => text::TAP_LOST.get(lang).to_owned(),
+            Self::Removed { pin_sent: true } => text::TAP_LOST_PIN.get(lang).to_owned(),
         }
     }
 }
@@ -354,6 +395,198 @@ pub fn sign_btc_sighash(
     on_card(source, records, role, &mut |transport, key| {
         yw_core::yubikey::sign::sign_btc_checked(transport, MODE, key, pin, sighash)
     })
+}
+
+/// Where the signatures of one card signing job go ([`card_job`], 2026-12-08 A6-2, spec/10 §9.2).
+pub enum CardSigner<'a> {
+    /// Windows and the emulator source (unchanged): each signature is a card session of its own
+    /// on the first inserted card holding the key (serial, recorded key, VERIFY, signature).
+    Sessions {
+        /// The cards.
+        source: &'a mut dyn CardSource,
+        /// The enrolled cards.
+        records: &'a [HwKeyRecord],
+        /// The key.
+        role: KeyRole,
+        /// The PIN the job checked.
+        pin: &'a [u8],
+    },
+    /// One tap (Android): the session the PIN was just checked in. Each signature selects the
+    /// applet, checks serial and key and verifies the same PIN again (`OpenPGP` PW1 may hold
+    /// for one signature only), all in that session.
+    Session {
+        /// The card's transport.
+        transport: &'a mut dyn CardTransport,
+        /// The key on it.
+        key: CardKey,
+        /// The PIN the job checked.
+        pin: &'a [u8],
+    },
+}
+
+impl core::fmt::Debug for CardSigner<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str(match self {
+            Self::Sessions { .. } => "CardSigner::Sessions",
+            Self::Session { .. } => "CardSigner::Session",
+        })
+    }
+}
+
+impl CardSigner<'_> {
+    /// An EVM signature of `digest` ([`sign_evm_digest`]'s checks).
+    ///
+    /// # Errors
+    ///
+    /// [`CardJobError::NoCard`], [`CardJobError::Card`].
+    pub fn evm(&mut self, digest: [u8; 32]) -> Result<(u8, [u8; 64]), CardJobError> {
+        match self {
+            Self::Sessions {
+                source,
+                records,
+                role,
+                pin,
+            } => on_card(*source, records, *role, &mut |transport, key| {
+                sign_evm_checked(transport, MODE, key, pin, digest)
+            }),
+            Self::Session {
+                transport,
+                key,
+                pin,
+            } => sign_evm_checked(*transport, MODE, key, pin, digest).map_err(CardJobError::Card),
+        }
+    }
+
+    /// A Solana signature of `message` ([`sign_sol_message`]'s checks).
+    ///
+    /// # Errors
+    ///
+    /// [`CardJobError::NoCard`], [`CardJobError::Card`].
+    pub fn sol(&mut self, message: &[u8]) -> Result<[u8; 64], CardJobError> {
+        match self {
+            Self::Sessions {
+                source,
+                records,
+                role,
+                pin,
+            } => on_card(*source, records, *role, &mut |transport, key| {
+                yw_core::yubikey::sign::sign_sol(transport, MODE, key, pin, message)
+            }),
+            Self::Session {
+                transport,
+                key,
+                pin,
+            } => yw_core::yubikey::sign::sign_sol(*transport, MODE, key, pin, message)
+                .map_err(CardJobError::Card),
+        }
+    }
+
+    /// A Bitcoin (or Zcash transparent) signature of `sighash` ([`sign_btc_sighash`]'s checks).
+    ///
+    /// # Errors
+    ///
+    /// [`CardJobError::NoCard`], [`CardJobError::Card`].
+    pub fn btc(&mut self, sighash: [u8; 32]) -> Result<Vec<u8>, CardJobError> {
+        match self {
+            Self::Sessions {
+                source,
+                records,
+                role,
+                pin,
+            } => on_card(*source, records, *role, &mut |transport, key| {
+                yw_core::yubikey::sign::sign_btc_checked(transport, MODE, key, pin, sighash)
+            }),
+            Self::Session {
+                transport,
+                key,
+                pin,
+            } => yw_core::yubikey::sign::sign_btc_checked(*transport, MODE, key, pin, sighash)
+                .map_err(CardJobError::Card),
+        }
+    }
+}
+
+/// A transport that notes whether a VERIFY (INS `20`) went out ([`card_job`]).
+struct PinWatch<'t> {
+    inner: &'t mut dyn CardTransport,
+    sent: bool,
+}
+
+impl CardTransport for PinWatch<'_> {
+    fn transmit(&mut self, command: &[u8]) -> Result<Vec<u8>, CardError> {
+        if command.get(1) == Some(&0x20) {
+            self.sent = true;
+        }
+        self.inner.transmit(command)
+    }
+
+    fn link(&self) -> CardLink {
+        self.inner.link()
+    }
+}
+
+/// A card signing job (spec/10 §9.2; 2026-12-08 A6-2, spec/15 §10): the PIN check, then `job`
+/// with the [`CardSigner`] its signatures go to. `job` runs at most once, only after the PIN was
+/// checked; it consumes the approval and makes and reports every signature. `Err` means `job`
+/// did not run: the approval is still unused.
+///
+/// - A source that visits inserted cards (Windows, the emulator source; unchanged): the PIN check
+///   is a card session of its own ([`check_pin`]), and each signature another
+///   ([`CardSigner::Sessions`]).
+/// - A one-tap source ([`CardSource::one_tap`], Android): one card session for everything —
+///   SELECT, serial, recorded key, VERIFY, then `job` with [`CardSigner::Session`] on the same
+///   card. VERIFY is the first frame that changes the card's state and goes out as late as it
+///   can; a card that leaves before it is [`CardJobError::Removed`] `{ pin_sent: false }` (no
+///   try used), during it `{ pin_sent: true }`. The PIN is never sent twice for one check: the
+///   session ends with the first transport error (yw-android `card_io`). A card that leaves
+///   after the check is the signing step's own failure (the approval is spent and the failure
+///   reported, as for a card pulled during a Windows signature).
+///
+/// # Errors
+///
+/// [`CardJobError::NoCard`], [`CardJobError::Card`] (PIN, wrong card), [`CardJobError::Removed`].
+pub fn card_job<T>(
+    source: &mut dyn CardSource,
+    records: &[HwKeyRecord],
+    role: KeyRole,
+    pin: &[u8],
+    job: &mut dyn FnMut(&mut CardSigner<'_>) -> T,
+) -> Result<T, CardJobError> {
+    if !source.one_tap() {
+        check_pin(source, records, role, pin)?;
+        return Ok(job(&mut CardSigner::Sessions {
+            source,
+            records,
+            role,
+            pin,
+        }));
+    }
+    let mut output = None;
+    let mut pin_sent = false;
+    let visited = on_card(source, records, role, &mut |transport, key| {
+        let mut watch = PinWatch {
+            inner: transport,
+            sent: false,
+        };
+        let checked = yw_core::yubikey::sign::check_pin(&mut watch, MODE, key, pin);
+        pin_sent = watch.sent;
+        checked?;
+        output = Some(job(&mut CardSigner::Session {
+            transport,
+            key: *key,
+            pin,
+        }));
+        Ok(())
+    });
+    // The job's outcome counts even when the source failed after the visit (letting the card go).
+    if let Some(output) = output {
+        return Ok(output);
+    }
+    match visited {
+        Err(CardJobError::Card(CardError::CardRemoved)) => Err(CardJobError::Removed { pin_sent }),
+        Err(error) => Err(error),
+        Ok(()) => Err(CardJobError::Card(CardError::Internal)),
+    }
 }
 
 /// How a card is shown to the user (spec/10 §8, 2026-11-15): `name (#serial)` when the user named
@@ -739,7 +972,7 @@ impl CardJobError {
             Self::Enrol(EnrolError::Card(error) | EnrolError::Partial(error)) => {
                 kind.error_text_in(lang, error, context)
             }
-            Self::NoCard | Self::Enrol(_) => self.text_in(lang),
+            Self::NoCard | Self::Enrol(_) | Self::Removed { .. } => self.text_in(lang),
         }
     }
 }
@@ -905,20 +1138,26 @@ pub fn enrol_card_serial(
     yw_core::entropy::fill_random(&mut challenge)
         .map_err(|error| CardJobError::Enrol(EnrolError::Key(error)))?;
     let applets = plan_applets(slots);
-    on_serial_enrol(source, serial, applets, &mut |transport, cipher| {
-        if applets.0 && !secrets.admin_pin.is_empty() {
-            admin_guard(transport, secrets.admin_last_try)?;
-        }
-        let auth = EnrolAuth {
-            admin_pin: secrets.admin_pin,
-            management_key: secrets.management_key,
-            piv_pin: secrets.piv_pin,
-            cipher: Some(cipher),
-            challenge,
-            overwrite: secrets.overwrite,
-        };
-        enrol_card(transport, MODE, seed, slots, records, &auth)
-    })
+    on_serial_enrol(
+        source,
+        serial,
+        applets,
+        Reach::Contact,
+        &mut |transport, cipher| {
+            if applets.0 && !secrets.admin_pin.is_empty() {
+                admin_guard(transport, secrets.admin_last_try)?;
+            }
+            let auth = EnrolAuth {
+                admin_pin: secrets.admin_pin,
+                management_key: secrets.management_key,
+                piv_pin: secrets.piv_pin,
+                cipher: Some(cipher),
+                challenge,
+                overwrite: secrets.overwrite,
+            };
+            enrol_card(transport, MODE, seed, slots, records, &auth)
+        },
+    )
 }
 
 /// The planned slots of card `serial` that hold a key the plan would destroy
@@ -937,9 +1176,15 @@ pub fn occupied_serial(
     slots: &[PlannedSlot],
     records: &[HwKeyRecord],
 ) -> Result<Vec<yw_core::yubikey::enrol::Occupant>, CardJobError> {
-    on_serial_enrol(source, serial, plan_applets(slots), &mut |transport, _| {
-        yw_core::yubikey::enrol::occupied_slots(transport, MODE, seed, slots, records)
-    })
+    on_serial_enrol(
+        source,
+        serial,
+        plan_applets(slots),
+        Reach::Any,
+        &mut |transport, _| {
+            yw_core::yubikey::enrol::occupied_slots(transport, MODE, seed, slots, records)
+        },
+    )
 }
 
 /// "가져오기 없이 등록" (spec/10 §7.5) on card `serial`: the record of keys already on the card,
@@ -955,9 +1200,15 @@ pub fn adopt_card_serial(
     slots: &[PlannedSlot],
     records: &[HwKeyRecord],
 ) -> Result<Enrolled, CardJobError> {
-    on_serial_enrol(source, serial, plan_applets(slots), &mut |transport, _| {
-        yw_core::yubikey::enrol::adopt_card(transport, MODE, seed, slots, records)
-    })
+    on_serial_enrol(
+        source,
+        serial,
+        plan_applets(slots),
+        Reach::Any,
+        &mut |transport, _| {
+            yw_core::yubikey::enrol::adopt_card(transport, MODE, seed, slots, records)
+        },
+    )
 }
 
 /// Which card secret a defaults change replaces (spec/10 §9.3).
@@ -1038,6 +1289,26 @@ impl PinTarget {
     }
 }
 
+/// The links an operation of [`on_serial`] / [`on_serial_enrol`] may run over (2026-12-08 A6-2,
+/// spec/15 §10, spec/10 §5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// Any link: reads, the PIN check, adopting a card's keys (spec/10 §7.5).
+    Any,
+    /// Not NFC, whose frames go in clear: an operation that sends a secret to be written — a key
+    /// import, a new PIN, PUK or admin PIN, the PIV management key — or erases (enrolment,
+    /// "PIN 설정", PIN changes, management-key protection, re-slot, clear). Over NFC it is
+    /// refused before any frame ([`CardError::NfcRefused`]).
+    Contact,
+}
+
+impl Reach {
+    /// Whether `transport` is refused (nothing is sent on it).
+    fn refuses(self, transport: &dyn CardTransport) -> bool {
+        self == Self::Contact && transport.link() == CardLink::Nfc
+    }
+}
+
 /// A card operation of [`on_serial`].
 type CardOperation<'a, T> =
     dyn FnMut(&mut dyn CardTransport, &dyn MgmtCipher) -> Result<T, CardError> + 'a;
@@ -1049,12 +1320,17 @@ fn on_serial<T>(
     source: &mut dyn CardSource,
     serial: u32,
     (pgp, piv): (bool, bool),
+    reach: Reach,
     operation: &mut CardOperation<'_, T>,
 ) -> Result<T, CardJobError> {
     let mut result: Option<Result<T, CardError>> = None;
     let mut unmatched = Unmatched::default();
     source
         .each_card(&mut |transport, cipher| {
+            if reach.refuses(transport) {
+                result = Some(Err(CardError::NfcRefused));
+                return true;
+            }
             match identify(transport, MODE, pgp, piv) {
                 Ok((found, _)) if found == serial => {}
                 Ok(_) => {
@@ -1129,6 +1405,7 @@ pub fn change_card_pin(
         source,
         serial,
         target.applets(),
+        Reach::Contact,
         &mut |transport, _| match target {
             PinTarget::OpenPgpUser | PinTarget::OpenPgpAdmin => {
                 if target == PinTarget::OpenPgpAdmin {
@@ -1171,10 +1448,16 @@ pub fn probe_management(
     source: &mut dyn CardSource,
     serial: u32,
 ) -> Result<ManagementState, CardJobError> {
-    on_serial(source, serial, (false, true), &mut |transport, _| {
-        yw_core::yubikey::piv::Piv::open(transport, MODE)
-            .and_then(|mut session| session.management_state())
-    })
+    on_serial(
+        source,
+        serial,
+        (false, true),
+        Reach::Any,
+        &mut |transport, _| {
+            yw_core::yubikey::piv::Piv::open(transport, MODE)
+                .and_then(|mut session| session.management_state())
+        },
+    )
 }
 
 /// "PIV 관리 키 자동 보호" of card `serial` (spec/10 §9.3, `Piv::protect_management_key`, the
@@ -1191,10 +1474,16 @@ pub fn protect_management_key(
     pin: &[u8],
 ) -> Result<(), CardJobError> {
     let challenge = fresh_challenge()?;
-    on_serial(source, serial, (false, true), &mut |transport, cipher| {
-        yw_core::yubikey::piv::Piv::open(transport, MODE)?
-            .protect_management_key(pin, cipher, &challenge)
-    })
+    on_serial(
+        source,
+        serial,
+        (false, true),
+        Reach::Contact,
+        &mut |transport, cipher| {
+            yw_core::yubikey::piv::Piv::open(transport, MODE)?
+                .protect_management_key(pin, cipher, &challenge)
+        },
+    )
 }
 
 /// One step of "PIN 설정" (spec/10 §9.3), in the order they run.
@@ -1371,50 +1660,58 @@ pub fn set_pins(
             current
         }
     };
-    on_serial(source, serial, applets, &mut |transport, cipher| {
-        let mut report = PinReport::default();
-        // The last tries of the admin PIN and the PUK are refused before anything changes
-        // (spec/10 §9.1).
-        if let Err(error) = admin_guard(transport, last_tries.admin) {
-            report.failed = Some((DefaultsStep::OpenPgpAdmin, error));
-            return Ok(report);
-        }
-        if let Err(error) = puk_guard(transport, last_tries.puk) {
-            report.failed = Some((DefaultsStep::PivPuk, error));
-            return Ok(report);
-        }
-        match yw_core::yubikey::piv::Piv::open(transport, MODE) {
-            Ok(mut session) => match piv_current(&mut session, current) {
-                Ok(old) => report.piv(&mut session, old, new, cipher, &challenge),
-                Err(failed) => report.failed = Some(failed),
-            },
-            Err(CardError::AppletMissing | CardError::FirmwareTooOld) => report.skipped.extend([
-                DefaultsStep::PivPin,
-                DefaultsStep::PivPuk,
-                DefaultsStep::PivManagement,
-            ]),
-            Err(error) => report.failed = Some((DefaultsStep::PivPin, error)),
-        }
-        if report.failed.is_some() {
-            return Ok(report);
-        }
-        match yw_core::yubikey::openpgp::OpenPgp::open(transport, MODE) {
-            Ok(mut session) => {
-                let _ = report.step(
-                    DefaultsStep::OpenPgpAdmin,
-                    session.change_pin(true, old(DefaultsStep::OpenPgpAdmin), new),
-                ) && report.step(
-                    DefaultsStep::OpenPgpUser,
-                    session.change_pin(false, old(DefaultsStep::OpenPgpUser), new),
-                );
+    on_serial(
+        source,
+        serial,
+        applets,
+        Reach::Contact,
+        &mut |transport, cipher| {
+            let mut report = PinReport::default();
+            // The last tries of the admin PIN and the PUK are refused before anything changes
+            // (spec/10 §9.1).
+            if let Err(error) = admin_guard(transport, last_tries.admin) {
+                report.failed = Some((DefaultsStep::OpenPgpAdmin, error));
+                return Ok(report);
             }
-            Err(CardError::AppletMissing | CardError::FirmwareTooOld) => report
-                .skipped
-                .extend([DefaultsStep::OpenPgpAdmin, DefaultsStep::OpenPgpUser]),
-            Err(error) => report.failed = Some((DefaultsStep::OpenPgpAdmin, error)),
-        }
-        Ok(report)
-    })
+            if let Err(error) = puk_guard(transport, last_tries.puk) {
+                report.failed = Some((DefaultsStep::PivPuk, error));
+                return Ok(report);
+            }
+            match yw_core::yubikey::piv::Piv::open(transport, MODE) {
+                Ok(mut session) => match piv_current(&mut session, current) {
+                    Ok(old) => report.piv(&mut session, old, new, cipher, &challenge),
+                    Err(failed) => report.failed = Some(failed),
+                },
+                Err(CardError::AppletMissing | CardError::FirmwareTooOld) => {
+                    report.skipped.extend([
+                        DefaultsStep::PivPin,
+                        DefaultsStep::PivPuk,
+                        DefaultsStep::PivManagement,
+                    ]);
+                }
+                Err(error) => report.failed = Some((DefaultsStep::PivPin, error)),
+            }
+            if report.failed.is_some() {
+                return Ok(report);
+            }
+            match yw_core::yubikey::openpgp::OpenPgp::open(transport, MODE) {
+                Ok(mut session) => {
+                    let _ = report.step(
+                        DefaultsStep::OpenPgpAdmin,
+                        session.change_pin(true, old(DefaultsStep::OpenPgpAdmin), new),
+                    ) && report.step(
+                        DefaultsStep::OpenPgpUser,
+                        session.change_pin(false, old(DefaultsStep::OpenPgpUser), new),
+                    );
+                }
+                Err(CardError::AppletMissing | CardError::FirmwareTooOld) => report
+                    .skipped
+                    .extend([DefaultsStep::OpenPgpAdmin, DefaultsStep::OpenPgpUser]),
+                Err(error) => report.failed = Some((DefaultsStep::OpenPgpAdmin, error)),
+            }
+            Ok(report)
+        },
+    )
 }
 
 /// "다시 확인" (spec/10 §7.3-6): on card `record.serial`, every recorded slot's public key is read
@@ -1435,23 +1732,29 @@ pub fn check_record(
         .slots
         .iter()
         .any(|slot| slot.role.curve() == Curve::Ed25519);
-    on_serial(source, record.serial, (pgp, piv), &mut |transport, _| {
-        Ok(record
-            .slots
-            .iter()
-            .map(|slot| {
-                yw_core::yubikey::sign::check_key(
-                    transport,
-                    MODE,
-                    &CardKey {
-                        serial: record.serial,
-                        slot: slot.slot,
-                        public: slot.public,
-                    },
-                )
-            })
-            .collect())
-    })
+    on_serial(
+        source,
+        record.serial,
+        (pgp, piv),
+        Reach::Any,
+        &mut |transport, _| {
+            Ok(record
+                .slots
+                .iter()
+                .map(|slot| {
+                    yw_core::yubikey::sign::check_key(
+                        transport,
+                        MODE,
+                        &CardKey {
+                            serial: record.serial,
+                            slot: slot.slot,
+                            public: slot.public,
+                        },
+                    )
+                })
+                .collect())
+        },
+    )
 }
 
 /// An enrolment-style operation of [`on_serial_enrol`].
@@ -1463,12 +1766,17 @@ fn on_serial_enrol<T>(
     source: &mut dyn CardSource,
     serial: u32,
     (pgp, piv): (bool, bool),
+    reach: Reach,
     operation: &mut EnrolOperation<'_, T>,
 ) -> Result<T, CardJobError> {
     let mut result: Option<Result<T, EnrolError>> = None;
     let mut unmatched = Unmatched::default();
     source
         .each_card(&mut |transport, cipher| {
+            if reach.refuses(transport) {
+                result = Some(Err(EnrolError::Card(CardError::NfcRefused)));
+                return true;
+            }
             match identify(transport, MODE, pgp, piv) {
                 Ok((found, _)) if found == serial => {}
                 Ok(_) => {
@@ -1606,12 +1914,18 @@ pub fn reslot_card(
     others: &[HwKeyRecord],
     (admin_pin, last_try): (&[u8], bool),
 ) -> Result<Enrolled, CardJobError> {
-    on_serial_enrol(source, record.serial, (true, false), &mut |transport, _| {
-        admin_guard(transport, last_try)?;
-        yw_core::yubikey::manage::reslot_card(
-            transport, MODE, seed, record, openpgp, others, admin_pin,
-        )
-    })
+    on_serial_enrol(
+        source,
+        record.serial,
+        (true, false),
+        Reach::Contact,
+        &mut |transport, _| {
+            admin_guard(transport, last_try)?;
+            yw_core::yubikey::manage::reslot_card(
+                transport, MODE, seed, record, openpgp, others, admin_pin,
+            )
+        },
+    )
 }
 
 /// "`YubiKey` 비우기" of the inserted card `record.serial` (spec/10 §15.2–§15.3,
@@ -1633,6 +1947,7 @@ pub fn clear_card(
         source,
         record.serial,
         (plan.openpgp.is_some(), plan.piv.is_some()),
+        Reach::Contact,
         &mut |transport, cipher| {
             if !admin_pin.is_empty() {
                 admin_guard(transport, last_try)?;
@@ -2007,5 +2322,590 @@ mod tests {
         assert!(!stop.stopped(), "the lock ran");
         queue.push(3, KeyJob::Shutdown);
         assert!(stop.stopped(), "a shutdown waits");
+    }
+}
+
+/// A one-tap card source over the emulator for the tests (2026-12-08 A6-2): like Android's
+/// source (yw-android `card_io`), one [`CardSource::each_card`] is one card session on the first
+/// card — reset when it begins and, after a frame of `yubikey::needs_reset`, when it ends —
+/// with the link it says, a [`CardStop`] asked before the card and before every frame until the
+/// first reset-needing frame, and a card that leaves on cue: every frame from then on fails with
+/// [`CardError::CardRemoved`] (never sent again).
+#[cfg(test)]
+pub(crate) mod tap {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use yw_core::yubikey::mock::MockCard;
+    use yw_core::yubikey::{CardError, CardLink, CardTransport, TransportFault, needs_reset};
+
+    use super::{CardSource, CardStop, CardVisit};
+
+    /// When the card leaves.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Leave {
+        /// Never.
+        Never,
+        /// As the first frame with this instruction goes out (it never reaches the card).
+        On(u8),
+        /// Right after the first frame with this instruction was answered.
+        After(u8),
+    }
+
+    pub(crate) struct TapSource {
+        pub(crate) cards: Arc<Mutex<Vec<MockCard>>>,
+        /// The card the person brings (an index into `cards`).
+        pub(crate) card: usize,
+        pub(crate) link: CardLink,
+        pub(crate) sessions: Arc<AtomicUsize>,
+        pub(crate) leave: Leave,
+        pub(crate) stop: Option<CardStop>,
+        /// The instruction of every frame that went out (a lock of its own: the card's is held
+        /// during the session).
+        pub(crate) sent: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl TapSource {
+        pub(crate) fn new(cards: &Arc<Mutex<Vec<MockCard>>>, link: CardLink) -> Self {
+            Self {
+                cards: Arc::clone(cards),
+                card: 0,
+                link,
+                sessions: Arc::new(AtomicUsize::new(0)),
+                leave: Leave::Never,
+                stop: None,
+                sent: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    struct TapJob<'c> {
+        card: &'c mut MockCard,
+        link: CardLink,
+        leave: Leave,
+        stop: Option<&'c CardStop>,
+        committed: bool,
+        gone: Option<CardError>,
+        sent: &'c Mutex<Vec<u8>>,
+    }
+
+    impl CardTransport for TapJob<'_> {
+        fn transmit(&mut self, command: &[u8]) -> Result<Vec<u8>, CardError> {
+            if let Some(error) = self.gone {
+                return Err(error);
+            }
+            if !self.committed && self.stop.is_some_and(CardStop::stopped) {
+                let error = CardError::Transport(TransportFault::NoCard);
+                self.gone = Some(error);
+                return Err(error);
+            }
+            let ins = command.get(1).copied();
+            if let Leave::On(cue) = self.leave
+                && ins == Some(cue)
+            {
+                self.gone = Some(CardError::CardRemoved);
+                return Err(CardError::CardRemoved);
+            }
+            self.committed |= needs_reset(command);
+            if let (Ok(mut sent), Some(ins)) = (self.sent.lock(), ins) {
+                sent.push(ins);
+            }
+            let answer = self.card.transmit(command);
+            if let Leave::After(cue) = self.leave
+                && ins == Some(cue)
+            {
+                self.gone = Some(CardError::CardRemoved);
+            }
+            answer
+        }
+
+        fn link(&self) -> CardLink {
+            self.link
+        }
+    }
+
+    /// The card source of a card signing test of the key worker (2026-12-08 A6-2): the emulator
+    /// source as Windows' PC/SC for `None`, else one tap of card `card` over `link`, with its
+    /// session count.
+    pub(crate) fn source(
+        cards: &Arc<Mutex<Vec<MockCard>>>,
+        tap: Option<(CardLink, usize)>,
+    ) -> (Box<dyn CardSource>, Arc<AtomicUsize>) {
+        match tap {
+            None => (
+                Box::new(super::MockSource {
+                    cards: Arc::clone(cards),
+                }),
+                Arc::new(AtomicUsize::new(0)),
+            ),
+            Some((link, card)) => {
+                let mut source = TapSource::new(cards, link);
+                source.card = card;
+                let sessions = Arc::clone(&source.sessions);
+                (Box::new(source), sessions)
+            }
+        }
+    }
+
+    impl CardSource for TapSource {
+        fn one_tap(&self) -> bool {
+            true
+        }
+
+        fn each_card(&mut self, visit: &mut CardVisit<'_>) -> Result<(), CardError> {
+            if self.stop.as_ref().is_some_and(CardStop::stopped) {
+                return Err(CardError::Transport(TransportFault::NoCard));
+            }
+            let mut cards = self.cards.lock().map_err(|_| CardError::Internal)?;
+            let Some(card) = cards.get_mut(self.card) else {
+                return Err(CardError::Transport(TransportFault::NoCard));
+            };
+            self.sessions.fetch_add(1, Ordering::SeqCst);
+            card.warm_reset();
+            let mut job = TapJob {
+                card,
+                link: self.link,
+                leave: self.leave,
+                stop: self.stop.as_ref(),
+                committed: false,
+                gone: None,
+                sent: &self.sent,
+            };
+            let _ = visit(&mut job, &yw_core::yubikey::mock::ToyCipher);
+            if job.committed {
+                job.card.warm_reset();
+            }
+            Ok(())
+        }
+    }
+}
+
+/// One tap = one job and the NFC rules (2026-12-08 A6-2, spec/15 §10, spec/10 §5.1, §9.2).
+#[cfg(test)]
+mod one_tap_tests {
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+
+    use yw_core::bip32::path::AccountIndex;
+    use yw_core::yubikey::mock::MockCard;
+    use yw_core::yubikey::plan::{CardSlot, KeyRole, PgpKey, PivSlot, PlannedSlot};
+    use yw_core::yubikey::record::HwKeyRecord;
+    use yw_core::yubikey::{CardError, CardLink, TransportFault};
+
+    use super::tap::{Leave, TapSource};
+    use super::{CardJobError, CardSigner, CardStop, EnrolSecrets, MockSource, card_job};
+
+    const SERIAL: u32 = 7_700_021;
+    const VERIFY: u8 = 0x20;
+    /// `OpenPGP` PSO (sign) and INTERNAL AUTHENTICATE, PIV GENERAL AUTHENTICATE.
+    const SIGN: [u8; 3] = [0x2A, 0x88, 0x87];
+
+    fn evm() -> KeyRole {
+        KeyRole::Evm {
+            index: AccountIndex::ZERO,
+            btc: None,
+        }
+    }
+
+    fn sol() -> KeyRole {
+        KeyRole::Sol {
+            index: AccountIndex::ZERO,
+        }
+    }
+
+    /// An emulated card with an EVM key (`OpenPGP` SIG) and a Solana key (PIV 82), enrolled.
+    fn enrolled() -> (Arc<Mutex<Vec<MockCard>>>, Vec<HwKeyRecord>) {
+        let cards = Arc::new(Mutex::new(vec![MockCard::new(SERIAL)]));
+        let enrolled = super::enrol_card_serial(
+            &mut MockSource {
+                cards: Arc::clone(&cards),
+            },
+            SERIAL,
+            &[7; 64],
+            &[
+                PlannedSlot::recommended(CardSlot::OpenPgp(PgpKey::Sig), evm()),
+                PlannedSlot::recommended(CardSlot::Piv(PivSlot::new(0x82).unwrap()), sol()),
+            ],
+            &[],
+            &EnrolSecrets {
+                admin_pin: b"12345678",
+                management_key: &yw_core::yubikey::piv::DEFAULT_MANAGEMENT_KEY,
+                piv_pin: b"",
+                admin_last_try: false,
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        cards.lock().unwrap()[0].log.clear();
+        (cards, vec![enrolled.record])
+    }
+
+    fn log(cards: &Arc<Mutex<Vec<MockCard>>>) -> Vec<u8> {
+        cards.lock().unwrap()[0]
+            .log
+            .iter()
+            .map(|[_, ins, _, _]| *ins)
+            .collect()
+    }
+
+    /// The signatures a job makes.
+    #[derive(Clone, Copy, Debug)]
+    enum Sigs {
+        Evm,
+        Sol,
+        /// Bitcoin inputs (secp256k1 on `OpenPGP`).
+        Btc(usize),
+    }
+
+    fn sign(signer: &mut CardSigner<'_>, sigs: Sigs) -> Result<usize, CardJobError> {
+        match sigs {
+            Sigs::Evm => signer.evm([3; 32]).map(|_| 1),
+            Sigs::Sol => signer.sol(b"one tap").map(|_| 1),
+            Sigs::Btc(inputs) => {
+                for input in 0..inputs {
+                    signer.btc([u8::try_from(input).unwrap(); 32])?;
+                }
+                Ok(inputs)
+            }
+        }
+    }
+
+    /// Every signing path on NFC and on USB-C: one card session; the PIN's VERIFY is sent
+    /// before the job runs and before any signature; nothing written; the job ran once on the
+    /// session signer and made every signature.
+    #[test]
+    fn a_tap_job_is_one_session_with_verify_before_every_signature() {
+        for link in [CardLink::Nfc, CardLink::Contact] {
+            for (role, sigs) in [
+                (evm(), Sigs::Evm),
+                (sol(), Sigs::Sol),
+                (evm(), Sigs::Btc(1)),
+                (evm(), Sigs::Btc(3)),
+            ] {
+                let (cards, records) = enrolled();
+                let mut source = TapSource::new(&cards, link);
+                let sessions = Arc::clone(&source.sessions);
+                let sent = Arc::clone(&source.sent);
+                let mut runs = 0;
+                let made = card_job(&mut source, &records, role, b"123456", &mut |signer| {
+                    runs += 1;
+                    assert!(matches!(signer, CardSigner::Session { .. }));
+                    // The PIN was checked before the job (the approval is spent in it).
+                    let before = sent.lock().unwrap().clone();
+                    assert!(before.contains(&VERIFY), "{link:?} {sigs:?}");
+                    assert!(!before.iter().any(|ins| SIGN.contains(ins)));
+                    sign(signer, sigs)
+                })
+                .unwrap()
+                .unwrap();
+                let expected = match sigs {
+                    Sigs::Btc(inputs) => inputs,
+                    _ => 1,
+                };
+                assert_eq!((runs, made), (1, expected), "{link:?} {sigs:?}");
+                assert_eq!(
+                    sessions.load(Ordering::SeqCst),
+                    1,
+                    "one tap {link:?} {sigs:?}"
+                );
+                let ins = log(&cards);
+                let first_verify = ins.iter().position(|ins| *ins == VERIFY).unwrap();
+                let first_sign = ins.iter().position(|ins| SIGN.contains(ins)).unwrap();
+                assert!(first_verify < first_sign, "{link:?} {sigs:?} {ins:02X?}");
+                assert_eq!(
+                    ins.iter().filter(|ins| SIGN.contains(ins)).count(),
+                    expected,
+                    "every signature made"
+                );
+                assert!(
+                    !cards.lock().unwrap()[0].saw_write(),
+                    "signing writes nothing"
+                );
+            }
+        }
+    }
+
+    /// Windows (the emulator source, as PC/SC) is unchanged: the PIN check is a session of its
+    /// own and each signature another, with its own VERIFY.
+    #[test]
+    fn the_windows_source_keeps_a_session_per_signature() {
+        let (cards, records) = enrolled();
+        let made = card_job(
+            &mut MockSource {
+                cards: Arc::clone(&cards),
+            },
+            &records,
+            evm(),
+            b"123456",
+            &mut |signer| {
+                assert!(matches!(signer, CardSigner::Sessions { .. }));
+                sign(signer, Sigs::Btc(2))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(made, 2);
+        let ins = log(&cards);
+        assert_eq!(
+            ins.iter().fold(0, |n, ins| n + usize::from(*ins == VERIFY)),
+            3,
+            "{ins:02X?}"
+        );
+    }
+
+    /// A card that asks one touch per session (P0-17's reading): one tap asks it once for
+    /// three inputs; the Windows source asks for each.
+    #[test]
+    fn a_touch_per_session_card_is_touched_once_per_tap() {
+        for tap in [true, false] {
+            let (cards, records) = enrolled();
+            cards.lock().unwrap()[0].touch_per_session = true;
+            let mut tapped = TapSource::new(&cards, CardLink::Nfc);
+            let mut windows = MockSource {
+                cards: Arc::clone(&cards),
+            };
+            let source: &mut dyn super::CardSource = if tap { &mut tapped } else { &mut windows };
+            card_job(source, &records, evm(), b"123456", &mut |signer| {
+                sign(signer, Sigs::Btc(3))
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                cards.lock().unwrap()[0].touches,
+                if tap { 1 } else { 3 },
+                "tap {tap}"
+            );
+        }
+    }
+
+    /// A wrong PIN: the job does not run (the approval stays unused), nothing is signed.
+    #[test]
+    fn a_wrong_pin_runs_no_job() {
+        for link in [CardLink::Nfc, CardLink::Contact] {
+            let (cards, records) = enrolled();
+            let error = card_job::<()>(
+                &mut TapSource::new(&cards, link),
+                &records,
+                evm(),
+                b"654321",
+                &mut |_| unreachable!("the job runs only after the PIN check"),
+            )
+            .unwrap_err();
+            assert!(matches!(
+                error,
+                CardJobError::Card(CardError::WrongPin { .. })
+            ));
+            assert!(!log(&cards).iter().any(|ins| SIGN.contains(ins)));
+        }
+    }
+
+    /// The card leaves: before the VERIFY no try is used and no VERIFY was sent; as the VERIFY
+    /// goes out, the try may be used (said so); after the VERIFY the job runs once, its
+    /// signature fails and the PIN is never sent again.
+    #[test]
+    fn a_card_that_leaves_spends_no_try_before_its_verify() {
+        for link in [CardLink::Nfc, CardLink::Contact] {
+            let (cards, records) = enrolled();
+            let retries = cards.lock().unwrap()[0].pgp_retries;
+            let mut source = TapSource::new(&cards, link);
+            source.leave = Leave::On(0xA4);
+            let error = card_job::<()>(&mut source, &records, evm(), b"123456", &mut |_| {
+                unreachable!("no job without the card")
+            })
+            .unwrap_err();
+            assert_eq!(error, CardJobError::Removed { pin_sent: false });
+            assert!(!log(&cards).contains(&VERIFY));
+            assert_eq!(cards.lock().unwrap()[0].pgp_retries, retries, "no try used");
+
+            let mut source = TapSource::new(&cards, link);
+            source.leave = Leave::On(VERIFY);
+            let error = card_job::<()>(&mut source, &records, evm(), b"123456", &mut |_| {
+                unreachable!("no job without the PIN check")
+            })
+            .unwrap_err();
+            assert_eq!(error, CardJobError::Removed { pin_sent: true });
+            assert_eq!(
+                error.text_in(yw_core::lang::Lang::Ko),
+                super::text::TAP_LOST_PIN.ko
+            );
+
+            cards.lock().unwrap()[0].log.clear();
+            let mut source = TapSource::new(&cards, link);
+            source.leave = Leave::After(VERIFY);
+            let mut runs = 0;
+            let signed = card_job(&mut source, &records, evm(), b"123456", &mut |signer| {
+                runs += 1;
+                sign(signer, Sigs::Btc(2))
+            })
+            .unwrap();
+            assert_eq!(
+                runs, 1,
+                "the job ran: its approval is spent and its failure reported"
+            );
+            assert_eq!(signed, Err(CardJobError::Card(CardError::CardRemoved)));
+            assert_eq!(
+                log(&cards)
+                    .iter()
+                    .fold(0, |n, ins| n + usize::from(*ins == VERIFY)),
+                1,
+                "the PIN is sent once"
+            );
+        }
+    }
+
+    /// A stop asked before the card (a lock, or the step's site request ended) sends nothing;
+    /// its reason is logged.
+    #[test]
+    fn a_stop_before_the_card_sends_nothing() {
+        let queue = Arc::new(crate::events::KeyQueue::default());
+        let stop = CardStop::new(Arc::clone(&queue));
+        assert_eq!(stop.reason(), None);
+        queue.stop_card();
+        assert_eq!(stop.reason(), Some("site"));
+        let (cards, records) = enrolled();
+        let mut source = TapSource::new(&cards, CardLink::Nfc);
+        source.stop = Some(stop.clone());
+        let error = card_job::<()>(&mut source, &records, evm(), b"123456", &mut |_| {
+            unreachable!("stopped")
+        })
+        .unwrap_err();
+        assert_eq!(
+            error,
+            CardJobError::Card(CardError::Transport(TransportFault::NoCard))
+        );
+        assert!(log(&cards).is_empty());
+        queue.card_go();
+        assert_eq!(stop.reason(), None);
+        queue.push(0, crate::events::KeyJob::Lock);
+        assert_eq!(stop.reason(), Some("lock"));
+    }
+
+    /// Over NFC every operation that sends a secret to be written (a key import, a new PIN,
+    /// PUK or admin PIN, the PIV management key) or erases is refused before any frame; over
+    /// USB-C it reaches the card.
+    #[test]
+    fn nfc_refuses_every_write_before_any_frame() {
+        use super::{LastTries, PinTarget};
+        let refused = |error: CardJobError| {
+            matches!(
+                error,
+                CardJobError::Card(CardError::NfcRefused)
+                    | CardJobError::Enrol(yw_core::yubikey::enrol::EnrolError::Card(
+                        CardError::NfcRefused
+                    ))
+            )
+        };
+        for link in [CardLink::Nfc, CardLink::Contact] {
+            let (cards, records) = enrolled();
+            let record = &records[0];
+            let mut source = TapSource::new(&cards, link);
+            let results = [
+                super::enrol_card_serial(
+                    &mut source,
+                    SERIAL,
+                    &[8; 64],
+                    &[PlannedSlot::recommended(
+                        CardSlot::OpenPgp(PgpKey::Aut),
+                        KeyRole::Evm {
+                            index: AccountIndex::new(1).unwrap(),
+                            btc: None,
+                        },
+                    )],
+                    &records,
+                    &EnrolSecrets {
+                        admin_pin: b"12345678",
+                        management_key: b"",
+                        piv_pin: b"",
+                        admin_last_try: false,
+                        overwrite: false,
+                    },
+                )
+                .map(drop),
+                super::change_card_pin(
+                    &mut source,
+                    SERIAL,
+                    PinTarget::OpenPgpUser,
+                    (b"123456", b"24681357"),
+                    false,
+                ),
+                super::protect_management_key(&mut source, SERIAL, b"123456"),
+                super::set_pins(
+                    &mut source,
+                    SERIAL,
+                    (true, true),
+                    (b"", b"24681357"),
+                    LastTries::default(),
+                )
+                .map(drop),
+                super::reslot_card(
+                    &mut source,
+                    &[7; 64],
+                    record,
+                    &[],
+                    &[],
+                    (b"12345678", false),
+                )
+                .map(drop),
+                super::clear_card(
+                    &mut source,
+                    record,
+                    yw_core::yubikey::manage::ClearPlan {
+                        openpgp: None,
+                        piv: Some(yw_core::yubikey::manage::ClearMethod::OurSlots),
+                    },
+                    (b"", false),
+                    b"123456",
+                )
+                .map(drop),
+            ];
+            for (index, result) in results.into_iter().enumerate() {
+                let is_refused = result.is_err_and(refused);
+                assert_eq!(is_refused, link == CardLink::Nfc, "{link:?} op {index}");
+            }
+            if link == CardLink::Nfc {
+                assert!(log(&cards).is_empty(), "nothing sent over NFC");
+            } else {
+                assert!(!log(&cards).is_empty(), "USB-C reaches the card");
+            }
+        }
+    }
+
+    /// Over NFC the reads, the PIN check, adopting a card's keys (spec/10 §7.5) and connecting
+    /// without words (§7.6) run; none writes.
+    #[test]
+    fn nfc_allows_reads_the_pin_check_and_adopting() {
+        let (cards, records) = enrolled();
+        let mut source = TapSource::new(&cards, CardLink::Nfc);
+        assert_eq!(super::single_card(&mut source).unwrap().serial, SERIAL);
+        assert!(super::counters_of(&mut source, SERIAL).is_ok());
+        assert!(super::check_record(&mut source, &records[0]).is_ok());
+        assert!(super::probe_management(&mut source, SERIAL).is_ok());
+        // The PIN check reaches the card (a wrong PIN is the card's answer).
+        assert!(matches!(
+            super::verify_card_pin(
+                &mut source,
+                SERIAL,
+                yw_core::yubikey::plan::Curve::Secp256k1,
+                b"24681357"
+            ),
+            Err(CardJobError::Card(CardError::WrongPin { .. }))
+        ));
+        assert!(super::scan_single(&mut source).is_ok());
+        let slots = [PlannedSlot::recommended(
+            CardSlot::OpenPgp(PgpKey::Sig),
+            evm(),
+        )];
+        let adopted = super::adopt_card_serial(&mut source, SERIAL, &[7; 64], &slots, &[]);
+        assert!(
+            !matches!(
+                adopted,
+                Err(CardJobError::Card(CardError::NfcRefused)
+                    | CardJobError::Enrol(yw_core::yubikey::enrol::EnrolError::Card(
+                        CardError::NfcRefused
+                    )))
+            ),
+            "{adopted:?}"
+        );
+        assert!(!cards.lock().unwrap()[0].saw_write());
     }
 }

@@ -7,7 +7,9 @@
 //! after a signature as on a factory YubiKey (single use only with [`MockCard::pw1_single_use`]),
 //! PIV management-key mutual authentication (through a [`MgmtCipher`]), command chaining, `61xx`
 //! GET RESPONSE for short APDUs and the warm reset of the PC/SC release
-//! ([`MockCard::warm_reset`]). It never touches hardware.
+//! ([`MockCard::warm_reset`]). A touch is asked for each signature of a touch-policy key, or,
+//! with [`MockCard::touch_per_session`], once per session (the first signature after a warm
+//! reset; P0-17's reading of an NFC field session, 2026-12-08 A6-2). It never touches hardware.
 //!
 //! Every received command header is logged in [`MockCard::log`] so tests can assert that a
 //! signing flow sends no write/import/reset instruction.
@@ -120,6 +122,11 @@ pub struct MockCard {
     pub log: Vec<[u8; 4]>,
     /// Touches requested.
     pub touches: u32,
+    /// One touch per session (2026-12-08 A6-2, spec/15 §10): the first signature after a
+    /// [`MockCard::warm_reset`] (a new card session) asks for a touch, every later one of that
+    /// session signs without one — the unconfirmed reading of an NFC tap that covers its whole
+    /// field session (spec/15 §16 P0-17). `false` = a touch per signature, as on USB.
+    pub touch_per_session: bool,
     /// OpenPGP PW1.
     pub pw1: Vec<u8>,
     /// OpenPGP PW3.
@@ -167,6 +174,8 @@ pub struct MockCard {
     mgmt_ok: bool,
     witness: Option<Vec<u8>>,
     witness_counter: u8,
+    /// A touch was given in this session ([`MockCard::touch_per_session`]).
+    session_touched: bool,
     chain: Vec<u8>,
     pending: Vec<u8>,
 }
@@ -199,6 +208,7 @@ impl MockCard {
             refuse_ed25519_import: false,
             log: Vec::new(),
             touches: 0,
+            touch_per_session: false,
             pw1: super::openpgp::DEFAULT_PW1.to_vec(),
             pw3: super::openpgp::DEFAULT_PW3.to_vec(),
             pgp_retries: [3, 3],
@@ -229,6 +239,7 @@ impl MockCard {
             mgmt_ok: false,
             witness: None,
             witness_counter: 0,
+            session_touched: false,
             chain: Vec::new(),
             pending: Vec::new(),
         }
@@ -329,8 +340,24 @@ impl MockCard {
     pub fn warm_reset(&mut self) {
         self.deselect();
         self.applet = Applet::None;
+        // The session ends: its touch no longer covers anything.
+        self.session_touched = false;
         self.chain.clear();
         self.pending.clear();
+    }
+
+    /// A signature asks for a touch: whether the user gives it. With
+    /// [`MockCard::touch_per_session`] only the first signature of a session asks.
+    fn touch(&mut self) -> bool {
+        if self.touch_per_session && self.session_touched {
+            return true;
+        }
+        self.touches = self.touches.saturating_add(1);
+        if self.refuse_touch {
+            return false;
+        }
+        self.session_touched = true;
+        true
     }
 
     fn deselect(&mut self) {
@@ -543,11 +570,8 @@ impl MockCard {
         if index == 0 && self.pw1_single_use {
             self.pw1_sign = false; // PW1 valid for one PSO:CDS (C4 byte 0 = 00)
         }
-        if self.pgp_uif.get(index).is_some_and(|uif| *uif != 0) {
-            self.touches = self.touches.saturating_add(1);
-            if self.refuse_touch {
-                return sw(0x6982);
-            }
+        if self.pgp_uif.get(index).is_some_and(|uif| *uif != 0) && !self.touch() {
+            return sw(0x6982);
         }
         let Some(scalar) = self.pgp_keys.get(index).copied().flatten() else {
             return sw(0x6A88);
@@ -799,11 +823,8 @@ impl MockCard {
         if key.pin_policy == 0x03 {
             self.piv_pin_ok = false; // PIN always: one operation per VERIFY
         }
-        if key.touch_policy != 0x01 {
-            self.touches = self.touches.saturating_add(1);
-            if self.refuse_touch {
-                return sw(0x6982);
-            }
+        if key.touch_policy != 0x01 && !self.touch() {
+            return sw(0x6982);
         }
         let mut signature = ed25519_dalek::SigningKey::from_bytes(&key.seed)
             .sign(message)

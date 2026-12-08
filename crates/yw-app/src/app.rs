@@ -629,6 +629,7 @@ pub fn windows_services() -> Services {
         biometrics: false,
         session_localhost: false,
         in_app_browser: false,
+        card_tap: false,
     }
 }
 

@@ -4887,7 +4887,7 @@ fn wallet_chains_on_made_up_code() {
 /// §11.4 S5-10): `timer_tail`, the window timer's tail after its `Tick` (`ApprovalSignal::TimerTail`;
 /// was the shell's `Step::TimerTail` arm); `toggle_ai_panel` and `hold_shown_ai_for_ack` above
 /// are reached through `ApprovalSignal::AiExpand`/`AiPaint` since, no longer from the shell.
-static WALLET_FNS: [(&str, &str); 1041] = [
+static WALLET_FNS: [(&str, &str); 1045] = [
     ("W3", "key"),
     ("W3", "set_mode"),
     ("W3", "passphrase_unverified"),
@@ -5960,6 +5960,11 @@ static WALLET_FNS: [(&str, &str); 1041] = [
     ("A4-11", "bookmark_from_browser"),
     ("A4-11", "bookmark_open"),
     ("A4-11", "bookmark_remove"),
+    // 2026-12-08 A6-2 (spec/15 §10, §18 114): the one-tap card step.
+    ("A6-2", "card_prompt"),
+    ("A6-2", "card_site_stop"),
+    ("A6-2", "card_ticket_gone"),
+    ("A6-2", "card_unused_retry"),
 ];
 
 /// The `self.` field names `body` reads or writes: the first segment of each `self.` chain that

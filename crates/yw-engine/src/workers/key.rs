@@ -155,6 +155,56 @@ fn card_index(approved: &yw_core::approval::Approved) -> Option<AccountIndex> {
     }
 }
 
+/// The outcomes of a card signing job run by [`crate::yubikey::card_job`] (2026-12-08 A6-2):
+/// the signing step's own, or — when the job did not run (the PIN check refused it, no card, the
+/// card left before the approval was spent) — the unused approval ([`KeyOutcome::CardUnused`])
+/// and then `failed(error)`.
+fn card_outcomes(
+    ran: Result<Vec<KeyOutcome>, crate::yubikey::CardJobError>,
+    approved: Option<Box<yw_core::approval::Approved>>,
+    failed: impl FnOnce(crate::yubikey::CardJobError) -> KeyOutcome,
+) -> Vec<KeyOutcome> {
+    match ran {
+        Ok(outcomes) => outcomes,
+        Err(error) => {
+            let mut outcomes = Vec::with_capacity(2);
+            if let Some(approved) = approved {
+                outcomes.push(KeyOutcome::CardUnused(approved, error));
+            }
+            outcomes.push(failed(error));
+            outcomes
+        }
+    }
+}
+
+/// An EVM message signature (`personal_sign` or typed data) of `approved` on `signer`.
+fn sign_message_with(
+    signer: &mut crate::yubikey::CardSigner<'_>,
+    approved: yw_core::approval::Approved,
+    typed: bool,
+) -> Result<[u8; 65], crate::events::MessageSignFailure> {
+    use crate::events::MessageSignFailure;
+    let mut card_failure = None;
+    let mut card = |digest: [u8; 32]| {
+        signer.evm(digest).map_err(|error| {
+            card_failure = Some(error);
+            yw_core::yubikey::CardError::Internal
+        })
+    };
+    let result = if typed {
+        yw_core::evm::sign::sign_typed_data_card(approved, &mut card)
+    } else {
+        yw_core::evm::sign::sign_personal_card(approved, &mut card)
+    };
+    result.map_err(|error| match (card_failure, error) {
+        (Some(failure), _) => MessageSignFailure::Card(failure),
+        (None, yw_core::evm::sign::CardSignError::Sign(error)) => MessageSignFailure::Sign(error),
+        (None, yw_core::evm::sign::CardSignError::Card(error)) => {
+            MessageSignFailure::Card(crate::yubikey::CardJobError::Card(error))
+        }
+    })
+}
+
 /// Reconciles the imported Bitcoin accounts of meta `btc_accounts` with the vault's tag-4
 /// records (spec/08 §3.5, spec/02 §5.3): a record without its single-key account (an older
 /// vault, or a meta write that failed after the vault write) gets one on its network; an
@@ -735,7 +785,10 @@ impl KeyWorker {
         Ok((id, enrolled))
     }
 
-    /// `SignEvmCard` (spec/10 §9.2): the journal's signing step with the card signer.
+    /// `SignEvmCard` (spec/10 §9.2): the journal's signing step with the card signer, run by
+    /// [`crate::yubikey::card_job`] only after the PIN check (2026-12-08 A6-2: one card session
+    /// on a one-tap source; Windows unchanged: the check and each signature a session of its
+    /// own). A refused check returns the unused approval first.
     fn sign_evm_card(
         &mut self,
         ticket: crate::events::SignTicket,
@@ -745,63 +798,70 @@ impl KeyWorker {
         alt: bool,
     ) -> Vec<KeyOutcome> {
         use crate::events::SignFailure;
+        let signed = |result| KeyOutcome::SignedEvm(crate::events::EvmSigned { ticket, result });
         let role = card_index(&approved)
             .map(|index| yw_core::yubikey::plan::KeyRole::Evm { index, btc: None });
-        if let Some(error) = self.card_refusal(role, pin) {
-            return vec![
-                KeyOutcome::CardUnused(approved, error),
-                KeyOutcome::SignedEvm(crate::events::EvmSigned {
-                    ticket,
-                    result: Err(SignFailure::Card(error)),
-                }),
-            ];
-        }
         let Some(vault) = self.vault.as_mut() else {
-            return vec![KeyOutcome::SignedEvm(crate::events::EvmSigned {
-                ticket,
-                result: Err(SignFailure::JournalWrite(VaultError::InvalidState)),
-            })];
+            return vec![signed(Err(SignFailure::JournalWrite(
+                VaultError::InvalidState,
+            )))];
         };
         let records = match Self::hardware_records(vault) {
             Ok(records) => records,
-            Err(error) => {
-                return vec![KeyOutcome::SignedEvm(crate::events::EvmSigned {
-                    ticket,
-                    result: Err(SignFailure::JournalWrite(error)),
-                })];
-            }
+            Err(error) => return vec![signed(Err(SignFailure::JournalWrite(error)))],
         };
-        let cards = self.cards.as_mut();
-        self.journal
-            .sign_with(vault, ticket, approved, info, alt, &mut |_, approved| {
-                let index = card_index(&approved).ok_or(SignFailure::Sign(
+        let journal = &mut self.journal;
+        let Some(role) = role else {
+            // Not a card approval: the signing step refuses it (no card is asked).
+            return journal.sign_with(vault, ticket, approved, info, alt, &mut |_, _| {
+                Err(SignFailure::Sign(
                     yw_core::evm::sign::SignError::KindMismatch,
-                ))?;
-                let mut card_failure = None;
-                let mut card = |digest: [u8; 32]| {
-                    crate::yubikey::sign_evm_digest(cards, &records, index, pin, digest).map_err(
-                        |error| {
-                            card_failure = Some(error);
-                            yw_core::yubikey::CardError::Internal
-                        },
-                    )
+                ))
+            });
+        };
+        let mut approved = Some(approved);
+        let ran = crate::yubikey::card_job(
+            self.cards.as_mut(),
+            &records,
+            role,
+            pin,
+            &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
+                let Some(approved) = approved.take() else {
+                    return Vec::new();
                 };
-                let result =
-                    yw_core::evm::sign::sign_transaction_card(*Box::new(approved), &mut card);
-                result.map_err(|error| match (card_failure, error) {
-                    (Some(failure), _) => SignFailure::Card(failure),
-                    (None, yw_core::evm::sign::CardSignError::Sign(error)) => {
-                        SignFailure::Sign(error)
-                    }
-                    (None, yw_core::evm::sign::CardSignError::Card(error)) => {
-                        SignFailure::Card(crate::yubikey::CardJobError::Card(error))
-                    }
-                })
-            })
+                journal.sign_with(
+                    &mut *vault,
+                    ticket,
+                    approved,
+                    info,
+                    alt,
+                    &mut |_, approved| {
+                        let mut card_failure = None;
+                        let mut card = |digest: [u8; 32]| {
+                            signer.evm(digest).map_err(|error| {
+                                card_failure = Some(error);
+                                yw_core::yubikey::CardError::Internal
+                            })
+                        };
+                        let result = yw_core::evm::sign::sign_transaction_card(approved, &mut card);
+                        result.map_err(|error| match (card_failure, error) {
+                            (Some(failure), _) => SignFailure::Card(failure),
+                            (None, yw_core::evm::sign::CardSignError::Sign(error)) => {
+                                SignFailure::Sign(error)
+                            }
+                            (None, yw_core::evm::sign::CardSignError::Card(error)) => {
+                                SignFailure::Card(crate::yubikey::CardJobError::Card(error))
+                            }
+                        })
+                    },
+                )
+            },
+        );
+        card_outcomes(ran, approved, |error| signed(Err(SignFailure::Card(error))))
     }
 
     /// `SignMessageCard` (spec/10 §9.2): the PIN check first (a failure returns the unused
-    /// approval), then the card signature.
+    /// approval), then the card signature ([`crate::yubikey::card_job`], 2026-12-08 A6-2).
     fn sign_message_card(
         &mut self,
         ticket: crate::events::SignTicket,
@@ -810,78 +870,47 @@ impl KeyWorker {
         pin: &[u8],
     ) -> Vec<KeyOutcome> {
         use crate::events::{MessageSignFailure, MessageSigned};
-        let role = card_index(&approved)
-            .map(|index| yw_core::yubikey::plan::KeyRole::Evm { index, btc: None });
-        if let Some(error) = self.card_refusal(role, pin) {
-            return vec![
-                KeyOutcome::CardUnused(approved, error),
-                KeyOutcome::SignedMessage(MessageSigned {
-                    ticket,
-                    result: Err(MessageSignFailure::Card(error)),
-                }),
-            ];
-        }
-        vec![KeyOutcome::SignedMessage(MessageSigned {
-            ticket,
-            result: self.sign_message_on_card(*approved, typed, pin),
-        })]
-    }
-
-    fn sign_message_on_card(
-        &mut self,
-        approved: yw_core::approval::Approved,
-        typed: bool,
-        pin: &[u8],
-    ) -> Result<[u8; 65], crate::events::MessageSignFailure> {
-        use crate::events::MessageSignFailure;
-        let vault = self.vault.as_ref().ok_or(MessageSignFailure::Sign(
-            yw_core::evm::sign::SignError::Vault(VaultError::InvalidState),
-        ))?;
-        let records = Self::hardware_records(vault).map_err(|error| {
-            MessageSignFailure::Sign(yw_core::evm::sign::SignError::Vault(error))
-        })?;
-        let index = card_index(&approved).ok_or(MessageSignFailure::Sign(
-            yw_core::evm::sign::SignError::KindMismatch,
-        ))?;
-        let cards = self.cards.as_mut();
-        let mut card_failure = None;
-        let mut card = |digest: [u8; 32]| {
-            crate::yubikey::sign_evm_digest(cards, &records, index, pin, digest).map_err(|error| {
-                card_failure = Some(error);
-                yw_core::yubikey::CardError::Internal
-            })
+        use yw_core::evm::sign::SignError;
+        let signed = |result| KeyOutcome::SignedMessage(MessageSigned { ticket, result });
+        let Some(vault) = self.vault.as_ref() else {
+            return vec![signed(Err(MessageSignFailure::Sign(SignError::Vault(
+                VaultError::InvalidState,
+            ))))];
         };
-        let result = if typed {
-            yw_core::evm::sign::sign_typed_data_card(approved, &mut card)
-        } else {
-            yw_core::evm::sign::sign_personal_card(approved, &mut card)
+        let records = match Self::hardware_records(vault) {
+            Ok(records) => records,
+            Err(error) => {
+                return vec![signed(Err(MessageSignFailure::Sign(SignError::Vault(
+                    error,
+                ))))];
+            }
         };
-        result.map_err(|error| match (card_failure, error) {
-            (Some(failure), _) => MessageSignFailure::Card(failure),
-            (None, yw_core::evm::sign::CardSignError::Sign(error)) => {
-                MessageSignFailure::Sign(error)
-            }
-            (None, yw_core::evm::sign::CardSignError::Card(error)) => {
-                MessageSignFailure::Card(crate::yubikey::CardJobError::Card(error))
-            }
+        let Some(index) = card_index(&approved) else {
+            return vec![signed(Err(MessageSignFailure::Sign(
+                SignError::KindMismatch,
+            )))];
+        };
+        let role = yw_core::yubikey::plan::KeyRole::Evm { index, btc: None };
+        let mut approved = Some(approved);
+        let ran = crate::yubikey::card_job(
+            self.cards.as_mut(),
+            &records,
+            role,
+            pin,
+            &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
+                let Some(approved) = approved.take() else {
+                    return Vec::new();
+                };
+                vec![signed(sign_message_with(signer, *approved, typed))]
+            },
+        );
+        card_outcomes(ran, approved, |error| {
+            signed(Err(MessageSignFailure::Card(error)))
         })
     }
 
-    /// The PIN check of a card job before its approval is used (spec/10 §9.2): `Some(error)`
-    /// when the PIN is wrong or no inserted card holds the key — the job then returns the
-    /// unused approval ([`KeyOutcome::CardUnused`]) before its failure. `None` lets the job run
-    /// (also when the vault or the role is missing: the signing step reports that).
-    fn card_refusal(
-        &mut self,
-        role: Option<yw_core::yubikey::plan::KeyRole>,
-        pin: &[u8],
-    ) -> Option<crate::yubikey::CardJobError> {
-        let role = role?;
-        let records = Self::hardware_records(self.vault.as_ref()?).ok()?;
-        crate::yubikey::check_pin(self.cards.as_mut(), &records, role, pin).err()
-    }
-
-    /// `SignSolCard` (spec/10 §6.4): the journal's SOL signing step with the card signer.
+    /// `SignSolCard` (spec/10 §6.4): the journal's SOL signing step with the card signer
+    /// ([`crate::yubikey::card_job`], 2026-12-08 A6-2).
     fn sign_sol_card(
         &mut self,
         approved: Box<yw_core::approval::Approved>,
@@ -893,12 +922,6 @@ impl KeyWorker {
         use crate::yubikey::CardJobError;
         use yw_core::sol::sign::SolCardSignError;
         let role = crate::yubikey::approval_role(&approved);
-        if let Some(error) = self.card_refusal(role, pin) {
-            return vec![
-                KeyOutcome::CardUnused(approved, error),
-                KeyOutcome::SignedSol(Err(SolSignFailure::Card(error))),
-            ];
-        }
         let Some(vault) = self.vault.as_mut() else {
             return vec![KeyOutcome::SignedSol(Err(SolSignFailure::JournalWrite(
                 VaultError::InvalidState,
@@ -912,48 +935,63 @@ impl KeyWorker {
                 )))];
             }
         };
-        let Some(yw_core::yubikey::plan::KeyRole::Sol { index }) = role else {
+        let Some(role @ yw_core::yubikey::plan::KeyRole::Sol { .. }) = role else {
             return vec![KeyOutcome::SignedSol(Err(SolSignFailure::Sign(
                 yw_core::sol::SolSignError::KindMismatch,
             )))];
         };
-        let cards = self.cards.as_mut();
-        self.journal.sign_sol_with(
-            vault,
-            approved,
-            times,
-            alt,
-            &*self.clock,
-            &mut |_, approved, consumed_at_ms, blockhash, now_ms| {
-                let mut failure = None;
-                let mut card = |message: &[u8]| {
-                    crate::yubikey::sign_sol_message(cards, &records, index, pin, message).map_err(
-                        |error| {
-                            failure = Some(error);
-                            yw_core::yubikey::CardError::Internal
-                        },
-                    )
+        let journal = &mut self.journal;
+        let clock = &*self.clock;
+        let mut approved = Some(approved);
+        let ran = crate::yubikey::card_job(
+            self.cards.as_mut(),
+            &records,
+            role,
+            pin,
+            &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
+                let Some(approved) = approved.take() else {
+                    return Vec::new();
                 };
-                let result = yw_core::sol::sign::sign_transfer_card(
+                journal.sign_sol_with(
+                    &mut *vault,
                     approved,
-                    consumed_at_ms,
-                    blockhash,
-                    now_ms,
-                    &mut card,
-                );
-                result.map_err(|error| match (failure, error) {
-                    (Some(failure), _) => SolSignFailure::Card(failure),
-                    (None, SolCardSignError::Sign(error)) => SolSignFailure::Sign(error),
-                    (None, SolCardSignError::Card(error)) => {
-                        SolSignFailure::Card(CardJobError::Card(error))
-                    }
-                })
+                    times,
+                    alt,
+                    clock,
+                    &mut |_, approved, consumed_at_ms, blockhash, now_ms| {
+                        let mut failure = None;
+                        let mut card = |message: &[u8]| {
+                            signer.sol(message).map_err(|error| {
+                                failure = Some(error);
+                                yw_core::yubikey::CardError::Internal
+                            })
+                        };
+                        let result = yw_core::sol::sign::sign_transfer_card(
+                            approved,
+                            consumed_at_ms,
+                            blockhash,
+                            now_ms,
+                            &mut card,
+                        );
+                        result.map_err(|error| match (failure, error) {
+                            (Some(failure), _) => SolSignFailure::Card(failure),
+                            (None, SolCardSignError::Sign(error)) => SolSignFailure::Sign(error),
+                            (None, SolCardSignError::Card(error)) => {
+                                SolSignFailure::Card(CardJobError::Card(error))
+                            }
+                        })
+                    },
+                )
             },
-        )
+        );
+        card_outcomes(ran, approved, |error| {
+            KeyOutcome::SignedSol(Err(SolSignFailure::Card(error)))
+        })
     }
 
     /// `SignSolDappCard` (spec/10 §6.4, spec/07 §20.8): the journal's dApp send step with the
-    /// card signer (one touch); a refused PIN returns the unused approval first.
+    /// card signer (one touch); a refused PIN returns the unused approval first
+    /// ([`crate::yubikey::card_job`], 2026-12-08 A6-2).
     fn sign_sol_dapp_card(
         &mut self,
         approved: Box<yw_core::approval::Approved>,
@@ -972,12 +1010,6 @@ impl KeyWorker {
             })
         };
         let role = crate::yubikey::approval_role(&approved);
-        if let Some(error) = self.card_refusal(role, pin) {
-            return vec![
-                KeyOutcome::CardUnused(approved, error),
-                failed(SolSignFailure::DappCard(error)),
-            ];
-        }
         let Some(vault) = self.vault.as_mut() else {
             return vec![failed(SolSignFailure::JournalWrite(
                 VaultError::InvalidState,
@@ -987,44 +1019,58 @@ impl KeyWorker {
             Ok(records) => records,
             Err(error) => return vec![failed(SolSignFailure::JournalWrite(error))],
         };
-        let Some(yw_core::yubikey::plan::KeyRole::Sol { index }) = role else {
+        let Some(role @ yw_core::yubikey::plan::KeyRole::Sol { .. }) = role else {
             return vec![failed(SolSignFailure::DappSign(
                 SolTxSignError::KindMismatch,
             ))];
         };
-        let cards = self.cards.as_mut();
-        self.journal.sign_sol_dapp_with(
-            vault,
-            approved,
-            job,
-            alt,
-            &*self.clock,
-            &mut |_, approved, consumed_at_ms, now_ms, check| {
-                let mut failure = None;
-                let mut card = |message: &[u8]| {
-                    crate::yubikey::sign_sol_message(cards, &records, index, pin, message).map_err(
-                        |error| {
-                            failure = Some(error);
-                            yw_core::yubikey::CardError::Internal
-                        },
-                    )
+        let journal = &mut self.journal;
+        let clock = &*self.clock;
+        let mut taken = Some((approved, job));
+        let ran = crate::yubikey::card_job(
+            self.cards.as_mut(),
+            &records,
+            role,
+            pin,
+            &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
+                let Some((approved, job)) = taken.take() else {
+                    return Vec::new();
                 };
-                let result = yw_core::sol::dapp::sign_send_card(
+                journal.sign_sol_dapp_with(
+                    &mut *vault,
                     approved,
-                    consumed_at_ms,
-                    now_ms,
-                    check,
-                    &mut card,
-                );
-                result.map_err(|error| match (failure, error) {
-                    (Some(failure), _) => SolSignFailure::DappCard(failure),
-                    (None, SolTxCardError::Sign(error)) => SolSignFailure::DappSign(error),
-                    (None, SolTxCardError::Card(error)) => {
-                        SolSignFailure::DappCard(CardJobError::Card(error))
-                    }
-                })
+                    job,
+                    alt,
+                    clock,
+                    &mut |_, approved, consumed_at_ms, now_ms, check| {
+                        let mut failure = None;
+                        let mut card = |message: &[u8]| {
+                            signer.sol(message).map_err(|error| {
+                                failure = Some(error);
+                                yw_core::yubikey::CardError::Internal
+                            })
+                        };
+                        let result = yw_core::sol::dapp::sign_send_card(
+                            approved,
+                            consumed_at_ms,
+                            now_ms,
+                            check,
+                            &mut card,
+                        );
+                        result.map_err(|error| match (failure, error) {
+                            (Some(failure), _) => SolSignFailure::DappCard(failure),
+                            (None, SolTxCardError::Sign(error)) => SolSignFailure::DappSign(error),
+                            (None, SolTxCardError::Card(error)) => {
+                                SolSignFailure::DappCard(CardJobError::Card(error))
+                            }
+                        })
+                    },
+                )
             },
-        )
+        );
+        card_outcomes(ran, taken.map(|(approved, _)| approved), |error| {
+            failed(SolSignFailure::DappCard(error))
+        })
     }
 
     /// A Zcash step (spec/12 §10–§12).
@@ -1064,7 +1110,8 @@ impl KeyWorker {
     }
 
     /// `SignZecCard` (spec/10 §6.4): one card signature per input with the same PIN
-    /// (`zec::sign::sign_plan_card`), the same journal handling as the vault path.
+    /// (`zec::sign::sign_plan_card`), the same journal handling as the vault path
+    /// ([`crate::yubikey::card_job`], 2026-12-08 A6-2).
     fn sign_zec_card(
         &mut self,
         approved: Box<yw_core::approval::Approved>,
@@ -1077,45 +1124,53 @@ impl KeyWorker {
             KeyOutcome::Zec(Box::new(ZecKeyOutcome::Signed(Err(failure))))
         };
         let role = crate::yubikey::zec_plan_role(plan);
-        if let Some(error) = self.card_refusal(role, pin) {
-            return vec![
-                KeyOutcome::CardUnused(approved, error),
-                signed_err(ZecSignFailure::Card(error)),
-            ];
-        }
         let (Some(vault), Some(role)) = (self.vault.as_mut(), role) else {
             return vec![signed_err(ZecSignFailure::JournalWrite)];
         };
         let Ok(records) = Self::hardware_records(vault) else {
             return vec![signed_err(ZecSignFailure::JournalWrite)];
         };
-        let cards = self.cards.as_mut();
-        self.journal.sign_zec_with(
-            vault,
-            approved,
-            plan,
-            now_unix_ms,
-            &mut |_, approved, plan| {
-                let mut failure = None;
-                let mut card = |sighash: [u8; 32]| {
-                    crate::yubikey::sign_btc_sighash(cards, &records, role, pin, sighash).map_err(
-                        |error| {
-                            failure = Some(error);
-                            yw_core::yubikey::CardError::Internal
-                        },
-                    )
+        let journal = &mut self.journal;
+        let mut approved = Some(approved);
+        let ran = crate::yubikey::card_job(
+            self.cards.as_mut(),
+            &records,
+            role,
+            pin,
+            &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
+                let Some(approved) = approved.take() else {
+                    return Vec::new();
                 };
-                let result = yw_core::zec::sign_plan_card(approved, plan, &mut card);
-                result.map_err(|error| match failure {
-                    Some(failure) => ZecSignFailure::Card(failure),
-                    None => ZecSignFailure::Sign(error),
-                })
+                journal.sign_zec_with(
+                    &mut *vault,
+                    approved,
+                    plan,
+                    now_unix_ms,
+                    &mut |_, approved, plan| {
+                        let mut failure = None;
+                        let mut card = |sighash: [u8; 32]| {
+                            signer.btc(sighash).map_err(|error| {
+                                failure = Some(error);
+                                yw_core::yubikey::CardError::Internal
+                            })
+                        };
+                        let result = yw_core::zec::sign_plan_card(approved, plan, &mut card);
+                        result.map_err(|error| match failure {
+                            Some(failure) => ZecSignFailure::Card(failure),
+                            None => ZecSignFailure::Sign(error),
+                        })
+                    },
+                )
             },
-        )
+        );
+        card_outcomes(ran, approved, |error| {
+            signed_err(ZecSignFailure::Card(error))
+        })
     }
 
     /// `SignBtcCard` (spec/10 §6.3): the journal's BTC signing step with one card signature per
-    /// input (same PIN).
+    /// input (same PIN; [`crate::yubikey::card_job`], 2026-12-08 A6-2: one card session for
+    /// every input on a one-tap source).
     fn sign_btc_card(
         &mut self,
         approved: Box<yw_core::approval::Approved>,
@@ -1128,12 +1183,6 @@ impl KeyWorker {
         use crate::yubikey::CardJobError;
         use yw_core::btc::sign::CardSignError;
         let role = crate::yubikey::btc_plan_role(plan);
-        if let Some(error) = self.card_refusal(role, pin) {
-            return vec![
-                KeyOutcome::CardUnused(approved, error),
-                KeyOutcome::SignedBtc(Err(BtcSignFailure::Card(error))),
-            ];
-        }
         let Some(vault) = self.vault.as_mut() else {
             return vec![KeyOutcome::SignedBtc(Err(BtcSignFailure::JournalWrite(
                 VaultError::InvalidState,
@@ -1152,39 +1201,55 @@ impl KeyWorker {
                 yw_core::btc::SignError::ApprovalMismatch,
             )))];
         };
-        let cards = self.cards.as_mut();
-        self.journal.sign_btc_with(
-            vault,
-            approved,
-            plan,
-            times,
-            alt,
-            &mut |_, approved, plan, account| {
-                let mut failure = None;
-                let mut card = |sighash: [u8; 32]| {
-                    crate::yubikey::sign_btc_sighash(cards, &records, role, pin, sighash).map_err(
-                        |error| {
-                            failure = Some(error);
-                            yw_core::yubikey::CardError::Internal
-                        },
-                    )
+        let journal = &mut self.journal;
+        let mut approved = Some(approved);
+        let ran = crate::yubikey::card_job(
+            self.cards.as_mut(),
+            &records,
+            role,
+            pin,
+            &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
+                let Some(approved) = approved.take() else {
+                    return Vec::new();
                 };
-                let result = yw_core::btc::sign::sign_plan_card(approved, plan, account, &mut card);
-                result.map_err(|error| match (failure, error) {
-                    (Some(failure), _) => BtcSignFailure::Card(failure),
-                    (None, CardSignError::Sign(error)) => BtcSignFailure::Sign(error),
-                    (None, CardSignError::Card(error)) => {
-                        BtcSignFailure::Card(CardJobError::Card(error))
-                    }
-                    (None, CardSignError::PostSign(error)) => BtcSignFailure::PostSign(error),
-                })
+                journal.sign_btc_with(
+                    &mut *vault,
+                    approved,
+                    plan,
+                    times,
+                    alt,
+                    &mut |_, approved, plan, account| {
+                        let mut failure = None;
+                        let mut card = |sighash: [u8; 32]| {
+                            signer.btc(sighash).map_err(|error| {
+                                failure = Some(error);
+                                yw_core::yubikey::CardError::Internal
+                            })
+                        };
+                        let result =
+                            yw_core::btc::sign::sign_plan_card(approved, plan, account, &mut card);
+                        result.map_err(|error| match (failure, error) {
+                            (Some(failure), _) => BtcSignFailure::Card(failure),
+                            (None, CardSignError::Sign(error)) => BtcSignFailure::Sign(error),
+                            (None, CardSignError::Card(error)) => {
+                                BtcSignFailure::Card(CardJobError::Card(error))
+                            }
+                            (None, CardSignError::PostSign(error)) => {
+                                BtcSignFailure::PostSign(error)
+                            }
+                        })
+                    },
+                )
             },
-        )
+        );
+        card_outcomes(ran, approved, |error| {
+            KeyOutcome::SignedBtc(Err(BtcSignFailure::Card(error)))
+        })
     }
 
     /// `SignChainMessageCard` (spec/10 §10): a Solana message or the transactions of a sign-only
     /// dApp request (PIV Ed25519, one touch each) or a Bitcoin message (BIP137 / BIP322 on
-    /// `OpenPGP`) of a `YubiKey` account.
+    /// `OpenPGP`) of a `YubiKey` account ([`crate::yubikey::card_job`], 2026-12-08 A6-2).
     fn sign_chain_message_card(
         &mut self,
         ticket: crate::events::SignTicket,
@@ -1193,58 +1258,71 @@ impl KeyWorker {
     ) -> Vec<KeyOutcome> {
         use crate::events::{ChainMessageSigned, ChainSignature};
         use yw_core::yubikey::plan::KeyRole;
+        let signed = |result| KeyOutcome::SignedChainMessage(ChainMessageSigned { ticket, result });
         let role = crate::yubikey::approval_role(&approved);
-        if let Some(error) = self.card_refusal(role, pin) {
-            logging::info("key", "card.pin_check_failed", &[]);
-            return vec![
-                KeyOutcome::CardUnused(approved, error),
-                KeyOutcome::SignedChainMessage(ChainMessageSigned {
-                    ticket,
-                    result: Err(false),
-                }),
-            ];
-        }
         let records = self
             .vault
             .as_ref()
             .and_then(|vault| Self::hardware_records(vault).ok());
-        let cards = self.cards.as_mut();
-        let result = match (role, records) {
-            (Some(KeyRole::Sol { index }), Some(records))
-                if approved.kind() == yw_core::approval::ApprovalKind::SolTransaction =>
-            {
-                // One card signature (touch) per transaction (spec/10 §6.4).
-                yw_core::sol::dapp::sign_txs_card(*approved, &mut |message: &[u8]| {
-                    crate::yubikey::sign_sol_message(cards, &records, index, pin, message)
-                        .map_err(|_| yw_core::yubikey::CardError::Internal)
-                })
-                .map(ChainSignature::SolTxs)
-                .map_err(|_| false)
-            }
-            (Some(KeyRole::Sol { index }), Some(records)) => {
-                yw_core::sol::msgsign::sign_message_card(*approved, &mut |message: &[u8]| {
-                    crate::yubikey::sign_sol_message(cards, &records, index, pin, message)
-                        .map_err(|_| yw_core::yubikey::CardError::Internal)
-                })
-                .map(ChainSignature::Sol)
-                .map_err(|_| false)
-            }
-            (Some(role @ (KeyRole::Btc { .. } | KeyRole::Evm { .. })), Some(records))
-                if approved.kind() == yw_core::approval::ApprovalKind::BtcMessage =>
-            {
-                yw_core::btc::msgsign::sign_message_card(*approved, &mut |sighash: [u8; 32]| {
-                    crate::yubikey::sign_btc_sighash(cards, &records, role, pin, sighash)
-                        .map_err(|_| yw_core::yubikey::CardError::Internal)
-                })
-                .map(ChainSignature::Btc)
-                .map_err(|_| false)
-            }
-            _ => Err(false),
+        let (Some(role), Some(records)) = (role, records) else {
+            return vec![signed(Err(false))];
         };
-        vec![KeyOutcome::SignedChainMessage(ChainMessageSigned {
-            ticket,
-            result,
-        })]
+        let mut approved = Some(approved);
+        let ran = crate::yubikey::card_job(
+            self.cards.as_mut(),
+            &records,
+            role,
+            pin,
+            &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
+                let Some(approved) = approved.take() else {
+                    return Vec::new();
+                };
+                let result = match role {
+                    KeyRole::Sol { .. }
+                        if approved.kind() == yw_core::approval::ApprovalKind::SolTransaction =>
+                    {
+                        // One card signature (touch) per transaction (spec/10 §6.4).
+                        yw_core::sol::dapp::sign_txs_card(*approved, &mut |message: &[u8]| {
+                            signer
+                                .sol(message)
+                                .map_err(|_| yw_core::yubikey::CardError::Internal)
+                        })
+                        .map(ChainSignature::SolTxs)
+                        .map_err(|_| false)
+                    }
+                    KeyRole::Sol { .. } => yw_core::sol::msgsign::sign_message_card(
+                        *approved,
+                        &mut |message: &[u8]| {
+                            signer
+                                .sol(message)
+                                .map_err(|_| yw_core::yubikey::CardError::Internal)
+                        },
+                    )
+                    .map(ChainSignature::Sol)
+                    .map_err(|_| false),
+                    KeyRole::Btc { .. } | KeyRole::Evm { .. }
+                        if approved.kind() == yw_core::approval::ApprovalKind::BtcMessage =>
+                    {
+                        yw_core::btc::msgsign::sign_message_card(
+                            *approved,
+                            &mut |sighash: [u8; 32]| {
+                                signer
+                                    .btc(sighash)
+                                    .map_err(|_| yw_core::yubikey::CardError::Internal)
+                            },
+                        )
+                        .map(ChainSignature::Btc)
+                        .map_err(|_| false)
+                    }
+                    _ => Err(false),
+                };
+                vec![signed(result)]
+            },
+        );
+        card_outcomes(ran, approved, |_| {
+            logging::info("key", "card.pin_check_failed", &[]);
+            signed(Err(false))
+        })
     }
 
     fn vault(&mut self) -> Result<&mut Vault, VaultError> {
@@ -2843,18 +2921,34 @@ pub(crate) mod tests {
         }
     }
 
+    /// The card sources every card signing scenario below runs on (2026-12-08 A6-2, spec/15
+    /// §10): the emulator source as Windows' PC/SC (each signature a session of its own), and
+    /// one tap over NFC and over USB-C (the PIN check, the consume and every signature in one
+    /// session, `yubikey::card_job`). The outcomes are the same on all three.
+    const CARD_TAPS: [Option<yw_core::yubikey::CardLink>; 3] = [
+        None,
+        Some(yw_core::yubikey::CardLink::Nfc),
+        Some(yw_core::yubikey::CardLink::Contact),
+    ];
+
     /// spec/10 §13 minimal EVM end to end on the key worker, with the APDU emulator as the card:
     /// import a wallet, enrol a `YubiKey` (SIG = EVM 0, AUT = EVM 1) from the mnemonic, then sign
     /// an approved Sepolia transfer and a `personal_sign` of the `YubiKey` account on the card —
     /// post-sign verification and the `Signed` journal commit included. Card failures (wrong PIN,
     /// no card, another card) come back as `SignFailure::Card` with nothing journaled.
     #[test]
+    fn yubikey_evm_end_to_end_with_the_emulator() {
+        for tap in CARD_TAPS {
+            yubikey_evm_end_to_end_with_the_emulator_on(tap);
+        }
+    }
+
     #[allow(
         clippy::too_many_lines,
         clippy::indexing_slicing,
         reason = "one end-to-end scenario"
     )]
-    fn yubikey_evm_end_to_end_with_the_emulator() {
+    fn yubikey_evm_end_to_end_with_the_emulator_on(tap: Option<yw_core::yubikey::CardLink>) {
         use std::sync::{Arc, Mutex};
 
         use yw_core::approval::{ApprovalId, ApprovalKind, ApprovalOrigin, ApprovalStore};
@@ -2922,6 +3016,8 @@ pub(crate) mod tests {
             unreachable!("hardware keys");
         };
         assert_eq!(keys.len(), 1);
+        let (source, taps) = crate::yubikey::tap::source(&cards, tap.map(|link| (link, 0)));
+        worker = worker.with_card_source(source);
         let source = EvmKeySource::Hardware(AccountIndex::new(1).unwrap());
         let account = worker.vault.as_ref().unwrap().evm_address(source).unwrap();
         // EVM account 1 of the `abandon` mnemonic.
@@ -3095,6 +3191,12 @@ pub(crate) mod tests {
             Err(SignFailure::Card(CardJobError::Card(
                 yw_core::yubikey::CardError::Transport(yw_core::yubikey::TransportFault::NoCard)
             )))
+        );
+        // One card session per card job on a one-tap source (2026-12-08 A6-2).
+        assert_eq!(
+            taps.load(std::sync::atomic::Ordering::SeqCst),
+            if tap.is_some() { 4 } else { 0 },
+            "card sessions"
         );
     }
 
@@ -3339,8 +3441,15 @@ pub(crate) mod tests {
     /// transaction is returned and the signature verifies strictly; a wrong PIN returns the
     /// unused approval and a `Card` failure with nothing journaled.
     #[test]
-    #[allow(clippy::indexing_slicing, reason = "Solana wire offsets")]
     fn sign_sol_card_end_to_end_with_the_emulator() {
+        for tap in CARD_TAPS {
+            sign_sol_card_end_to_end_with_the_emulator_on(tap);
+        }
+    }
+
+    #[allow(clippy::indexing_slicing, reason = "Solana wire offsets")]
+    #[allow(clippy::too_many_lines, reason = "one emulator scenario")]
+    fn sign_sol_card_end_to_end_with_the_emulator_on(tap: Option<yw_core::yubikey::CardLink>) {
         use yw_core::approval::ApprovalStore;
         use yw_core::bip32::path::AccountIndex;
         use yw_core::secret::Zeroizing;
@@ -3356,8 +3465,9 @@ pub(crate) mod tests {
         const FROM: &str = "HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk";
         const TO: &str = "Hh8QwFUA6MtVu1qAoq12ucvFHNwCcVTV7hpWjeY1Hztb";
         const NOW: u64 = 1_800_000_000_000;
-        let (mut worker, cards, _, _) =
-            yubikey_wallet(testing::temp_name("yk-sol"), testing::deps());
+        let (worker, cards, _, _) = yubikey_wallet(testing::temp_name("yk-sol"), testing::deps());
+        let (source, taps) = crate::yubikey::tap::source(&cards, tap.map(|link| (link, 0)));
+        let mut worker = worker.with_card_source(source);
         let approve = |id: u8| {
             let intent = SolTransferIntent {
                 id: [id; 16],
@@ -3443,6 +3553,12 @@ pub(crate) mod tests {
             cards.lock().unwrap().iter().all(|card| !card.saw_write()),
             "card signing sends no write"
         );
+        // One card session per card job on a one-tap source (2026-12-08 A6-2).
+        assert_eq!(
+            taps.load(std::sync::atomic::Ordering::SeqCst),
+            if tap.is_some() { 2 } else { 0 },
+            "card sessions"
+        );
     }
 
     /// spec/07 §20.8, spec/10 §6.4: a sign-only dApp request of three transactions goes the
@@ -3450,9 +3566,17 @@ pub(crate) mod tests {
     /// per transaction, `SignChainMessage` signs with the vault key; either way only our slot
     /// changes and it verifies strictly. A wrong PIN signs nothing.
     #[test]
+    fn sign_sol_dapp_transactions_on_the_card_and_in_software() {
+        for tap in CARD_TAPS {
+            sign_sol_dapp_transactions_on_the_card_and_in_software_on(tap);
+        }
+    }
+
     #[allow(clippy::indexing_slicing, reason = "Solana wire offsets")]
     #[allow(clippy::too_many_lines, reason = "one emulator scenario")]
-    fn sign_sol_dapp_transactions_on_the_card_and_in_software() {
+    fn sign_sol_dapp_transactions_on_the_card_and_in_software_on(
+        tap: Option<yw_core::yubikey::CardLink>,
+    ) {
         use yw_core::approval::ApprovalStore;
         use yw_core::bip32::path::AccountIndex;
         use yw_core::secret::Zeroizing;
@@ -3483,8 +3607,10 @@ pub(crate) mod tests {
             out
         };
         let txs: Vec<Vec<u8>> = (1..=3).map(tx).collect();
-        let (mut worker, cards, _, _) =
+        let (worker, cards, _, _) =
             yubikey_wallet(testing::temp_name("yk-sol-dapp"), testing::deps());
+        let (source, taps) = crate::yubikey::tap::source(&cards, tap.map(|link| (link, 0)));
+        let mut worker = worker.with_card_source(source);
         let approve = |id: u8, source: SolKeySource| {
             let item = SolTxItemFacts {
                 tables: Ok((0, Vec::new())),
@@ -3586,6 +3712,12 @@ pub(crate) mod tests {
         };
         check(list);
         assert_eq!(touches(&cards), 3);
+        // One card session per card job on a one-tap source (2026-12-08 A6-2).
+        assert_eq!(
+            taps.load(std::sync::atomic::Ordering::SeqCst),
+            if tap.is_some() { 2 } else { 0 },
+            "card sessions"
+        );
     }
 
     /// spec/07 §20.8, spec/10 §6.4: `SignSolDappCard` signs an approved dApp send of `YubiKey`
@@ -3594,9 +3726,15 @@ pub(crate) mod tests {
     /// strictly; a wrong PIN returns the unused approval and a card failure with nothing
     /// journaled; a job cancelled by the lock answers its ticket as `Locked`.
     #[test]
+    fn sign_sol_dapp_send_on_the_card() {
+        for tap in CARD_TAPS {
+            sign_sol_dapp_send_on_the_card_on(tap);
+        }
+    }
+
     #[allow(clippy::indexing_slicing, reason = "Solana wire offsets")]
     #[allow(clippy::too_many_lines, reason = "one emulator scenario")]
-    fn sign_sol_dapp_send_on_the_card() {
+    fn sign_sol_dapp_send_on_the_card_on(tap: Option<yw_core::yubikey::CardLink>) {
         use yw_core::approval::ApprovalStore;
         use yw_core::bip32::path::AccountIndex;
         use yw_core::secret::Zeroizing;
@@ -3623,8 +3761,10 @@ pub(crate) mod tests {
         tx.extend_from_slice(&[5; 32]);
         tx.extend_from_slice(&[7; 32]);
         tx.extend_from_slice(&[1, 1, 1, 0, 1, 9]);
-        let (mut worker, cards, _, _) =
+        let (worker, cards, _, _) =
             yubikey_wallet(testing::temp_name("yk-sol-dapp-send"), testing::deps());
+        let (source, taps) = crate::yubikey::tap::source(&cards, tap.map(|link| (link, 0)));
+        let mut worker = worker.with_card_source(source);
         let approve = |id: u8| {
             let request = SolTxRequest {
                 id: yw_core::approval::ApprovalId([id; 16]),
@@ -3734,6 +3874,12 @@ pub(crate) mod tests {
             cards.lock().unwrap().iter().all(|card| !card.saw_write()),
             "card signing sends no write"
         );
+        // One card session per card job on a one-tap source (2026-12-08 A6-2).
+        assert_eq!(
+            taps.load(std::sync::atomic::Ordering::SeqCst),
+            if tap.is_some() { 2 } else { 0 },
+            "card sessions"
+        );
     }
 
     /// spec/10 §6.3, §13: `SignBtcCard` spends two inputs of the `YubiKey` BIP84 address on card
@@ -3741,8 +3887,14 @@ pub(crate) mod tests {
     /// post-sign verification, the `Signed` record on disk; a wrong PIN returns the unused
     /// approval and a `Card` failure with nothing journaled.
     #[test]
-    #[allow(clippy::too_many_lines, reason = "one end-to-end send")]
     fn sign_btc_card_end_to_end_with_the_emulator() {
+        for tap in CARD_TAPS {
+            sign_btc_card_end_to_end_with_the_emulator_on(tap);
+        }
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one end-to-end send")]
+    fn sign_btc_card_end_to_end_with_the_emulator_on(tap: Option<yw_core::yubikey::CardLink>) {
         use yw_core::approval::{ApprovalId, ApprovalStore};
         use yw_core::bip32::path::BtcChain;
         use yw_core::btc::account::HwBtcKey;
@@ -3759,8 +3911,9 @@ pub(crate) mod tests {
 
         const TIP: u32 = 900_000;
         const NOW_MS: u64 = 1_793_074_713_000;
-        let (mut worker, cards, _, _) =
-            yubikey_wallet(testing::temp_name("yk-btc"), testing::deps());
+        let (worker, cards, _, _) = yubikey_wallet(testing::temp_name("yk-btc"), testing::deps());
+        let (source, taps) = crate::yubikey::tap::source(&cards, tap.map(|link| (link, 1)));
+        let mut worker = worker.with_card_source(source);
         let id = BtcAccountId::Hardware {
             key: HwBtcKey::Address(0),
             script_type: ScriptType::P2wpkh,
@@ -3910,6 +4063,12 @@ pub(crate) mod tests {
             .count();
         assert_eq!(signs - signs_before, 2, "one card signature per input");
         assert!(cards.iter().all(|card| !card.saw_write()));
+        // One card session per card job on a one-tap source (2026-12-08 A6-2).
+        assert_eq!(
+            taps.load(std::sync::atomic::Ordering::SeqCst),
+            if tap.is_some() { 2 } else { 0 },
+            "card sessions"
+        );
     }
 
     /// The wizard jobs on the emulator (spec/10 §7, §7.5, §9.3): the preview holds the seed and

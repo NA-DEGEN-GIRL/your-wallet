@@ -2386,11 +2386,12 @@ impl Wallet {
                 ),
                 _ => return None,
             };
-            Some(crate::wallet::app_card::card_badge(
+            Some(crate::wallet::app_card::card_badge_on(
                 lang,
                 (&self.card.records, self.card_names()),
                 role,
                 touches,
+                self.services.card_tap,
             ))
         });
         badges.extend(card_badge);

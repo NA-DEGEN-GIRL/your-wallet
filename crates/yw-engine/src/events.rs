@@ -1004,6 +1004,10 @@ pub fn accept_result(result: &KeyResult, current_epoch: u64) -> bool {
 pub struct KeyQueue {
     queue: Mutex<VecDeque<(u64, KeyJob)>>,
     ready: Condvar,
+    /// The wallet asked the card signing job to stop before its PIN (2026-12-08 A6-2, spec/15
+    /// §10, spec/10 §9.2): the step's site went away while a tap source waited for the card
+    /// ([`Self::stop_card`]; cleared by [`Self::card_go`]).
+    card_stop: core::sync::atomic::AtomicBool,
 }
 
 impl KeyQueue {
@@ -1089,6 +1093,30 @@ impl KeyQueue {
                 .any(|(_, job)| matches!(job, KeyJob::Lock | KeyJob::Shutdown)),
             Err(_) => true,
         }
+    }
+
+    /// The wallet: the running (or queued) card signing job must stop before its PIN reaches the
+    /// card (2026-12-08 A6-2, spec/15 §10, spec/10 §9.2) — its dApp request ended (page gone,
+    /// grant revoked). A platform card source that waits for a person reads it through
+    /// [`crate::yubikey::CardStop`]: a job not yet past its first reset-needing frame (VERIFY)
+    /// ends with no card (the approval comes back unused), one past it finishes. There is one
+    /// card signing job at a time (spec/10 §9.2), so the flag names it.
+    pub fn stop_card(&self) {
+        self.card_stop
+            .store(true, core::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The wallet: a new card signing job goes out, or the stopped one's result came back, or a
+    /// lock cleared the card step — no stop is asked (2026-12-08 A6-2).
+    pub fn card_go(&self) {
+        self.card_stop
+            .store(false, core::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether [`Self::stop_card`] was asked since the last [`Self::card_go`].
+    #[must_use]
+    pub fn card_stop_asked(&self) -> bool {
+        self.card_stop.load(core::sync::atomic::Ordering::SeqCst)
     }
 
     /// Number of queued jobs.

@@ -135,6 +135,7 @@ impl Run {
                 biometrics,
                 session_localhost: false,
                 in_app_browser: false,
+                card_tap: false,
             },
             true,
             Settings::default(),

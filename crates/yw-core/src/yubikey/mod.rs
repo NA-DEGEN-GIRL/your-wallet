@@ -60,6 +60,24 @@ pub trait CardTransport {
     ///
     /// [`CardError::Transport`] (or [`CardError::CardRemoved`]) when the reader fails.
     fn transmit(&mut self, command: &[u8]) -> Result<Vec<u8>, CardError>;
+
+    /// How the card is reached (2026-12-08 A6-2, spec/15 §10): known before any frame is sent,
+    /// so an operation NFC must not carry is refused with nothing sent ([`CardError::NfcRefused`]).
+    /// The default is [`CardLink::Contact`]: Windows PC/SC (its USB and NFC readers alike, spec/10
+    /// §5.1, unchanged) and the emulator; only Android's NFC transport answers [`CardLink::Nfc`].
+    fn link(&self) -> CardLink {
+        CardLink::Contact
+    }
+}
+
+/// How a card is reached ([`CardTransport::link`], 2026-12-08 A6-2, spec/15 §10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardLink {
+    /// Not known to be NFC: Windows PC/SC, Android's USB-C (CCID), the emulator.
+    Contact,
+    /// Android NFC (`IsoDep`): the frames cross the air in clear (no SCP11b), so only signing and
+    /// read-only work goes over it (spec/15 §10).
+    Nfc,
 }
 
 /// Whether a job that sends `command` must end with a warm reset of the card (spec/10 §5.1).
@@ -179,6 +197,11 @@ pub enum CardError {
     /// spent) that the PIV PIN or PUK is no longer the factory value: nothing was sent
     /// (spec/10 §9.3, 2026-11-16).
     NotFactory,
+    /// An operation that writes a secret to the card or derives authority from one (a key
+    /// import, a PIN, PUK or admin PIN change, the PIV management key, a re-slot, an applet
+    /// reset) was started on an NFC link ([`CardLink::Nfc`]): nothing was sent — NFC carries the
+    /// frames in clear (2026-12-08 A6-2, spec/15 §10).
+    NfcRefused,
     /// Internal error (derivation failure, invariant).
     Internal,
 }
@@ -273,6 +296,7 @@ impl CardError {
             Self::NotBlocked => "not_blocked",
             Self::PukLastTry => "puk_last_try",
             Self::NotFactory => "not_factory",
+            Self::NfcRefused => "nfc_refused",
             Self::Internal => "internal",
         }
     }
@@ -299,6 +323,7 @@ impl CardError {
             Self::NotBlocked => text::ERR_NOT_BLOCKED,
             Self::PukLastTry => text::ERR_PUK_LAST_TRY,
             Self::NotFactory => text::ERR_NOT_FACTORY,
+            Self::NfcRefused => text::ERR_NFC_REFUSED,
             Self::WrongPin { retries: 0 } | Self::PinBlocked => text::ERR_PIN_BLOCKED,
             Self::SecurityStatus | Self::Conditions => text::ERR_REFUSED,
             Self::FirmwareTooOld | Self::NotSupported => text::ERR_NOT_SUPPORTED,

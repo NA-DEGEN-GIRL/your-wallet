@@ -239,6 +239,7 @@ fn host(clock: &Arc<ManualClock>) -> UiHost {
             biometrics: false,
             session_localhost: false,
             in_app_browser: false,
+            card_tap: false,
         },
         false,
         Settings::default(),

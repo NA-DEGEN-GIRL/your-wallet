@@ -75,6 +75,9 @@ yw_core::texts! {
     BADGE_CUSTOM_CHAIN(1) = "사용자 추가 체인 (chainId {0})" / "User-added chain (chainId {0})";
     BADGE_YUBIKEY = "YubiKey로 서명" / "Signed with YubiKey";
     BADGE_TOUCHES(1) = " · 터치 {0}회" / " · {0} touch(es)";
+    /// A one-tap shell (2026-12-08 A6-2, spec/15 §10): one NFC tap does the job, a USB-C card
+    /// still asks a touch per signature (no fewer touches are claimed than the card may ask).
+    BADGE_TAP_TOUCHES(1) = " · NFC 탭 1회 · USB 터치 {0}회" / " · NFC 1 tap · USB {0} touch(es)";
 
     // Content (spec/04 §3.2).
     SECTION_CHANGES = "자산 변화 (시뮬레이션 결과)" / "Asset changes (simulation result)";

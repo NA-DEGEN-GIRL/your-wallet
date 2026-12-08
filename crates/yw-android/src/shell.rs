@@ -244,6 +244,10 @@ fn attach_browser(host: &mut UiHost, events: &Arc<EventQueue>, clock: &Arc<dyn C
 
 /// Makes the wallet, its workers and the screen host on the started data folder, and posts the
 /// first frames (module doc; 2026-11-25 A2-6, A2-8).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one start composition: the wallet's services are listed field by field (2026-12-08 A6-2 added `card_tap`)"
+)]
 fn start_screen(folder: &Path) {
     let Some(store) = app_store() else {
         return;
@@ -268,6 +272,7 @@ fn start_screen(folder: &Path) {
             biometrics: true,
             session_localhost: true,
             in_app_browser: true,
+            card_tap: true,
         },
         false,
         loaded.settings,

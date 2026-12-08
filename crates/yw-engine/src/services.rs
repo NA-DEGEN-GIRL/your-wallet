@@ -91,6 +91,14 @@ pub struct Services {
     /// the bookmarks exist. Windows opens explorer links with `explorer.exe` as before and never
     /// draws a notice or a bookmark. Not in `Debug`.
     pub in_app_browser: bool,
+    /// A card signing job is one tap (2026-12-08 A6-2, spec/15 §10, spec/10 §9.2; Android
+    /// `true`, Windows `false`): the card source waits for the person's card inside the job
+    /// (`yubikey::CardSource::one_tap`). The card step then reads no card before the PIN (no
+    /// counters read, which would be a tap of its own), its prompt says to hold the card until
+    /// it is done, the approval badge says `NFC 탭 1회`, and a step whose site's request ended
+    /// while its job waits for the card asks the job to stop (`KeyQueue::stop_card`). Windows
+    /// is unchanged. Not in `Debug`.
+    pub card_tap: bool,
 }
 
 impl Services {
