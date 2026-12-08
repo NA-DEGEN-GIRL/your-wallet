@@ -165,6 +165,42 @@ impl Screen<'_> {
         ]));
     }
 
+    /// Settings → `YubiKey` `NFC 서명` (2026-12-09 A6-4, spec/15 §10, §18 66, 116; Android only:
+    /// drawn only with `Services::card_nfc`): the sealed meta's switch, off by default, and that
+    /// NFC and USB-C have not been checked with a real card.
+    fn yk_nfc_card(&self, unlocked: bool, items: &mut Vec<Item>) {
+        if self.services.card_nfc.is_none() {
+            return;
+        }
+        let lang = self.settings.language;
+        let on = self.card_nfc_on();
+        items.push(Item::CardStart(Some(t::NFC_TITLE.get(lang).to_owned())));
+        items.push(Item::Help(t::NFC_HELP.get(lang).to_owned()));
+        items.push(Item::Help(t::NFC_RISK.get(lang).to_owned()));
+        items.push(Item::Help(
+            crate::wallet::app_card::text::TAP_UNCONFIRMED
+                .get(lang)
+                .to_owned(),
+        ));
+        items.push(Item::Text(
+            if on {
+                t::NFC_STATE_ON
+            } else {
+                t::NFC_STATE_OFF
+            }
+            .get(lang)
+            .to_owned(),
+        ));
+        let has_meta = self.meta.is_some();
+        items.push(Item::Row(vec![if on {
+            Ctl::button(crate::cmd::CorePress::CardNfcOff, t::NFC_OFF.get(lang)).enabled(unlocked)
+        } else {
+            Ctl::button(crate::cmd::CorePress::CardNfcOn, t::NFC_ON.get(lang))
+                .enabled(unlocked && has_meta)
+        }]));
+        items.push(Item::CardEnd);
+    }
+
     /// Settings → `YubiKey`.
     #[expect(
         clippy::too_many_lines,
@@ -200,6 +236,7 @@ impl Screen<'_> {
             items.push(Item::Help(t::UNLOCK_TO_USE.get(lang).to_owned()));
         }
         items.push(Item::CardEnd);
+        self.yk_nfc_card(unlocked, items);
         let defaults = self
             .meta
             .as_ref()

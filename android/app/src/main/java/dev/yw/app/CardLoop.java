@@ -68,7 +68,8 @@ final class CardLoop implements CardLane.Ports {
         return answer;
     }
 
-    private final class Loop implements CardLane.Link {
+    /** A loopback card (package-private for {@link CardLane}'s cipher routing; 2026-12-09 A6-4). */
+    final class Loop implements CardLane.Link {
         private final byte[] facts;
 
         Loop(byte[] facts) {
@@ -93,6 +94,28 @@ final class CardLoop implements CardLane.Ports {
                 int status = answer[0] & 0xff;
                 if (status != IoFrame.OK) {
                     throw new CardLane.Fault(status);
+                }
+                return Arrays.copyOfRange(answer, 1, answer.length);
+            } finally {
+                Arrays.fill(answer, (byte) 0);
+            }
+        }
+
+        /**
+         * The management cipher of a session on this card (2026-12-09 A6-4): the frame's body to the loopback, whose
+         * emulator pairs with its own toy cipher; {@code null} when it fails (the frame's other answers).
+         */
+        byte[] cipher(byte[] frame) {
+            byte[] body = Arrays.copyOfRange(frame, IoFrame.HEADER, frame.length);
+            byte[] answer;
+            try {
+                answer = ask(IoFrame.OP_CARD_CIPHER, body);
+            } catch (CardLane.Fault failed) {
+                return null;
+            }
+            try {
+                if ((answer[0] & 0xff) != IoFrame.OK) {
+                    return null;
                 }
                 return Arrays.copyOfRange(answer, 1, answer.length);
             } finally {

@@ -42,6 +42,7 @@ public final class JvmTests {
         run("the app keyboard types every printable ASCII unit", JvmTests::keyLayout);
         run("the URL keyboard types every printable ASCII unit, a URL's on one layer", JvmTests::urlLayout);
         run("the private-key keyboards type exactly their field's characters", JvmTests::keyModes);
+        run("the PIN keyboard opens on digits and types every printable ASCII unit", JvmTests::pinLayout);
         run("a credential tap and dots are the bytes Rust decodes and a count", JvmTests::credWire);
         run("the offset table is the bytes Rust decodes, capped and in order", JvmTests::timeZoneInput);
         run("secret windows close by session, by window and by resync", JvmTests::secretWindows);
@@ -776,6 +777,50 @@ public final class JvmTests {
      * engine's charsets {@code PrivateKeyHex}, {@code Base58}, {@code KeyText}; after the lowercasing of
      * {@code PrivateKeyHex}, which also takes {@code A}-{@code F}) with Backspace and Enter, and nothing else.
      */
+    /** 2026-12-09 A6-4 (spec/15 §9.2, §10): the card PIN windows' keyboard. */
+    private static void pinLayout() {
+        check(KeyLayout.first("pin") == KeyLayout.PIN, "opens on the pad");
+        check(KeyLayout.first("text") == KeyLayout.LOWER, "others unchanged");
+        int[][] pad = KeyLayout.rows("pin", KeyLayout.PIN);
+        check(Arrays.equals(pad[0], new int[] {'1', '2', '3'}), "pad top row");
+        java.util.Set<Integer> all = new java.util.TreeSet<>();
+        java.util.Set<Integer> seen = new java.util.TreeSet<>();
+        java.util.ArrayDeque<Integer> todo = new java.util.ArrayDeque<>();
+        todo.add(KeyLayout.first("pin"));
+        while (!todo.isEmpty()) {
+            int layer = todo.poll();
+            if (!seen.add(layer)) {
+                continue;
+            }
+            for (int[] row : KeyLayout.rows("pin", layer)) {
+                for (int code : row) {
+                    check(!KeyLayout.label(code, layer).isEmpty(), "label");
+                    if (KeyLayout.sends(code)) {
+                        all.add(code);
+                    } else {
+                        todo.add(KeyLayout.next(layer, code));
+                    }
+                }
+            }
+        }
+        java.util.Set<Integer> expected = new java.util.TreeSet<>();
+        for (int unit = 0x20; unit <= 0x7e; unit++) {
+            expected.add(unit);
+        }
+        expected.add(KeyLayout.BACKSPACE);
+        expected.add(KeyLayout.ENTER);
+        check(all.equals(expected), "pin: " + all);
+        check(seen.contains(KeyLayout.PIN) && seen.contains(KeyLayout.LOWER), "pad and letters reachable");
+        // The pad is reachable back from the letters.
+        boolean back = false;
+        for (int[] row : KeyLayout.rows("pin", KeyLayout.LOWER)) {
+            for (int code : row) {
+                back |= code == KeyLayout.DIGITS;
+            }
+        }
+        check(back, "letters lead back to the pad");
+    }
+
     private static void keyModes() {
         check(reachable("hex").equals(units("0123456789abcdefx")), "hex: " + reachable("hex"));
         check(KeyLayout.rows("hex", KeyLayout.UPPER).length == 3, "hex has one layer");

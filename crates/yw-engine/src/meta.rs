@@ -104,6 +104,14 @@ pub const BIO_CONFIRM_KEY: &str = "android_bio_confirm";
 /// key) by earlier versions.
 pub const BIO_CONFIRM_ROLLBACK_KEY: &str = "android_bio_confirm_rollback";
 
+/// The optional top-level key of the `YubiKey` NFC signing switch (2026-12-09 A6-4, spec/02 §5.3,
+/// spec/15 §10, §18 66, 116): `true` while the user has it on (Android only; off by default until
+/// the owner's real-card check P0-17). Sealed here, not in `settings.json`, which the same-UID
+/// `:browser` process could write (A3 plan critique 19). Written only when `true`; any other value
+/// rejects the document like every security key, so a meta that says off can never be read as
+/// on. Kept unread (as an unknown key) by earlier versions.
+pub const CARD_NFC_KEY: &str = "android_card_nfc";
+
 /// The optional top-level key of the in-app browser's bookmarks (2026-12-07 A4-11, spec/02
 /// §5.3, spec/15 §7.1, §18 65): an array of at most 50 `https` URLs
 /// (`crate::browser::bookmark`). Android only; written only when not empty. A value this build
@@ -861,6 +869,9 @@ pub struct Meta {
     /// the `(seen, found)` generations of the rollback notice that last made fingerprint approval
     /// "unknown" ([`BIO_CONFIRM_ROLLBACK_KEY`]).
     pub bio_confirm_rollback: Option<(u64, u64)>,
+    /// `android_card_nfc` (optional key, 2026-12-09 A6-4, spec/15 §10): the `YubiKey` NFC signing
+    /// switch is on ([`CARD_NFC_KEY`]).
+    pub card_nfc: bool,
     /// `android_browser_bookmarks` (optional key, 2026-12-07 A4-11, spec/15 §7.1): the in-app
     /// browser's bookmarks ([`BROWSER_BOOKMARKS_KEY`]; `Debug` prints the count only).
     pub bookmarks: crate::browser::bookmark::Bookmarks,
@@ -922,6 +933,7 @@ impl Default for Meta {
             bio_unlock: false,
             bio_confirm: BioConfirm::Never,
             bio_confirm_rollback: None,
+            card_nfc: false,
             bookmarks: crate::browser::bookmark::Bookmarks::default(),
             browser_notice: false,
             browser_notice_unread: None,
@@ -1500,6 +1512,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
                 && *key != BIO_UNLOCK_KEY
                 && *key != BIO_CONFIRM_KEY
                 && *key != BIO_CONFIRM_ROLLBACK_KEY
+                && *key != CARD_NFC_KEY
                 && *key != BROWSER_BOOKMARKS_KEY
                 && *key != BROWSER_NOTICE_KEY
         })
@@ -1636,6 +1649,11 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         },
         Some(_) => return Err(MetaError),
     };
+    let card_nfc = match object.get(CARD_NFC_KEY) {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err(MetaError),
+    };
     // 2026-12-07 A4-11 (spec/15 §7.1, §7.4): view preferences of the in-app browser; a value this
     // build cannot read is none (the document is kept, like `hw_card_names`). Since the A4-11
     // review (the same day) that value is also kept as read and written back unchanged.
@@ -1705,6 +1723,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         bio_unlock,
         bio_confirm,
         bio_confirm_rollback,
+        card_nfc,
         bookmarks,
         browser_notice,
         browser_notice_unread,
@@ -1900,6 +1919,9 @@ impl Meta {
                 BIO_CONFIRM_ROLLBACK_KEY,
                 Value::Array(vec![json_u64(seen), json_u64(found)]),
             ));
+        }
+        if self.card_nfc {
+            members.push((CARD_NFC_KEY, Value::Bool(true)));
         }
         if let Some(bookmarks) = self.bookmarks.meta_value() {
             members.push((BROWSER_BOOKMARKS_KEY, bookmarks));
@@ -3912,6 +3934,36 @@ mod tests {
             let bad = text.replacen(
                 "\"android_bio_unlock\":true",
                 &format!("\"android_bio_unlock\":{bad}"),
+                1,
+            );
+            assert!(parse(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    /// 2026-12-09 A6-4 (spec/02 §5.3, spec/15 §10, §18 116): `android_card_nfc` (the `YubiKey`
+    /// NFC signing switch) is written only when on, read back as on, and any value but `true`
+    /// rejects the document (a meta that says off is never read as on); without the key it is off,
+    /// the default.
+    #[test]
+    fn card_nfc_key_is_true_or_absent() {
+        let off = Meta::default();
+        assert!(!off.card_nfc, "off by default");
+        let text = String::from_utf8(off.to_json()).unwrap();
+        assert!(!text.contains(super::CARD_NFC_KEY));
+        assert!(!parse(text.as_bytes()).unwrap().meta.card_nfc);
+        let on = Meta {
+            card_nfc: true,
+            ..Meta::default()
+        };
+        let text = String::from_utf8(on.to_json()).unwrap();
+        assert!(text.contains("\"android_card_nfc\":true"));
+        let parsed = parse(text.as_bytes()).unwrap();
+        assert!(parsed.meta.card_nfc);
+        assert!(parsed.meta.unknown.is_empty());
+        for bad in ["false", "1", "\"true\"", "null", "[]"] {
+            let bad = text.replacen(
+                "\"android_card_nfc\":true",
+                &format!("\"android_card_nfc\":{bad}"),
                 1,
             );
             assert!(parse(bad.as_bytes()).is_err(), "{bad}");

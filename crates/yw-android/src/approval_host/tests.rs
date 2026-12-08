@@ -91,6 +91,7 @@ fn wallet_on(clock: &Arc<ManualClock>) -> Wallet {
             session_localhost: false,
             in_app_browser: false,
             card_tap: false,
+            card_nfc: None,
         },
         false,
         Settings::default(),

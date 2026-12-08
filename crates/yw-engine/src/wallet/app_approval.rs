@@ -2391,7 +2391,7 @@ impl Wallet {
                 (&self.card.records, self.card_names()),
                 role,
                 touches,
-                self.services.card_tap,
+                self.card_reach(),
             ))
         });
         badges.extend(card_badge);

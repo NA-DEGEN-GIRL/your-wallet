@@ -97,6 +97,7 @@ fn wallet_with(lang: Lang, apikeys: ApiKeys) -> Wallet {
             session_localhost: false,
             in_app_browser: false,
             card_tap: false,
+            card_nfc: None,
         },
         true,
         settings,

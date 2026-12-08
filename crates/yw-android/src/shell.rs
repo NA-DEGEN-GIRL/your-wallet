@@ -63,7 +63,7 @@ use yw_engine::wire::WireError;
 use yw_engine::workers::key::platform::{KdfRuns, KeyDeps};
 use yw_engine::workers::key::{KeyWorker, run as run_key_worker};
 use yw_engine::workers::rpc::{RpcWorker, run as run_rpc_worker};
-use yw_engine::yubikey::CardStop;
+use yw_engine::yubikey::{CardStop, NfcSwitch};
 use yw_platform::clock::Clock;
 use yw_platform::files::{Files, FsError};
 use yw_platform::http::Transport;
@@ -261,6 +261,9 @@ fn start_screen(folder: &Path) {
     let lang = loaded.settings.language;
     let clock: Arc<dyn Clock> = Arc::new(AndroidClock::new());
     let now = clock.now_ms();
+    // 2026-12-09 A6-4 (spec/15 §10, §18 66, 116): the NFC signing switch the wallet keeps equal to
+    // its sealed meta while unlocked, and the card source reads at each wait's start.
+    let nfc = NfcSwitch::new();
     let wallet = Wallet::new(
         Box::new(store),
         Services {
@@ -275,6 +278,7 @@ fn start_screen(folder: &Path) {
             in_app_browser: true,
             // 2026-12-08 A6-3 (§18 114 (8)): the card source's own value, not a second fact.
             card_tap: crate::card_io::ONE_TAP,
+            card_nfc: Some(nfc.clone()),
         },
         false,
         loaded.settings,
@@ -312,6 +316,7 @@ fn start_screen(folder: &Path) {
     let bio_queue = Arc::clone(&queue);
     // 2026-12-08 A6-3 (spec/15 §10): the YubiKey over Java's USB transport. NFC stays off until
     // A6-4's sealed switch (§18 66: NFC signing is off by default), so the wait never asks for it.
+    // 2026-12-09 A6-4: a wait asks for NFC (and other readers) only while the switch is on.
     let card_stop = CardStop::new(Arc::clone(&queue));
     let key_thread = std::thread::Builder::new()
         .name("yw-key".to_owned())
@@ -319,7 +324,7 @@ fn start_screen(folder: &Path) {
             let deps = KeyDeps {
                 platform: Box::new(platform().with_bio(fingerprint(bio_queue))),
                 clock: Box::new(SharedClock(key_clock)),
-                cards: Box::new(AndroidCards::new(&BROKER, card_stop, ALLOW_USB)),
+                cards: Box::new(AndroidCards::new(&BROKER, card_stop, ALLOW_USB).with_nfc(nfc)),
             };
             run_key_worker(
                 KeyWorker::new(&dir, deps),

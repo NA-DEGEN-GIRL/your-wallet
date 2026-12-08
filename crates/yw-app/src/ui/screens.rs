@@ -232,6 +232,13 @@ pub mod ids {
     pub const BIO_CONFIRM_ON: u16 = 16_793;
     /// Settings → 보안 지문 승인 `끄기` (Android only, as above).
     pub const BIO_CONFIRM_OFF: u16 = 16_794;
+    /// The header band's `YubiKey 기다림 취소` (2026-12-09 A6-4, spec/15 §10; Android only, as
+    /// above).
+    pub const CARD_STOP: u16 = 16_795;
+    /// Settings → `YubiKey` `NFC 서명` `켜기` (2026-12-09 A6-4; Android only, as above).
+    pub const CARD_NFC_ON: u16 = 16_796;
+    /// Settings → `YubiKey` `NFC 서명` `끄기` (Android only, as above).
+    pub const CARD_NFC_OFF: u16 = 16_797;
     /// The in-app browser's settings presses (2026-12-06 A4-8b, spec/15 §7.2–§7.3): Android only,
     /// like the fingerprint presses above — in no `FIXED` list or range, never returned by
     /// [`press_of`] (`ui::cmd_table` test `the_fingerprint_presses_have_no_windows_control`). The
@@ -562,6 +569,9 @@ pub mod ids {
             CorePress::BioOff => BIO_OFF,
             CorePress::BioConfirmOn => BIO_CONFIRM_ON,
             CorePress::BioConfirmOff => BIO_CONFIRM_OFF,
+            CorePress::CardStop => CARD_STOP,
+            CorePress::CardNfcOn => CARD_NFC_ON,
+            CorePress::CardNfcOff => CARD_NFC_OFF,
             CorePress::BrowserMode(choice) => BROWSER_MODE_BASE.wrapping_add(choice as u16),
             CorePress::SafeBrowsingToggle(_) => SAFE_BROWSING_TOGGLE,
             CorePress::BrowserWipe => BROWSER_WIPE,

@@ -277,7 +277,13 @@ final class CardLane implements Runnable {
                     status = letGo(frame[IoFrame.HEADER] & 0xff) ? IoFrame.OK : IoFrame.OTHER;
                     break;
                 case IoFrame.OP_CARD_CIPHER:
-                    body = CardCipher.run(frame);
+                    // 2026-12-09 A6-4 (spec/15 §10): a session on the -DeviceTest loopback asks the
+                    // loopback's emulator, whose management-key check is its own toy cipher; every
+                    // other session asks the platform's provider (the loopback's cipher probe too).
+                    Link session = held;
+                    body = session instanceof CardLoop.Loop
+                            ? ((CardLoop.Loop) session).cipher(frame)
+                            : CardCipher.run(frame);
                     status = body == null ? IoFrame.OTHER : IoFrame.OK;
                     break;
                 default:

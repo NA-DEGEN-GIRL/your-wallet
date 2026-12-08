@@ -191,10 +191,17 @@ fn ok(mut data: Vec<u8>) -> Vec<u8> {
     data
 }
 
+/// A string every binary that makes a [`MockCard`] holds (2026-12-09 A6-4, spec/15 §10, §13 3):
+/// `scripts/build-android.ps1` stops when a `libyw.so` built without `-DeviceTest` holds it (the
+/// emulator would then be in a release APK) and when a `-DeviceTest` one does not.
+pub const MOCK_MARKER: &str = "yw-mock-card.v1";
+
 impl MockCard {
     /// A factory-fresh YubiKey 5 (firmware 5.7.4) with default PINs and management key.
     #[must_use]
     pub fn new(serial: u32) -> Self {
+        // Kept in the binary with the emulator ([`MOCK_MARKER`]).
+        core::hint::black_box(MOCK_MARKER.as_bytes());
         Self {
             serial,
             firmware: Firmware::new(5, 7, 4),

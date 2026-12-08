@@ -312,3 +312,43 @@ fn the_probe_ends_each_mode_as_the_device_run_must_log_it() {
     }
     let _ = SERIAL;
 }
+
+/// 2026-12-09 A6-4 (spec/15 §10, spec/09 §2.6): the `-DeviceTest` flow probe runs every S20/S21
+/// card operation through the loopback over USB (the same Java stand-in as above), and over NFC
+/// the enrolment is refused before any write (spec/10 §5.1).
+#[test]
+fn the_flow_probe_runs_every_card_operation() {
+    for (mode, want) in [
+        (
+            Mode::Usb,
+            vec![
+                ("identify", "ok"),
+                ("enrol", "ok"),
+                ("sign_evm", "ok"),
+                ("sign_sol", "ok"),
+                ("sign_btc_zec", "ok"),
+                ("check", "ok"),
+                ("connect", "ok"),
+                ("pin_change", "ok"),
+                ("pin_back", "ok"),
+                ("reslot", "ok"),
+                ("reset", "ok"),
+            ],
+        ),
+        (
+            Mode::Nfc(261),
+            vec![("identify", "ok"), ("enrol", "nfc_refused")],
+        ),
+    ] {
+        let broker: &'static IoBroker = Box::leak(Box::new(IoBroker::new()));
+        let _java = Java::start(broker, mode, None);
+        let queue = Arc::new(KeyQueue::default());
+        let mut cards = AndroidCards::new(
+            broker,
+            CardStop::new(queue),
+            ALLOW_NFC | ALLOW_USB | ALLOW_LOOPBACK,
+        )
+        .with_wait_max(Duration::from_millis(300));
+        assert_eq!(super::flow(&mut cards), want, "{mode:?}");
+    }
+}

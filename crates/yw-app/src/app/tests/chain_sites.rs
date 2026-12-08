@@ -2332,3 +2332,97 @@ impl App {
         self.wallet.sol_dapp_consumed(approved, site);
     }
 }
+
+/// 2026-12-09 A6-4 (spec/10 §9.2, spec/15 §10): on a one-tap shell the person (the header band's
+/// `YubiKey 기다림 취소`) or the step's 120 s bound asks a job past its PIN and still waiting for
+/// the card to stop. The stopped job returns its approval unused with no card and its failure
+/// follows; the step ends when that failure comes, which is not shown: the person's stop as
+/// cancelled (4001, the cancel notice), the bound as expired (the site gets its failure, the
+/// expiry band). Nothing is signed, the stop is cleared, and a second ask changes nothing.
+#[test]
+fn the_person_or_the_bound_stops_a_tap_job_before_the_pin() {
+    use yw_core::yubikey::{CardError, TransportFault};
+    use yw_engine::cmd::{Cmd, CorePress, Press};
+    use yw_engine::events::{EvmSigned, KeyJob, KeyOutcome, KeyResult, SignFailure};
+    use yw_engine::form::PressInput;
+    use yw_engine::wallet::app_browser::SignWaiter;
+    use yw_engine::yubikey::CardJobError;
+    for person in [true, false] {
+        let mut app = app(true);
+        app.services_mut().card_tap = true;
+        let (events, frames, conn) = recorded(&mut app);
+        let core = core(&app);
+        core.upsert_grant(evm_grant());
+        let site = queued_sol_tx(&app, &events, conn, 1);
+        let ticket = app.push_sign_waiter(SignWaiter::Tx(site.reply, evm_signer()));
+        app.evm
+            .slots
+            .push((yw_core::evm::chain::SEPOLIA, evm_account()));
+        app.dispatch_evm_sign(ticket, approved_card_tx(), card_tx_info(), false);
+        let id = app.card_waiting_id().unwrap();
+        let _ = job_names(&app);
+        app.card_submit(id, yw_core::secret::Zeroizing::new(b"135790".to_vec()));
+        let approved = std::iter::from_fn(|| {
+            (!app.key_queue.is_empty())
+                .then(|| app.key_queue.pop())
+                .flatten()
+        })
+        .find_map(|(_, job)| match job {
+            KeyJob::SignEvmCard { approved, .. } => Some(approved),
+            _ => None,
+        })
+        .expect("SignEvmCard");
+        // Not yet due: the bound leaves the job alone.
+        app.card_tick(0);
+        assert!(!app.key_queue.card_stop_asked());
+        if person {
+            app.on_cmd(Cmd::Press {
+                press: Press::Core(CorePress::CardStop),
+                input: PressInput::default(),
+            });
+        } else {
+            app.card_tick(u64::MAX);
+        }
+        assert!(app.key_queue.card_stop_asked(), "person {person}");
+        app.card_tick(u64::MAX);
+        let no_card = CardJobError::Card(CardError::Transport(TransportFault::NoCard));
+        let epoch = app.lock_epoch();
+        let banners = app.banners.len();
+        app.on_key_result(KeyResult {
+            epoch,
+            outcome: KeyOutcome::CardUnused(approved, no_card),
+        });
+        assert!(
+            !app.key_queue.card_stop_asked(),
+            "the stop ends with its job"
+        );
+        assert!(
+            app.card.step.is_some(),
+            "the step ends with the job's failure"
+        );
+        assert!(answers(&frames).is_empty());
+        app.on_key_result(KeyResult {
+            epoch,
+            outcome: KeyOutcome::SignedEvm(EvmSigned {
+                ticket,
+                result: Err(SignFailure::Card(no_card)),
+            }),
+        });
+        assert!(app.card.step.is_none());
+        let answered = answers(&frames);
+        if person {
+            assert_eq!(answered, vec![Err(ProviderError::UserRejected)]);
+            assert_eq!(
+                app.info.as_deref(),
+                Some(yw_engine::testkit::T_CARD_CANCELLED)
+            );
+            assert_eq!(app.banners.len(), banners, "no card-error band");
+        } else {
+            assert_eq!(answered.len(), 1);
+            assert!(answered[0].is_err());
+            assert_eq!(app.banners.len(), banners + 1, "the expiry band");
+        }
+        assert!(app.evm.signing.is_empty());
+        assert!(job_names(&app).is_empty(), "nothing signed or retried");
+    }
+}

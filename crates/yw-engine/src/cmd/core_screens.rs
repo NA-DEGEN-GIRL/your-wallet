@@ -47,6 +47,14 @@ pub enum CorePress {
     BioConfirmOn,
     /// Settings → 보안 `지문 승인` `끄기` (Android only).
     BioConfirmOff,
+    /// The header band's `YubiKey 기다림 취소` while a one-tap card job waits for the card
+    /// (2026-12-09 A6-4, spec/10 §9.2, spec/15 §10; Android only, as the fingerprint presses).
+    CardStop,
+    /// Settings → `YubiKey` `NFC 서명` `켜기` (2026-12-09 A6-4, spec/15 §10, §18 66, 116; Android
+    /// only).
+    CardNfcOn,
+    /// Settings → `YubiKey` `NFC 서명` `끄기` (Android only).
+    CardNfcOff,
     /// Settings → 기타 `앱 내 브라우저` 호환 모드 row (2026-12-06 A4-8b, spec/15 §7.2, spec/05
     /// §2.12 Android; Android only, as the fingerprint presses: no Windows control).
     BrowserMode(crate::settings::CompatChoice),

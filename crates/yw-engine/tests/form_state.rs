@@ -118,6 +118,7 @@ fn wallet() -> Wallet {
             session_localhost: false,
             in_app_browser: false,
             card_tap: false,
+            card_nfc: None,
         },
         true,
         Settings::default(),

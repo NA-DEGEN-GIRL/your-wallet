@@ -72,6 +72,7 @@ fn host_with(clip: Option<&'static IoBroker>) -> UiHost {
             session_localhost: false,
             in_app_browser: false,
             card_tap: false,
+            card_nfc: None,
         },
         false,
         Settings::default(),
@@ -849,6 +850,7 @@ fn unlocked() -> UiHost {
             session_localhost: false,
             in_app_browser: false,
             card_tap: false,
+            card_nfc: None,
         },
         false,
         Settings::default(),
@@ -1269,8 +1271,8 @@ fn w09_shows_the_key_only_in_its_verified_window() {
 
 /// Every keyboard mode a window model names (`keys`: [`super::keys`] of each kind, and the RPC and
 /// API credential windows' `url` of `cred`).
-const KEY_MODES: [&str; 8] = [
-    "none", "words", "letters", "hex", "base58", "key", "text", "url",
+const KEY_MODES: [&str; 9] = [
+    "none", "words", "letters", "hex", "base58", "key", "text", "url", "pin",
 ];
 
 /// 2026-11-27 A3-5 review (spec/15 §9.2): the mode words Rust sends and Java's `KeyLayout` reads
@@ -1320,6 +1322,30 @@ fn every_keyboard_mode_is_a_java_layout() {
     for kind in kinds {
         assert!(KEY_MODES.contains(&super::keys(kind)), "{kind:?}");
     }
+    // 2026-12-09 A6-4: every card PIN window opens on the number pad, the management key on hex.
+    assert_eq!(
+        super::keys(SecretKind::CardPin {
+            min: 6,
+            max: 127,
+            touches: 1,
+            per_tx: false,
+            serial: 0
+        }),
+        "pin"
+    );
+    for kind in [
+        CardSecretKind::AdminPin,
+        CardSecretKind::PivPin,
+        CardSecretKind::SetPins,
+        CardSecretKind::UserPin { piv: false },
+        CardSecretKind::UserPin { piv: true },
+    ] {
+        assert_eq!(super::keys(SecretKind::CardSecret(kind)), "pin", "{kind:?}");
+    }
+    assert_eq!(
+        super::keys(SecretKind::CardSecret(CardSecretKind::ManagementKey)),
+        "hex"
+    );
     let src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let cred = std::fs::read_to_string(src.join("cred.rs")).unwrap();
     let marker = r#"("keys", text_of(""#;

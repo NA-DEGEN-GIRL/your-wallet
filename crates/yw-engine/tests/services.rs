@@ -30,6 +30,7 @@ fn the_one_shot_llm_factory_calls_the_services_factory_only_when_run() {
         session_localhost: false,
         in_app_browser: false,
         card_tap: false,
+        card_nfc: None,
     };
     let url = endpoint().unwrap();
     let factory = services.llm_factory();
@@ -53,6 +54,7 @@ fn services_debug_names_parts_and_the_platform_word_only() {
         session_localhost: false,
         in_app_browser: false,
         card_tap: false,
+        card_nfc: None,
     };
     assert_eq!(
         format!("{services:?}"),

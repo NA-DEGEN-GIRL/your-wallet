@@ -630,6 +630,7 @@ pub fn windows_services() -> Services {
         session_localhost: false,
         in_app_browser: false,
         card_tap: false,
+        card_nfc: None,
     }
 }
 

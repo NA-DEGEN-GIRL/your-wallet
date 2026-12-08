@@ -970,10 +970,12 @@ const fn keys(kind: SecretKind) -> &'static str {
         SecretKind::ShowMnemonic { .. } | SecretKind::ShowKey => "none",
         SecretKind::Mnemonic => "words",
         SecretKind::Backup { .. } => "letters",
+        // The EVM key and the PIV management key are hex (2026-12-09 A6-4: the second added).
         SecretKind::PrivateKey {
             chain: ImportChain::Evm,
             ..
-        } => "hex",
+        }
+        | SecretKind::CardSecret(yw_engine::secret::CardSecretKind::ManagementKey) => "hex",
         SecretKind::PrivateKey {
             chain: ImportChain::Btc,
             ..
@@ -982,6 +984,17 @@ const fn keys(kind: SecretKind) -> &'static str {
             chain: ImportChain::Sol | ImportChain::Zec,
             ..
         } => "key",
+        // 2026-12-09 A6-4 (spec/15 §9.2, §10): W11 and W12's PINs and PUKs open on a number pad
+        // whose layer keys reach every printable character (a PIN may hold any of them, spec/10
+        // §9.1); the PIV management key takes the hex keyboard (above). Before, `text` for all.
+        SecretKind::CardPin { .. }
+        | SecretKind::CardSecret(
+            yw_engine::secret::CardSecretKind::AdminPin
+            | yw_engine::secret::CardSecretKind::ChangePin(_)
+            | yw_engine::secret::CardSecretKind::PivPin
+            | yw_engine::secret::CardSecretKind::SetPins
+            | yw_engine::secret::CardSecretKind::UserPin { .. },
+        ) => "pin",
         _ => "text",
     }
 }

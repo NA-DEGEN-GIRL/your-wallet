@@ -191,9 +191,19 @@ pub mod text {
         /// review: this build takes the `YubiKey` by USB-C only (spec/15 §18 115 (1)), so the
         /// no-card text says NFC and other card readers are not used yet; before, it gave
         /// Restricted NFC as the cause to a person who tapped, and `ERR_APPLET_MISSING` had a FIPS
-        /// line for NFC. Both NFC lines come back with A6-4's NFC switch.
-        CARD_NO_CARD = "YubiKey를 찾을 수 없습니다. YubiKey를 USB-C로 직접 연결하고, 시스템 창이 이 앱의 YubiKey 사용을 물으면 허락한 뒤 다시 시도하세요. 이 버전은 NFC와 다른 USB 카드 리더를 아직 쓰지 않습니다. USB 장치를 받지 않는 휴대폰에서는 찾을 수 없습니다."
-            / "No YubiKey found. Connect the YubiKey itself by USB-C, allow this app to use the YubiKey when the system asks, and try again. This version does not use NFC or other USB card readers yet. A phone that takes no USB devices cannot find it.";
+        /// line for NFC. Both NFC lines come back with A6-4's NFC switch. 2026-12-09 A6-4 (spec/15
+        /// §10, §18 116): they did; the text names the switch (Settings → `YubiKey` `NFC 서명`,
+        /// off by default), since a text's words cannot follow it.
+        CARD_NO_CARD = "YubiKey를 찾을 수 없습니다. YubiKey를 USB-C로 직접 연결하고, 시스템 창이 이 앱의 YubiKey 사용을 물으면 허락한 뒤 다시 시도하세요. NFC와 USB 카드 리더는 설정 → YubiKey의 'NFC 서명'을 켰을 때만 씁니다(기본은 꺼짐). 회사가 NFC를 막은(Restricted NFC) YubiKey는 NFC로 찾을 수 없고, USB 장치를 받지 않는 휴대폰은 USB-C로 찾을 수 없습니다."
+            / "No YubiKey found. Connect the YubiKey itself by USB-C, allow this app to use the YubiKey when the system asks, and try again. NFC and USB card readers are used only when 'NFC signing' is on in Settings → YubiKey (off by default). A YubiKey with Restricted NFC cannot be found over NFC, and a phone that takes no USB devices cannot find it by USB-C.";
+        /// 2026-12-09 A6-4 (spec/15 §10): the FIPS series over NFC (A6-3 review: held back until
+        /// the NFC switch).
+        CARD_APPLET_MISSING = "이 장치에는 필요한 기능(OpenPGP 또는 PIV)이 없습니다. YubiKey 5 FIPS 시리즈는 NFC로 대면 이 기능을 쓸 수 없을 수 있습니다: USB-C로 연결해 보세요."
+            / "This device lacks a function it needs (OpenPGP or PIV). A YubiKey 5 FIPS series key may not offer it when tapped over NFC: try connecting it by USB-C.";
+        /// 2026-12-09 A6-4 (spec/15 §10, spec/10 §9.2): W11's steps on a one-tap shell, where the
+        /// card comes after the PIN and stays until the job ends (`{0}` the card).
+        CARD_PIN_STEPS(1) = "1. PIN 입력 후 확인 → 2. {0}를 USB-C로 연결(NFC 서명을 켰다면 휴대폰 뒷면에 대기) → 3. 깜박이면 터치, 끝날 때까지 떼지 않기 (승인 뒤 120초 안에)"
+            / "1. Enter the PIN and confirm → 2. connect {0} by USB-C (or hold it to the back of the phone if NFC signing is on) → 3. touch it when it blinks and keep it there until done (within 120 s of approval)";
         CARD_BUSY = "다른 앱(Yubico Authenticator 등)이 YubiKey를 쓰고 있습니다. 그 앱을 닫고 다시 시도하세요."
             / "Another app (Yubico Authenticator, for example) is using the YubiKey. Close that app and try again.";
         CARD_PRESENCE_BUSY = "다른 앱(Yubico Authenticator 등)이 YubiKey를 쓰고 있습니다 — 그 앱을 닫은 뒤 확인을 누르세요"
@@ -586,6 +596,16 @@ pub const VARIANTS: &[Variant] = &[
         text::CARD_NO_CARD,
     ),
     variant(
+        "yw_core::yubikey::text::ERR_APPLET_MISSING",
+        yw_core::yubikey::text::ERR_APPLET_MISSING,
+        text::CARD_APPLET_MISSING,
+    ),
+    variant(
+        "yw_engine::secret::text::CARD_PIN_STEPS",
+        crate::secret::text::CARD_PIN_STEPS,
+        text::CARD_PIN_STEPS,
+    ),
+    variant(
         "yw_core::yubikey::text::ERR_BUSY",
         yw_core::yubikey::text::ERR_BUSY,
         text::CARD_BUSY,
@@ -607,6 +627,9 @@ pub const VARIANTS: &[Variant] = &[
 /// whose Windows text uses no Windows word.
 pub const ANDROID_FACTS: &[&str] = &[
     "yw_core::yubikey::text::ERR_NO_CARD",
+    // 2026-12-09 A6-4 (spec/15 §10): the FIPS series over NFC, and W11's one-tap order.
+    "yw_core::yubikey::text::ERR_APPLET_MISSING",
+    "yw_engine::secret::text::CARD_PIN_STEPS",
     "yw_core::yubikey::text::ERR_BUSY",
     "yw_engine::wallet::app_card::text::PRESENCE_BUSY",
 ];

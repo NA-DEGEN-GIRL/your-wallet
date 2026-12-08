@@ -1285,6 +1285,8 @@ impl Wallet {
     /// body moved to `render_main` unchanged).
     pub fn refresh(&mut self) {
         self.sync_browser();
+        // 2026-12-09 A6-4 (spec/15 §10): the shell's NFC signing switch follows the wallet.
+        self.card_nfc_sync();
         self.emit(Effect::Render);
     }
 }
@@ -2165,6 +2167,7 @@ impl Wallet {
                 // the reconcile dropped leave them, spec/05 §4.1, §4.9).
                 let hardware = self.hardware_site_accounts();
                 self.meta = Some(*meta);
+                self.card_nfc_sync();
                 self.wait.meta_since = None;
                 self.wait.meta_failed = None;
                 // The accounts may have changed (an added recovery phrase, a `YubiKey`'s
@@ -3753,6 +3756,12 @@ impl Wallet {
             | CorePress::BioConfirmOff => {
                 self.on_bio_press(press);
             }
+            // 2026-12-09 A6-4 (spec/15 §10): Android only (`Services::card_tap`/`card_nfc`).
+            CorePress::CardStop => {
+                self.card_wait_stop(crate::wallet::app_card::CardOwnStop::Person);
+            }
+            CorePress::CardNfcOn => self.card_nfc_set(true),
+            CorePress::CardNfcOff => self.card_nfc_set(false),
             CorePress::BackupCheck => self.open_input(
                 SecretKind::ConfirmPassword,
                 Purpose::ConfirmPassword(PasswordAction::RevealMnemonic { then_backup: true }),

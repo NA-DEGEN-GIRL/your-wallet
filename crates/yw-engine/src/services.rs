@@ -99,6 +99,11 @@ pub struct Services {
     /// while its job waits for the card asks the job to stop (`KeyQueue::stop_card`). Windows
     /// is unchanged. Not in `Debug`.
     pub card_tap: bool,
+    /// The NFC signing switch the shell's card source reads (2026-12-09 A6-4, spec/15 §10, §18
+    /// 66, 116; Android `Some`, Windows `None`): the wallet sets it from the sealed meta's
+    /// `android_card_nfc` while unlocked and clears it at every lock (`Wallet::card_nfc_sync`);
+    /// with `None` nothing of NFC signing is drawn. Off by default. Not in `Debug`.
+    pub card_nfc: Option<crate::yubikey::NfcSwitch>,
 }
 
 impl Services {

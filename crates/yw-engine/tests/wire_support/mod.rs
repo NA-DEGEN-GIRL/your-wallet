@@ -127,6 +127,7 @@ pub fn first_run_wallet() -> Wallet {
             session_localhost: false,
             in_app_browser: false,
             card_tap: false,
+            card_nfc: None,
         },
         false,
         Settings::default(),

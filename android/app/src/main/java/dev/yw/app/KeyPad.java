@@ -124,7 +124,7 @@ final class KeyPad extends View {
         String next = keys == null ? "none" : keys;
         if (!next.equals(mode)) {
             mode = next;
-            layer = KeyLayout.LOWER;
+            layer = KeyLayout.first(mode);
             fingers.clear();
         }
         this.enabled = enabled;

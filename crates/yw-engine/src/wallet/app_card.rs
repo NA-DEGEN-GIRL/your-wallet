@@ -31,7 +31,7 @@ use crate::events::{
 };
 use crate::logging::{self, Field};
 use crate::secret::{SecretFormOp, SecretKind};
-use crate::wallet::{Purpose, Wallet};
+use crate::wallet::{AppMode, Purpose, Wallet};
 use crate::yubikey::CardJobError;
 
 use crate::wallet::secret_session::AfterShown;
@@ -116,6 +116,20 @@ pub struct CardStep {
     /// (`CardJobError::PinLastTry`, 2026-12-08 A6-2 review, spec/10 §9.1): W11 showed the
     /// warning, and the next submit sends the PIN to that card only (`KeyJob::*Card` `last_try`).
     last_try: Option<u32>,
+    /// A one-tap step past its PIN whose job the wallet asked to stop (2026-12-09 A6-4, spec/10
+    /// §9.2, spec/15 §10): the person's `YubiKey 기다림 취소`, or its 120 s bound. A job not yet
+    /// past its VERIFY then ends with no card and the step ends as cancelled or expired; a job
+    /// past it finishes (spec/10 §10).
+    own_stop: Option<CardOwnStop>,
+}
+
+/// Why the wallet stopped a one-tap step's job (2026-12-09 A6-4, [`CardStep`]'s `own_stop`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardOwnStop {
+    /// The header band's `YubiKey 기다림 취소`: ends as cancelled (a dApp gets 4001).
+    Person,
+    /// The step's 120 s bound: ends as failed with `STEP_EXPIRED_CANCELLED`.
+    Expired,
 }
 
 /// The send form that opened a card step (spec/10 §9.2, 2026-11-10): where its touch prompt and
@@ -171,6 +185,31 @@ pub mod text {
         /// signatures (a USB-C card asks a touch for each).
         CARD_HOLD(1) = "YubiKey를 휴대폰 뒷면에 대고 끝날 때까지 떼지 마세요(NFC). USB-C로 연결했다면 깜박일 때마다 터치하세요(모두 {0}회)."
             / "Hold the YubiKey to the back of the phone until it is done (NFC). On USB-C, touch it each time it blinks ({0} in all).";
+        /// The prompt after the PIN on a one-tap shell whose NFC signing switch is off (2026-12-09
+        /// A6-4, spec/15 §10, §18 114 (6)): USB-C only; `{0}` the signatures.
+        CARD_HOLD_USB(1) = "YubiKey를 USB-C로 연결하고 깜박일 때마다 터치하세요(모두 {0}회). 끝날 때까지 빼지 마세요."
+            / "Connect the YubiKey by USB-C and touch it each time it blinks ({0} in all). Do not unplug it until it is done.";
+        /// W11's transport line on a one-tap shell, NFC signing on (2026-12-09 A6-4, spec/15
+        /// §10): the card comes after the PIN.
+        TAP_NFC_ON = "PIN을 낸 뒤 YubiKey를 휴대폰 뒷면에 대거나(NFC) USB-C로 연결하세요."
+            / "After you submit the PIN, hold the YubiKey to the back of the phone (NFC) or connect it by USB-C.";
+        /// The same, NFC signing off (its default).
+        TAP_NFC_OFF = "PIN을 낸 뒤 YubiKey를 USB-C로 연결하세요. NFC 서명은 꺼져 있습니다(설정 → YubiKey)."
+            / "After you submit the PIN, connect the YubiKey by USB-C. NFC signing is off (Settings → YubiKey).";
+        /// What is not confirmed (2026-12-09 A6-4, spec/15 §10, §18 66): said in W11 and in
+        /// Settings → YubiKey of a one-tap shell until the owner's real-card checks (P0-17,
+        /// AND-Y1·Y2).
+        TAP_UNCONFIRMED = "이 휴대폰의 YubiKey 연결(NFC·USB-C)은 아직 실제 카드로 확인하지 않았습니다."
+            / "YubiKey over NFC and USB-C on this phone has not been checked with a real card yet.";
+        /// The header band while a one-tap job waits for the card (2026-12-09 A6-4, spec/10
+        /// §9.2, spec/15 §10).
+        WAIT_BAND = "YubiKey를 기다리는 중입니다. 승인 뒤 120초가 지나면 서명하지 않고 끝냅니다."
+            / "Waiting for the YubiKey. 120 s after the approval it ends without signing.";
+        /// The band's button.
+        WAIT_STOP = "YubiKey 기다림 취소" / "Stop waiting for the YubiKey";
+        /// The band once the stop was asked: a job past its PIN finishes (spec/10 §10).
+        WAIT_STOPPING = "멈추는 중… PIN이 이미 YubiKey에 갔다면 서명이 끝납니다."
+            / "Stopping… If the PIN already reached the YubiKey, the signing finishes.";
         TOUCH_PER_INPUT(1) = "YubiKey가 깜박일 때마다 터치하세요 — 모두 {0}회(입력마다 한 번)"
             / "Touch the YubiKey each time it blinks — {0} times in all (once per input)";
         TOUCH_PER_TX(1) = "YubiKey가 깜박일 때마다 터치하세요 — 모두 {0}회(거래마다 한 번)"
@@ -540,18 +579,34 @@ pub fn card_badge(
     role: KeyRole,
     touches: usize,
 ) -> String {
-    card_badge_on(lang, (records, names), role, touches, false)
+    card_badge_on(lang, (records, names), role, touches, CardReach::Inserted)
 }
 
-/// [`card_badge`] of a shell whose card job is one tap (`tap`, 2026-12-08 A6-2, spec/15 §10,
-/// `Services::card_tap`): `NFC 탭 1회 · USB 터치 N회` instead of `터치 N회`.
+/// How the shell's card reaches the phone or PC, as the badge and the card step's prompts say it
+/// (2026-12-09 A6-4, spec/15 §10, §18 114 (6), 116).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardReach {
+    /// Windows (PC/SC): the inserted card, a touch per signature (`터치 N회`).
+    Inserted,
+    /// A one-tap shell (`Services::card_tap`) whose NFC signing switch is off: USB-C only
+    /// (`USB-C 터치 N회`).
+    UsbC,
+    /// A one-tap shell whose NFC signing switch is on: `NFC 탭 1회 · USB 터치 N회`.
+    NfcOrUsbC,
+}
+
+/// [`card_badge`] of a shell whose card job is one tap (2026-12-08 A6-2, spec/15 §10,
+/// `Services::card_tap`): `NFC 탭 1회 · USB 터치 N회` instead of `터치 N회`. 2026-12-09 A6-4
+/// (§18 114 (6)): by [`CardReach`] — with the NFC signing switch off the badge says USB-C only
+/// (`USB-C 터치 N회`); before, a one-tap shell always said `NFC 탭 1회`, which was wrong while
+/// NFC signing is off (its default).
 #[must_use]
 pub fn card_badge_on(
     lang: yw_core::lang::Lang,
     (records, names): (&[HwKeyRecord], &[(u32, String)]),
     role: KeyRole,
     touches: usize,
-    tap: bool,
+    reach: CardReach,
 ) -> String {
     use crate::approval::text;
     let serials = crate::yubikey::holders(records, role);
@@ -561,11 +616,12 @@ pub fn card_badge_on(
         badge.push_str(&crate::yubikey::card_labels(names, &serials, ", "));
     }
     let touches = touches.max(1).to_string();
-    if tap {
-        badge.push_str(&text::BADGE_TAP_TOUCHES.fill(lang, [&touches]));
-    } else {
-        badge.push_str(&text::BADGE_TOUCHES.fill(lang, [&touches]));
-    }
+    let touches_text = match reach {
+        CardReach::Inserted => text::BADGE_TOUCHES,
+        CardReach::UsbC => text::BADGE_USB_TOUCHES,
+        CardReach::NfcOrUsbC => text::BADGE_TAP_TOUCHES,
+    };
+    badge.push_str(&touches_text.fill(lang, [&touches]));
     badge
 }
 
@@ -838,6 +894,7 @@ impl Wallet {
             presence: None,
             site_stop: false,
             last_try: None,
+            own_stop: None,
         };
         if let Some(previous) = self.card.step.take() {
             if previous.approved.is_none() {
@@ -1102,6 +1159,19 @@ impl Wallet {
                 lines.push(format!("YubiKey {card} {line}"));
             }
         }
+        // 2026-12-09 A6-4 (spec/15 §10): on a one-tap shell, how the card comes after the PIN
+        // and that this has not been checked with a real card (P0-17).
+        match self.card_reach() {
+            CardReach::Inserted => {}
+            CardReach::UsbC => {
+                lines.push(text::TAP_NFC_OFF.get(lang).to_owned());
+                lines.push(text::TAP_UNCONFIRMED.get(lang).to_owned());
+            }
+            CardReach::NfcOrUsbC => {
+                lines.push(text::TAP_NFC_ON.get(lang).to_owned());
+                lines.push(text::TAP_UNCONFIRMED.get(lang).to_owned());
+            }
+        }
         lines
     }
 
@@ -1295,11 +1365,63 @@ impl Wallet {
     /// one-tap shell, hold it until done (2026-12-08 A6-2, [`text::CARD_HOLD`]).
     fn card_prompt(&self, kind: &CardJobKind, touches: u8) -> String {
         let lang = self.settings.language;
-        if self.services.card_tap {
-            text::CARD_HOLD.fill(lang, [&touches.max(1).to_string()])
-        } else {
-            touch_text_in(lang, kind, touches)
+        let touches_text = touches.max(1).to_string();
+        // 2026-12-09 A6-4 (§18 114 (6)): by the NFC signing switch; before, always the NFC words.
+        match self.card_reach() {
+            CardReach::Inserted => touch_text_in(lang, kind, touches),
+            CardReach::UsbC => text::CARD_HOLD_USB.fill(lang, [&touches_text]),
+            CardReach::NfcOrUsbC => text::CARD_HOLD.fill(lang, [&touches_text]),
         }
+    }
+
+    /// How this shell's card reaches it (2026-12-09 A6-4, [`CardReach`]): Windows `Inserted`; a
+    /// one-tap shell `NfcOrUsbC` only while NFC signing is on ([`Self::card_nfc_on`]).
+    pub(crate) fn card_reach(&self) -> CardReach {
+        if !self.services.card_tap {
+            CardReach::Inserted
+        } else if self.card_nfc_on() {
+            CardReach::NfcOrUsbC
+        } else {
+            CardReach::UsbC
+        }
+    }
+
+    /// Whether NFC signing is on (2026-12-09 A6-4, spec/15 §10, §18 66, 116): a shell with the
+    /// switch (`Services::card_nfc`, Android), unlocked, whose sealed meta says on. Off without a
+    /// meta (fail closed).
+    pub(crate) fn card_nfc_on(&self) -> bool {
+        self.services.card_nfc.is_some()
+            && matches!(self.mode, AppMode::Unlocked { .. })
+            && self.meta.as_ref().is_some_and(|meta| meta.card_nfc)
+    }
+
+    /// Sets the shell's switch to [`Self::card_nfc_on`] (2026-12-09 A6-4): after every change of
+    /// the wallet's screen (`Wallet::refresh`), when a meta is loaded and at the lock.
+    pub(crate) fn card_nfc_sync(&self) {
+        if let Some(switch) = &self.services.card_nfc {
+            switch.set(self.card_nfc_on());
+        }
+    }
+
+    /// Settings → `YubiKey` `NFC 서명` `켜기`/`끄기` (2026-12-09 A6-4, spec/15 §10, §18 66, 116;
+    /// Android only): the sealed meta's switch, saved at once; the shell's switch follows.
+    pub(crate) fn card_nfc_set(&mut self, on: bool) {
+        if self.services.card_nfc.is_none() || !matches!(self.mode, AppMode::Unlocked { .. }) {
+            return;
+        }
+        if let Some(meta) = self.meta.as_mut()
+            && meta.card_nfc != on
+        {
+            meta.card_nfc = on;
+            logging::info(
+                "app",
+                "card.nfc_switch",
+                &[("on", Field::Word(if on { "yes" } else { "no" }))],
+            );
+            self.save_meta();
+        }
+        self.card_nfc_sync();
+        self.refresh();
     }
 
     /// W11 cancelled (or closed, or timed out): nothing is signed.
@@ -1427,6 +1549,48 @@ impl Wallet {
             step.site_stop = true;
         }
         logging::info("app", "card.site_stop", &[]);
+    }
+
+    /// Asks a one-tap step's running job to stop (2026-12-09 A6-4, spec/10 §9.2, spec/15 §10):
+    /// the header band's `YubiKey 기다림 취소` or the step's 120 s bound. Only on a one-tap shell,
+    /// only for a step past its PIN, once. The job's approval comes back unused when it had not
+    /// reached its VERIFY ([`Self::card_unused`]); a job past it finishes.
+    pub(crate) fn card_wait_stop(&mut self, why: CardOwnStop) {
+        if !self.services.card_tap {
+            return;
+        }
+        let Some(step) = self.card.step.as_mut() else {
+            return;
+        };
+        if step.approved.is_some() || step.own_stop.is_some() {
+            return;
+        }
+        step.own_stop = Some(why);
+        self.key_queue.stop_card();
+        logging::info(
+            "app",
+            "card.wait_stop",
+            &[(
+                "why",
+                Field::Word(match why {
+                    CardOwnStop::Person => "person",
+                    CardOwnStop::Expired => "expired",
+                }),
+            )],
+        );
+        self.refresh();
+    }
+
+    /// Whether the header band offers `YubiKey 기다림 취소` (2026-12-09 A6-4): a one-tap step
+    /// past its PIN, `Some(stopping)`.
+    pub(crate) fn card_tap_waiting(&self) -> Option<bool> {
+        if !self.services.card_tap {
+            return None;
+        }
+        let step = self.card.step.as_ref()?;
+        step.approved
+            .is_none()
+            .then_some(step.own_stop.is_some() || step.site_stop)
     }
 
     /// The form that opened a step of `kind` (its waiter `ticket`).
@@ -1624,6 +1788,15 @@ impl Wallet {
                 }),
             )],
         );
+        if step.own_stop.is_some() {
+            // The wallet stopped the job (2026-12-09 A6-4): nothing was signed. The step ends
+            // when the job's failure comes (`card_filter`), which is then not shown.
+            drop(approved);
+            step.site_stop = false;
+            step.swallow_failure = true;
+            self.key_queue.card_go();
+            return;
+        }
         if step.site_stop {
             // The job stopped for its site (2026-12-08 A6-2): the step ends as one waiting for
             // its PIN would, whatever its deadline or error (nothing was signed).
@@ -1775,11 +1948,34 @@ impl Wallet {
         };
         if step.swallow_failure {
             step.swallow_failure = false;
+            if step.approved.is_none()
+                && let Some(why) = step.own_stop
+                && let Some(step) = self.card.step.take()
+            {
+                // 2026-12-09 A6-4: the job the wallet stopped ended with no card.
+                match why {
+                    CardOwnStop::Person => {
+                        let form = self.card_form(&step.kind, step.ticket);
+                        self.card_resolve_cancelled(step);
+                        let lang = self.settings.language;
+                        self.card_notice_set(
+                            form,
+                            text::CARD_CANCELLED.get(lang).to_owned(),
+                            false,
+                        );
+                        self.refresh();
+                    }
+                    CardOwnStop::Expired => self.card_resolve_failed(
+                        step,
+                        Some(text::STEP_EXPIRED_CANCELLED.get(self.settings.language)),
+                    ),
+                }
+            }
             return None;
         }
         if step.approved.is_none() {
             // The job ran: its outcome is final (shown by the usual handler).
-            if step.site_stop {
+            if step.site_stop || step.own_stop.is_some() {
                 // It passed its VERIFY before the stop and finished (2026-12-08 A6-2).
                 self.key_queue.card_go();
             }
@@ -1795,6 +1991,11 @@ impl Wallet {
             return;
         };
         if step.approved.is_none() {
+            // 2026-12-09 A6-4 (spec/10 §9.2): a one-tap job still waiting for the card at the
+            // step's bound is asked to stop; before, it waited until its own 120 s wait ended.
+            if now >= step.deadline_ms {
+                self.card_wait_stop(CardOwnStop::Expired);
+            }
             return;
         }
         let id = step.id;
@@ -1857,6 +2058,10 @@ impl Wallet {
         self.card_notice_clear();
         self.card.clear();
         self.key_queue.card_go();
+        // 2026-12-09 A6-4: NFC signing is off while locked, whatever the meta says.
+        if let Some(switch) = &self.services.card_nfc {
+            switch.set(false);
+        }
     }
 }
 

@@ -759,6 +759,39 @@ fn a_usb_only_source_takes_no_other_reader() {
     assert_eq!(java.seen(|seen| seen.waits), 2);
 }
 
+/// 2026-12-09 A6-4 (spec/15 §10, §18 66, 116): the app's source takes a tag (and another reader)
+/// only for a wait that starts while the NFC signing switch is on: off, a tag is let go unused
+/// (`Io`, as a source without NFC) and a reader too (`NoReader`); on, both are taken.
+#[test]
+fn nfc_is_taken_only_while_its_switch_is_on() {
+    for found in [Found::Nfc(261), Found::Reader] {
+        let card = Arc::new(Mutex::new(MockCard::new(7_700_032)));
+        let queue = Arc::new(KeyQueue::default());
+        let broker = broker();
+        let java = Java::start(broker, Arc::clone(&card), found, false);
+        let switch = yw_engine::yubikey::NfcSwitch::new();
+        let mut app = AndroidCards::new(broker, CardStop::new(Arc::clone(&queue)), ALLOW_USB)
+            .with_nfc(switch.clone());
+        let off = app.each_card(&mut |_, _| unreachable!("refused"));
+        assert!(
+            matches!(
+                off,
+                Err(CardError::Transport(
+                    TransportFault::Io | TransportFault::NoReader
+                ))
+            ),
+            "{off:?}"
+        );
+        assert!(card.lock().unwrap().log.is_empty(), "no APDU while off");
+        switch.set(true);
+        assert_eq!(app.each_card(&mut |_, _| true), Ok(()));
+        switch.set(false);
+        let again = app.each_card(&mut |_, _| unreachable!("refused"));
+        assert!(again.is_err(), "{again:?}");
+        drop(java);
+    }
+}
+
 /// The cipher does one block of the four algorithms only: wrong lengths never leave Rust, a
 /// wrong-length answer is refused.
 #[test]

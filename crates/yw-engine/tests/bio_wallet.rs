@@ -162,6 +162,7 @@ fn wallet_on(store: Box<dyn AppStore>, biometrics: bool) -> Wallet {
             session_localhost: false,
             in_app_browser: false,
             card_tap: false,
+            card_nfc: None,
         },
         false,
         Settings::default(),
@@ -783,4 +784,57 @@ fn unlock_on_without_its_approval_writes_off() {
         Some(BioConfirm::Unknown)
     );
     assert!(saved_confirm(&jobs(&wallet)).is_empty());
+}
+
+/// 2026-12-09 A6-4 (spec/15 §10, §18 66, 116): Settings → `YubiKey` `NFC 서명` exists only with
+/// the shell's switch (Android), is off by default, and its press writes the sealed meta and turns
+/// the shell's switch on; a lock turns the switch off whatever the meta says, and a meta loaded
+/// again turns it back on only while unlocked.
+#[test]
+fn the_nfc_signing_switch_follows_the_sealed_meta_while_unlocked() {
+    let switch = yw_engine::yubikey::NfcSwitch::new();
+    let mut wallet = wallet(true);
+    wallet.services_mut().card_nfc = Some(switch.clone());
+    wallet.services_mut().card_tap = true;
+    unlocked(&mut wallet);
+    wallet.screen = Screen::Settings(SettingsSection::YubiKey);
+    // No meta yet: off, and turning it on waits for the meta.
+    let shown = drawn(&wallet);
+    assert!(shown.contains("CardNfcOn") && !shown.contains("CardNfcOff"));
+    press(&mut wallet, CorePress::CardNfcOn);
+    assert!(!switch.on());
+    meta_loaded(&mut wallet, Meta::new_in(Lang::Ko));
+    assert!(!switch.on(), "off by default");
+    let _ = jobs(&wallet);
+    press(&mut wallet, CorePress::CardNfcOn);
+    assert!(switch.on());
+    let saved = jobs(&wallet);
+    assert!(
+        matches!(saved.as_slice(), [KeyJob::SaveMeta { meta }] if meta.card_nfc),
+        "{saved:?}"
+    );
+    let shown = drawn(&wallet);
+    assert!(shown.contains("CardNfcOff") && !shown.contains("CardNfcOn"));
+    // The lock: off, whatever the meta says; nothing drawn while locked is pressable.
+    press(&mut wallet, CorePress::Lock);
+    assert!(!switch.on(), "off while locked");
+    press(&mut wallet, CorePress::CardNfcOff);
+    assert!(!switch.on());
+    // Unlocked again with the meta that says on.
+    unlocked(&mut wallet);
+    let mut meta = Meta::new_in(Lang::Ko);
+    meta.card_nfc = true;
+    meta_loaded(&mut wallet, meta);
+    assert!(switch.on());
+    press(&mut wallet, CorePress::CardNfcOff);
+    assert!(!switch.on());
+    assert_eq!(wallet.meta.as_ref().map(|meta| meta.card_nfc), Some(false));
+    // Windows (no switch): nothing drawn, the presses do nothing.
+    let mut windows = self::wallet(false);
+    unlocked(&mut windows);
+    windows.screen = Screen::Settings(SettingsSection::YubiKey);
+    meta_loaded(&mut windows, Meta::new_in(Lang::Ko));
+    assert!(!drawn(&windows).contains("CardNfc"));
+    press(&mut windows, CorePress::CardNfcOn);
+    assert_eq!(windows.meta.as_ref().map(|meta| meta.card_nfc), Some(false));
 }

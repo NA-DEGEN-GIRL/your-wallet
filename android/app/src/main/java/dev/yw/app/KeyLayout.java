@@ -25,6 +25,11 @@ import java.util.Arrays;
  * (Solana and Zcash, whose field takes Base58, hex, WIF or a JSON byte array: the digits always on top, every letter
  * in a lower and an upper layer, and {@code [ , ]} with space). No paste key in any of them (§9.4).
  *
+ * <p>2026-12-09 A6-4 (spec/15 §9.2, §10): {@code pin} (W11 and W12's PINs and PUKs): it opens on a number pad
+ * ({@link #PIN}, {@link #first}); {@link #LETTERS} leads to the text mode's letters, whose bottom row has
+ * {@link #DIGITS} back to the pad, and the pad's {@link #SYMBOLS} to the text mode's symbol layers, so every printable
+ * ASCII character can still be typed (a PIN may hold any, spec/10 §9.1).
+ *
  * <p>Labels are the characters themselves or symbols (no word to translate, spec/15 §3.3). Platform-neutral: the
  * JVM runner checks the layout (JvmTests.keyLayout).
  */
@@ -41,6 +46,9 @@ final class KeyLayout {
     /** To the URL layer (the {@code url} mode's letters; 2026-11-27 A3-3). */
     static final int URLS = -4;
 
+    /** Back to the number pad (the {@code pin} mode; 2026-12-09 A6-4). */
+    static final int DIGITS = -5;
+
     static final int BACKSPACE = 0x08;
     static final int ENTER = 0x0D;
     static final int SPACE = 0x20;
@@ -52,6 +60,8 @@ final class KeyLayout {
     static final int MORE = 3;
     /** The URL layer of the {@code url} mode (2026-11-27 A3-3). */
     static final int URL = 4;
+    /** The number pad of the {@code pin} mode, its first layer (2026-12-09 A6-4). */
+    static final int PIN = 5;
 
     private KeyLayout() {}
 
@@ -72,8 +82,29 @@ final class KeyLayout {
         return codes;
     }
 
+    /** The layer a keyboard of {@code mode} opens on (2026-12-09 A6-4: the number pad for {@code pin}). */
+    static int first(String mode) {
+        return "pin".equals(mode) ? PIN : LOWER;
+    }
+
     /** The rows of {@code mode} in {@code layer} (a fresh array), top first; an empty array for none. */
     static int[][] rows(String mode, int layer) {
+        if ("pin".equals(mode)) {
+            if (layer == PIN) {
+                return new int[][] {
+                    chars("123"),
+                    chars("456"),
+                    chars("789"),
+                    new int[] {LETTERS, '0', BACKSPACE},
+                    new int[] {SYMBOLS, ENTER}
+                };
+            }
+            int[][] text = rows("text", layer);
+            if (layer == LOWER || layer == UPPER) {
+                text[text.length - 1] = new int[] {DIGITS, SPACE, ENTER};
+            }
+            return text;
+        }
         if ("words".equals(mode)) {
             return new int[][] {
                 chars("qwertyuiop"), chars("asdfghjkl"), with(SPACE, "zxcvbnm", BACKSPACE), new int[] {ENTER}
@@ -173,6 +204,8 @@ final class KeyLayout {
                 return SYMBOL;
             case URLS:
                 return URL;
+            case DIGITS:
+                return PIN;
             case LETTERS:
                 return LOWER;
             default:
@@ -191,7 +224,9 @@ final class KeyLayout {
             case SHIFT:
                 return layer == SYMBOL || layer == URL ? "#+=" : layer == MORE ? "123" : "⇧";
             case SYMBOLS:
+                return layer == PIN ? "#+=" : "123";
             case URLS:
+            case DIGITS:
                 return "123";
             case LETTERS:
                 return "abc";

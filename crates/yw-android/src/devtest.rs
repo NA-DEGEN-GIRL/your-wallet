@@ -628,7 +628,9 @@ pub(crate) fn card_probe() {
                 let number = u64::try_from(index).map_or(0, |at| at.saturating_add(1));
                 run_card_line(number, line);
             }
-            if let Ok(mut guard) = LOOP.lock() {
+            if !KEEP_LOOP.load(std::sync::atomic::Ordering::Acquire)
+                && let Ok(mut guard) = LOOP.lock()
+            {
                 *guard = None;
             }
             logging::info("devtest", "devtest.card_done", &[]);
@@ -651,6 +653,14 @@ fn run_card_line(number: u64, line: &str) {
         ["sleep", millis] => {
             let millis = millis.parse::<u64>().unwrap_or(0).min(60_000);
             std::thread::sleep(std::time::Duration::from_millis(millis));
+            return;
+        }
+        ["flow", rest @ ..] => {
+            card_flow(number, rest);
+            return;
+        }
+        ["app", rest @ ..] => {
+            card_app(number, rest);
             return;
         }
         _ => {}
@@ -710,6 +720,80 @@ fn run_card_line(number: u64, line: &str) {
     );
     logging::flush();
 }
+
+/// `flow <mode>` (2026-12-09 A6-4, spec/15 §10, spec/09 §2.6): every S20/S21 card operation
+/// (`crate::card_loopback::flow`) through Java's card thread and its loopback port, one
+/// `devtest.card_flow` line per step (its word and outcome word, never a value).
+fn card_flow(number: u64, words: &[&str]) {
+    use crate::card_io::{ALLOW_LOOPBACK, ALLOW_NFC, ALLOW_USB, AndroidCards};
+    use crate::card_loopback::{Loopback, Mode, flow};
+
+    let Some((mode, gone)) = Mode::parse(words) else {
+        logging::info(
+            "devtest",
+            "devtest.card_flow",
+            &[("n", Field::Num(number)), ("step", Field::Word("bad_line"))],
+        );
+        return;
+    };
+    if let Ok(mut guard) = LOOP.lock() {
+        *guard = Some(Loopback::new(mode, gone));
+    }
+    let queue = std::sync::Arc::new(yw_engine::events::KeyQueue::default());
+    let mut cards = AndroidCards::new(
+        &crate::shell::BROKER,
+        yw_engine::yubikey::CardStop::new(queue),
+        ALLOW_NFC | ALLOW_USB | ALLOW_LOOPBACK,
+    )
+    .with_wait_max(std::time::Duration::from_secs(3));
+    for (step, outcome) in flow(&mut cards) {
+        logging::info(
+            "devtest",
+            "devtest.card_flow",
+            &[
+                ("n", Field::Num(number)),
+                ("mode", Field::Word(mode.word())),
+                ("step", Field::Word(step)),
+                ("result", Field::Word(outcome)),
+            ],
+        );
+    }
+    logging::flush();
+}
+
+/// `app <mode>` (2026-12-09 A6-4, spec/15 §10, spec/09 §2.6): the app's own card source (the
+/// wallet's S20/S21, W11 and W12) also takes the loopback from now on, with this mode's mock card
+/// (serial `crate::card_loopback::SERIAL`, its `OpenPGP` user PIN `crate::card_loopback::PIN`,
+/// the other PINs factory); the loopback stays after the probe ends. The NFC signing switch still
+/// decides a tag (`nfc`): the loopback bit is added after it. One `devtest.card_app` line.
+fn card_app(number: u64, words: &[&str]) {
+    use crate::card_loopback::{Loopback, Mode};
+
+    let parsed = Mode::parse(words);
+    if let Some((mode, gone)) = parsed
+        && let Ok(mut guard) = LOOP.lock()
+    {
+        *guard = Some(Loopback::new(mode, gone));
+        crate::card_io::devtest_allow(crate::card_io::ALLOW_LOOPBACK);
+        KEEP_LOOP.store(true, std::sync::atomic::Ordering::Release);
+    }
+    logging::info(
+        "devtest",
+        "devtest.card_app",
+        &[
+            ("n", Field::Num(number)),
+            (
+                "mode",
+                Field::Word(parsed.map_or("bad_line", |(mode, _)| mode.word())),
+            ),
+        ],
+    );
+    logging::flush();
+}
+
+/// An `app` line kept the loopback for the app's own source (2026-12-09 A6-4): the probe's end
+/// leaves it.
+static KEEP_LOOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The management cipher's known answers through Java's provider (2026-12-08 A6-3, spec/15 §18
 /// 113 (6)): the `YubiKey`'s 3DES factory key (K1 = K2 = K3, single DES under `0102…08`: a

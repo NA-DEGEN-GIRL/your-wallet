@@ -48,7 +48,7 @@ use yw_core::secret::Zeroizing;
 use yw_core::yubikey::piv::{MgmtAlgorithm, MgmtCipher};
 use yw_core::yubikey::{CardError, CardLink, CardTransport, TransportFault, needs_reset};
 use yw_engine::logging::{self, Field};
-use yw_engine::yubikey::{CardSource, CardStop, CardVisit};
+use yw_engine::yubikey::{CardSource, CardStop, CardVisit, NfcSwitch};
 
 use crate::ccid::{Bulk, Ccid, FRAME_MAX, MESSAGE_MAX, RESPONSE_MAX};
 use crate::io_request::{IoBroker, IoError, Op, status};
@@ -96,11 +96,26 @@ pub const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The longest wait answer: kind ‖ max (4) ‖ features (4).
 pub const WAIT_ANSWER_MAX: usize = 9;
 
+/// The wait bits a `-DeviceTest` card probe's `app` line adds to every wait of every source
+/// (2026-12-09 A6-4, spec/09 §2.6: the app's own source then takes the loopback). Compiled only
+/// with `--cfg yw_device_test`: source check `the_card_loopback_is_device_test_only`.
+#[cfg(yw_device_test)]
+static DEVTEST_ALLOW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets [`DEVTEST_ALLOW`] (`crate::devtest` only).
+#[cfg(yw_device_test)]
+pub(crate) fn devtest_allow(bits: u8) {
+    DEVTEST_ALLOW.store(bits, std::sync::atomic::Ordering::Release);
+}
+
 /// The engine's card source on Android (module doc). `Debug` names its transports only.
 pub struct AndroidCards {
     broker: &'static IoBroker,
     stop: CardStop,
     allow: u8,
+    /// The NFC signing switch (2026-12-09 A6-4, spec/15 §10, §18 116): while it is on at a wait's
+    /// start, that wait also allows [`ALLOW_NFC`] (and so other USB card readers).
+    nfc: Option<NfcSwitch>,
     wait_max: Duration,
 }
 
@@ -122,8 +137,29 @@ impl AndroidCards {
             broker,
             stop,
             allow,
+            nfc: None,
             wait_max: WAIT_MAX,
         }
+    }
+
+    /// The same, adding [`ALLOW_NFC`] to each wait that starts while `switch` is on (2026-12-09
+    /// A6-4: the app's source, `ALLOW_USB` and the wallet's switch; off by default, §18 66).
+    #[must_use]
+    pub fn with_nfc(mut self, switch: NfcSwitch) -> Self {
+        self.nfc = Some(switch);
+        self
+    }
+
+    /// The transports of a wait that starts now.
+    fn allow_now(&self) -> u8 {
+        let allow = if self.nfc.as_ref().is_some_and(NfcSwitch::on) {
+            self.allow | ALLOW_NFC
+        } else {
+            self.allow
+        };
+        #[cfg(yw_device_test)]
+        let allow = allow | DEVTEST_ALLOW.load(std::sync::atomic::Ordering::Acquire);
+        allow
     }
 
     /// The same with a shorter wait (tests).
@@ -138,14 +174,15 @@ impl AndroidCards {
         if self.stop.stopped() {
             return Err(CardError::Transport(TransportFault::NoCard));
         }
+        let allow = self.allow_now();
         let id = self
             .broker
-            .submit_card(Op::CardWait, &[self.allow], WAIT_ANSWER_MAX)
+            .submit_card(Op::CardWait, &[allow], WAIT_ANSWER_MAX)
             .map_err(|error| card_error(error, false))?;
         let started = Instant::now();
         loop {
             match self.broker.poll_card(id, POLL) {
-                Ok(Some(answer)) => return self.facts_of(&answer),
+                Ok(Some(answer)) => return self.facts_of(&answer, allow),
                 Ok(None) => {}
                 Err(error) => return Err(card_error(error, false)),
             }
@@ -185,18 +222,18 @@ impl AndroidCards {
     /// let go with nothing sent and the session ends [`TransportFault::NoReader`] (before, any
     /// reader was taken under [`ALLOW_USB`] alone, so the app's USB-only source ran PIN VERIFY
     /// and signatures through a contactless reader).
-    fn facts_of(&self, answer: &[u8]) -> Result<Facts, CardError> {
-        if answer.first() == Some(&KIND_USB_READER) && self.allow & ALLOW_NFC == 0 {
+    fn facts_of(&self, answer: &[u8], allow: u8) -> Result<Facts, CardError> {
+        if answer.first() == Some(&KIND_USB_READER) && allow & ALLOW_NFC == 0 {
             self.release(false, false);
             return Err(CardError::Transport(TransportFault::NoReader));
         }
         let facts = match answer {
-            [KIND_NFC, max @ ..] if self.allow & ALLOW_NFC != 0 => {
+            [KIND_NFC, max @ ..] if allow & ALLOW_NFC != 0 => {
                 <[u8; 4]>::try_from(max).ok().map(|max| Facts::Nfc {
                     max: u32::from_le_bytes(max),
                 })
             }
-            [kind @ (KIND_USB | KIND_USB_READER), rest @ ..] if self.allow & ALLOW_USB != 0 => {
+            [kind @ (KIND_USB | KIND_USB_READER), rest @ ..] if allow & ALLOW_USB != 0 => {
                 <[u8; 8]>::try_from(rest).ok().map(|rest| {
                     let [m0, m1, m2, m3, f0, f1, f2, f3] = rest;
                     Facts::Usb {

@@ -468,6 +468,9 @@ mod tests {
             CorePress::BioOff,
             CorePress::BioConfirmOn,
             CorePress::BioConfirmOff,
+            CorePress::CardStop,
+            CorePress::CardNfcOn,
+            CorePress::CardNfcOff,
             CorePress::SafeBrowsingToggle(None),
             CorePress::BrowserWipe,
             CorePress::BrowserNoticeOk,
@@ -500,6 +503,9 @@ mod tests {
                             | CorePress::BioOff
                             | CorePress::BioConfirmOn
                             | CorePress::BioConfirmOff
+                            | CorePress::CardStop
+                            | CorePress::CardNfcOn
+                            | CorePress::CardNfcOff
                             | CorePress::BrowserMode(_)
                             | CorePress::SafeBrowsingToggle(_)
                             | CorePress::BrowserWipe

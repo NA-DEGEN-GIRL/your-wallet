@@ -160,6 +160,19 @@ fn the_card_loopback_is_device_test_only() {
                     "{name} names MockCard: {line}"
                 );
             }
+            // 2026-12-09 A6-4: the app source's loopback bit is set only by `devtest` and read
+            // only under `cfg(yw_device_test)` (an attribute at most three lines above).
+            if line.contains("DEVTEST_ALLOW") || line.contains("devtest_allow") {
+                let gated = (1..=3).any(|back| {
+                    at.checked_sub(back)
+                        .and_then(|prev| lines.get(prev))
+                        .is_some_and(|prev| *prev == "#[cfg(yw_device_test)]")
+                });
+                assert!(
+                    test_file || name == "devtest.rs" || (name == "card_io.rs" && gated),
+                    "{name} names the devtest wait bits: {line}"
+                );
+            }
         }
     }
     assert!(declared, "lib.rs declares the loopback");

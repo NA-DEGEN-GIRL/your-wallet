@@ -1381,6 +1381,7 @@
 | BADGE_YUBIKEY | YubiKey로 서명 | Signed with YubiKey |
 | BADGE_TOUCHES |  · 터치 {0}회 |  · {0} touch(es) |
 | BADGE_TAP_TOUCHES |  · NFC 탭 1회 · USB 터치 {0}회 |  · NFC 1 tap · USB {0} touch(es) |
+| BADGE_USB_TOUCHES |  · USB-C 터치 {0}회 |  · USB-C {0} touch(es) |
 | SECTION_CHANGES | 자산 변화 (시뮬레이션 결과) | Asset changes (simulation result) |
 | CHANGES_PARTIAL | 시뮬레이션에서 확인된 부분만 표시합니다. | Only what the simulation confirmed is shown. |
 | CHANGES_NONE | 시뮬레이션 결과가 없어 자산 변화를 표시할 수 없습니다. | There is no simulation result, so asset changes cannot be shown. |
@@ -3239,6 +3240,13 @@
 | RESULT_SLOTS_REMOVED | 지운 슬롯을 이 지갑의 슬롯 표에서 뺐습니다. | The erased slots were taken out of this wallet's slot table. |
 | RESULT_VAULT_FAILED | YubiKey는 바뀌었지만 지갑의 슬롯 표를 고치지 못했습니다: {0} | The YubiKey changed, but the wallet's slot table could not be updated: {0} |
 | RESULT_RESET_PINS | 초기화한 애플릿의 PIN은 공장 기본값입니다(OpenPGP 123456 / 12345678, PIV 123456 / 12345678). 다시 쓰려면 등록한 뒤 'PIN 설정'에서 바꾸세요. | The PINs of a reset applet are the factory defaults (OpenPGP 123456 / 12345678, PIV 123456 / 12345678). To use it again, enrol it and change them in 'Set PIN'. |
+| NFC_TITLE | NFC 서명 | NFC signing |
+| NFC_HELP | 켜면 서명할 때 YubiKey를 휴대폰 뒷면에 대어(NFC) 쓸 수 있습니다. 꺼져 있으면 USB-C로 연결한 YubiKey만 씁니다. 등록·슬롯 구성·초기화·PIN 변경도 같습니다. | When on, the YubiKey can be held to the back of the phone (NFC) when signing. When off, only a YubiKey connected by USB-C is used. Enrolment, slot changes, resets and PIN changes follow the same rule. |
+| NFC_RISK | NFC에서는 PIN이 암호화되지 않은 채 YubiKey로 갑니다. 가까이 있는 다른 장치가 들을 수 있고, 탭 한 번이 무엇에 쓰이는지 YubiKey가 보여 주지 않습니다. 회사가 NFC를 막은(Restricted NFC) YubiKey와 FIPS 모델은 NFC로 쓸 수 없을 수 있습니다. | Over NFC the PIN goes to the YubiKey unencrypted: a device nearby may hear it, and the YubiKey does not show what a tap is used for. A YubiKey with Restricted NFC and FIPS models may not work over NFC. |
+| NFC_STATE_ON | 켜짐: NFC 또는 USB-C | On: NFC or USB-C |
+| NFC_STATE_OFF | 꺼짐: USB-C만 (기본값) | Off: USB-C only (default) |
+| NFC_ON | 켜기 | Turn on |
+| NFC_OFF | 끄기 | Turn off |
 
 <!-- catalogue: yw_engine::screen::build::zec::text -->
 
@@ -3644,6 +3652,13 @@
 | CARD_SITE_REVOKED | 사이트 연결이 해제되어 YubiKey 서명을 취소했습니다. 아무것도 서명하지 않았습니다. | The site was disconnected, so YubiKey signing was cancelled. Nothing was signed. |
 | CARD_SITE_GONE | 사이트의 요청이 끝나(페이지를 닫았거나 이동함) YubiKey 서명을 취소했습니다. 아무것도 서명하지 않았습니다. | The site's request ended (the page was closed or left), so YubiKey signing was cancelled. Nothing was signed. |
 | CARD_HOLD | YubiKey를 휴대폰 뒷면에 대고 끝날 때까지 떼지 마세요(NFC). USB-C로 연결했다면 깜박일 때마다 터치하세요(모두 {0}회). | Hold the YubiKey to the back of the phone until it is done (NFC). On USB-C, touch it each time it blinks ({0} in all). |
+| CARD_HOLD_USB | YubiKey를 USB-C로 연결하고 깜박일 때마다 터치하세요(모두 {0}회). 끝날 때까지 빼지 마세요. | Connect the YubiKey by USB-C and touch it each time it blinks ({0} in all). Do not unplug it until it is done. |
+| TAP_NFC_ON | PIN을 낸 뒤 YubiKey를 휴대폰 뒷면에 대거나(NFC) USB-C로 연결하세요. | After you submit the PIN, hold the YubiKey to the back of the phone (NFC) or connect it by USB-C. |
+| TAP_NFC_OFF | PIN을 낸 뒤 YubiKey를 USB-C로 연결하세요. NFC 서명은 꺼져 있습니다(설정 → YubiKey). | After you submit the PIN, connect the YubiKey by USB-C. NFC signing is off (Settings → YubiKey). |
+| TAP_UNCONFIRMED | 이 휴대폰의 YubiKey 연결(NFC·USB-C)은 아직 실제 카드로 확인하지 않았습니다. | YubiKey over NFC and USB-C on this phone has not been checked with a real card yet. |
+| WAIT_BAND | YubiKey를 기다리는 중입니다. 승인 뒤 120초가 지나면 서명하지 않고 끝냅니다. | Waiting for the YubiKey. 120 s after the approval it ends without signing. |
+| WAIT_STOP | YubiKey 기다림 취소 | Stop waiting for the YubiKey |
+| WAIT_STOPPING | 멈추는 중… PIN이 이미 YubiKey에 갔다면 서명이 끝납니다. | Stopping… If the PIN already reached the YubiKey, the signing finishes. |
 | TOUCH_PER_INPUT | YubiKey가 깜박일 때마다 터치하세요 — 모두 {0}회(입력마다 한 번) | Touch the YubiKey each time it blinks — {0} times in all (once per input) |
 | TOUCH_PER_TX | YubiKey가 깜박일 때마다 터치하세요 — 모두 {0}회(거래마다 한 번) | Touch the YubiKey each time it blinks — {0} times in all (once per transaction) |
 | DEFAULT_ADMIN | OpenPGP 관리자 PIN이 기본값(12345678)입니다. 사용자 PIN(기본 123456)과 함께 바꾸세요. | The OpenPGP admin PIN is the default (12345678). Change it together with the user PIN (default 123456). |
@@ -4322,7 +4337,9 @@
 | WALLET_RECOVERED_KEPT |  열리지 않던 지갑 파일은 앱 데이터 안에 {0} 이름으로 옮겨 두었습니다. 직접 되돌리는 방법은 복구 안내(recovery-guide)를 보세요. |  The wallet file that would not open was moved in the app's data to the name {0}. To undo this yourself, see the recovery guide (recovery-guide). |
 | WALLET_RECOVERY_NO_PREV | 이전 사본(.prev)이 없어 복구할 수 없습니다. 복구 단어로 지갑을 다시 가져오세요. 앱 데이터의 파일은 그대로 두었습니다. | There is no previous copy (.prev), so nothing can be restored. Import the wallet again with the recovery words. The files in the app's data were left as they are. |
 | WALLET_RECOVERY_PREV_DAMAGED | 이전 사본(.prev)도 손상되어 복구할 수 없습니다. 복구 단어로 지갑을 다시 가져오세요. 앱 데이터의 파일은 그대로 두었습니다. | The previous copy (.prev) is damaged too, so nothing can be restored. Import the wallet again with the recovery words. The files in the app's data were left as they are. |
-| CARD_NO_CARD | YubiKey를 찾을 수 없습니다. YubiKey를 USB-C로 직접 연결하고, 시스템 창이 이 앱의 YubiKey 사용을 물으면 허락한 뒤 다시 시도하세요. 이 버전은 NFC와 다른 USB 카드 리더를 아직 쓰지 않습니다. USB 장치를 받지 않는 휴대폰에서는 찾을 수 없습니다. | No YubiKey found. Connect the YubiKey itself by USB-C, allow this app to use the YubiKey when the system asks, and try again. This version does not use NFC or other USB card readers yet. A phone that takes no USB devices cannot find it. |
+| CARD_NO_CARD | YubiKey를 찾을 수 없습니다. YubiKey를 USB-C로 직접 연결하고, 시스템 창이 이 앱의 YubiKey 사용을 물으면 허락한 뒤 다시 시도하세요. NFC와 USB 카드 리더는 설정 → YubiKey의 'NFC 서명'을 켰을 때만 씁니다(기본은 꺼짐). 회사가 NFC를 막은(Restricted NFC) YubiKey는 NFC로 찾을 수 없고, USB 장치를 받지 않는 휴대폰은 USB-C로 찾을 수 없습니다. | No YubiKey found. Connect the YubiKey itself by USB-C, allow this app to use the YubiKey when the system asks, and try again. NFC and USB card readers are used only when 'NFC signing' is on in Settings → YubiKey (off by default). A YubiKey with Restricted NFC cannot be found over NFC, and a phone that takes no USB devices cannot find it by USB-C. |
+| CARD_APPLET_MISSING | 이 장치에는 필요한 기능(OpenPGP 또는 PIV)이 없습니다. YubiKey 5 FIPS 시리즈는 NFC로 대면 이 기능을 쓸 수 없을 수 있습니다: USB-C로 연결해 보세요. | This device lacks a function it needs (OpenPGP or PIV). A YubiKey 5 FIPS series key may not offer it when tapped over NFC: try connecting it by USB-C. |
+| CARD_PIN_STEPS | 1. PIN 입력 후 확인 → 2. {0}를 USB-C로 연결(NFC 서명을 켰다면 휴대폰 뒷면에 대기) → 3. 깜박이면 터치, 끝날 때까지 떼지 않기 (승인 뒤 120초 안에) | 1. Enter the PIN and confirm → 2. connect {0} by USB-C (or hold it to the back of the phone if NFC signing is on) → 3. touch it when it blinks and keep it there until done (within 120 s of approval) |
 | CARD_BUSY | 다른 앱(Yubico Authenticator 등)이 YubiKey를 쓰고 있습니다. 그 앱을 닫고 다시 시도하세요. | Another app (Yubico Authenticator, for example) is using the YubiKey. Close that app and try again. |
 | CARD_PRESENCE_BUSY | 다른 앱(Yubico Authenticator 등)이 YubiKey를 쓰고 있습니다 — 그 앱을 닫은 뒤 확인을 누르세요 | Another app (Yubico Authenticator, …) is using the YubiKey — close that app, then press OK |
 

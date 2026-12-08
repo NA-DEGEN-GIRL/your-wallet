@@ -246,6 +246,26 @@ fn header(app: &super::Screen<'_>, items: &mut Vec<Item>) {
         items.push(Item::Banner(banner.text.clone(), banner.tone));
     }
     app.yk_pin_needed_items(items);
+    // 2026-12-09 A6-4 (spec/10 §9.2, spec/15 §10): a one-tap card job waiting for the card can be
+    // stopped (Android only: `Services::card_tap`).
+    if let Some(stopping) = app.card_tap_waiting() {
+        use crate::wallet::app_card::text as card;
+        if stopping {
+            items.push(Item::Banner(
+                card::WAIT_STOPPING.get(lang).to_owned(),
+                Tone::Info,
+            ));
+        } else {
+            items.push(Item::Banner(
+                card::WAIT_BAND.get(lang).to_owned(),
+                Tone::Info,
+            ));
+            items.push(Item::Row(vec![Ctl::button(
+                CorePress::CardStop,
+                card::WAIT_STOP.get(lang),
+            )]));
+        }
+    }
     if let Some(info) = &app.info {
         items.push(Item::Banner(info.clone(), Tone::Info));
     }

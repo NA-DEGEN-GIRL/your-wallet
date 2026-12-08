@@ -95,6 +95,46 @@ impl core::fmt::Debug for CardStop {
     }
 }
 
+/// The NFC signing switch as the platform card source reads it (2026-12-09 A6-4, spec/15 §10,
+/// §18 66, 116; Android only, `crate::services::Services::card_nfc`): the wallet keeps it equal
+/// to "unlocked, and the sealed meta's `android_card_nfc` is on" (`Wallet::card_nfc_sync`), and
+/// Android's source takes an NFC tag (or another USB card reader, which may be contactless) only
+/// while it reads on at the start of a wait. Off by default and after every lock: a wait that
+/// starts while it is off never asks Java for NFC. Shared between the wallet's thread and the key
+/// worker's; one atomic flag, no secret.
+#[derive(Clone, Default)]
+pub struct NfcSwitch {
+    on: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl NfcSwitch {
+    /// A switch that is off.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether NFC may be used now.
+    #[must_use]
+    pub fn on(&self) -> bool {
+        self.on.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Sets it (the wallet only).
+    pub fn set(&self, on: bool) {
+        self.on.store(on, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl core::fmt::Debug for NfcSwitch {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("NfcSwitch")
+            .field("on", &self.on())
+            .finish()
+    }
+}
+
 /// Why a card operation of the worker failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardJobError {

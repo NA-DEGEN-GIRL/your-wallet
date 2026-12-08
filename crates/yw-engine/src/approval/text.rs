@@ -78,6 +78,9 @@ yw_core::texts! {
     /// A one-tap shell (2026-12-08 A6-2, spec/15 §10): one NFC tap does the job, a USB-C card
     /// still asks a touch per signature (no fewer touches are claimed than the card may ask).
     BADGE_TAP_TOUCHES(1) = " · NFC 탭 1회 · USB 터치 {0}회" / " · NFC 1 tap · USB {0} touch(es)";
+    /// A one-tap shell whose NFC signing switch is off (2026-12-09 A6-4, spec/15 §10, §18 114
+    /// (6)): USB-C only, a touch per signature.
+    BADGE_USB_TOUCHES(1) = " · USB-C 터치 {0}회" / " · USB-C {0} touch(es)";
 
     // Content (spec/04 §3.2).
     SECTION_CHANGES = "자산 변화 (시뮬레이션 결과)" / "Asset changes (simulation result)";

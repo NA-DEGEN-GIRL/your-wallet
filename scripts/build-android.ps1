@@ -258,8 +258,10 @@ foreach ($triple in $Triples) {
     if (($exported -join ",") -ne (($ExpectedExports | Sort-Object) -join ",")) { Stop-Build "exported symbols of libyw.so ($triple): $($exported -join ', ')" }
     $hits = 0
     $devtestHits = 0
+    $mockHits = 0
     foreach ($text in @(& (Join-Path $NdkBin "llvm-strings.exe") -n 4 $so)) {
         if ("$text".Contains("devtest.")) { $devtestHits += 1 }
+        if ("$text".Contains("yw-mock-card.v1")) { $mockHits += 1 }
         foreach ($needle in $needles) { if ("$text".IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $hits += 1; break } }
     }
     if ($hits -gt 0) { Stop-Build "libyw.so ($triple) holds $hits build-PC path strings" }
@@ -267,6 +269,9 @@ foreach ($triple in $Triples) {
     # (2026-11-25 A2-8부터 devtest.fault; 전에는 devtest.done·devtest.failed)이 -DeviceTest 없이 만든 .so에 있으면 멈추고, -DeviceTest인데 없으면 멈춘다.
     if ($DeviceTest -and $devtestHits -eq 0) { Stop-Build "libyw.so ($triple) built with -DeviceTest holds no devtest code" }
     if (-not $DeviceTest -and $devtestHits -gt 0) { Stop-Build "libyw.so ($triple) holds devtest code without -DeviceTest" }
+    # 2026-12-09 A6-4(§10, §13 3): 카드 에뮬레이터(yw-core yubikey::mock, MOCK_MARKER)는 -DeviceTest 빌드의 카드 루프백에만 있다.
+    if ($DeviceTest -and $mockHits -eq 0) { Stop-Build "libyw.so ($triple) built with -DeviceTest holds no card emulator" }
+    if (-not $DeviceTest -and $mockHits -gt 0) { Stop-Build "libyw.so ($triple) holds the card emulator without -DeviceTest" }
     $abiDir = Join-Path $JniDir $AbiOf[$triple]
     [void](New-Item -ItemType Directory -Force -Path $abiDir)
     Copy-Item -LiteralPath $so -Destination (Join-Path $abiDir "libyw.so")

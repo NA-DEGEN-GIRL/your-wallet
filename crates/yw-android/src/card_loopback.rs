@@ -177,8 +177,41 @@ impl Loopback {
                 self.reset();
             }
             reply(status::OK, &[])
+        } else if op == Op::CardCipher.number() {
+            Self::cipher(body)
         } else {
             reply(status::BAD_REQUEST, &[])
+        }
+    }
+
+    /// The management cipher of a session on this card (2026-12-09 A6-4): `[algorithm,
+    /// direction, key, block]` through the emulator's own toy cipher, which its PIV management-key
+    /// check uses (Java routes a loopback session's cipher frames here, `CardLoop.Loop.cipher`).
+    fn cipher(body: &[u8]) -> Zeroizing<Vec<u8>> {
+        use yw_core::yubikey::mock::ToyCipher;
+        use yw_core::yubikey::piv::{MgmtAlgorithm, MgmtCipher};
+
+        let Some((&code, rest)) = body.split_first() else {
+            return reply(status::BAD_REQUEST, &[]);
+        };
+        let Some((&direction, rest)) = rest.split_first() else {
+            return reply(status::BAD_REQUEST, &[]);
+        };
+        let Some(algorithm) = MgmtAlgorithm::from_code(code) else {
+            return reply(status::BAD_REQUEST, &[]);
+        };
+        if rest.len() != algorithm.key_len().saturating_add(algorithm.block_len()) {
+            return reply(status::BAD_REQUEST, &[]);
+        }
+        let (key, block) = rest.split_at(algorithm.key_len());
+        let result = match direction {
+            crate::card_io::CIPHER_ENCRYPT => ToyCipher.encrypt_block(algorithm, key, block),
+            crate::card_io::CIPHER_DECRYPT => ToyCipher.decrypt_block(algorithm, key, block),
+            _ => return reply(status::BAD_REQUEST, &[]),
+        };
+        match result {
+            Ok(block) => reply(status::OK, &block),
+            Err(_) => reply(status::OTHER, &[]),
         }
     }
 
@@ -291,6 +324,190 @@ pub fn probe(cards: &mut dyn CardSource) -> [&'static str; 3] {
     let change = change_card_pin(cards, SERIAL, PinTarget::OpenPgpUser, (PIN, NEW_PIN), false)
         .map_or_else(job_word, |()| "ok");
     [identify, verify, change]
+}
+
+/// The S20/S21 card operations of A6-4 (2026-12-09, spec/15 §10, spec/09 §2.6) on one source,
+/// in a wallet's order: identify, enrol (`OpenPGP` SIG for EVM, PIV 82 for Solana; the public
+/// test seed "abandon … about"), the signatures of every chain family (the EVM digest of EVM and
+/// `HyperCore`, the Solana message, the secp256k1 sighash of Bitcoin and Zcash), the record check,
+/// "`YubiKey` 연결하기 (복구 단어 없이)" (scan, its record and the connect), a PIN change and back,
+/// re-slotting (`OpenPGP` AUT for EVM account 1) and the reset of this wallet's slots. Each step
+/// a log word (never a value); a step that needs an earlier one's record says `skipped`.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: every card operation of the wizard and the settings in order"
+)]
+pub fn flow(cards: &mut dyn CardSource) -> Vec<(&'static str, &'static str)> {
+    use yw_core::bip32::path::AccountIndex;
+    use yw_core::yubikey::connect::KeyUse;
+    use yw_core::yubikey::manage::{ClearMethod, ClearPlan};
+    use yw_core::yubikey::plan::{CardSlot, KeyRole, PgpKey, PivSlot, PlannedSlot};
+    use yw_engine::yubikey::{
+        EnrolSecrets, check_record, clear_card, connect_card_serial, enrol_card_serial,
+        reslot_card, scan_single, sign_btc_sighash, sign_evm_digest, sign_sol_message,
+    };
+
+    let word = |result: Result<(), CardJobError>| result.map_or_else(job_word, |()| "ok");
+    let mut steps = Vec::new();
+    steps.push((
+        "identify",
+        match single_card(cards) {
+            Ok(facts) if facts.serial == SERIAL => "ok",
+            Ok(_) => "serial",
+            Err(error) => job_word(error),
+        },
+    ));
+    let phrase = format!("{} about", ["abandon"; 11].join(" "));
+    let Some(seed) = yw_core::bip39::Mnemonic::parse(&phrase)
+        .ok()
+        .and_then(|mnemonic| {
+            mnemonic
+                .to_seed(&yw_core::password::Bip39Passphrase::empty())
+                .ok()
+        })
+    else {
+        steps.push(("enrol", "seed"));
+        return steps;
+    };
+    let seed: [u8; 64] = *seed.expose();
+    let evm = KeyRole::Evm {
+        index: AccountIndex::ZERO,
+        btc: None,
+    };
+    let sol = KeyRole::Sol {
+        index: AccountIndex::ZERO,
+    };
+    let Ok(piv82) = PivSlot::new(0x82) else {
+        steps.push(("enrol", "slot"));
+        return steps;
+    };
+    let secrets = EnrolSecrets {
+        admin_pin: b"12345678",
+        management_key: &yw_core::yubikey::piv::DEFAULT_MANAGEMENT_KEY,
+        piv_pin: b"",
+        admin_last_try: false,
+        overwrite: false,
+    };
+    let enrolled = enrol_card_serial(
+        cards,
+        SERIAL,
+        &seed,
+        &[
+            PlannedSlot::recommended(CardSlot::OpenPgp(PgpKey::Sig), evm),
+            PlannedSlot::recommended(CardSlot::Piv(piv82), sol),
+        ],
+        &[],
+        &secrets,
+    );
+    let Ok(enrolled) = enrolled else {
+        steps.push(("enrol", enrolled.err().map_or("other", job_word)));
+        return steps;
+    };
+    steps.push(("enrol", "ok"));
+    let records = vec![enrolled.record];
+    steps.push((
+        "sign_evm",
+        word(sign_evm_digest(cards, &records, AccountIndex::ZERO, PIN, [5; 32]).map(drop)),
+    ));
+    steps.push((
+        "sign_sol",
+        word(sign_sol_message(cards, &records, AccountIndex::ZERO, b"123456", &[7; 200]).map(drop)),
+    ));
+    steps.push((
+        "sign_btc_zec",
+        word(sign_btc_sighash(cards, &records, evm, PIN, [6; 32]).map(drop)),
+    ));
+    steps.push((
+        "check",
+        match records.first().map(|record| check_record(cards, record)) {
+            Some(Ok(results)) if results.iter().all(Result::is_ok) => "ok",
+            Some(Ok(_)) => "mismatch",
+            Some(Err(error)) => job_word(error),
+            None => "skipped",
+        },
+    ));
+    // "YubiKey 연결하기 (복구 단어 없이)": a wallet with no record reads the card's keys.
+    let choices = [
+        (CardSlot::OpenPgp(PgpKey::Sig), KeyUse::Evm),
+        (CardSlot::Piv(piv82), KeyUse::Sol),
+    ];
+    steps.push((
+        "connect",
+        match scan_single(cards) {
+            Ok(scan) => match yw_core::yubikey::connect::connect_record(&scan, &choices, &[]) {
+                Ok(expected) => {
+                    word(connect_card_serial(cards, SERIAL, &choices, &expected, &[]).map(drop))
+                }
+                Err(_) => "record",
+            },
+            Err(error) => job_word(error),
+        },
+    ));
+    steps.push((
+        "pin_change",
+        word(change_card_pin(
+            cards,
+            SERIAL,
+            PinTarget::OpenPgpUser,
+            (PIN, NEW_PIN),
+            false,
+        )),
+    ));
+    steps.push((
+        "pin_back",
+        word(change_card_pin(
+            cards,
+            SERIAL,
+            PinTarget::OpenPgpUser,
+            (NEW_PIN, PIN),
+            false,
+        )),
+    ));
+    let Some(record) = records.first() else {
+        return steps;
+    };
+    let reslotted = reslot_card(
+        cards,
+        &seed,
+        record,
+        &[PlannedSlot::recommended(
+            CardSlot::OpenPgp(PgpKey::Aut),
+            KeyRole::Evm {
+                index: AccountIndex::new(1).unwrap_or(AccountIndex::ZERO),
+                btc: None,
+            },
+        )],
+        &[],
+        (b"12345678", false),
+    );
+    let record = match reslotted {
+        Ok(enrolled) => {
+            steps.push(("reslot", "ok"));
+            enrolled.record
+        }
+        Err(error) => {
+            steps.push(("reslot", job_word(error)));
+            record.clone()
+        }
+    };
+    steps.push((
+        "reset",
+        word(
+            clear_card(
+                cards,
+                &record,
+                ClearPlan {
+                    openpgp: Some(ClearMethod::OurSlots),
+                    piv: Some(ClearMethod::OurSlots),
+                },
+                (b"12345678", false),
+                b"123456",
+            )
+            .map(drop),
+        ),
+    ));
+    steps
 }
 
 /// A card job's failure as a log word (never a value).
