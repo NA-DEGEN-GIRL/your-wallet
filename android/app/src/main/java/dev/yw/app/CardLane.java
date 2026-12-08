@@ -114,8 +114,12 @@ final class CardLane implements Runnable {
         /** One NFC frame or USB bulk message (an empty one: read again); the answer, a fresh array. */
         byte[] exchange(byte[] body, Abort abort) throws Fault;
 
-        /** Lets the card go with the release flags ({@link IoFrame#RELEASE_RESET}, ...). Never throws. */
-        void release(int flags);
+        /**
+         * Lets the card go with the release flags ({@link IoFrame#RELEASE_RESET}, ...). Never throws. False when a part
+         * of it failed (a USB power-off or interface release; 2026-12-08 A6-3 review): the release then answers
+         * {@link IoFrame#OTHER}, which Rust logs ({@code card.release_failed}), and the card is let go all the same.
+         */
+        boolean release(int flags);
     }
 
     /** The transports. */
@@ -219,8 +223,8 @@ final class CardLane implements Runnable {
         }
     }
 
-    /** Lets the held card go with flags (no card: nothing). */
-    private void letGo(int flags) {
+    /** Lets the held card go with flags (no card: nothing); false when the release reported a failed part. */
+    private boolean letGo(int flags) {
         Link link = held;
         held = null;
         synchronized (lock) {
@@ -228,11 +232,13 @@ final class CardLane implements Runnable {
         }
         if (link != null) {
             try {
-                link.release(flags);
-            } catch (Throwable ignored) {
+                return link.release(flags);
+            } catch (Throwable failed) {
                 // A release never fails the lane; the platform's own end follows.
+                return false;
             }
         }
+        return true;
     }
 
     private void serve(byte[] frame) {
@@ -268,8 +274,7 @@ final class CardLane implements Runnable {
                     lastAnswer = null;
                     break;
                 case IoFrame.OP_CARD_RELEASE:
-                    letGo(frame[IoFrame.HEADER] & 0xff);
-                    status = IoFrame.OK;
+                    status = letGo(frame[IoFrame.HEADER] & 0xff) ? IoFrame.OK : IoFrame.OTHER;
                     break;
                 case IoFrame.OP_CARD_CIPHER:
                     body = CardCipher.run(frame);

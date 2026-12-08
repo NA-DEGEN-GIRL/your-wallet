@@ -79,6 +79,7 @@ final class CardLaneTests {
         final List<String> seen = java.util.Collections.synchronizedList(new ArrayList<>());
         volatile int goneAfter = Integer.MAX_VALUE;
         volatile boolean stall;
+        volatile boolean failRelease;
         int frames;
 
         Card(int kind) {
@@ -114,8 +115,9 @@ final class CardLaneTests {
         }
 
         @Override
-        public void release(int flags) {
+        public boolean release(int flags) {
             seen.add("release " + flags);
+            return !failRelease;
         }
     }
 
@@ -198,6 +200,19 @@ final class CardLaneTests {
         lane.submit(9, frame(IoFrame.OP_CARD_WAIT, 9, new byte[] {IoFrame.ALLOW_USB}));
         check(answers.next().status == IoFrame.CARD_DENIED, "a transport's fault is the answer");
         check(second.seen.contains("release " + IoFrame.RELEASE_RESET), "a new wait lets the held card go");
+        // 2026-12-08 A6-3 review: a release with a failed part (a USB power-off) answers OTHER, which Rust logs; the
+        // card is let go all the same.
+        Card failing = new Card(IoFrame.KIND_USB);
+        failing.failRelease = true;
+        ports.fault = -1;
+        ports.cards.add(failing);
+        lane.submit(10, frame(IoFrame.OP_CARD_WAIT, 10, new byte[] {IoFrame.ALLOW_USB}));
+        check(answers.next().status == IoFrame.OK, "a card to let go");
+        lane.submit(11, frame(IoFrame.OP_CARD_RELEASE, 11, new byte[] {IoFrame.RELEASE_RESET}));
+        check(answers.next().status == IoFrame.OTHER, "a failed release reported");
+        check(failing.seen.contains("release " + IoFrame.RELEASE_RESET), "the reset was tried");
+        lane.submit(12, frame(IoFrame.OP_CARD_USB, 12, new byte[0]));
+        check(answers.next().status == IoFrame.CARD_GONE, "let go all the same");
     }
 
     /** The card leaves during a frame: gone, the card let go, and later frames gone too. */
@@ -399,7 +414,7 @@ final class CardLaneTests {
 
     /** Reader mode only in front and during a card step; tags only during a wait. */
     static void gate() {
-        NfcGate gate = new NfcGate();
+        NfcGate<String> gate = new NfcGate<>();
         check(!gate.wanted(0) && !gate.takesTag(), "off at first");
         gate.waiting(true);
         check(!gate.wanted(0) && !gate.takesTag(), "a wait in the background: off");
@@ -418,5 +433,26 @@ final class CardLaneTests {
         gate.waiting(false);
         gate.front(true);
         check(!gate.wanted(100_000) && !gate.takesTag(), "no card step: off");
+        // 2026-12-08 A6-3 review: the found tag is kept and taken under the gate's lock.
+        check(!gate.offer("idle") && gate.take() == null, "no wait: a tag is not kept");
+        gate.waiting(true);
+        check(gate.offer("first") && "first".equals(gate.take()), "a wait takes its tag");
+        check(!gate.offer("second") && gate.take() == null, "a held tag: no second one");
+        gate.held(false, 200_000);
+        check(gate.offer("late"), "kept for the running wait");
+        gate.waiting(false);
+        gate.waiting(true);
+        check(gate.take() == null, "a tag found as the wait ends is not taken by the next wait");
+        check(gate.offer("before pause"), "kept");
+        gate.front(false);
+        gate.front(true);
+        check(gate.take() == null, "a tag found before a pause is not taken after it");
+        check(gate.offer("paused"), "kept");
+        gate.front(false);
+        check(!gate.offer("background") && gate.take() == null, "nothing kept or taken in the background");
+        gate.waiting(false);
+        // Pause, resume, no wait: off (after the linger), and no tag.
+        gate.front(true);
+        check(!gate.wanted(300_000) && !gate.offer("resumed") && gate.take() == null, "resumed with no wait: off");
     }
 }

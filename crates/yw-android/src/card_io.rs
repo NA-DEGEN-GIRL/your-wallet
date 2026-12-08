@@ -64,7 +64,8 @@ pub const KIND_NFC: u8 = 1;
 pub const KIND_USB: u8 = 2;
 /// The wait's answer: any other USB CCID reader, same facts (2026-12-08 A6-3, spec/15 §10 A6-2
 /// item 6, §18 114 (9)): it may be a contactless reader whose frames go over the air in clear, so
-/// its session is [`CardLink::Nfc`] and the engine refuses every write before any frame.
+/// its session is [`CardLink::Nfc`] and the engine refuses every write before any frame. Taken
+/// only by a wait that allows NFC too (2026-12-08 A6-3 review, `AndroidCards::facts_of`).
 pub const KIND_USB_READER: u8 = 3;
 /// The wait's body bit of the `-DeviceTest` loopback (2026-12-08 A6-3, spec/09 §2.6): Java's card
 /// thread serves the wait with its loopback ports (`CardLoop`, a debuggable APK only) instead of
@@ -177,7 +178,18 @@ impl AndroidCards {
     }
 
     /// The wait's answer (module doc, step 2): a kind this source allowed, in its exact length.
+    ///
+    /// Another USB CCID reader ([`KIND_USB_READER`]) is taken only when the wait also allows NFC
+    /// (2026-12-08 A6-3 review, spec/15 §18 115 (1)): a card on it may be reached over the air in
+    /// clear, so it is NFC and waits for A6-4's NFC switch like a tag. Without [`ALLOW_NFC`] it is
+    /// let go with nothing sent and the session ends [`TransportFault::NoReader`] (before, any
+    /// reader was taken under [`ALLOW_USB`] alone, so the app's USB-only source ran PIN VERIFY
+    /// and signatures through a contactless reader).
     fn facts_of(&self, answer: &[u8]) -> Result<Facts, CardError> {
+        if answer.first() == Some(&KIND_USB_READER) && self.allow & ALLOW_NFC == 0 {
+            self.release(false, false);
+            return Err(CardError::Transport(TransportFault::NoReader));
+        }
         let facts = match answer {
             [KIND_NFC, max @ ..] if self.allow & ALLOW_NFC != 0 => {
                 <[u8; 4]>::try_from(max).ok().map(|max| Facts::Nfc {

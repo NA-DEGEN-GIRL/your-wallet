@@ -734,6 +734,31 @@ fn a_short_tag_or_a_card_not_asked_for_is_refused() {
     assert!(card.lock().unwrap().log.is_empty());
 }
 
+/// 2026-12-08 A6-3 review (spec/15 §18 115 (1)): the app's USB-only source takes no other USB
+/// CCID reader — a card on it may be reached over the air (NFC, which waits for A6-4's switch).
+/// The reader is let go with no reset, no APDU (not even the CCID power cycle) goes out, and the
+/// session ends `NoReader`; a source that allows NFC too takes it (as `Nfc`, the tests above).
+#[test]
+fn a_usb_only_source_takes_no_other_reader() {
+    let card = Arc::new(Mutex::new(MockCard::new(7_700_027)));
+    let queue = Arc::new(KeyQueue::default());
+    let broker = broker();
+    let java = Java::start(broker, Arc::clone(&card), Found::Reader, false);
+    let mut usb_only = AndroidCards::new(broker, CardStop::new(Arc::clone(&queue)), ALLOW_USB);
+    assert_eq!(
+        usb_only.each_card(&mut |_, _| unreachable!("refused")),
+        Err(CardError::Transport(TransportFault::NoReader))
+    );
+    assert_eq!(
+        java.seen(|seen| (seen.waits, seen.frames, seen.releases.clone())),
+        (1, 0, vec![0])
+    );
+    assert!(card.lock().unwrap().log.is_empty(), "no APDU");
+    let mut both = source(broker, &queue);
+    assert_eq!(both.each_card(&mut |_, _| true), Ok(()));
+    assert_eq!(java.seen(|seen| seen.waits), 2);
+}
+
 /// The cipher does one block of the four algorithms only: wrong lengths never leave Rust, a
 /// wrong-length answer is refused.
 #[test]

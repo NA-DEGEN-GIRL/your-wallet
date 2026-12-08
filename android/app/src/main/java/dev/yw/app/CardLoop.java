@@ -101,11 +101,13 @@ final class CardLoop implements CardLane.Ports {
         }
 
         @Override
-        public void release(int flags) {
+        public boolean release(int flags) {
             try {
                 Arrays.fill(ask(IoFrame.OP_CARD_RELEASE, new byte[] {(byte) flags}), (byte) 0);
-            } catch (CardLane.Fault ignored) {
-                // A release never fails.
+                return true;
+            } catch (CardLane.Fault failed) {
+                // The card is let go all the same.
+                return false;
             }
         }
     }

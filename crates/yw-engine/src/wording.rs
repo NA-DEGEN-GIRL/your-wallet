@@ -187,13 +187,15 @@ pub mod text {
         WALLET_RECOVERY_PREV_DAMAGED = "이전 사본(.prev)도 손상되어 복구할 수 없습니다. 복구 단어로 지갑을 다시 가져오세요. 앱 데이터의 파일은 그대로 두었습니다."
             / "The previous copy (.prev) is damaged too, so nothing can be restored. Import the wallet again with the recovery words. The files in the app's data were left as they are.";
         /// 2026-12-08 A6-3 (spec/15 §10): the card errors whose Windows words state a Windows fact
-        /// (another program, a reader to connect) — [`super::ANDROID_FACTS`].
-        CARD_NO_CARD = "YubiKey를 찾을 수 없습니다. USB-C로 연결하고, 시스템 창이 이 앱의 YubiKey 사용을 물으면 허락한 뒤 다시 시도하세요. USB 장치를 받지 않는 휴대폰에서는 찾을 수 없습니다. NFC로 댔다면: 펌웨어 5.7 이상의 새 YubiKey는 USB 전원을 3초 받기 전까지 NFC가 제한됩니다(Restricted NFC)."
-            / "No YubiKey found. Connect it by USB-C, allow this app to use the YubiKey when the system asks, and try again. A phone that takes no USB devices cannot find it. If you tapped it on NFC: a new YubiKey with firmware 5.7 or later keeps NFC restricted until it has had USB power for 3 seconds (Restricted NFC).";
+        /// (another program, a reader to connect) — [`super::ANDROID_FACTS`]. 2026-12-08 A6-3
+        /// review: this build takes the `YubiKey` by USB-C only (spec/15 §18 115 (1)), so the
+        /// no-card text says NFC and other card readers are not used yet; before, it gave
+        /// Restricted NFC as the cause to a person who tapped, and `ERR_APPLET_MISSING` had a FIPS
+        /// line for NFC. Both NFC lines come back with A6-4's NFC switch.
+        CARD_NO_CARD = "YubiKey를 찾을 수 없습니다. YubiKey를 USB-C로 직접 연결하고, 시스템 창이 이 앱의 YubiKey 사용을 물으면 허락한 뒤 다시 시도하세요. 이 버전은 NFC와 다른 USB 카드 리더를 아직 쓰지 않습니다. USB 장치를 받지 않는 휴대폰에서는 찾을 수 없습니다."
+            / "No YubiKey found. Connect the YubiKey itself by USB-C, allow this app to use the YubiKey when the system asks, and try again. This version does not use NFC or other USB card readers yet. A phone that takes no USB devices cannot find it.";
         CARD_BUSY = "다른 앱(Yubico Authenticator 등)이 YubiKey를 쓰고 있습니다. 그 앱을 닫고 다시 시도하세요."
             / "Another app (Yubico Authenticator, for example) is using the YubiKey. Close that app and try again.";
-        CARD_APPLET_MISSING = "이 장치에는 필요한 기능(OpenPGP 또는 PIV)이 없습니다. NFC로 댔다면: FIPS 시리즈 YubiKey는 FIPS 모드에서 NFC로 OpenPGP·PIV를 쓸 수 없습니다 — USB-C로 연결하세요."
-            / "This device lacks a function it needs (OpenPGP or PIV). If you tapped it on NFC: a YubiKey of the FIPS series in FIPS mode cannot use OpenPGP or PIV over NFC — connect it by USB-C.";
         CARD_PRESENCE_BUSY = "다른 앱(Yubico Authenticator 등)이 YubiKey를 쓰고 있습니다 — 그 앱을 닫은 뒤 확인을 누르세요"
             / "Another app (Yubico Authenticator, …) is using the YubiKey — close that app, then press OK";
     }
@@ -576,6 +578,8 @@ pub const VARIANTS: &[Variant] = &[
         text::WALLET_RECOVERY_PREV_DAMAGED,
     ),
     // 2026-12-08 A6-3 (spec/15 §10): the card errors of Java's transports ([`ANDROID_FACTS`]).
+    // 2026-12-08 A6-3 review: `ERR_APPLET_MISSING` (its FIPS line for NFC) waits for A6-4's NFC
+    // switch, since this build takes no NFC.
     variant(
         "yw_core::yubikey::text::ERR_NO_CARD",
         yw_core::yubikey::text::ERR_NO_CARD,
@@ -587,11 +591,6 @@ pub const VARIANTS: &[Variant] = &[
         text::CARD_BUSY,
     ),
     variant(
-        "yw_core::yubikey::text::ERR_APPLET_MISSING",
-        yw_core::yubikey::text::ERR_APPLET_MISSING,
-        text::CARD_APPLET_MISSING,
-    ),
-    variant(
         "yw_engine::wallet::app_card::text::PRESENCE_BUSY",
         crate::wallet::app_card::text::PRESENCE_BUSY,
         text::CARD_PRESENCE_BUSY,
@@ -601,13 +600,14 @@ pub const VARIANTS: &[Variant] = &[
 /// The variants whose Windows text uses none of the Windows words but states a fact that is
 /// Windows' (2026-12-08 A6-3, spec/15 §10, 주인 위임 결정(2026-11-26)): the card errors say
 /// "another program" (Android: another app, e.g. Yubico Authenticator, holding the USB interface)
-/// or only "connect it" (Android: USB-C, the system's permission window, Restricted NFC and the
-/// FIPS series over NFC). Listed by name so that the test's "nothing to swap" rule is relaxed for
-/// these only; each must be a variant whose Windows text uses no Windows word.
+/// or only "connect it" (Android: USB-C, the system's permission window, and that this build
+/// takes no NFC or other card reader yet; 2026-12-08 A6-3 review: before, Restricted NFC, and
+/// `ERR_APPLET_MISSING` with the FIPS series over NFC, which come back with A6-4). Listed by name
+/// so that the test's "nothing to swap" rule is relaxed for these only; each must be a variant
+/// whose Windows text uses no Windows word.
 pub const ANDROID_FACTS: &[&str] = &[
     "yw_core::yubikey::text::ERR_NO_CARD",
     "yw_core::yubikey::text::ERR_BUSY",
-    "yw_core::yubikey::text::ERR_APPLET_MISSING",
     "yw_engine::wallet::app_card::text::PRESENCE_BUSY",
 ];
 

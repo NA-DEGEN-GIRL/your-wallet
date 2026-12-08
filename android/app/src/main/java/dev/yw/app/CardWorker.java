@@ -86,7 +86,8 @@ final class CardWorker {
                         }
                     }
                     if (usb) {
-                        CardLane.Link device = UsbCcid.poll(context, abort);
+                        // Another CCID reader may reach the card over the air: only with NFC (2026-12-08 A6-3 review).
+                        CardLane.Link device = UsbCcid.poll(context, abort, (allow & IoFrame.ALLOW_NFC) != 0);
                         if (device != null) {
                             return device;
                         }
