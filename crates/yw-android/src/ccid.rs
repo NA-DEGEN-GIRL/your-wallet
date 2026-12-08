@@ -10,7 +10,10 @@
 //!   with `wLevelParameter` `0x10`) is read.
 //! - A time extension (`bStatus` command status 2, the card waits for a touch) is read again with
 //!   no new message, until the exchange's own deadline ([`EXCHANGE_MAX`]) or [`MESSAGES_MAX`]
-//!   answers: a reader that extends without end cannot hold the key worker past either.
+//!   answers: a reader that extends without end cannot hold the key worker past either. Every read
+//!   is one [`Bulk::exchange`], so a [`Bulk`] that can be stopped (`crate::card_io`'s, before the
+//!   commit line and during [`Ccid::open`], 2026-12-08 A6-1 review) ends the loop at its next read
+//!   with its own error.
 //! - Every answer is checked whole before any of it is used: its type, slot, sequence number,
 //!   reserved status bits and exact length (`dwLength` equals the bytes after the header: a
 //!   truncated or padded answer is [`CardError::Malformed`], never data), the chain order, and the
@@ -139,7 +142,8 @@ impl<B: Bulk> Ccid<B> {
         })
     }
 
-    /// The bulk pipes (tests).
+    /// The bulk pipes (tests; since the 2026-12-08 A6-1 review also `crate::card_io`, which arms
+    /// and disarms its stop there).
     pub const fn bulk(&mut self) -> &mut B {
         &mut self.bulk
     }

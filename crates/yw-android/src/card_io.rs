@@ -9,13 +9,20 @@
 //! 1. It waits for a card ([`IoBroker::submit_card`], polled every [`POLL`]): a tap on the back of
 //!    the phone or a card on USB, at most [`WAIT_MAX`] (the card step's own 120 s, spec/10 §9).
 //!    The wait ends at once — [`TransportFault::NoCard`], nothing sent — when the key worker must
-//!    lock or shut down ([`CardStop`]): a lock never waits behind a person who does not tap.
+//!    lock or shut down ([`CardStop`]): a lock never waits behind a person who does not tap. A card
+//!    Java found in the same moment (its answer came between the poll and the stop) is let go
+//!    ([`Op::CardRelease`], no reset: nothing was sent; 2026-12-08 A6-1 review, before the answer
+//!    was dropped and Java kept the card).
 //! 2. NFC: a phone whose `IsoDep` frames are shorter than [`FRAME_MAX`] (261) bytes is refused
 //!    ([`TransportFault::NoReader`]). USB: the reader's class facts are checked and the card
 //!    power-cycled ([`Ccid::open`]).
 //! 3. The visit runs on the card. Before every frame the stop is asked again, until the first
 //!    frame that needs a reset (`yubikey::needs_reset`: VERIFY, management-key authentication, a
-//!    signature, a write): from that frame on the session is never stopped (spec/10 §10, a card job
+//!    signature, a write), and while such a frame runs in Java it is polled like the wait, so a
+//!    reader that answers with time extensions without end, the USB power cycle of step 2 or a tag
+//!    that does not answer ends within a poll too (2026-12-08 A6-1 review; before, the stop was
+//!    asked only between frames, and a hostile reader could hold a lock up to 30 s per frame and
+//!    90 s for the power cycle): from that frame on the session is never stopped (spec/10 §10, a card job
 //!    past its PIN finishes; it ends by the card's own answers and the per-frame deadlines). A
 //!    stopped session answers every later frame [`TransportFault::NoCard`]: a PIN is never sent
 //!    after a lock was asked for. A frame is never sent twice: any transport error ends the
@@ -119,7 +126,7 @@ impl AndroidCards {
         }
         let id = self
             .broker
-            .submit_card(&[self.allow], WAIT_ANSWER_MAX)
+            .submit_card(Op::CardWait, &[self.allow], WAIT_ANSWER_MAX)
             .map_err(|error| card_error(error, false))?;
         let started = Instant::now();
         loop {
@@ -128,19 +135,32 @@ impl AndroidCards {
                 Ok(None) => {}
                 Err(error) => return Err(card_error(error, false)),
             }
-            if self.stop.stopped() || started.elapsed() >= self.wait_max {
-                self.broker.cancel_card(id);
-                logging::info(
-                    "card",
-                    "card.wait_ended",
-                    &[(
-                        "why",
-                        Field::Word(if self.stop.stopped() { "stop" } else { "time" }),
-                    )],
-                );
-                return Err(CardError::Transport(TransportFault::NoCard));
+            if self.stop.stopped() {
+                return Err(self.end_wait(id, "stop"));
+            }
+            if started.elapsed() >= self.wait_max {
+                return Err(self.end_wait(id, "time"));
             }
         }
+    }
+
+    /// Ends the wait `id` that got no answer by its last poll (module doc, step 1): Java's wait is
+    /// cancelled, or, when Java answered it in the meantime and so holds a card, that card is let
+    /// go (2026-12-08 A6-1 review). Always [`TransportFault::NoCard`].
+    fn end_wait(&self, id: u64, why: &'static str) -> CardError {
+        let held = self.broker.cancel_card(id);
+        if held {
+            self.release(false, false);
+        }
+        logging::info(
+            "card",
+            "card.wait_ended",
+            &[
+                ("why", Field::Word(why)),
+                ("held", Field::Word(if held { "yes" } else { "no" })),
+            ],
+        );
+        CardError::Transport(TransportFault::NoCard)
     }
 
     /// The wait's answer (module doc, step 2): a kind this source allowed, in its exact length.
@@ -211,11 +231,15 @@ impl CardSource for AndroidCards {
                 Link::Nfc
             }
             Facts::Usb { max, features } => {
-                let opened =
-                    Ccid::new(BrokerBulk(self.broker), max, features).and_then(|mut ccid| {
-                        ccid.open()?;
-                        Ok(ccid)
-                    });
+                let bulk = BrokerBulk {
+                    broker: self.broker,
+                    stop: &self.stop,
+                    armed: true,
+                };
+                let opened = Ccid::new(bulk, max, features).and_then(|mut ccid| {
+                    ccid.open()?;
+                    Ok(ccid)
+                });
                 match opened {
                     Ok(ccid) => Link::Usb(ccid),
                     Err(error) => {
@@ -253,16 +277,16 @@ impl CardSource for AndroidCards {
 }
 
 /// The transport under one session.
-enum Link {
+enum Link<'s> {
     Nfc,
-    Usb(Ccid<BrokerBulk>),
+    Usb(Ccid<BrokerBulk<'s>>),
 }
 
 /// One card session (module doc, step 3): the engine's [`CardTransport`].
 struct Session<'s> {
     broker: &'static IoBroker,
     stop: &'s CardStop,
-    link: Link,
+    link: Link<'s>,
     /// A reset-needing frame went out: never stopped from here on, and reset at the end.
     committed: bool,
     /// The error that ended the session: every later frame fails with it.
@@ -278,17 +302,21 @@ impl Session<'_> {
         }
         match &mut self.link {
             Link::Nfc => (true, false),
-            Link::Usb(ccid) => match ccid.power_off() {
-                Ok(()) => (true, true),
-                Err(error) => {
-                    logging::warn(
-                        "card",
-                        "card.power_off_failed",
-                        &[("error", Field::Word(card_word(error)))],
-                    );
-                    (true, false)
+            Link::Usb(ccid) => {
+                // The reset is never stopped.
+                ccid.bulk().armed = false;
+                match ccid.power_off() {
+                    Ok(()) => (true, true),
+                    Err(error) => {
+                        logging::warn(
+                            "card",
+                            "card.power_off_failed",
+                            &[("error", Field::Word(card_word(error)))],
+                        );
+                        (true, false)
+                    }
                 }
-            },
+            }
         }
     }
 }
@@ -312,19 +340,28 @@ impl CardTransport for Session<'_> {
             self.committed = needs_reset(command);
         }
         self.frames = self.frames.saturating_add(1);
+        // 2026-12-08 A6-1 review: a frame before the commit line is stopped while it runs too.
+        let stop = (!self.committed).then_some(self.stop);
         let answer = match &mut self.link {
-            Link::Nfc => self
-                .broker
-                .request_card(Op::CardNfc, command, RESPONSE_MAX, NFC_TIMEOUT)
-                .map_err(|error| card_error(error, true))
-                .and_then(|answer| {
-                    if answer.len() < 2 {
-                        Err(CardError::Malformed)
-                    } else {
-                        Ok(answer.to_vec())
-                    }
-                }),
-            Link::Usb(ccid) => ccid.transmit(command),
+            Link::Nfc => exchange(
+                self.broker,
+                Op::CardNfc,
+                command,
+                RESPONSE_MAX,
+                NFC_TIMEOUT,
+                stop,
+            )
+            .and_then(|answer| {
+                if answer.len() < 2 {
+                    Err(CardError::Malformed)
+                } else {
+                    Ok(answer.to_vec())
+                }
+            }),
+            Link::Usb(ccid) => {
+                ccid.bulk().armed = stop.is_some();
+                ccid.transmit(command)
+            }
         };
         if let Err(error) = answer {
             self.ended = Some(error);
@@ -333,14 +370,72 @@ impl CardTransport for Session<'_> {
     }
 }
 
-/// [`Bulk`] over the broker (op 17).
-struct BrokerBulk(&'static IoBroker);
+/// [`Bulk`] over the broker (op 17). While `armed` (the power cycle of [`Ccid::open`] and every
+/// frame before the commit line, module doc step 3) each bulk message is stopped by `stop`, its
+/// time-extension re-reads included (2026-12-08 A6-1 review).
+struct BrokerBulk<'s> {
+    broker: &'static IoBroker,
+    stop: &'s CardStop,
+    armed: bool,
+}
 
-impl Bulk for BrokerBulk {
+impl Bulk for BrokerBulk<'_> {
     fn exchange(&mut self, out: &[u8], timeout: Duration) -> Result<Zeroizing<Vec<u8>>, CardError> {
-        self.0
-            .request_card(Op::CardUsb, out, MESSAGE_MAX, timeout)
-            .map_err(|error| card_error(error, true))
+        exchange(
+            self.broker,
+            Op::CardUsb,
+            out,
+            MESSAGE_MAX,
+            timeout,
+            self.armed.then_some(self.stop),
+        )
+    }
+}
+
+/// One card frame or bulk message, its answer at most `limit` bytes within `timeout`. With a
+/// `stop` (2026-12-08 A6-1 review; module doc step 3) it is submitted and polled every [`POLL`]
+/// like the wait, and a stop ends it at once ([`TransportFault::NoCard`]; Java's request is
+/// cancelled, an answer that came meanwhile is dropped: nothing before the commit line changes the
+/// card). Without one it is one request that only its deadline ends.
+fn exchange(
+    broker: &'static IoBroker,
+    op: Op,
+    body: &[u8],
+    limit: usize,
+    timeout: Duration,
+    stop: Option<&CardStop>,
+) -> Result<Zeroizing<Vec<u8>>, CardError> {
+    let Some(stop) = stop else {
+        return broker
+            .request_card(op, body, limit, timeout)
+            .map_err(|error| card_error(error, true));
+    };
+    let stopped = || {
+        logging::info("card", "card.stopped", &[]);
+        CardError::Transport(TransportFault::NoCard)
+    };
+    if stop.stopped() {
+        return Err(stopped());
+    }
+    let id = broker
+        .submit_card(op, body, limit)
+        .map_err(|error| card_error(error, true))?;
+    let started = Instant::now();
+    loop {
+        match broker.poll_card(id, POLL) {
+            Ok(Some(answer)) => return Ok(answer),
+            Ok(None) => {}
+            Err(error) => return Err(card_error(error, true)),
+        }
+        if stop.stopped() {
+            // A read-only frame's answer, if Java gave it meanwhile, is simply dropped.
+            let _ = broker.cancel_card(id);
+            return Err(stopped());
+        }
+        if started.elapsed() >= timeout {
+            let _ = broker.cancel_card(id);
+            return Err(CardError::Transport(TransportFault::Io));
+        }
     }
 }
 

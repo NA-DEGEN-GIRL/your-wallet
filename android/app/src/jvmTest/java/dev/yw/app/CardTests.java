@@ -109,6 +109,19 @@ final class CardTests {
         check(Arrays.equals(encrypted, hex("a826fd8ce53b855f")), "3des encrypt");
         check(Arrays.equals(CardCipher.run(cipherFrame(0x03, CardCipher.DECRYPT, key, encrypted)), block),
                 "3des decrypt");
+        // 2026-12-08 A6-1 review: the YubiKey's factory management key (firmware before 5.7, yw-core
+        // piv::DEFAULT_MANAGEMENT_KEY) is 3DES with K1 = K2 = K3, so EDE is single DES under 0102030405060708; a
+        // provider that refuses or changes such a key would break every card on its default key. The answers are
+        // single DES's, from two other implementations (Windows CNG through .NET DES and OpenSSL des-ede3), not
+        // from this provider. On Android itself this runs first at A6-3's sp37 run (spec/15 §18 113 (6)).
+        byte[] factory = hex("010203040506070801020304050607080102030405060708");
+        String[][] des = {{"5468652071756663", "bd0b28a8d82c0d93"}, {"0000000000000000", "b073dc3fb209536d"}};
+        for (String[] vector : des) {
+            byte[] out = CardCipher.run(cipherFrame(0x03, CardCipher.ENCRYPT, factory, hex(vector[0])));
+            check(Arrays.equals(out, hex(vector[1])), "3des factory key encrypt " + vector[0]);
+            check(Arrays.equals(CardCipher.run(cipherFrame(0x03, CardCipher.DECRYPT, factory, hex(vector[1]))),
+                    hex(vector[0])), "3des factory key decrypt " + vector[0]);
+        }
         // The frame is left to the caller (CardWorker zeroes it); the answer is a fresh array.
         byte[] frame = cipherFrame(0x08, CardCipher.ENCRYPT, hex(aes[0][1]), plain);
         byte[] copy = frame.clone();

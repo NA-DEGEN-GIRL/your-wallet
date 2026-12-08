@@ -22,7 +22,7 @@ use yw_engine::yubikey::{
 
 use super::{
     ALLOW_NFC, ALLOW_USB, AndroidCards, BrokerCipher, CIPHER_DECRYPT, CIPHER_ENCRYPT, KIND_NFC,
-    KIND_USB, RELEASE_RESET, RELEASE_RESET_DONE,
+    KIND_USB, RELEASE_RESET, RELEASE_RESET_DONE, WAIT_ANSWER_MAX,
 };
 use crate::io_request::{IoBroker, Op, parse_frame, status};
 
@@ -38,6 +38,17 @@ enum Found {
     Usb { extensions: usize, part: usize },
     /// Never: the wait is only ended by a cancel.
     Never,
+}
+
+/// Where the stand-in's card stops answering (2026-12-08 A6-1 review).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stall {
+    /// Never.
+    No,
+    /// The CCID power-on is answered with time extensions without end.
+    PowerOn,
+    /// The first APDU frame: on USB time extensions without end, on NFC no answer at all.
+    Frame,
 }
 
 /// What the stand-in saw.
@@ -61,6 +72,9 @@ struct Reader {
     parts: VecDeque<Vec<u8>>,
     /// Truncate the answer to the first VERIFY.
     truncate_verify: bool,
+    stall: Stall,
+    /// The sequence number every read answers with a time extension, once stalled.
+    stalling: Option<u8>,
 }
 
 fn block(seq: u8, status: u8, chain: u8, data: &[u8]) -> Vec<u8> {
@@ -74,6 +88,10 @@ fn block(seq: u8, status: u8, chain: u8, data: &[u8]) -> Vec<u8> {
 impl Reader {
     fn exchange(&mut self, out: &[u8], card: &mut MockCard) -> Vec<u8> {
         if out.is_empty() {
+            if let Some(seq) = self.stalling {
+                std::thread::sleep(Duration::from_millis(5));
+                return block(seq, 0x80, 0, &[]);
+            }
             return self.queue.pop_front().unwrap();
         }
         let (kind, seq, level, data) = (out[0], out[6], [out[8], out[9]], &out[10..]);
@@ -84,6 +102,10 @@ impl Reader {
                 card.warm_reset();
                 self.powered = false;
                 slot(1)
+            }
+            0x62 if self.stall == Stall::PowerOn => {
+                self.stalling = Some(seq);
+                block(seq, 0x80, 0, &[])
             }
             0x62 => {
                 self.powered = true;
@@ -98,6 +120,10 @@ impl Reader {
                 let part = self.parts.pop_front().unwrap();
                 let chain = if self.parts.is_empty() { 0x02 } else { 0x03 };
                 block(seq, 0, chain, &part)
+            }
+            0x6F if self.stall == Stall::Frame => {
+                self.stalling = Some(seq);
+                block(seq, 0x80, 0, &[])
             }
             0x6F => {
                 let verify = data.get(1) == Some(&VERIFY);
@@ -137,6 +163,16 @@ impl Java {
         found: Found,
         truncate_verify: bool,
     ) -> Self {
+        Self::start_with(broker, card, found, truncate_verify, Stall::No)
+    }
+
+    fn start_with(
+        broker: &'static IoBroker,
+        card: Arc<Mutex<MockCard>>,
+        found: Found,
+        truncate_verify: bool,
+        stall: Stall,
+    ) -> Self {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let done = Arc::new(AtomicBool::new(false));
         let thread = std::thread::spawn({
@@ -154,6 +190,8 @@ impl Java {
                     queue: VecDeque::new(),
                     parts: VecDeque::new(),
                     truncate_verify,
+                    stall,
+                    stalling: None,
                 };
                 while !done.load(Ordering::SeqCst) {
                     let Some(frame) = broker.take(SHORT) else {
@@ -184,6 +222,9 @@ impl Java {
                         }
                     } else if op == Op::CardNfc.number() {
                         seen.frames += 1;
+                        if stall == Stall::Frame {
+                            continue;
+                        }
                         let response = card.lock().unwrap().transmit(body).unwrap();
                         answer(status::OK, response);
                     } else if op == Op::CardUsb.number() {
@@ -418,6 +459,117 @@ fn a_lock_ends_the_wait_for_a_card() {
     );
     assert_eq!(java.seen(|seen| seen.waits), 1);
     assert!(card.lock().unwrap().log.is_empty());
+}
+
+/// 2026-12-08 A6-1 review: Java finds a card just as the wait is stopped (its answer lands after
+/// the last poll and before the stop is acted on). The card Java now holds is let go — one
+/// release, no reset, no cancel frame (Java's wait is over) — and nothing is sent to it.
+#[test]
+fn a_card_found_as_the_wait_is_stopped_is_let_go() {
+    for found in [
+        Found::Nfc(1_024),
+        Found::Usb {
+            extensions: 0,
+            part: 300,
+        },
+    ] {
+        let card = Arc::new(Mutex::new(MockCard::new(7_700_027)));
+        let queue = Arc::new(KeyQueue::default());
+        let broker = broker();
+        let java = Java::start(broker, Arc::clone(&card), found, false);
+        let cards = source(broker, &queue);
+        let id = broker
+            .submit_card(Op::CardWait, &[ALLOW_NFC | ALLOW_USB], WAIT_ANSWER_MAX)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // The stand-in answers under its own lock: once it counts the wait, the answer is in.
+        while java.seen(|seen| seen.waits) == 0 && Instant::now() < deadline {
+            std::thread::sleep(SHORT);
+        }
+        queue.push(1, KeyJob::Lock);
+        assert_eq!(
+            cards.end_wait(id, "stop"),
+            CardError::Transport(TransportFault::NoCard)
+        );
+        assert_eq!(
+            java.seen(|seen| (seen.waits, seen.cancels, seen.releases.clone(), seen.frames)),
+            (1, 0, vec![0], 0)
+        );
+        assert!(card.lock().unwrap().log.is_empty());
+    }
+}
+
+/// 2026-12-08 A6-1 review: a lock asked for while a reader or tag holds a frame before the commit
+/// line — the USB power cycle answered with time extensions without end, the first frame answered
+/// so on USB or not at all on NFC — ends the session within a poll, never after the exchange's 30 s;
+/// no PIN goes to the card, and the card is reset only where the power-on began.
+#[test]
+fn a_lock_stops_a_stalled_frame_before_the_commit() {
+    for (found, stall, releases) in [
+        (
+            Found::Usb {
+                extensions: 0,
+                part: 300,
+            },
+            Stall::PowerOn,
+            vec![RELEASE_RESET],
+        ),
+        (
+            Found::Usb {
+                extensions: 0,
+                part: 300,
+            },
+            Stall::Frame,
+            vec![0],
+        ),
+        (Found::Nfc(1_024), Stall::Frame, vec![0]),
+    ] {
+        let mut mock = MockCard::new(7_700_028);
+        mock.pgp_attributes[0] = openpgp::secp256k1_attributes();
+        mock.pgp_keys[0] = Some([7; 32]);
+        let card = Arc::new(Mutex::new(mock));
+        let queue = Arc::new(KeyQueue::default());
+        let broker = broker();
+        let java = Java::start_with(broker, Arc::clone(&card), found, false, stall);
+        let mut cards = source(broker, &queue);
+        let locker = std::thread::spawn({
+            let queue = Arc::clone(&queue);
+            move || {
+                std::thread::sleep(Duration::from_millis(300));
+                queue.push(1, KeyJob::Lock);
+            }
+        });
+        let started = Instant::now();
+        let mut opened = None;
+        let result = cards.each_card(&mut |transport, _| {
+            opened = Some(
+                OpenPgp::open(transport, MODE)
+                    .and_then(|mut session| session.verify(PgpKey::Sig.pw(), b"123456")),
+            );
+            true
+        });
+        locker.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5), "within a poll");
+        if stall == Stall::PowerOn {
+            assert_eq!(result, Err(CardError::Transport(TransportFault::NoCard)));
+            assert_eq!(opened, None);
+        } else {
+            assert_eq!(result, Ok(()));
+            assert_eq!(
+                opened,
+                Some(Err(CardError::Transport(TransportFault::NoCard)))
+            );
+        }
+        assert!(
+            card.lock()
+                .unwrap()
+                .log
+                .iter()
+                .all(|[_, ins, _, _]| *ins != VERIFY),
+            "no VERIFY reached the card"
+        );
+        assert_eq!(java.seen(|seen| seen.releases.clone()), releases);
+    }
 }
 
 /// The wait ends at its cap, and Java's wait with it.

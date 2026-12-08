@@ -83,7 +83,10 @@
 //! prompt and before the HTTP requests. At most [`CARD_QUEUE_MAX`] card request waits at once (a
 //! card job is one sequence of frames). The wait for a card ([`Op::CardWait`]) is submitted and
 //! polled ([`IoBroker::submit_card`], [`IoBroker::poll_card`]) so the card source can stop it
-//! between polls ([`IoBroker::cancel_card`]: a cancel frame, op 6, ends Java's wait); every other
+//! between polls ([`IoBroker::cancel_card`]: a cancel frame, op 6, ends Java's wait); since the
+//! A6-1 review (2026-12-08) so is every frame the card source may still stop (a frame before the
+//! first one that needs a reset), and `cancel_card` says when Java had answered the request
+//! already, so that a card Java found for a wait the source then stopped is let go. Every other
 //! card op is one request with its deadline ([`IoBroker::request_card`]), cancelled the same way
 //! when the deadline passes after Java took it. A card frame Java never got is answered
 //! [`status::OTHER`] at once ([`IoBroker::undelivered`]). The frames carry APDUs (a PIN in a
@@ -206,7 +209,8 @@ pub enum Op {
     /// Let the card go (body: 1 byte, `crate::card_io::RELEASE_*`; answer: none).
     CardRelease,
     /// One AES or 3DES block of the PIV management-key authentication (`javax.crypto`, ECB, no
-    /// padding; body: algorithm ‖ direction ‖ key length ‖ key ‖ block; answer: the block).
+    /// padding; body: algorithm ‖ direction ‖ key ‖ block, no length byte (the algorithm fixes both
+    /// lengths; 2026-12-08 A6-1 review: this said "key length ‖" by mistake); answer: the block).
     CardCipher,
 }
 
@@ -535,16 +539,20 @@ impl IoBroker {
         self.queue_and_wait(Lane::Card, op, 0, body, limit, timeout)
     }
 
-    /// Queues the wait for a card ([`Op::CardWait`], 2026-12-08 A6-1) and returns its id at once;
-    /// its answer (at most `limit` bytes) is read by [`Self::poll_card`].
+    /// Queues the card op `op` (2026-12-08 A6-1: the wait for a card, [`Op::CardWait`]; since the
+    /// A6-1 review the same day any card op the card source may still stop) and returns its id at
+    /// once; its answer (at most `limit` bytes) is read by [`Self::poll_card`].
     ///
     /// # Errors
     ///
-    /// [`IoError::Busy`] when a card request already waits or the id counter is spent,
-    /// [`IoError::Poisoned`].
-    pub fn submit_card(&self, body: &[u8], limit: usize) -> Result<u64, IoError> {
+    /// [`IoError::Busy`] for an op that is no card op, when a card request already waits or the id
+    /// counter is spent, [`IoError::Poisoned`].
+    pub fn submit_card(&self, op: Op, body: &[u8], limit: usize) -> Result<u64, IoError> {
+        if !is_card(op) {
+            return Err(IoError::Busy);
+        }
         let mut state = self.lock()?;
-        self.submit(&mut state, Lane::Card, Op::CardWait, 0, body, limit)
+        self.submit(&mut state, Lane::Card, op, 0, body, limit)
     }
 
     /// Waits up to `slice` for the answer of the card wait `id` (2026-12-08 A6-1): `Ok(Some(_))`
@@ -597,17 +605,24 @@ impl IoBroker {
     /// Ends the card request `id` (2026-12-08 A6-1): forgotten (a later answer is dropped and
     /// wiped), taken out of the queue if Java has not taken it, else a cancel frame ends it in
     /// Java. Nothing for an id that is no card request.
-    pub fn cancel_card(&self, id: u64) {
+    ///
+    /// Returns whether Java had already answered it OK (2026-12-08 A6-1 review): for a wait, Java
+    /// then holds the card it found and gets no cancel frame, so the caller lets the card go
+    /// ([`Op::CardRelease`]). Before, the answer was dropped with no word and Java kept a card
+    /// Rust had forgotten. (An OK answer that comes after the cancel frame is Java's to undo: a
+    /// cancel of a wait Java has answered lets that card go, spec/15 §3.2, A6-3.)
+    pub fn cancel_card(&self, id: u64) -> bool {
         let Ok(mut state) = self.lock() else {
-            return;
+            return false;
         };
         let Some(entry) = state.waiting.get(&id) else {
-            return;
+            return false;
         };
         if entry.lane != Lane::Card {
-            return;
+            return false;
         }
         let answered = matches!(entry.answer, Answer::Done(..));
+        let held = matches!(entry.answer, Answer::Done(status::OK, _));
         state.waiting.remove(&id);
         let untaken = state.card_queue.len();
         state.card_queue.retain(|queued| queued.id != id);
@@ -615,6 +630,7 @@ impl IoBroker {
             state.cancels.push_back(id);
             self.queued.notify_one();
         }
+        held
     }
 
     /// Queues one fingerprint prompt (`op` [`Op::BioSeal`], [`Op::BioOpen`] or, since 2026-12-04 A5-5,
@@ -1849,9 +1865,9 @@ mod tests {
             );
         }
         // A card wait Java holds: a Keystore write still goes through.
-        let wait = broker.submit_card(&[3], 16).unwrap();
+        let wait = broker.submit_card(Op::CardWait, &[3], 16).unwrap();
         assert_eq!(
-            broker.submit_card(&[3], 16),
+            broker.submit_card(Op::CardWait, &[3], 16),
             Err(IoError::Busy),
             "one at a time"
         );
@@ -1873,7 +1889,7 @@ mod tests {
         );
         java.join().unwrap();
         // The wait is stopped: a cancel frame, the late answer dropped, the place free.
-        broker.cancel_card(wait);
+        assert!(!broker.cancel_card(wait), "Java had not answered");
         let frame = broker.take(LONG).unwrap();
         assert_eq!(
             parse_frame(&frame).map(|(op, _, id, _)| (op, id)),
@@ -1883,7 +1899,7 @@ mod tests {
         assert_eq!(broker.poll_card(wait, SHORT), Err(IoError::Timeout));
         assert_eq!(broker.waiting(), 0);
         // A wait answered: polled once.
-        let wait = broker.submit_card(&[1], 16).unwrap();
+        let wait = broker.submit_card(Op::CardWait, &[1], 16).unwrap();
         broker.take(LONG).unwrap();
         assert!(broker.complete(wait, status::OK, Zeroizing::new(vec![1, 0, 1, 0, 0])));
         assert_eq!(
@@ -1893,9 +1909,41 @@ mod tests {
             Ok(Some(vec![1, 0, 1, 0, 0]))
         );
         // A wait never taken leaves the queue without a cancel frame.
-        let wait = broker.submit_card(&[1], 16).unwrap();
-        broker.cancel_card(wait);
+        let wait = broker.submit_card(Op::CardWait, &[1], 16).unwrap();
+        assert!(!broker.cancel_card(wait));
         assert!(broker.take(SHORT).is_none());
+        // 2026-12-08 A6-1 review: a wait Java answered OK between the poll and the stop. No cancel
+        // frame (Java's wait is over), the place is free, and the caller learns that Java holds a
+        // card (it lets it go); a wait Java answered with a failure holds none.
+        let wait = broker.submit_card(Op::CardWait, &[1], 16).unwrap();
+        broker.take(LONG).unwrap();
+        assert_eq!(broker.poll_card(wait, SHORT), Ok(None));
+        assert!(broker.complete(wait, status::OK, Zeroizing::new(vec![1, 0, 1, 0, 0])));
+        assert!(broker.cancel_card(wait), "Java holds the card it found");
+        assert!(broker.take(SHORT).is_none(), "no cancel frame");
+        assert_eq!(broker.waiting(), 0);
+        let wait = broker.submit_card(Op::CardWait, &[1], 16).unwrap();
+        broker.take(LONG).unwrap();
+        assert!(broker.complete(wait, status::CARD_GONE, Zeroizing::new(Vec::new())));
+        assert!(!broker.cancel_card(wait));
+        assert!(broker.take(SHORT).is_none());
+        // Any card op may be submitted and polled (a frame the card source may still stop), never
+        // another op.
+        assert_eq!(broker.submit_card(Op::Wrap, &[1], 16), Err(IoError::Busy));
+        let frame = broker
+            .submit_card(Op::CardNfc, &[0, 0xA4, 4, 0], 258)
+            .unwrap();
+        let taken = broker.take(LONG).unwrap();
+        assert_eq!(
+            parse_frame(&taken).map(|(op, _, id, _)| (op, id)),
+            Some((Op::CardNfc.number(), frame))
+        );
+        assert!(!broker.cancel_card(frame));
+        let taken = broker.take(LONG).unwrap();
+        assert_eq!(
+            parse_frame(&taken).map(|(op, _, id, _)| (op, id)),
+            Some((Op::Cancel.number(), frame))
+        );
         // Order: Keystore, then card, then HTTP.
         let http = std::thread::spawn({
             let broker = Arc::clone(&broker);
