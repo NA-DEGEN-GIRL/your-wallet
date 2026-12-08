@@ -1077,6 +1077,20 @@ impl KeyQueue {
         cancelled
     }
 
+    /// Whether a `Lock` or `Shutdown` waits in the queue (2026-12-08 A6-1, spec/15 §10): the
+    /// worker is busy with an earlier job, so a platform card source that waits for a person (an
+    /// NFC tap, a USB card) stops its wait before VERIFY and lets the lock run
+    /// ([`crate::yubikey::CardStop`]). A poisoned queue answers `true` (stop: fail closed).
+    #[must_use]
+    pub fn lock_waiting(&self) -> bool {
+        match self.queue.lock() {
+            Ok(queue) => queue
+                .iter()
+                .any(|(_, job)| matches!(job, KeyJob::Lock | KeyJob::Shutdown)),
+            Err(_) => true,
+        }
+    }
+
     /// Number of queued jobs.
     #[must_use]
     pub fn len(&self) -> usize {

@@ -65,6 +65,10 @@
 //!
 //! 2026-12-04 A5-4 (spec/15 §6): [`bio`], fingerprint unlock's platform (`bio.ywb` sealed, the
 //! Keystore key `yw.bio.v1` and the prompt through the broker's prompt lane, the boot facts).
+//!
+//! 2026-12-08 A6-1 (spec/15 §10, §3.2): the `YubiKey` — [`card_io`] (the engine's card source and
+//! the management cipher over the broker's card lane) and [`ccid`] (USB CCID messages, checked
+//! whole). Java's NFC and USB transports come in A6-3; until then the shell keeps `NoReaders`.
 
 pub mod approval_host;
 pub mod approval_input;
@@ -72,6 +76,8 @@ pub mod approval_wire;
 pub mod away;
 pub mod bio;
 pub mod capture;
+pub mod card_io;
+pub mod ccid;
 pub mod clip;
 pub mod clock;
 pub mod cred;

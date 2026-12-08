@@ -100,6 +100,10 @@ public final class JvmTests {
         run("site-data wipe: kept until delivered, marked until :browser wiped", BrowserTests::wipe);
         // 2026-12-07 A4-11 (spec/15 §7.1, §7.4): the bookmark frame and input, and the notice's CONFIG flag.
         run("bookmarks: https only, printable ASCII, at most 2048 bytes; the notice flag", BrowserTests::bookmarks);
+        // 2026-12-08 A6-1 (spec/15 §10): the YubiKey card lane's Java half.
+        run("card ops and statuses are Rust's", CardTests::constants);
+        run("card frames are taken only in their exact shapes", CardTests::frames);
+        run("the management cipher is one ECB block, the CNG vectors", CardTests::cipher);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);

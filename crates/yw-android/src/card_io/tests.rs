@@ -1,0 +1,622 @@
+//! Card source tests (2026-12-08 A6-1, spec/15 §10): a Java stand-in serves the broker's card lane
+//! with the APDU emulator `yubikey::mock::MockCard` behind a fake NFC tag and a fake CCID reader,
+//! and `ToyCipher` for the management cipher. No test touches a real card (AGENTS rule 3).
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use yw_core::bip32::path::AccountIndex;
+use yw_core::secret::Zeroizing;
+use yw_core::yubikey::mock::{MockCard, ToyCipher};
+use yw_core::yubikey::openpgp::{self, OpenPgp};
+use yw_core::yubikey::piv::{MgmtAlgorithm, MgmtCipher};
+use yw_core::yubikey::plan::{CardSlot, KeyRole, PgpKey, PivSlot, PlannedSlot};
+use yw_core::yubikey::{CardError, CardTransport, TransportFault, apdu};
+use yw_engine::events::{KeyJob, KeyQueue};
+use yw_engine::yubikey::{
+    CardJobError, CardSource, CardStop, EnrolSecrets, MODE, check_pin, enrol_card_serial,
+    sign_evm_digest, sign_sol_message, single_card,
+};
+
+use super::{
+    ALLOW_NFC, ALLOW_USB, AndroidCards, BrokerCipher, CIPHER_DECRYPT, CIPHER_ENCRYPT, KIND_NFC,
+    KIND_USB, RELEASE_RESET, RELEASE_RESET_DONE,
+};
+use crate::io_request::{IoBroker, Op, parse_frame, status};
+
+const SHORT: Duration = Duration::from_millis(20);
+const VERIFY: u8 = 0x20;
+
+/// How the stand-in's card shows up.
+#[derive(Clone, Copy)]
+enum Found {
+    /// A tag with this max transceive length.
+    Nfc(u32),
+    /// A CCID reader: time extensions before each answer, chain part size.
+    Usb { extensions: usize, part: usize },
+    /// Never: the wait is only ended by a cancel.
+    Never,
+}
+
+/// What the stand-in saw.
+#[derive(Default)]
+struct Seen {
+    waits: usize,
+    cancels: usize,
+    releases: Vec<u8>,
+    frames: usize,
+    ciphers: usize,
+}
+
+/// The fake CCID reader in front of the card.
+struct Reader {
+    powered: bool,
+    extensions: usize,
+    part: usize,
+    /// Answers queued for the next reads.
+    queue: VecDeque<Vec<u8>>,
+    /// The rest of a chained response.
+    parts: VecDeque<Vec<u8>>,
+    /// Truncate the answer to the first VERIFY.
+    truncate_verify: bool,
+}
+
+fn block(seq: u8, status: u8, chain: u8, data: &[u8]) -> Vec<u8> {
+    let mut message = vec![0x80];
+    message.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+    message.extend_from_slice(&[0, seq, status, 0, chain]);
+    message.extend_from_slice(data);
+    message
+}
+
+impl Reader {
+    fn exchange(&mut self, out: &[u8], card: &mut MockCard) -> Vec<u8> {
+        if out.is_empty() {
+            return self.queue.pop_front().unwrap();
+        }
+        let (kind, seq, level, data) = (out[0], out[6], [out[8], out[9]], &out[10..]);
+        let slot = |status: u8| vec![0x81, 0, 0, 0, 0, 0, seq, status, 0, 0];
+        match kind {
+            0x65 => slot(u8::from(!self.powered)),
+            0x63 => {
+                card.warm_reset();
+                self.powered = false;
+                slot(1)
+            }
+            0x62 => {
+                self.powered = true;
+                for _ in 0..self.extensions {
+                    self.queue.push_back(block(seq, 0x80, 0, &[]));
+                }
+                self.queue
+                    .push_back(block(seq, 0, 0, &[0x3B, 0x8C, 0x80, 0x01]));
+                self.queue.pop_front().unwrap()
+            }
+            0x6F if level == [0x10, 0] => {
+                let part = self.parts.pop_front().unwrap();
+                let chain = if self.parts.is_empty() { 0x02 } else { 0x03 };
+                block(seq, 0, chain, &part)
+            }
+            0x6F => {
+                let verify = data.get(1) == Some(&VERIFY);
+                let response = card.transmit(data).unwrap();
+                let mut parts: VecDeque<Vec<u8>> =
+                    response.chunks(self.part).map(<[u8]>::to_vec).collect();
+                let first = parts.pop_front().unwrap();
+                let chain = u8::from(!parts.is_empty());
+                self.parts = parts;
+                for _ in 0..self.extensions {
+                    self.queue.push_back(block(seq, 0x80, 0, &[]));
+                }
+                let mut answer = block(seq, 0, chain, &first);
+                if verify && self.truncate_verify {
+                    answer.pop();
+                    self.truncate_verify = false;
+                }
+                self.queue.push_back(answer);
+                self.queue.pop_front().unwrap()
+            }
+            _ => unreachable!("unknown CCID message"),
+        }
+    }
+}
+
+/// A Java stand-in serving the card lane until `done`.
+struct Java {
+    seen: Arc<Mutex<Seen>>,
+    done: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Java {
+    fn start(
+        broker: &'static IoBroker,
+        card: Arc<Mutex<MockCard>>,
+        found: Found,
+        truncate_verify: bool,
+    ) -> Self {
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let done = Arc::new(AtomicBool::new(false));
+        let thread = std::thread::spawn({
+            let seen = Arc::clone(&seen);
+            let done = Arc::clone(&done);
+            move || {
+                let (extensions, part) = match found {
+                    Found::Usb { extensions, part } => (extensions, part),
+                    _ => (0, 300),
+                };
+                let mut reader = Reader {
+                    powered: true,
+                    extensions,
+                    part,
+                    queue: VecDeque::new(),
+                    parts: VecDeque::new(),
+                    truncate_verify,
+                };
+                while !done.load(Ordering::SeqCst) {
+                    let Some(frame) = broker.take(SHORT) else {
+                        continue;
+                    };
+                    let (op, _, id, body) = parse_frame(&frame).unwrap();
+                    let mut seen = seen.lock().unwrap();
+                    let answer = |code: i32, body: Vec<u8>| {
+                        broker.complete(id, code, Zeroizing::new(body));
+                    };
+                    if op == Op::Cancel.number() {
+                        seen.cancels += 1;
+                    } else if op == Op::CardWait.number() {
+                        seen.waits += 1;
+                        match found {
+                            Found::Nfc(max) => {
+                                let mut facts = vec![KIND_NFC];
+                                facts.extend_from_slice(&max.to_le_bytes());
+                                answer(status::OK, facts);
+                            }
+                            Found::Usb { .. } => {
+                                let mut facts = vec![KIND_USB];
+                                facts.extend_from_slice(&3_072_u32.to_le_bytes());
+                                facts.extend_from_slice(&0x0004_00BA_u32.to_le_bytes());
+                                answer(status::OK, facts);
+                            }
+                            Found::Never => {}
+                        }
+                    } else if op == Op::CardNfc.number() {
+                        seen.frames += 1;
+                        let response = card.lock().unwrap().transmit(body).unwrap();
+                        answer(status::OK, response);
+                    } else if op == Op::CardUsb.number() {
+                        seen.frames += 1;
+                        let message = reader.exchange(body, &mut card.lock().unwrap());
+                        answer(status::OK, message);
+                    } else if op == Op::CardRelease.number() {
+                        let flags = body[0];
+                        seen.releases.push(flags);
+                        if flags & RELEASE_RESET != 0 && flags & RELEASE_RESET_DONE == 0 {
+                            card.lock().unwrap().warm_reset();
+                        }
+                        answer(status::OK, Vec::new());
+                    } else if op == Op::CardCipher.number() {
+                        seen.ciphers += 1;
+                        let algorithm = MgmtAlgorithm::from_code(body[0]).unwrap();
+                        let (key, block) = body[2..].split_at(algorithm.key_len());
+                        let result = if body[1] == CIPHER_ENCRYPT {
+                            ToyCipher.encrypt_block(algorithm, key, block)
+                        } else {
+                            assert_eq!(body[1], CIPHER_DECRYPT);
+                            ToyCipher.decrypt_block(algorithm, key, block)
+                        };
+                        answer(status::OK, result.unwrap().to_vec());
+                    } else {
+                        unreachable!("not a card op: {op}");
+                    }
+                }
+            }
+        });
+        Self {
+            seen,
+            done,
+            thread: Some(thread),
+        }
+    }
+
+    fn seen<T>(&self, read: impl FnOnce(&Seen) -> T) -> T {
+        read(&self.seen.lock().unwrap())
+    }
+}
+
+impl Drop for Java {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn broker() -> &'static IoBroker {
+    Box::leak(Box::new(IoBroker::new()))
+}
+
+fn source(broker: &'static IoBroker, queue: &Arc<KeyQueue>) -> AndroidCards {
+    AndroidCards::new(
+        broker,
+        CardStop::new(Arc::clone(queue)),
+        ALLOW_NFC | ALLOW_USB,
+    )
+}
+
+fn seed() -> [u8; 64] {
+    let phrase = format!("{} about", ["abandon"; 11].join(" "));
+    *yw_core::bip39::Mnemonic::parse(&phrase)
+        .unwrap()
+        .to_seed(&yw_core::password::Bip39Passphrase::empty())
+        .unwrap()
+        .expose()
+}
+
+/// Whether another program could sign on the card now without a PIN (spec/10 §5.1).
+fn other_program_signs(card: &Arc<Mutex<MockCard>>) -> bool {
+    let frames = apdu::encode(&openpgp::sign(PgpKey::Sig, &[9; 32]), MODE).unwrap();
+    let answer = card.lock().unwrap().transmit(&frames[0]).unwrap();
+    answer.ends_with(&[0x90, 0x00])
+}
+
+/// The emulator enrolled (USB, through the broker's management cipher) and then used for the PIN
+/// check and signatures over both transports; after every session nothing is left verified, and a
+/// signing session writes nothing.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: enrol, then every transport in turn"
+)]
+fn the_mock_card_enrols_and_signs_over_both_transports() {
+    let card = Arc::new(Mutex::new(MockCard::new(7_700_021)));
+    let queue = Arc::new(KeyQueue::default());
+    let evm = KeyRole::Evm {
+        index: AccountIndex::ZERO,
+        btc: None,
+    };
+    let sol = KeyRole::Sol {
+        index: AccountIndex::ZERO,
+    };
+    let records = {
+        let broker = broker();
+        let java = Java::start(
+            broker,
+            Arc::clone(&card),
+            Found::Usb {
+                extensions: 2,
+                part: 100,
+            },
+            false,
+        );
+        let mut usb = source(broker, &queue);
+        let facts = single_card(&mut usb).unwrap();
+        assert_eq!(facts.serial, 7_700_021);
+        let enrolled = enrol_card_serial(
+            &mut usb,
+            facts.serial,
+            &seed(),
+            &[
+                PlannedSlot::recommended(CardSlot::OpenPgp(PgpKey::Sig), evm),
+                PlannedSlot::recommended(CardSlot::Piv(PivSlot::new(0x82).unwrap()), sol),
+            ],
+            &[],
+            &EnrolSecrets {
+                admin_pin: b"12345678",
+                management_key: &yw_core::yubikey::piv::DEFAULT_MANAGEMENT_KEY,
+                piv_pin: b"",
+                admin_last_try: false,
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        assert!(java.seen(|seen| seen.ciphers) >= 2, "the cipher op served");
+        assert_eq!(
+            java.seen(|seen| seen.releases.clone()),
+            [0, RELEASE_RESET | RELEASE_RESET_DONE],
+            "a read-only session leaves the card, the enrolment powers it off"
+        );
+        assert!(!other_program_signs(&card));
+        vec![enrolled.record]
+    };
+    for found in [
+        Found::Nfc(261),
+        Found::Usb {
+            extensions: 0,
+            part: 300,
+        },
+        Found::Usb {
+            extensions: 3,
+            part: 64,
+        },
+    ] {
+        let broker = broker();
+        let java = Java::start(broker, Arc::clone(&card), found, false);
+        let mut cards = source(broker, &queue);
+        card.lock().unwrap().log.clear();
+        check_pin(&mut cards, &records, evm, b"654321").unwrap_or_else(|error| {
+            // The emulator's PIN is the factory one; a wrong PIN is a card answer.
+            assert!(matches!(
+                error,
+                CardJobError::Card(CardError::WrongPin { .. })
+            ));
+        });
+        check_pin(&mut cards, &records, evm, b"123456").unwrap();
+        assert!(
+            !other_program_signs(&card),
+            "nothing verified after the check"
+        );
+        let (_, signature) =
+            sign_evm_digest(&mut cards, &records, AccountIndex::ZERO, b"123456", [5; 32]).unwrap();
+        assert_ne!(signature, [0; 64]);
+        assert!(
+            !other_program_signs(&card),
+            "nothing verified after a signature"
+        );
+        let message = vec![7_u8; 1_000];
+        sign_sol_message(
+            &mut cards,
+            &records,
+            AccountIndex::ZERO,
+            b"123456",
+            &message,
+        )
+        .unwrap();
+        assert!(!card.lock().unwrap().saw_write(), "signing writes nothing");
+        let releases = java.seen(|seen| seen.releases.clone());
+        let reset = match found {
+            Found::Nfc(_) => RELEASE_RESET,
+            _ => RELEASE_RESET | RELEASE_RESET_DONE,
+        };
+        assert_eq!(releases, [reset; 4], "every session that verified resets");
+        assert_eq!(java.seen(|seen| (seen.waits, seen.cancels)), (4, 0));
+    }
+    // The control: without a reset another program could sign.
+    {
+        let mut card_now = card.lock().unwrap();
+        let mut session = OpenPgp::open(&mut *card_now, MODE).unwrap();
+        session.verify(PgpKey::Sig.pw(), b"123456").unwrap();
+    }
+    assert!(other_program_signs(&card));
+}
+
+/// A lock while nobody taps: the wait ends within a poll, Java's wait is cancelled, nothing sent.
+#[test]
+fn a_lock_ends_the_wait_for_a_card() {
+    let card = Arc::new(Mutex::new(MockCard::new(7_700_022)));
+    let queue = Arc::new(KeyQueue::default());
+    let broker = broker();
+    let java = Java::start(broker, Arc::clone(&card), Found::Never, false);
+    let mut cards = source(broker, &queue);
+    let locker = std::thread::spawn({
+        let queue = Arc::clone(&queue);
+        move || {
+            std::thread::sleep(Duration::from_millis(300));
+            queue.push(1, KeyJob::Lock);
+        }
+    });
+    let started = Instant::now();
+    let result = cards.each_card(&mut |_, _| unreachable!("no card came"));
+    locker.join().unwrap();
+    assert_eq!(result, Err(CardError::Transport(TransportFault::NoCard)));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while java.seen(|seen| seen.cancels) == 0 && Instant::now() < deadline {
+        std::thread::sleep(SHORT);
+    }
+    assert_eq!(
+        java.seen(|seen| (seen.waits, seen.cancels, seen.frames)),
+        (1, 1, 0)
+    );
+    // A lock already waiting: no wait is even asked.
+    assert_eq!(
+        cards.each_card(&mut |_, _| unreachable!("no card came")),
+        Err(CardError::Transport(TransportFault::NoCard))
+    );
+    assert_eq!(java.seen(|seen| seen.waits), 1);
+    assert!(card.lock().unwrap().log.is_empty());
+}
+
+/// The wait ends at its cap, and Java's wait with it.
+#[test]
+fn the_wait_for_a_card_ends_at_its_cap() {
+    let card = Arc::new(Mutex::new(MockCard::new(7_700_023)));
+    let queue = Arc::new(KeyQueue::default());
+    let broker = broker();
+    let java = Java::start(broker, card, Found::Never, false);
+    let mut cards = source(broker, &queue).with_wait_max(Duration::from_millis(300));
+    assert_eq!(
+        cards.each_card(&mut |_, _| unreachable!("no card came")),
+        Err(CardError::Transport(TransportFault::NoCard))
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while java.seen(|seen| seen.cancels) == 0 && Instant::now() < deadline {
+        std::thread::sleep(SHORT);
+    }
+    assert_eq!(java.seen(|seen| seen.cancels), 1);
+}
+
+/// A lock after the tap and before VERIFY: the PIN never goes to the card and the card is left as
+/// it was; after VERIFY a lock never stops the job (spec/10 §10).
+#[test]
+fn a_lock_stops_a_session_only_before_verify() {
+    for found in [
+        Found::Nfc(1_024),
+        Found::Usb {
+            extensions: 1,
+            part: 300,
+        },
+    ] {
+        let mut mock = MockCard::new(7_700_024);
+        mock.pgp_attributes[0] = openpgp::secp256k1_attributes();
+        mock.pgp_keys[0] = Some([7; 32]);
+        let card = Arc::new(Mutex::new(mock));
+        let queue = Arc::new(KeyQueue::default());
+        let broker = broker();
+        let java = Java::start(broker, Arc::clone(&card), found, false);
+        let mut cards = source(broker, &queue);
+        let mut outcome = None;
+        cards
+            .each_card(&mut |transport, _| {
+                let mut session = OpenPgp::open(transport, MODE).unwrap();
+                queue.push(1, KeyJob::Lock);
+                outcome = Some(session.verify(PgpKey::Sig.pw(), b"123456"));
+                true
+            })
+            .unwrap();
+        assert_eq!(
+            outcome,
+            Some(Err(CardError::Transport(TransportFault::NoCard)))
+        );
+        assert!(
+            card.lock()
+                .unwrap()
+                .log
+                .iter()
+                .all(|[_, ins, _, _]| *ins != VERIFY),
+            "no VERIFY reached the card"
+        );
+        assert_eq!(java.seen(|seen| seen.releases.clone()), [0]);
+        let _ = queue.pop();
+        // Past VERIFY: the lock waits for the signature.
+        let mut signed = None;
+        cards
+            .each_card(&mut |transport, _| {
+                let mut session = OpenPgp::open(transport, MODE).unwrap();
+                session.verify(PgpKey::Sig.pw(), b"123456").unwrap();
+                queue.push(2, KeyJob::Lock);
+                signed = Some(
+                    session
+                        .sign_digest(PgpKey::Sig, b"123456", &[1; 32])
+                        .is_ok(),
+                );
+                true
+            })
+            .unwrap();
+        assert_eq!(signed, Some(true));
+        assert_eq!(java.seen(|seen| seen.releases.len()), 2);
+        assert!(!other_program_signs(&card));
+    }
+}
+
+/// A truncated answer to VERIFY is an error, never success, ends the session (the PIN is not
+/// sent again) and the card is still reset.
+#[test]
+fn a_lost_verify_answer_ends_the_session_and_is_never_resent() {
+    let mut mock = MockCard::new(7_700_025);
+    mock.pgp_attributes[0] = openpgp::secp256k1_attributes();
+    mock.pgp_keys[0] = Some([7; 32]);
+    let card = Arc::new(Mutex::new(mock));
+    let queue = Arc::new(KeyQueue::default());
+    let broker = broker();
+    let java = Java::start(
+        broker,
+        Arc::clone(&card),
+        Found::Usb {
+            extensions: 0,
+            part: 300,
+        },
+        true,
+    );
+    let mut cards = source(broker, &queue);
+    let mut results = Vec::new();
+    cards
+        .each_card(&mut |transport, _| {
+            let mut session = OpenPgp::open(transport, MODE).unwrap();
+            results.push(session.verify(PgpKey::Sig.pw(), b"123456"));
+            results.push(session.verify(PgpKey::Sig.pw(), b"123456"));
+            true
+        })
+        .unwrap();
+    assert_eq!(
+        results,
+        [Err(CardError::Malformed), Err(CardError::Malformed)]
+    );
+    let verifies = card
+        .lock()
+        .unwrap()
+        .log
+        .iter()
+        .filter(|[_, ins, _, _]| *ins == VERIFY)
+        .count();
+    assert_eq!(verifies, 1, "the PIN went once");
+    assert_eq!(
+        java.seen(|seen| seen.releases.clone()),
+        [RELEASE_RESET | RELEASE_RESET_DONE]
+    );
+    assert!(!other_program_signs(&card));
+}
+
+/// A tag whose frames are shorter than 261 bytes is refused before any frame (spec/15 §10); a
+/// wait answer of a kind not allowed is refused and the card let go.
+#[test]
+fn a_short_tag_or_a_card_not_asked_for_is_refused() {
+    let card = Arc::new(Mutex::new(MockCard::new(7_700_026)));
+    let queue = Arc::new(KeyQueue::default());
+    let broker = broker();
+    let java = Java::start(broker, Arc::clone(&card), Found::Nfc(253), false);
+    let mut cards = source(broker, &queue);
+    assert_eq!(
+        cards.each_card(&mut |_, _| unreachable!("refused")),
+        Err(CardError::Transport(TransportFault::NoReader))
+    );
+    let mut usb_only = AndroidCards::new(broker, CardStop::new(Arc::clone(&queue)), ALLOW_USB);
+    assert_eq!(
+        usb_only.each_card(&mut |_, _| unreachable!("refused")),
+        Err(CardError::Transport(TransportFault::Io))
+    );
+    assert_eq!(
+        java.seen(|seen| (seen.frames, seen.releases.clone())),
+        (0, vec![0, 0])
+    );
+    assert!(card.lock().unwrap().log.is_empty());
+}
+
+/// The cipher does one block of the four algorithms only: wrong lengths never leave Rust, a
+/// wrong-length answer is refused.
+#[test]
+fn the_management_cipher_takes_one_exact_block() {
+    let broker = broker();
+    let cipher = BrokerCipher { broker };
+    for (algorithm, key, block) in [
+        (MgmtAlgorithm::Aes128, 15, 16),
+        (MgmtAlgorithm::Aes256, 32, 32),
+        (MgmtAlgorithm::TripleDes, 24, 16),
+    ] {
+        assert_eq!(
+            cipher
+                .encrypt_block(algorithm, &vec![1; key], &vec![2; block])
+                .map(|_| ()),
+            Err(CardError::Internal)
+        );
+    }
+    assert!(broker.take(SHORT).is_none(), "nothing went to Java");
+    let java = std::thread::spawn(move || {
+        let frame = broker.take(Duration::from_secs(5)).unwrap();
+        let (op, _, id, body) = parse_frame(&frame).unwrap();
+        assert_eq!(op, Op::CardCipher.number());
+        assert_eq!(body.len(), 2 + 16 + 16);
+        assert_eq!(&body[..2], &[MgmtAlgorithm::Aes128.code(), CIPHER_DECRYPT]);
+        broker.complete(id, status::OK, Zeroizing::new(vec![0; 15]));
+    });
+    assert_eq!(
+        cipher
+            .decrypt_block(MgmtAlgorithm::Aes128, &[1; 16], &[2; 16])
+            .map(|_| ()),
+        Err(CardError::Internal)
+    );
+    java.join().unwrap();
+}
+
+#[test]
+fn debug_names_no_bytes() {
+    let queue = Arc::new(KeyQueue::default());
+    let cards = source(broker(), &queue);
+    assert_eq!(
+        format!("{cards:?}"),
+        format!("AndroidCards {{ allow: {}, .. }}", ALLOW_NFC | ALLOW_USB)
+    );
+}

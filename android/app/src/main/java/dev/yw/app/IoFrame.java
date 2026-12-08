@@ -58,6 +58,24 @@ final class IoFrame {
     static final int OP_CONFIRM_DELETE = 13;
     /** After a fingerprint, the MAC of the approval digest with yw.confirm.v1 (body: digest ‖ texts, {@link BioFrame}). */
     static final int OP_CONFIRM = 14;
+    /**
+     * The YubiKey card lane (2026-12-08 A6-1, spec/15 §10; yw-android card_io), run on {@link CardWorker}, never on
+     * the I/O thread. Wait for a card (body: one byte, the transports allowed: 1 NFC, 2 USB; answer: kind ‖ max (4) ‖
+     * for USB features (4)); ended by a cancel frame.
+     */
+    static final int OP_CARD_WAIT = 15;
+    /** One APDU frame to the NFC tag (body: the frame, 4-261 bytes; answer: data ‖ SW, at most 258 bytes). */
+    static final int OP_CARD_NFC = 16;
+    /** One USB CCID exchange (body: the bulk-OUT message, empty or 10-271 bytes; answer: one bulk-IN message). */
+    static final int OP_CARD_USB = 17;
+    /** Let the card go (body: one byte, 1 reset it, 2 Rust reset it already; no answer body). */
+    static final int OP_CARD_RELEASE = 18;
+    /** One management-key cipher block ({@link CardCipher}). */
+    static final int OP_CARD_CIPHER = 19;
+    /** The longest APDU frame (yw-android ccid FRAME_MAX). */
+    static final int CARD_FRAME_MAX = 261;
+    /** The CCID message header. */
+    static final int CCID_HEADER = 10;
     /** The approval digest of {@link #OP_CONFIRM} (2026-12-04 A5-5). */
     static final int DIGEST_LEN = 32;
 
@@ -93,6 +111,12 @@ final class IoFrame {
     static final int CLIP_EMPTY = 15;
     static final int CLIP_TOO_LONG = 16;
     static final int CLIP_REFUSED = 17;
+    // 2026-12-08 A6-1 (spec/15 §10): the card lane — the card left, another app holds it, the person refused the USB
+    // permission, this phone cannot (or this build does not serve the op yet).
+    static final int CARD_GONE = 18;
+    static final int CARD_BUSY = 19;
+    static final int CARD_DENIED = 20;
+    static final int CARD_UNSUPPORTED = 21;
 
     /**
      * The Keystore aliases of the device keys are this prefix and a number: yw.device.v1, v2, ... (spec/15 §5.2,
@@ -255,9 +279,26 @@ final class IoFrame {
             case OP_BIO_OPEN:
             case OP_CONFIRM:
                 return BioFrame.texts(frame) != null;
+            // 2026-12-08 A6-1: the card lane.
+            case OP_CARD_WAIT:
+                return body == 1 && kind(frame) == 0 && (frame[HEADER] & ~0x03) == 0 && frame[HEADER] != 0;
+            case OP_CARD_NFC:
+                return body >= 4 && body <= CARD_FRAME_MAX && kind(frame) == 0;
+            case OP_CARD_USB:
+                return (body == 0 || (body >= CCID_HEADER && body <= CCID_HEADER + CARD_FRAME_MAX))
+                        && kind(frame) == 0;
+            case OP_CARD_RELEASE:
+                return body == 1 && kind(frame) == 0 && (frame[HEADER] & ~0x03) == 0;
+            case OP_CARD_CIPHER:
+                return CardCipher.valid(frame);
             default:
                 return false;
         }
+    }
+
+    /** Whether op is a card-lane op (2026-12-08 A6-1), served by {@link CardWorker}. */
+    static boolean isCard(int op) {
+        return op >= OP_CARD_WAIT && op <= OP_CARD_CIPHER;
     }
 
     /** Whether frame is the one request that may make the device key: a valid create frame. */

@@ -35,6 +35,42 @@ pub trait CardSource: Send {
     fn each_card(&mut self, visit: &mut CardVisit<'_>) -> Result<(), CardError>;
 }
 
+/// When a platform card source that waits for a person must stop (2026-12-08 A6-1, spec/15 §10,
+/// spec/10 §9.2): Android's source waits for an NFC tap or a USB card inside the key worker's job,
+/// and a lock must never wait behind that. It asks [`Self::stopped`] while it waits and before
+/// every frame until the first frame that needs the card reset (`yubikey::needs_reset`: VERIFY,
+/// management-key authentication, a signature, a write); past that frame it never stops (spec/10
+/// §10: a card job past its PIN finishes). Stopped: a `Lock` or `Shutdown` waits in the key queue
+/// ([`crate::events::KeyQueue::lock_waiting`]). The Windows PC/SC source never waits for a person and does not
+/// read it. (A6-2 adds the site cancel of a running card step, spec/15 §17 A6.)
+#[derive(Clone)]
+pub struct CardStop {
+    queue: std::sync::Arc<crate::events::KeyQueue>,
+}
+
+impl CardStop {
+    /// The stop of the key worker that pops from `queue`.
+    #[must_use]
+    pub const fn new(queue: std::sync::Arc<crate::events::KeyQueue>) -> Self {
+        Self { queue }
+    }
+
+    /// Whether the wait must end now.
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.queue.lock_waiting()
+    }
+}
+
+impl core::fmt::Debug for CardStop {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("CardStop")
+            .field("stopped", &self.stopped())
+            .finish()
+    }
+}
+
 /// Why a card operation of the worker failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardJobError {
@@ -1948,5 +1984,28 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// 2026-12-08 A6-1 (spec/15 §10): a card wait stops exactly while a `Lock` or `Shutdown`
+    /// waits in the key queue, whatever else is queued.
+    #[test]
+    fn a_card_wait_stops_while_a_lock_waits() {
+        use crate::events::{KeyJob, KeyQueue};
+        use std::sync::Arc;
+
+        let queue = Arc::new(KeyQueue::default());
+        let stop = super::CardStop::new(Arc::clone(&queue));
+        assert!(!stop.stopped(), "an empty queue");
+        queue.push(1, KeyJob::Load);
+        assert!(!stop.stopped(), "another job");
+        queue.push(2, KeyJob::Lock);
+        assert!(stop.stopped(), "a lock waits");
+        assert!(format!("{stop:?}").contains("stopped: true"));
+        while !queue.is_empty() {
+            let _ = queue.pop();
+        }
+        assert!(!stop.stopped(), "the lock ran");
+        queue.push(3, KeyJob::Shutdown);
+        assert!(stop.stopped(), "a shutdown waits");
     }
 }

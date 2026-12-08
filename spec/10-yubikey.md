@@ -95,8 +95,9 @@ Bitcoin 슬롯의 인덱스는 **계정 0의 받기 체인 주소 인덱스**(`�
 | `yw_win::pcsc` | `SCardEstablishContext`(사용자 범위)/`ListReadersW`/`ConnectW`(T=1, 공유)/`BeginTransaction`/`Transmit`/`EndTransaction`·`Disconnect`(`SCARD_LEAVE_CARD`, 또는 `Card::reset_on_release` 뒤 `SCARD_RESET_CARD` — §5.1; 전원 끄기 없음) 래퍼. USB·NFC 리더 모두 같은 경로. yw-win은 yw-core에 의존하지 않으므로(D4) `CardTransport` 구현은 yw-app의 얇은 어댑터가 한다 | 있음 |
 | `yw_win::cng` | PIV 관리 키용 AES-ECB·3DES-ECB 한 블록(`BCRYPT_AES_ECB_ALG_HANDLE`·`BCRYPT_3DES_ECB_ALG_HANDLE` 의사 핸들, `BCryptEncrypt`/`BCryptDecrypt`). `MgmtCipher` 구현은 yw-app 어댑터 | 있음 |
 | `yw-app` (§13) | 등록 마법사, "YubiKey" 계정 종류, 승인 후 카드 서명 단계 | — |
+| `yw-android` `card_io`·`ccid` (2026-12-08 [15] §10 A6-1) | Android의 `CardSource`(`card_io::AndroidCards`: 카드 기다림, NFC 틀, USB CCID 위의 틀, 놓기와 재설정)와 `MgmtCipher`(`BrokerCipher`), 모두 플랫폼 I/O 요청의 카드 차선([15] §3.2)으로 Java 카드 스레드에 맡긴다. `ccid`는 CCID 메시지를 만들고 답을 통째로 검사한다(플랫폼 중립, 게이트의 Windows 빌드에서 시험). Java 전송(`IsoDep`, USB bulk)은 A6-3 | Android |
 
-- yw-core에는 AES·3DES 구현이 없다(D6 "직접 구현 금지" 취지): PIV 관리 키 상호 인증의 블록 암호는 `piv::MgmtCipher` trait으로 받고 yw-win이 Windows CNG로 구현한다. 새 크레이트는 없다(windows-sys feature `Win32_Security_Credentials`만 추가).
+- yw-core에는 AES·3DES 구현이 없다(D6 "직접 구현 금지" 취지): PIV 관리 키 상호 인증의 블록 암호는 `piv::MgmtCipher` trait으로 받고 yw-win이 Windows CNG로 구현한다(2026-12-08 A6-1: Android는 Java `javax.crypto`의 ECB 한 블록, [15] §10). 새 크레이트는 없다(windows-sys feature `Win32_Security_Credentials`만 추가).
 - 게이트(`check.ps1`)의 어떤 테스트도 실제 리더·카드에 접근하지 않는다. yw-win의 PC/SC 테스트는 리더가 필요 없는 부분(오류 코드 매핑, 다중 문자열 파싱)만 자동이고, 실제 리더 진단은 `#[ignore]` + 읽기 전용(§12.2).
 
 ## 5. APDU 흐름
@@ -108,6 +109,7 @@ Bitcoin 슬롯의 인덱스는 **계정 0의 받기 체인 주소 인덱스**(`�
 - 응답 최대 16 KiB, GET RESPONSE 80회 상한(고장 난 카드 방어).
 - 한 작업 동안 `SCardBeginTransaction`으로 카드를 잡는다(다른 프로그램이 애플릿을 바꾸지 못하게). 작업이 끝나면 놓는다: 읽기 명령만 보낸 작업은 `SCARD_LEAVE_CARD`(그대로), **그 밖의 명령을 하나라도 보낸 작업은 `SCARD_RESET_CARD`**(웜 리셋 — 모든 애플릿의 확인된 PIN·관리 키 인증이 지워진다; 2026-11-08). 읽기 명령은 `yubikey::needs_reset`이 정한다: SELECT `A4`, GET RESPONSE `C0`, GET DATA `CA`/`CB`, 버전 `F1`/`FD`, 일련번호 `F8`, 메타데이터 `F7`, OpenPGP 공개키 읽기 `47 81`. VERIFY·관리 키 인증·서명·쓰기·모르는 명령은 모두 재설정 대상이고, 명령을 보내기 **전에** 표시하므로 중간에 실패해도 재설정된다. 재설정은 `SCardEndTransaction(SCARD_RESET_CARD)`로 트랜잭션을 놓는 순간에 하고(그 사이 다른 프로그램이 카드를 잡을 틈이 없다), 그것이 실패하면 `SCardDisconnect(SCARD_RESET_CARD)`로 한다.
   - 이유(보안 검토 2026-11-08): PIN 확인(§9.2 `check_pin`)과 서명은 서로 다른 작업이다. 재설정 없이 놓으면 그 사이에, 또는 작업이 끝난 뒤 리더를 기다리던 다른 프로그램(다른 Windows 사용자 세션, 낮은 무결성 프로세스)이 SELECT·VERIFY 없이 `00 2A 9E 9A`/`00 88`/PIV `00 87`을 보내 PIN 없이 서명받을 수 있었다(터치 "없음" / "None"·"15초 유지" / "Cached 15 s"면 터치도 없이). 공장 YubiKey는 PW1 `81`이 서명 뒤에도 유효하고(C4 첫 바이트 `01`), PW1 `82`·PW3·PIV PIN("한 번" 정책)은 늘 여러 번 유효하다. 카드의 PW1 정책(C4)은 바꾸지 않는다 — 재설정이 정책과 상관없이 지우고, 같은 카드를 GnuPG 등에 쓰는 사용자의 설정을 건드리지 않기 위해서다.
+  - Android(2026-12-08 [15] §10 A6-1, `yw-android` `card_io`): 같은 규칙 — 재설정 대상 명령을 보내기 **전에** 표시하고, 세션을 놓을 때 재설정한다. USB-C는 Rust가 CCID `PC_to_RDR_IccPowerOff`(전원 끄기, 웜 리셋보다 세다)로, NFC는 Java가 태그를 다시 활성화해서(A6-3) 한다. 세션마다 시작할 때 USB 카드의 전원을 껐다 켜므로 앞 세션이 남긴 확인 상태는 이어지지 않는다. 전원 끄기가 실제 YubiKey의 확인 상태를 지우는지는 주인의 실제 카드 확인이다([15] §18 113 (4)).
   - 가정(실제 카드에서 확인): 웜 리셋이 터치 "15초 유지" / "Cached 15 s" 캐시는 지우지 않는다. 지운다면 Bitcoin·Zcash 보내기는 입력마다(입력 하나가 작업 하나) 터치가 필요하다 — 보안에는 영향이 없다.
 
 ### 5.2 OpenPGP (secp256k1: SIG·AUT)
@@ -390,6 +392,7 @@ n × 48:
 - 계획: 슬롯별 인덱스 선택·경로 문자열, 한 카드 안 같은 경로 거부(공유 키 변형 포함), 다른 카드와 같은 경로는 백업 표시 없이도 그 키의 복사본으로 허용한다(2026-11-12: 한 카드에 복사한 키와 새 키를 섞는다 — #105 = #1의 EVM 0 + 새 EVM 9). 백업 표시가 있는데 다른 카드에 그 경로가 없으면 `NotACopy`, 다른 니모닉 거부, 같은 카드 재등록 거부, 카드 3개가 EVM 0–5를 나눠 갖고 4번째가 #1의 백업인 슬롯 표와 라우팅(`slot_on_card`).
 - record 코덱: 왕복, 코드·예약 바이트·패딩 변조 거부, record 간 일관성. vault: YubiKey 지갑 생성·잠금 해제 후 동일·추가·중복 일련번호·모순 record·삭제(비밀번호·`LastKey`)·최대 크기(24단어 + 가져온 키 45개 + 카드 8 × 24슬롯)가 상한 안·9번째 거부, tag 6이 `UnsupportedPayload`.
 - yw-win: CNG AES-128/192/256·3DES 한 블록 KAT, PC/SC 다중 문자열 파서·오류 매핑(리더 불필요).
+- yw-android(2026-12-08 [15] §10 A6-1): 같은 에뮬레이터를 가짜 NFC 태그와 가짜 CCID 리더(시간 연장·응답 연쇄) 뒤에 두고 식별·등록(관리 키 암호 포함)·PIN 확인·EVM·Solana 서명, 세션 뒤 확인 상태 없음, 잠금이 멈추는 선(VERIFY 전만), 잘린 CCID 답의 거부(`card_io::tests`, `ccid::tests`, 퍼즈 `ccid`); Java 관리 키 암호의 같은 KAT(JVM `CardTests`).
 
 ### 12.2 수동 (사용자 YubiKey)
 

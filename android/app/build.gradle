@@ -95,7 +95,7 @@ def jvmPureSources = ['ProcessRule.java', 'Wire.java', 'IoFrame.java', 'Json.jav
         'A11yList.java', 'Obscured.java', 'DrawnScroll.java', 'Presentation.java', 'BioFrame.java', 'A11yNodes.java',
         'ClipText.java', 'CaptureRule.java', 'RelayFrame.java', 'PageText.java', 'OriginRule.java', 'StartedCount.java',
         'DocGenerations.java', 'LinkCore.java', 'RelayBudget.java', 'PageRate.java', 'PageWire.java',
-        'BrowserTexts.java', 'BrowserUrl.java', 'TabList.java', 'WipeMarker.java']
+        'BrowserTexts.java', 'BrowserUrl.java', 'TabList.java', 'WipeMarker.java', 'CardCipher.java']
 def jvmTestClasses = layout.buildDirectory.dir('jvmTest/classes')
 def jvmTestCompile = tasks.register('jvmTestCompile', JavaCompile) {
     source = files(jvmPureSources.collect { "src/main/java/dev/yw/app/$it" }) + fileTree('src/jvmTest/java')
