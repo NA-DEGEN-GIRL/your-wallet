@@ -453,6 +453,10 @@ pub enum Purpose {
     Mnemonics(crate::wallet::app_mnemonics::MnPurpose),
     /// W03 of fingerprint unlock's `켜기`/`끄기` (spec/15 §6.2; 2026-12-04 A5-4, Android only).
     Bio(crate::wallet::app_bio::BioAction),
+    /// W03 of Settings → `YubiKey` `NFC 서명` `켜기` (2026-12-09 A6-4 review, spec/15 §10, §18
+    /// 116 (1); Android only): turning on a transport that carries the PIN in clear asks the
+    /// password, as the fingerprint switches do; `끄기` does not.
+    CardNfcOn,
 }
 
 /// A main-window banner (shown until dismissed; one per code).
@@ -2091,6 +2095,19 @@ impl Wallet {
                     }
                 }
             }
+            // 2026-12-09 A6-4 review: NFC signing's `켜기` (`Purpose::CardNfcOn`); an answer
+            // its W03 no longer waits for changes nothing.
+            KeyOutcome::PasswordChecked(Ok(())) => {
+                if self.secret_purpose() == Some(Purpose::CardNfcOn) {
+                    self.close_secret();
+                    self.card_nfc_set(true);
+                }
+            }
+            KeyOutcome::PasswordChecked(Err(error)) => {
+                if self.secret_purpose() == Some(Purpose::CardNfcOn) {
+                    self.password_failure(error, now);
+                }
+            }
             KeyOutcome::Revealed(Err(error))
             | KeyOutcome::PasswordChanged(Err(error))
             | KeyOutcome::RawKeyRemoved(Err(error))
@@ -3013,6 +3030,13 @@ impl Wallet {
                 let password = next();
                 self.bio_submit(action, password);
             }
+            Purpose::CardNfcOn => {
+                // 2026-12-09 A6-4 review: the switch turns on only after the key worker checked
+                // the password (`KeyOutcome::PasswordChecked`).
+                let password = next();
+                self.secret_form(SecretFormOp::Busy(true));
+                self.key(KeyJob::CheckPassword { password });
+            }
             Purpose::ChangePassword => {
                 let old = next();
                 let new = next();
@@ -3109,6 +3133,7 @@ impl Wallet {
                 self.refresh();
             }
             Purpose::ConfirmPassword(_)
+            | Purpose::CardNfcOn
             | Purpose::ShowRevealed
             | Purpose::ChangePassword
             | Purpose::ImportKey
@@ -3760,7 +3785,17 @@ impl Wallet {
             CorePress::CardStop => {
                 self.card_wait_stop(crate::wallet::app_card::CardOwnStop::Person);
             }
-            CorePress::CardNfcOn => self.card_nfc_set(true),
+            // 2026-12-09 A6-4 review (§18 116 (1)): `켜기` asks the password first (W03,
+            // `Purpose::CardNfcOn`); before, the press turned NFC signing on at once.
+            CorePress::CardNfcOn => {
+                if self.services.card_nfc.is_some()
+                    && matches!(self.mode, AppMode::Unlocked { .. })
+                    && self.meta.is_some()
+                    && !self.card_nfc_on()
+                {
+                    self.open_input(SecretKind::ConfirmPassword, Purpose::CardNfcOn, false);
+                }
+            }
             CorePress::CardNfcOff => self.card_nfc_set(false),
             CorePress::BackupCheck => self.open_input(
                 SecretKind::ConfirmPassword,

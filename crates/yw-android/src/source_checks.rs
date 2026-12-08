@@ -117,8 +117,12 @@ fn the_device_test_is_cfg_gated() {
 /// (itself cfg-gated, `the_device_test_is_cfg_gated`), `jni.rs`'s call of `devtest::card_loopback`
 /// (gated by that check) and the loopback's own files name it; the
 /// wait bit that asks Java for its loopback ports (`card_io::ALLOW_LOOPBACK`) is set only by
-/// `devtest.rs` (and the loopback's tests), so the shell's key worker never waits on the loopback;
-/// and the APDU emulator `MockCard` is named only by the loopback and the tests.
+/// `devtest.rs` (and the loopback's tests), so outside a `-DeviceTest` build the shell's key worker
+/// never waits on the loopback (2026-12-09 A6-4 review: a `-DeviceTest` build's `app <mode>` line
+/// adds it to the app's own waits through `card_io::devtest_allow`, named only by `devtest.rs` and
+/// read only under `#[cfg(yw_device_test)]` in `card_io.rs`, checked below; before, this said the
+/// shell never waits on it at all); and the APDU emulator `MockCard` is named only by the loopback
+/// and the tests.
 #[test]
 fn the_card_loopback_is_device_test_only() {
     let mut declared = false;

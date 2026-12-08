@@ -2244,6 +2244,12 @@ impl KeyWorker {
                 self.vault()?.remove_evm_raw_key(&password, id)?;
                 Ok(id)
             })()),
+            KeyJob::CheckPassword { password: bytes } => KeyOutcome::PasswordChecked((|| {
+                let password = password(&bytes).map_err(|_| VaultError::UnlockFailed)?;
+                let _kdf = self.kdf(KdfRuns::One)?;
+                self.vault()?.check_password(&password)
+            })(
+            )),
             KeyJob::PreviewKeyStart {
                 password,
                 spec,

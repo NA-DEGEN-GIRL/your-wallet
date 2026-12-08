@@ -772,11 +772,6 @@ public final class JvmTests {
         return set;
     }
 
-    /**
-     * 2026-11-27 A3-5 (spec/15 §9.2): the private-key keyboards hold exactly the characters their field keeps (the
-     * engine's charsets {@code PrivateKeyHex}, {@code Base58}, {@code KeyText}; after the lowercasing of
-     * {@code PrivateKeyHex}, which also takes {@code A}-{@code F}) with Backspace and Enter, and nothing else.
-     */
     /** 2026-12-09 A6-4 (spec/15 §9.2, §10): the card PIN windows' keyboard. */
     private static void pinLayout() {
         check(KeyLayout.first("pin") == KeyLayout.PIN, "opens on the pad");
@@ -821,6 +816,11 @@ public final class JvmTests {
         check(back, "letters lead back to the pad");
     }
 
+    /**
+     * 2026-11-27 A3-5 (spec/15 §9.2): the private-key keyboards hold exactly the characters their field keeps (the
+     * engine's charsets {@code PrivateKeyHex}, {@code Base58}, {@code KeyText}; after the lowercasing of
+     * {@code PrivateKeyHex}, which also takes {@code A}-{@code F}) with Backspace and Enter, and nothing else.
+     */
     private static void keyModes() {
         check(reachable("hex").equals(units("0123456789abcdefx")), "hex: " + reachable("hex"));
         check(KeyLayout.rows("hex", KeyLayout.UPPER).length == 3, "hex has one layer");

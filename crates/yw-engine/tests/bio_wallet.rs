@@ -806,8 +806,40 @@ fn the_nfc_signing_switch_follows_the_sealed_meta_while_unlocked() {
     meta_loaded(&mut wallet, Meta::new_in(Lang::Ko));
     assert!(!switch.on(), "off by default");
     let _ = jobs(&wallet);
+    let _ = opened(&mut wallet);
+    // 2026-12-09 A6-4 review: `켜기` asks the password first (W03); a wrong one changes nothing,
+    // and an answer no W03 waits for neither.
     press(&mut wallet, CorePress::CardNfcOn);
+    assert_eq!(opened(&mut wallet), [SecretKind::ConfirmPassword]);
+    assert!(!switch.on(), "not before the password");
+    assert!(jobs(&wallet).is_empty());
+    let submit = |wallet: &mut Wallet| {
+        wallet.on_submit(
+            Purpose::CardNfcOn,
+            Submission {
+                values: vec![Zeroizing::new(b"a password".to_vec())],
+                checkbox: false,
+            },
+        );
+        let queued = jobs(wallet);
+        assert!(
+            matches!(queued.as_slice(), [KeyJob::CheckPassword { .. }]),
+            "{queued:?}"
+        );
+    };
+    submit(&mut wallet);
+    answer(
+        &mut wallet,
+        KeyOutcome::PasswordChecked(Err(yw_core::vault::VaultError::UnlockFailed)),
+    );
+    assert!(!switch.on(), "a wrong password");
+    assert_eq!(wallet.meta.as_ref().map(|meta| meta.card_nfc), Some(false));
+    assert_eq!(wallet.secret_purpose(), Some(Purpose::CardNfcOn));
+    assert!(jobs(&wallet).is_empty());
+    submit(&mut wallet);
+    answer(&mut wallet, KeyOutcome::PasswordChecked(Ok(())));
     assert!(switch.on());
+    assert_eq!(wallet.secret_purpose(), None);
     let saved = jobs(&wallet);
     assert!(
         matches!(saved.as_slice(), [KeyJob::SaveMeta { meta }] if meta.card_nfc),
@@ -829,12 +861,22 @@ fn the_nfc_signing_switch_follows_the_sealed_meta_while_unlocked() {
     press(&mut wallet, CorePress::CardNfcOff);
     assert!(!switch.on());
     assert_eq!(wallet.meta.as_ref().map(|meta| meta.card_nfc), Some(false));
+    // A check answered after its W03 was cancelled turns nothing on.
+    let _ = opened(&mut wallet);
+    press(&mut wallet, CorePress::CardNfcOn);
+    assert_eq!(opened(&mut wallet), [SecretKind::ConfirmPassword]);
+    wallet.on_cancel(Purpose::CardNfcOn);
+    answer(&mut wallet, KeyOutcome::PasswordChecked(Ok(())));
+    assert!(!switch.on());
+    assert_eq!(wallet.meta.as_ref().map(|meta| meta.card_nfc), Some(false));
     // Windows (no switch): nothing drawn, the presses do nothing.
     let mut windows = self::wallet(false);
     unlocked(&mut windows);
     windows.screen = Screen::Settings(SettingsSection::YubiKey);
     meta_loaded(&mut windows, Meta::new_in(Lang::Ko));
     assert!(!drawn(&windows).contains("CardNfc"));
+    let _ = opened(&mut windows);
     press(&mut windows, CorePress::CardNfcOn);
+    assert!(opened(&mut windows).is_empty());
     assert_eq!(windows.meta.as_ref().map(|meta| meta.card_nfc), Some(false));
 }

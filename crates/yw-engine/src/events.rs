@@ -159,6 +159,12 @@ pub enum KeyJob {
         /// Password.
         password: Zeroizing<Vec<u8>>,
     },
+    /// `Vault::check_password` alone (2026-12-09 A6-4 review): the W03 of NFC signing's `켜기`
+    /// (`Purpose::CardNfcOn`), answered by [`KeyOutcome::PasswordChecked`].
+    CheckPassword {
+        /// Password.
+        password: Zeroizing<Vec<u8>>,
+    },
     /// "개인키로 시작하기": hold the password and the key text, parse the key and report the
     /// address to confirm (no vault is written).
     PreviewKeyStart {
@@ -711,6 +717,7 @@ impl KeyJob {
             Self::ImportPrivateKey { .. } => "ImportPrivateKey",
             Self::RemoveRawKey { .. } => "RemoveRawKey",
             Self::RecoverFromPrev { .. } => "RecoverFromPrev",
+            Self::CheckPassword { .. } => "CheckPassword",
             Self::PreviewKeyStart { .. } => "PreviewKeyStart",
             Self::DiscardKeyStart { .. } => "DiscardKeyStart",
             Self::CommitKeyStart => "CommitKeyStart",
@@ -913,6 +920,8 @@ pub enum KeyOutcome {
     RawKeyImported(Result<(RecordId, Address), VaultError>),
     /// Raw key removed.
     RawKeyRemoved(Result<RecordId, VaultError>),
+    /// [`KeyJob::CheckPassword`]'s answer (2026-12-09 A6-4 review).
+    PasswordChecked(Result<(), VaultError>),
     /// "개인키로 시작하기" preview: the address to confirm.
     KeyStartPreview(Result<ImportPreview, KeyError>),
     /// "개인키로 시작하기" committed (key-only vault created and unlocked).

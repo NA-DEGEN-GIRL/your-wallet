@@ -2426,3 +2426,89 @@ fn the_person_or_the_bound_stops_a_tap_job_before_the_pin() {
         assert!(job_names(&app).is_empty(), "nothing signed or retried");
     }
 }
+
+/// 2026-12-09 A6-4 review (spec/10 §9.2, spec/05 §4.5, spec/15 §10): a site's stop decides the
+/// end of a one-tap job it stopped, whatever the wallet's own stop does around it. A revoke while
+/// the job waits for the card, then the step's 120 s bound before the stopped job's end (or the
+/// person's `YubiKey 기다림 취소` before the revoke), still ends the step with the revoke's 4100
+/// and its notice, never the expiry's -32603 or the cancel's 4001, and nothing is signed.
+#[test]
+fn a_site_stop_wins_over_the_bound_and_the_persons_stop() {
+    use yw_core::yubikey::{CardError, TransportFault};
+    use yw_engine::cmd::{Cmd, CorePress, Press};
+    use yw_engine::events::{EvmSigned, KeyJob, KeyOutcome, KeyResult, SignFailure};
+    use yw_engine::form::PressInput;
+    use yw_engine::wallet::app_browser::SignWaiter;
+    use yw_engine::wallet::app_card::T_CARD_SITE_REVOKED;
+    use yw_engine::yubikey::CardJobError;
+    for person_first in [false, true] {
+        let mut app = app(true);
+        app.services_mut().card_tap = true;
+        let (events, frames, conn) = recorded(&mut app);
+        let origin = BrowserOrigin::parse("https://app.example").unwrap();
+        let core = core(&app);
+        core.upsert_grant(evm_grant());
+        let site = queued_sol_tx(&app, &events, conn, 1);
+        let ticket = app.push_sign_waiter(SignWaiter::Tx(site.reply, evm_signer()));
+        app.evm
+            .slots
+            .push((yw_core::evm::chain::SEPOLIA, evm_account()));
+        app.dispatch_evm_sign(ticket, approved_card_tx(), card_tx_info(), false);
+        let id = app.card_waiting_id().unwrap();
+        let _ = job_names(&app);
+        app.card_submit(id, yw_core::secret::Zeroizing::new(b"135790".to_vec()));
+        let approved = std::iter::from_fn(|| {
+            (!app.key_queue.is_empty())
+                .then(|| app.key_queue.pop())
+                .flatten()
+        })
+        .find_map(|(_, job)| match job {
+            KeyJob::SignEvmCard { approved, .. } => Some(approved),
+            _ => None,
+        })
+        .expect("SignEvmCard");
+        if person_first {
+            app.on_cmd(Cmd::Press {
+                press: Press::Core(CorePress::CardStop),
+                input: PressInput::default(),
+            });
+            assert!(app.key_queue.card_stop_asked());
+        }
+        app.disconnect_site(&origin);
+        assert!(app.key_queue.card_stop_asked(), "person {person_first}");
+        // The bound comes before the stopped job's end.
+        app.card_tick(u64::MAX);
+        assert!(answers(&frames).is_empty());
+        let no_card = CardJobError::Card(CardError::Transport(TransportFault::NoCard));
+        let epoch = app.lock_epoch();
+        let banners = app.banners.len();
+        app.on_key_result(KeyResult {
+            epoch,
+            outcome: KeyOutcome::CardUnused(approved, no_card),
+        });
+        assert!(!app.key_queue.card_stop_asked());
+        assert!(app.card.step.is_none(), "person {person_first}");
+        assert_eq!(
+            answers(&frames),
+            vec![Err(ProviderError::Unauthorized)],
+            "person {person_first}"
+        );
+        assert_eq!(app.info.as_deref(), Some(T_CARD_SITE_REVOKED));
+        app.on_key_result(KeyResult {
+            epoch,
+            outcome: KeyOutcome::SignedEvm(EvmSigned {
+                ticket,
+                result: Err(SignFailure::Card(no_card)),
+            }),
+        });
+        assert_eq!(app.banners.len(), banners, "no card-error or expiry band");
+        assert_eq!(app.info.as_deref(), Some(T_CARD_SITE_REVOKED));
+        assert!(answers(&frames).is_empty());
+        assert!(app.evm.signing.is_empty());
+        assert_eq!(
+            job_names(&app),
+            vec!["SaveMeta"],
+            "nothing signed or retried"
+        );
+    }
+}

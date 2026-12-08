@@ -3241,7 +3241,7 @@
 | RESULT_VAULT_FAILED | YubiKey는 바뀌었지만 지갑의 슬롯 표를 고치지 못했습니다: {0} | The YubiKey changed, but the wallet's slot table could not be updated: {0} |
 | RESULT_RESET_PINS | 초기화한 애플릿의 PIN은 공장 기본값입니다(OpenPGP 123456 / 12345678, PIV 123456 / 12345678). 다시 쓰려면 등록한 뒤 'PIN 설정'에서 바꾸세요. | The PINs of a reset applet are the factory defaults (OpenPGP 123456 / 12345678, PIV 123456 / 12345678). To use it again, enrol it and change them in 'Set PIN'. |
 | NFC_TITLE | NFC 서명 | NFC signing |
-| NFC_HELP | 켜면 서명할 때 YubiKey를 휴대폰 뒷면에 대어(NFC) 쓸 수 있습니다. 꺼져 있으면 USB-C로 연결한 YubiKey만 씁니다. 등록·슬롯 구성·초기화·PIN 변경도 같습니다. | When on, the YubiKey can be held to the back of the phone (NFC) when signing. When off, only a YubiKey connected by USB-C is used. Enrolment, slot changes, resets and PIN changes follow the same rule. |
+| NFC_HELP | 켜면 서명할 때(카드 읽기와 PIN 확인도) YubiKey를 휴대폰 뒷면에 대어(NFC) 쓸 수 있습니다. 꺼져 있으면 USB-C로 연결한 YubiKey만 씁니다. 등록·슬롯 구성·초기화와 PIN·PUK·관리 키 변경은 비밀 값이 암호화되지 않은 채 가지 않도록 켜져 있어도 늘 USB-C로만 합니다. | When on, the YubiKey can be held to the back of the phone (NFC) when signing (and to read the card or check a PIN). When off, only a YubiKey connected by USB-C is used. Enrolment, slot changes, resets and PIN, PUK or management-key changes always need USB-C, even when this is on, so that their secrets never go unencrypted. |
 | NFC_RISK | NFC에서는 PIN이 암호화되지 않은 채 YubiKey로 갑니다. 가까이 있는 다른 장치가 들을 수 있고, 탭 한 번이 무엇에 쓰이는지 YubiKey가 보여 주지 않습니다. 회사가 NFC를 막은(Restricted NFC) YubiKey와 FIPS 모델은 NFC로 쓸 수 없을 수 있습니다. | Over NFC the PIN goes to the YubiKey unencrypted: a device nearby may hear it, and the YubiKey does not show what a tap is used for. A YubiKey with Restricted NFC and FIPS models may not work over NFC. |
 | NFC_STATE_ON | 켜짐: NFC 또는 USB-C | On: NFC or USB-C |
 | NFC_STATE_OFF | 꺼짐: USB-C만 (기본값) | Off: USB-C only (default) |
@@ -3656,7 +3656,7 @@
 | TAP_NFC_ON | PIN을 낸 뒤 YubiKey를 휴대폰 뒷면에 대거나(NFC) USB-C로 연결하세요. | After you submit the PIN, hold the YubiKey to the back of the phone (NFC) or connect it by USB-C. |
 | TAP_NFC_OFF | PIN을 낸 뒤 YubiKey를 USB-C로 연결하세요. NFC 서명은 꺼져 있습니다(설정 → YubiKey). | After you submit the PIN, connect the YubiKey by USB-C. NFC signing is off (Settings → YubiKey). |
 | TAP_UNCONFIRMED | 이 휴대폰의 YubiKey 연결(NFC·USB-C)은 아직 실제 카드로 확인하지 않았습니다. | YubiKey over NFC and USB-C on this phone has not been checked with a real card yet. |
-| WAIT_BAND | YubiKey를 기다리는 중입니다. 승인 뒤 120초가 지나면 서명하지 않고 끝냅니다. | Waiting for the YubiKey. 120 s after the approval it ends without signing. |
+| WAIT_BAND | YubiKey를 기다리는 중입니다. 승인 뒤 120초 안에 YubiKey에 닿지 않으면 서명하지 않고 끝냅니다(PIN이 이미 YubiKey에 갔다면 서명이 끝납니다). | Waiting for the YubiKey. If it is not reached within 120 s of the approval, the wait ends without signing (if the PIN already reached the YubiKey, the signing finishes). |
 | WAIT_STOP | YubiKey 기다림 취소 | Stop waiting for the YubiKey |
 | WAIT_STOPPING | 멈추는 중… PIN이 이미 YubiKey에 갔다면 서명이 끝납니다. | Stopping… If the PIN already reached the YubiKey, the signing finishes. |
 | TOUCH_PER_INPUT | YubiKey가 깜박일 때마다 터치하세요 — 모두 {0}회(입력마다 한 번) | Touch the YubiKey each time it blinks — {0} times in all (once per input) |

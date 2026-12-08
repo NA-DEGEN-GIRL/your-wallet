@@ -202,9 +202,11 @@ pub mod text {
         TAP_UNCONFIRMED = "이 휴대폰의 YubiKey 연결(NFC·USB-C)은 아직 실제 카드로 확인하지 않았습니다."
             / "YubiKey over NFC and USB-C on this phone has not been checked with a real card yet.";
         /// The header band while a one-tap job waits for the card (2026-12-09 A6-4, spec/10
-        /// §9.2, spec/15 §10).
-        WAIT_BAND = "YubiKey를 기다리는 중입니다. 승인 뒤 120초가 지나면 서명하지 않고 끝냅니다."
-            / "Waiting for the YubiKey. 120 s after the approval it ends without signing.";
+        /// §9.2, spec/15 §10). 2026-12-09 A6-4 review: says that a PIN already sent finishes;
+        /// before, "120 s after the approval it ends without signing", which a job past its
+        /// VERIFY at the bound does not do (spec/10 §10).
+        WAIT_BAND = "YubiKey를 기다리는 중입니다. 승인 뒤 120초 안에 YubiKey에 닿지 않으면 서명하지 않고 끝냅니다(PIN이 이미 YubiKey에 갔다면 서명이 끝납니다)."
+            / "Waiting for the YubiKey. If it is not reached within 120 s of the approval, the wait ends without signing (if the PIN already reached the YubiKey, the signing finishes).";
         /// The band's button.
         WAIT_STOP = "YubiKey 기다림 취소" / "Stop waiting for the YubiKey";
         /// The band once the stop was asked: a job past its PIN finishes (spec/10 §10).
@@ -1404,7 +1406,9 @@ impl Wallet {
     }
 
     /// Settings → `YubiKey` `NFC 서명` `켜기`/`끄기` (2026-12-09 A6-4, spec/15 §10, §18 66, 116;
-    /// Android only): the sealed meta's switch, saved at once; the shell's switch follows.
+    /// Android only): the sealed meta's switch, saved at once; the shell's switch follows. Since
+    /// the 2026-12-09 A6-4 review `켜기` reaches this only after W03's password was checked
+    /// (`Purpose::CardNfcOn`, `KeyOutcome::PasswordChecked`); `끄기` at once.
     pub(crate) fn card_nfc_set(&mut self, on: bool) {
         if self.services.card_nfc.is_none() || !matches!(self.mode, AppMode::Unlocked { .. }) {
             return;
@@ -1562,7 +1566,10 @@ impl Wallet {
         let Some(step) = self.card.step.as_mut() else {
             return;
         };
-        if step.approved.is_some() || step.own_stop.is_some() {
+        // 2026-12-09 A6-4 review: a step its site already stopped (`site_stop`) is left to that
+        // stop, whose end answers the site (4100 / 4001 and the revoke notice); before, the 120 s
+        // bound reached before the job's end turned it into an expiry (-32603).
+        if step.approved.is_some() || step.own_stop.is_some() || step.site_stop {
             return;
         }
         step.own_stop = Some(why);
@@ -1788,15 +1795,9 @@ impl Wallet {
                 }),
             )],
         );
-        if step.own_stop.is_some() {
-            // The wallet stopped the job (2026-12-09 A6-4): nothing was signed. The step ends
-            // when the job's failure comes (`card_filter`), which is then not shown.
-            drop(approved);
-            step.site_stop = false;
-            step.swallow_failure = true;
-            self.key_queue.card_go();
-            return;
-        }
+        // 2026-12-09 A6-4 review: the site's stop is decided first, so a revoke or page cancel
+        // after the person's own stop still answers the site with its own end (4100 / 4001 and
+        // the revoke notice); before, the wallet's stop was checked first and won.
         if step.site_stop {
             // The job stopped for its site (2026-12-08 A6-2): the step ends as one waiting for
             // its PIN would, whatever its deadline or error (nothing was signed).
@@ -1813,8 +1814,21 @@ impl Wallet {
             let Some(approved) = step.approved.take() else {
                 return;
             };
+            if step.own_stop.is_some() {
+                // The wallet stopped it too: it ends with the job's failure (`card_filter`).
+                drop(approved);
+                return;
+            }
             step.swallow_failure = false;
             self.card_unused_retry(approved, error, now);
+            return;
+        }
+        if step.own_stop.is_some() {
+            // The wallet stopped the job (2026-12-09 A6-4): nothing was signed. The step ends
+            // when the job's failure comes (`card_filter`), which is then not shown.
+            drop(approved);
+            step.swallow_failure = true;
+            self.key_queue.card_go();
             return;
         }
         self.card_unused_retry(approved, error, now);

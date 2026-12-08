@@ -401,8 +401,10 @@ yw_core::texts! {
         / "The PINs of a reset applet are the factory defaults (OpenPGP 123456 / 12345678, PIV 123456 / 12345678). To use it again, enrol it and change them in 'Set PIN'.";
     // ----- NFC signing (2026-12-09 A6-4, spec/15 §10, §18 66, 116; Android only) -------------
     NFC_TITLE = "NFC 서명" / "NFC signing";
-    NFC_HELP = "켜면 서명할 때 YubiKey를 휴대폰 뒷면에 대어(NFC) 쓸 수 있습니다. 꺼져 있으면 USB-C로 연결한 YubiKey만 씁니다. 등록·슬롯 구성·초기화·PIN 변경도 같습니다."
-        / "When on, the YubiKey can be held to the back of the phone (NFC) when signing. When off, only a YubiKey connected by USB-C is used. Enrolment, slot changes, resets and PIN changes follow the same rule.";
+    // 2026-12-09 A6-4 review: enrolment and the other writes are USB-C only whatever the switch
+    // says (`Reach::Contact`, `ERR_NFC_REFUSED`); before, this said they followed the switch.
+    NFC_HELP = "켜면 서명할 때(카드 읽기와 PIN 확인도) YubiKey를 휴대폰 뒷면에 대어(NFC) 쓸 수 있습니다. 꺼져 있으면 USB-C로 연결한 YubiKey만 씁니다. 등록·슬롯 구성·초기화와 PIN·PUK·관리 키 변경은 비밀 값이 암호화되지 않은 채 가지 않도록 켜져 있어도 늘 USB-C로만 합니다."
+        / "When on, the YubiKey can be held to the back of the phone (NFC) when signing (and to read the card or check a PIN). When off, only a YubiKey connected by USB-C is used. Enrolment, slot changes, resets and PIN, PUK or management-key changes always need USB-C, even when this is on, so that their secrets never go unencrypted.";
     NFC_RISK = "NFC에서는 PIN이 암호화되지 않은 채 YubiKey로 갑니다. 가까이 있는 다른 장치가 들을 수 있고, 탭 한 번이 무엇에 쓰이는지 YubiKey가 보여 주지 않습니다. 회사가 NFC를 막은(Restricted NFC) YubiKey와 FIPS 모델은 NFC로 쓸 수 없을 수 있습니다."
         / "Over NFC the PIN goes to the YubiKey unencrypted: a device nearby may hear it, and the YubiKey does not show what a tap is used for. A YubiKey with Restricted NFC and FIPS models may not work over NFC.";
     NFC_STATE_ON = "켜짐: NFC 또는 USB-C" / "On: NFC or USB-C";
