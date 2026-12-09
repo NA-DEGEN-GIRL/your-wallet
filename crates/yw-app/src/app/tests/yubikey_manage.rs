@@ -435,6 +435,101 @@ fn yubikey_clear_our_slots_and_applet_resets() {
     assert!(h.app.card.records.is_empty());
 }
 
+/// 2026-12-10 A6-5 review (spec/10 §15.2, spec/15 §18 118 (5)): with the Android shell's NFC
+/// switch, a clear that asks no card PIN (here the `OpenPGP` factory reset) asks the wallet
+/// password first: nothing reaches the card before the key worker checked it, a wrong password
+/// changes nothing, and the right one runs the reset for the card and plan it was asked for. A
+/// clear of our slots keeps its PIN windows only (no password).
+#[test]
+fn on_android_an_applet_reset_asks_the_password_first() {
+    let (mut h, cards) = card_harness("yk-clear-pw", 8_900_021);
+    let mut seen = YkSeen::default();
+    about_wallet(&mut h);
+    h.app.services_mut().card_nfc = Some(yw_engine::yubikey::NfcSwitch::new());
+    h.app.on_command(yk::SECTION_YUBIKEY);
+    h.pump();
+    h.app.on_command(yk::ENROL_START);
+    wizard_import(&mut h, &mut seen, true);
+    finish_result(&mut h, yk::FINISH);
+    yk_pump(&mut h, &mut seen);
+    cards.lock().unwrap()[0].log.clear();
+    h.app.on_command(yk::CLEAR_BASE);
+    h.app.on_command(yk::CLEAR_PGP_TOGGLE);
+    h.app.on_command(yk::CLEAR_PGP_RESET);
+    h.app.yk_manage_set_text(
+        yw_engine::form::EditField::YkClearConfirm,
+        CLEAR_WORD.to_owned(),
+    );
+    // `비우기` opens the password window (headless: the attempt, `create_secret`, counts; the
+    // window itself cannot open, so the test puts its session back to answer it).
+    let serial = h.app.secret_serial();
+    h.app.on_command(yk::CLEAR_RUN);
+    assert_eq!(h.app.secret_serial(), serial + 1);
+    assert!(
+        h.app.key_queue.is_empty(),
+        "no card job before the password"
+    );
+    assert_eq!(clear_step(&h), Some(ClearStep::Choose));
+    let asked = Purpose::CardClear {
+        serial: 8_900_021,
+        plan: yw_core::yubikey::manage::ClearPlan {
+            openpgp: Some(yw_core::yubikey::manage::ClearMethod::Reset),
+            piv: None,
+        },
+    };
+    h.app
+        .set_secret_session(Some(yw_engine::testkit::secret_session(
+            serial + 1,
+            yw_engine::secret::SecretKind::ConfirmPassword,
+            asked,
+            false,
+        )));
+    h.app.mark_secret_shown();
+    // A wrong password: nothing reaches the card.
+    h.submit(asked, &[super::WRONG]);
+    yk_pump(&mut h, &mut seen);
+    assert_eq!(clear_step(&h), Some(ClearStep::Choose));
+    assert!(
+        cards.lock().unwrap()[0].log.is_empty(),
+        "the card untouched"
+    );
+    // The right one: the reset runs.
+    h.submit(asked, &[super::WALLET_PW]);
+    yk_pump(&mut h, &mut seen);
+    assert_eq!(clear_step(&h), Some(ClearStep::Result));
+    {
+        let card = &cards.lock().unwrap()[0];
+        assert!(card.log.iter().any(|header| header[1] == 0xE6));
+        assert!(card.log.iter().any(|header| header[1] == 0x44));
+    }
+    // The Solana PIV slot is left (OpenPGP only was reset).
+    assert!(
+        record(&h, 8_900_021)
+            .slots
+            .iter()
+            .all(|slot| matches!(slot.slot, CardSlot::Piv(_)))
+    );
+    finish_result(&mut h, yk::MANAGE_DONE);
+    yk_pump(&mut h, &mut seen);
+    // Our slots only: the PIV PIN window, no password.
+    h.app.on_command(yk::CLEAR_BASE);
+    h.app.on_command(yk::CLEAR_PIV_TOGGLE);
+    h.app.yk_manage_set_text(
+        yw_engine::form::EditField::YkClearConfirm,
+        CLEAR_WORD.to_owned(),
+    );
+    let serial = h.app.secret_serial();
+    h.app.on_command(yk::CLEAR_RUN);
+    assert_eq!(h.app.secret_serial(), serial + 1);
+    assert!(h.app.key_queue.is_empty());
+    h.submit(Purpose::YubiKey(YkPurpose::ClearPivPin), &[b"123456"]);
+    yk_pump(&mut h, &mut seen);
+    assert_eq!(clear_step(&h), Some(ClearStep::Result));
+    assert!(
+        cards.lock().unwrap()[0].piv_keys.is_empty(),
+        "our slot cleared after the PIV PIN alone"
+    );
+}
 /// Every fixed text of a `YubiKey` screen: item texts, labels, card titles, steps and controls.
 fn english_texts(items: &[crate::ui::main_window::Item]) -> Vec<String> {
     use crate::ui::main_window::Item;

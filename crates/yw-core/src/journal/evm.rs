@@ -607,6 +607,12 @@ pub enum NonceBlock {
     },
     /// `pending != latest`: a transaction sent elsewhere is pending.
     ExternalPending,
+    /// The node's `latest` count is not past a nonce the journal saw included (2026-12-10 A6-5
+    /// review): the node is behind, and signing would reuse that nonce.
+    NodeBehind {
+        /// The highest included nonce of the journal.
+        nonce: u64,
+    },
 }
 
 impl NonceBlock {
@@ -618,6 +624,9 @@ impl NonceBlock {
                 warning_text(E06, text::IN_FLIGHT.fill(lang, [&nonce.to_string()]))
             }
             Self::ExternalPending => warning_text(E06, text::EXTERNAL_PENDING.get(lang).to_owned()),
+            Self::NodeBehind { nonce } => {
+                warning_text(E06, text::NODE_BEHIND.fill(lang, [&nonce.to_string()]))
+            }
         }
     }
 }
@@ -634,25 +643,55 @@ pub mod text {
         IN_FLIGHT(1) = "진행 중인 거래가 있습니다 (nonce {0})" / "A transaction is in progress (nonce {0})";
         EXTERNAL_PENDING = "이 계정에서 다른 곳으로 보낸 대기 중 거래가 있습니다"
             / "A pending transaction was sent from this account elsewhere";
+        NODE_BEHIND(1) = "RPC 노드가 이 계정의 확정된 거래(nonce {0})를 아직 모릅니다. 잠시 뒤 다시 시도하세요"
+            / "The RPC node does not know this account's confirmed transaction (nonce {0}) yet. Try again shortly";
         JOURNAL_FULL = "거래 저널 공간이 부족합니다" / "The transaction journal is full";
         CANCEL_ROW = "거래 취소" / "Transaction cancelled";
         RECORD_CORRUPT = "저널 손상" / "Journal damaged";
     }
 }
 
-/// The nonce of a new transaction (§3.6): blocked by an in-flight record or by `pending !=
-/// latest`, otherwise `latest`.
+/// The highest nonce of an `Included` or `Finalized` record of `(chain_id, account)`, if any
+/// (§3.6, 2026-12-10 A6-5 review): the chain's `latest` count must be past it.
+#[must_use]
+pub fn settled_nonce(records: &[EvmRecord], chain_id: u64, account: &Address) -> Option<u64> {
+    records
+        .iter()
+        .filter(|record| {
+            record.chain_id == chain_id
+                && record.account == *account
+                && matches!(record.state, TxState::Included | TxState::Finalized)
+        })
+        .map(|record| record.nonce)
+        .max()
+}
+
+/// The nonce of a new transaction (§3.6): blocked by an in-flight record, by a node whose
+/// `latest` count is not past a nonce the journal saw included (`settled`, [`settled_nonce`]), or
+/// by `pending != latest`, otherwise `latest`.
+///
+/// 2026-12-10 (A6-5 review): the `settled` check. Before, a node behind the journal (a lagging
+/// node of a balanced endpoint, a restarted test node) answered a nonce the journal had already
+/// seen included, and the wallet signed it again: the same send with the same fees gave the same
+/// bytes, the node knew the hash, and the second approval was reported as sent although no
+/// second payment could happen.
 ///
 /// # Errors
 ///
 /// [`NonceBlock`].
 pub const fn plan_nonce(
     in_flight: Option<u64>,
+    settled: Option<u64>,
     latest: u64,
     pending: u64,
 ) -> Result<u64, NonceBlock> {
     if let Some(nonce) = in_flight {
         return Err(NonceBlock::InFlight { nonce });
+    }
+    if let Some(nonce) = settled
+        && latest <= nonce
+    {
+        return Err(NonceBlock::NodeBehind { nonce });
     }
     if pending != latest {
         return Err(NonceBlock::ExternalPending);

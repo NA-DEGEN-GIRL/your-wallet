@@ -14,7 +14,7 @@ use super::evm::{
     ActivityStatus, EvmEntries, EvmRecord, FLAG_MANUAL_RESEND, FLAG_RPC_HASH_MISMATCH,
     FLAG_USER_DISCARDED, GroupKey, NonceBlock, ReceiptStatus, RecordError, Role, Transition,
     TxState, apply, apply_to_plain, group_activity, groups, in_flight, latest_candidate, make_room,
-    plan_nonce, push_record, room_after_cleanup, take_expired, transfer_summary,
+    plan_nonce, push_record, room_after_cleanup, settled_nonce, take_expired, transfer_summary,
 };
 use super::{Entry, EntryKind, JournalError, JournalPlain, MAX_ENTRIES, PLAIN_MAGIC};
 use crate::error::VaultError;
@@ -601,12 +601,36 @@ fn corrupt_bodies_are_kept_verbatim() {
 
 #[test]
 fn nonce_rule_and_e06_texts() {
-    assert_eq!(plan_nonce(None, 4, 4), Ok(4));
+    assert_eq!(plan_nonce(None, None, 4, 4), Ok(4));
     assert_eq!(
-        plan_nonce(Some(3), 3, 4),
+        plan_nonce(Some(3), None, 3, 4),
         Err(NonceBlock::InFlight { nonce: 3 })
     );
-    assert_eq!(plan_nonce(None, 4, 5), Err(NonceBlock::ExternalPending));
+    assert_eq!(
+        plan_nonce(None, None, 4, 5),
+        Err(NonceBlock::ExternalPending)
+    );
+    // 2026-12-10 A6-5 review: a node whose `latest` is not past the journal's highest included
+    // nonce is behind (it would hand out that nonce again); one past it is not.
+    assert_eq!(plan_nonce(None, Some(3), 4, 4), Ok(4));
+    assert_eq!(
+        plan_nonce(None, Some(3), 3, 3),
+        Err(NonceBlock::NodeBehind { nonce: 3 })
+    );
+    assert_eq!(
+        plan_nonce(None, Some(3), 0, 0),
+        Err(NonceBlock::NodeBehind { nonce: 3 })
+    );
+    assert_eq!(
+        plan_nonce(Some(4), Some(3), 3, 3),
+        Err(NonceBlock::InFlight { nonce: 4 })
+    );
+    assert_eq!(
+        NonceBlock::NodeBehind { nonce: 3 }
+            .warning(crate::lang::Lang::Ko)
+            .text,
+        "RPC 노드가 이 계정의 확정된 거래(nonce 3)를 아직 모릅니다. 잠시 뒤 다시 시도하세요"
+    );
     let warning = NonceBlock::InFlight { nonce: 3 }.warning(crate::lang::Lang::Ko);
     assert_eq!(warning.rule, E06);
     assert_eq!(warning.text, "진행 중인 거래가 있습니다 (nonce 3)");
@@ -811,6 +835,30 @@ fn a_second_record_of_one_hash_is_moved_by_its_own_state() {
     assert_eq!(records[1].updated_unix_ms, T0 + 72_000);
     // Nothing is left to move: the same receipt again changes nothing.
     assert_eq!(apply_to_plain(&mut plain, &receipt(T0 + 80_000)), 0);
+    // 2026-12-10 A6-5 review: both records are one nonce group, and that group leaves the journal
+    // as one activity row (the second approval leaves no row of its own, spec/03 §5.2).
+    let records = EvmEntries::from_plain(&plain).records();
+    let grouped = groups(&records);
+    assert_eq!(grouped.len(), 1);
+    let rows = group_activity(crate::lang::Lang::Ko, &grouped[0].1).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, ActivityStatus::Succeeded);
+    // And a node still at nonce 0 is behind this journal: a new send is refused before signing
+    // (§3.6), so the same bytes are not signed a third time.
+    assert_eq!(
+        settled_nonce(&records, 11_155_111, &signer.account),
+        Some(0)
+    );
+    assert_eq!(settled_nonce(&records, 1, &signer.account), None);
+    assert_eq!(
+        plan_nonce(
+            in_flight(&records, 11_155_111, &signer.account),
+            settled_nonce(&records, 11_155_111, &signer.account),
+            0,
+            0
+        ),
+        Err(NonceBlock::NodeBehind { nonce: 0 })
+    );
 }
 
 #[test]

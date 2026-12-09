@@ -34,7 +34,7 @@ use yw_core::evm::simulate::{
 use yw_core::evm::tx::{AccessListItem, Eip1559Tx, MAX_SIGNED_TX_BYTES, SIGNATURE_OVERHEAD};
 use yw_core::journal::evm::{
     EvmRecord, MAX_CANDIDATES, NonceBlock, Role, Transition, apply, groups, in_flight,
-    journal_full_warning, latest_candidate, plan_nonce,
+    journal_full_warning, latest_candidate, plan_nonce, settled_nonce,
 };
 use yw_core::lang::Lang;
 use yw_core::vault::EvmKeySource;
@@ -829,8 +829,11 @@ fn nonce_step(
     let Some(target) = &job.replace else {
         let pending = rpc::transaction_count(client, url, &job.account, "pending")
             .map_err(PrepareFailure::rpc(lang))?;
+        // 2026-12-10 A6-5 review (spec/03 §3.6): also refused while the node's `latest` is not
+        // past a nonce the journal saw included (`NonceBlock::NodeBehind`).
         let nonce = plan_nonce(
             in_flight(records, job.chain.info.chain_id, &job.account),
+            settled_nonce(records, job.chain.info.chain_id, &job.account),
             latest,
             pending,
         )

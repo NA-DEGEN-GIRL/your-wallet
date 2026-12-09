@@ -387,10 +387,12 @@ reconcile(chain, account)                      // §5.4: 저널의 미종결 레
 if journal.has_non_terminal(chain, account) → E06 "진행 중인 거래가 있습니다 (nonce N)"
 latest  = eth_getTransactionCount(account, "latest")
 pending = eth_getTransactionCount(account, "pending")
+if latest <= journal.max_included_nonce(chain, account) → E06 "RPC 노드가 이 계정의 확정된 거래(nonce N)를 아직 모릅니다. 잠시 뒤 다시 시도하세요"
 if pending != latest → E06 "이 계정에서 다른 곳으로 보낸 대기 중 거래가 있습니다"
 nonce = latest
 ```
 
+- **노드가 저널보다 뒤**(2026-12-10 A6-5 검토, 주인 위임 결정(2026-11-26), [15] §18 118 (1)): `max_included_nonce`는 저널에 남은 그 (chain, account)의 `Included`/`Finalized` 레코드 nonce 가운데 가장 큰 것이다(`journal::evm::settled_nonce`, `NonceBlock::NodeBehind`). 노드의 `latest`가 그것을 넘지 못하면 노드가 뒤처진 것이므로(부하 분산된 노드의 하나, 다시 띄운 시험 노드) 서명 전에 E06(TX-002)으로 막는다. 2026-12-10 전에는 그 nonce를 다시 받아 서명했다: 같은 보내기를 같은 수수료로 다시 하면 바이트가 같아 노드가 해시를 알고(`Rejected{known:true}` → `Broadcast`) 두 번째 승인이 보낸 것으로 보고됐지만 두 번째 지불은 일어날 수 없었다(A6-5 실험실에서 다시 띄운 모의 서버가 그렇게 같은 해시의 레코드 둘을 만들었다, §5.2). 잔여: 1 확인 거래가 재구성으로 빠지고 다시 포함되지 않거나(§4.5: 범위 밖) 시험넷이 처음부터 다시 시작하면(사용자 체인의 `다시 고정`), 그 레코드가 activity로 옮겨질 때까지(§5.4, 최대 7일) 그 계정의 새 거래가 이 E06으로 막힌다 — 서명하지 않는 쪽(닫힌 쪽)이다.
 - E06은 차단 창으로 보여 주고(창을 닫으면 4001), 앱 화면에서 속도 올리기·취소(§4.6)로 안내한다. dApp이 approve 직후 영수증을 기다리지 않고 swap을 보내면 두 번째 요청은 E06이 된다(D20의 의도된 결과).
 - 송신 슬롯: (chain, account)마다 승인 요청 생성부터 저널 `Signed` 기록 또는 거절·만료까지 슬롯 1개를 잡는다. 슬롯이 잡힌 동안 같은 (chain, account)의 새 `eth_sendTransaction`은 창 없이 -32002 `Transaction already pending.`([05](05-browser.md) §5 `TransactionPending`). 승인한 거래의 서명이 실패하거나 YubiKey 단계가 취소·만료·대체되면 그 거래의 (chain, account) 슬롯만 놓는다 — 다른 열린 승인의 슬롯은 그대로다(2026-11-09).
 
@@ -548,7 +550,7 @@ off  size  field
 | `Included`(이전 빌드가 남긴 레코드) | 다음 추적 라운드(§4.5) | `Finalized` |
 | `Finalized`/`Dropped`/`Replaced` | — | 종결 |
 
-**같은 해시의 레코드 둘(2026-12-10 A6-5).** 표의 사건은 그 해시의 레코드 가운데 그 행이 허락하는 상태의 레코드에 적용한다(`journal::evm::apply`: `Broadcast`·해시 불일치·수동 재전송은 `Signed`, 재전송·영수증은 `Signed`/`Broadcast`, `Finalized`는 `Included`). 같은 거래를 두 번 서명하면(노드가 저널이 이미 쓴 nonce를 답한 경우 — A6-5 실험실에서 다시 띄운 모의 서버가 그랬다) 해시가 같은 레코드가 둘 생긴다. 2026-12-10 전에는 그 해시의 첫 레코드에만 적용해, 첫 레코드가 이미 `Finalized`면 뒤의 열린 레코드가 영영 움직이지 않았고, 추적은 그 영수증을 찾을 때마다 저널 응답(`schedule_tracking(true)`)으로 곧바로 새 라운드를 열어 약 0.4초마다 영수증·체인 확인을 반복했다(`sp37`: 화면이 쉬지 않아 접근성 덤프가 실패). 이제 뒤의 레코드도 다음 라운드에 `Finalized`가 되고 그 뒤 같은 영수증은 아무것도 바꾸지 않는다(`journal::tests::a_second_record_of_one_hash_is_moved_by_its_own_state`). 두 레코드는 각자 activity 행이 된다.
+**같은 해시의 레코드 둘(2026-12-10 A6-5).** 표의 사건은 그 해시의 레코드 가운데 그 행이 허락하는 상태의 레코드에 적용한다(`journal::evm::apply`: `Broadcast`·해시 불일치·수동 재전송은 `Signed`, 재전송·영수증은 `Signed`/`Broadcast`, `Finalized`는 `Included`). 같은 거래를 두 번 서명하면(노드가 저널이 이미 쓴 nonce를 답한 경우 — A6-5 실험실에서 다시 띄운 모의 서버가 그랬다) 해시가 같은 레코드가 둘 생긴다. 2026-12-10 전에는 그 해시의 첫 레코드에만 적용해, 첫 레코드가 이미 `Finalized`면 뒤의 열린 레코드가 영영 움직이지 않았고, 추적은 그 영수증을 찾을 때마다 저널 응답(`schedule_tracking(true)`)으로 곧바로 새 라운드를 열어 약 0.4초마다 영수증·체인 확인을 반복했다(`sp37`: 화면이 쉬지 않아 접근성 덤프가 실패). 이제 뒤의 레코드도 다음 라운드에 `Finalized`가 되고 그 뒤 같은 영수증은 아무것도 바꾸지 않는다(`journal::tests::a_second_record_of_one_hash_is_moved_by_its_own_state`). (2026-12-10 A6-5 검토로 바로잡음) 두 레코드는 (chain, account, nonce)가 같아 **한 nonce 그룹**이고, 그룹이 저널을 떠날 때 activity 행 **하나**가 된다(첫 `Finalized` 레코드의 제목; 두 번째 승인은 제 행을 남기지 않음 — 같은 시험이 봄). 전에는 '두 레코드는 각자 activity 행이 된다'고 적었으나 코드가 그렇지 않았다. S11 결과 화면과 주소록의 받는 사람은 그 해시의 **마지막** 레코드(이 보내기가 커밋한 것)를 읽는다(전에는 첫 레코드라, 앞 레코드의 끝 상태를 보였다). 추적: 바뀐 것이 없는 저널 응답은 열린 그룹을 곧바로 다시 묻지 않는다(`schedule_tracking`의 `now_too`는 보기가 바뀐 응답에만; 라운드 자신의 간격(§4.5)이 남는다 — yw-engine `evm_tracking::a_journal_answer_that_changed_nothing_keeps_the_rounds_interval`). 전에는 모든 저널 응답이 곧바로 새 라운드를 열어, 아무것도 바꾸지 않는 전이 묶음이면 어떤 것이든 같은 고리가 됐다. 그리고 이런 레코드가 새로 생기는 길은 §3.6의 '노드가 저널보다 뒤' 검사가 서명 전에 막는다.
 
 ### 5.3 쓰기 순서
 

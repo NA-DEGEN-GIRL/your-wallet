@@ -1001,10 +1001,14 @@ impl Screen<'_> {
                 Tone::Success,
             ));
             items.push(Item::CardStart(None));
+            // 2026-12-10 A6-5 review (spec/03 §5.2): the newest record of the hash, the one this
+            // send committed last; before, the first, so a second record of one hash showed the
+            // earlier record's end state while its own was still open.
             let status = self
                 .evm
                 .records()
                 .iter()
+                .rev()
                 .find(|record| record.tx_hash == sent.tx_hash)
                 .map_or_else(
                     || {

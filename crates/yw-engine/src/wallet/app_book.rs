@@ -419,10 +419,12 @@ impl Wallet {
         match target {
             BookTarget::Evm => {
                 let sent = self.evm.sent?;
+                // The newest record of the hash (2026-12-10 A6-5 review, as the S11 result).
                 let record = self
                     .evm
                     .records()
                     .iter()
+                    .rev()
                     .find(|record| record.tx_hash == sent.tx_hash)?;
                 let tx = record.tx()?;
                 crate::flow::evm::form::tx_recipients(&tx)

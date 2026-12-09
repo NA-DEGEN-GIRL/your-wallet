@@ -707,6 +707,7 @@
 |---|---|---|
 | IN_FLIGHT | 진행 중인 거래가 있습니다 (nonce {0}) | A transaction is in progress (nonce {0}) |
 | EXTERNAL_PENDING | 이 계정에서 다른 곳으로 보낸 대기 중 거래가 있습니다 | A pending transaction was sent from this account elsewhere |
+| NODE_BEHIND | RPC 노드가 이 계정의 확정된 거래(nonce {0})를 아직 모릅니다. 잠시 뒤 다시 시도하세요 | The RPC node does not know this account's confirmed transaction (nonce {0}) yet. Try again shortly |
 | JOURNAL_FULL | 거래 저널 공간이 부족합니다 | The transaction journal is full |
 | CANCEL_ROW | 거래 취소 | Transaction cancelled |
 | RECORD_CORRUPT | 저널 손상 | Journal damaged |

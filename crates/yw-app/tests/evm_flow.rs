@@ -335,6 +335,45 @@ fn in_flight_record_blocks_with_e06_after_reconcile() -> TestResult {
     Ok(())
 }
 
+/// 2026-12-10 A6-5 review (spec/03 §3.6): a node whose `latest` count is not past a nonce the
+/// journal saw included is behind; the new transaction is refused before anything is simulated or
+/// signed (before, the wallet took that nonce again).
+#[test]
+fn a_node_behind_the_journal_blocks_with_e06() -> TestResult {
+    let mut record = besu_record()?;
+    record.state = TxState::Finalized;
+    let script = world(
+        4,
+        [0x44; 32],
+        vec![(
+            "eth_getTransactionCount",
+            Answer::Result(format!("\"0x{:x}\"", 819)),
+        )],
+    );
+    let rpc = fake(script);
+    let clock = FakeClock::at(1_790_000_100_000);
+    let mut prepare_job = job(besu_chain(), address(BESU_SENDER)?, send_intent()?);
+    prepare_job.records = vec![record];
+    let result = prepare(
+        &rpc.shared(),
+        &mut ChainCache::default(),
+        &prepare_job,
+        &clock,
+        &|_| {},
+    );
+    let PrepareOutcome::Failed(failure) = result.outcome else {
+        return Err("expected E06".into());
+    };
+    assert_eq!((failure.rule(), failure.code), (E06, ErrorCode::Tx002));
+    assert_eq!(
+        failure.warning.text,
+        "RPC 노드가 이 계정의 확정된 거래(nonce 819)를 아직 모릅니다. 잠시 뒤 다시 시도하세요"
+    );
+    assert_eq!(rpc.count("eth_simulateV1"), 0);
+    assert_eq!(rpc.count("eth_sendRawTransaction"), 0);
+    Ok(())
+}
+
 #[test]
 fn external_pending_and_journal_full_block_with_e06() -> TestResult {
     let clock = FakeClock::at(S2_UNIX_MS);

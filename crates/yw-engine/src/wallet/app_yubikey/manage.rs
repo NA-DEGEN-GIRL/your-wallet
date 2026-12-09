@@ -920,8 +920,19 @@ impl Wallet {
             && (flow.loss_ack || self.yk_clear_lost(flow).is_empty())
     }
 
-    /// `비우기`: the typed words, the PIN windows the methods need, then the job.
-    pub fn yk_clear_run(&mut self) {
+    /// `비우기`: the typed words, the PIN windows the methods need, then the job. `confirmed` is
+    /// the card and plan whose password W03 the key worker just checked (`Purpose::CardClear`;
+    /// `None` for the press).
+    ///
+    /// 2026-12-10 (A6-5 review, spec/10 §15.2, spec/15 §18 118 (5)): on Android (the shell's NFC
+    /// switch, `Services::card_nfc`) a clear that asks no card PIN — an applet's factory reset,
+    /// alone or with the other applet's reset — first asks the wallet password (W03) and runs
+    /// only when the answer is for this card and this plan. Before, the typed word `지우기` in a
+    /// plain main-screen edit was its only gate, and the A6-5 run filled that edit through an
+    /// accessibility service's `ACTION_SET_TEXT`: a service the person turned on could erase
+    /// every key of both applets of an attached card. A clear of our slots is gated by its
+    /// admin PIN or PIV PIN window (the app keyboard). Windows is unchanged.
+    pub fn yk_clear_run(&mut self, confirmed: Option<(u32, ClearPlan)>) {
         let (ready, lost) = match self.card.manage.as_ref() {
             Some(YkManage::Clear(flow)) => (
                 self.yk_clear_ready(flow),
@@ -949,6 +960,21 @@ impl Wallet {
             return;
         }
         flow.error = None;
+        let pin_window =
+            flow.openpgp == Some(ClearMethod::OurSlots) || flow.piv == Some(ClearMethod::OurSlots);
+        let asked = (flow.serial, flow.plan());
+        if self.services.card_nfc.is_some() && !pin_window && confirmed != Some(asked) {
+            let (serial, plan) = asked;
+            self.open_input(
+                SecretKind::ConfirmPassword,
+                crate::wallet::Purpose::CardClear { serial, plan },
+                false,
+            );
+            return;
+        }
+        let Some(flow) = self.clear_flow() else {
+            return;
+        };
         flow.admin_pin = None;
         if flow.openpgp == Some(ClearMethod::OurSlots) {
             let serial = flow.serial;
@@ -1435,7 +1461,7 @@ impl Wallet {
                 }
             }
             YkManagePress::ClearRun => {
-                self.yk_clear_run();
+                self.yk_clear_run(None);
                 return;
             }
             YkManagePress::ClearHow => {

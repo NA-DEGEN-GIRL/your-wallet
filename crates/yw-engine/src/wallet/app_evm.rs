@@ -892,8 +892,16 @@ impl Wallet {
                     self.banner(Some(ErrorCode::Vlt006), corrupt.to_owned());
                 }
                 seed_notes(&mut self.evm.notes, &view.records);
+                // 2026-12-10 A6-5 review (spec/03 §4.5, §5.2): only a journal answer that changed
+                // the view polls the open groups at once. Before, every answer did, also the
+                // worker's answer to a tracking round whose transitions changed nothing: that
+                // round's own interval (`RpcEvent::Tracked`) was overridden and the next round
+                // started at once, so any no-op transition set (the A6-5 journal with two records
+                // of one hash) looped about every 0.4 s and the screen was never idle. An unlock's
+                // first load (no view yet) and every real change still poll at once.
+                let changed = self.evm.journal.as_ref() != Some(&view);
                 self.evm.journal = Some(view);
-                self.schedule_tracking(true);
+                self.schedule_tracking(changed);
                 self.sol_schedule_tracking();
                 self.btc_journal_changed();
                 // 2026-11-20 (S4 P10a): after the answer of an open Bitcoin's controller asked
@@ -1328,7 +1336,8 @@ impl Wallet {
     }
 
     /// Ensures every open group is tracked; `now_too` polls them immediately (reconcile after
-    /// unlock, spec/03 §5.4).
+    /// unlock, spec/03 §5.4; since 2026-12-10, A6-5 review, a journal answer passes it only when
+    /// the view changed).
     pub fn schedule_tracking(&mut self, now_too: bool) {
         let now = self.clock.now_ms();
         let open: Vec<GroupKey> = self.open_groups().into_iter().map(|(key, _)| key).collect();

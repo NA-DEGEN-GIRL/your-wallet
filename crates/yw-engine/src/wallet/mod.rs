@@ -457,6 +457,17 @@ pub enum Purpose {
     /// 116 (1); Android only): turning on a transport that carries the PIN in clear asks the
     /// password, as the fingerprint switches do; `끄기` does not.
     CardNfcOn,
+    /// W03 of `YubiKey의 키 지우기` when no card PIN window follows (2026-12-10 A6-5 review,
+    /// spec/10 §15.2, spec/15 §18 118 (5); Android only): an applet's factory reset asks no PIN,
+    /// and a main-screen button and edit can be driven by an accessibility service the person
+    /// turned on, so the password is asked before the card is touched. Holds the card and the
+    /// plan it was asked for; the clear runs only for that same card and plan.
+    CardClear {
+        /// The card.
+        serial: u32,
+        /// What is cleared, and how.
+        plan: yw_core::yubikey::manage::ClearPlan,
+    },
 }
 
 /// A main-window banner (shown until dismissed; one per code).
@@ -2097,14 +2108,24 @@ impl Wallet {
             }
             // 2026-12-09 A6-4 review: NFC signing's `켜기` (`Purpose::CardNfcOn`); an answer
             // its W03 no longer waits for changes nothing.
-            KeyOutcome::PasswordChecked(Ok(())) => {
-                if self.secret_purpose() == Some(Purpose::CardNfcOn) {
+            // 2026-12-10 A6-5 review: and `YubiKey의 키 지우기` without a card PIN
+            // (`Purpose::CardClear`), which runs only for the card and plan its W03 was asked for.
+            KeyOutcome::PasswordChecked(Ok(())) => match self.secret_purpose() {
+                Some(Purpose::CardNfcOn) => {
                     self.close_secret();
                     self.card_nfc_set(true);
                 }
-            }
+                Some(Purpose::CardClear { serial, plan }) => {
+                    self.close_secret();
+                    self.yk_clear_run(Some((serial, plan)));
+                }
+                _ => {}
+            },
             KeyOutcome::PasswordChecked(Err(error)) => {
-                if self.secret_purpose() == Some(Purpose::CardNfcOn) {
+                if matches!(
+                    self.secret_purpose(),
+                    Some(Purpose::CardNfcOn | Purpose::CardClear { .. })
+                ) {
                     self.password_failure(error, now);
                 }
             }
@@ -3030,7 +3051,9 @@ impl Wallet {
                 let password = next();
                 self.bio_submit(action, password);
             }
-            Purpose::CardNfcOn => {
+            // 2026-12-10 A6-5 review: `Purpose::CardClear` the same way (the card is cleared only
+            // after the key worker checked the password).
+            Purpose::CardNfcOn | Purpose::CardClear { .. } => {
                 // 2026-12-09 A6-4 review: the switch turns on only after the key worker checked
                 // the password (`KeyOutcome::PasswordChecked`).
                 let password = next();
@@ -3134,6 +3157,7 @@ impl Wallet {
             }
             Purpose::ConfirmPassword(_)
             | Purpose::CardNfcOn
+            | Purpose::CardClear { .. }
             | Purpose::ShowRevealed
             | Purpose::ChangePassword
             | Purpose::ImportKey
