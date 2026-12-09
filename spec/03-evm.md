@@ -548,6 +548,8 @@ off  size  field
 | `Included`(이전 빌드가 남긴 레코드) | 다음 추적 라운드(§4.5) | `Finalized` |
 | `Finalized`/`Dropped`/`Replaced` | — | 종결 |
 
+**같은 해시의 레코드 둘(2026-12-10 A6-5).** 표의 사건은 그 해시의 레코드 가운데 그 행이 허락하는 상태의 레코드에 적용한다(`journal::evm::apply`: `Broadcast`·해시 불일치·수동 재전송은 `Signed`, 재전송·영수증은 `Signed`/`Broadcast`, `Finalized`는 `Included`). 같은 거래를 두 번 서명하면(노드가 저널이 이미 쓴 nonce를 답한 경우 — A6-5 실험실에서 다시 띄운 모의 서버가 그랬다) 해시가 같은 레코드가 둘 생긴다. 2026-12-10 전에는 그 해시의 첫 레코드에만 적용해, 첫 레코드가 이미 `Finalized`면 뒤의 열린 레코드가 영영 움직이지 않았고, 추적은 그 영수증을 찾을 때마다 저널 응답(`schedule_tracking(true)`)으로 곧바로 새 라운드를 열어 약 0.4초마다 영수증·체인 확인을 반복했다(`sp37`: 화면이 쉬지 않아 접근성 덤프가 실패). 이제 뒤의 레코드도 다음 라운드에 `Finalized`가 되고 그 뒤 같은 영수증은 아무것도 바꾸지 않는다(`journal::tests::a_second_record_of_one_hash_is_moved_by_its_own_state`). 두 레코드는 각자 activity 행이 된다.
+
 ### 5.3 쓰기 순서
 
 1. 서명·§4.3 검증 → 2. `Signed` 레코드 추가 후 저널 커밋(임시 파일 → FlushFileBuffers → MoveFileExW, spec §4.3) → 3. 커밋 성공 후에만 전송 → 4. 상태 바뀔 때마다 커밋.

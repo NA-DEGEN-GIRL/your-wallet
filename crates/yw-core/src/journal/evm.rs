@@ -759,15 +759,25 @@ const fn open(state: TxState) -> bool {
 )]
 pub fn apply(records: &mut [EvmRecord], transition: &Transition) -> Vec<usize> {
     let mut changed = Vec::new();
-    let position = |records: &[EvmRecord], hash: &[u8; 32]| {
-        records.iter().position(|record| record.tx_hash == *hash)
+    // 2026-12-10 A6-5 (spec/03 §5.2): the record a transition names is the one of its hash whose
+    // state the row allows. Before, the first record of the hash was taken: a journal holding two
+    // records of one hash (the same transaction signed twice, as when the node answered a nonce
+    // the journal had already used — the lab's restarted mock did) left the later, open record
+    // unchanged forever, and every tracking round found its receipt again and asked a new round
+    // at once (the A6-5 sp37 run: Included/Finalized and two chain checks about every 0.4 s, the
+    // screen never idle).
+    let position = |records: &[EvmRecord], hash: &[u8; 32], allowed: fn(&EvmRecord) -> bool| {
+        records
+            .iter()
+            .position(|record| record.tx_hash == *hash && allowed(record))
     };
     match *transition {
         Transition::Broadcast {
             tx_hash,
             at_unix_ms,
         } => {
-            if let Some(index) = position(records, &tx_hash)
+            if let Some(index) =
+                position(records, &tx_hash, |record| record.state == TxState::Signed)
                 && let Some(record) = records.get_mut(index)
                 && record.state == TxState::Signed
             {
@@ -784,7 +794,7 @@ pub fn apply(records: &mut [EvmRecord], transition: &Transition) -> Vec<usize> {
             tx_hash,
             at_unix_ms,
         } => {
-            if let Some(index) = position(records, &tx_hash)
+            if let Some(index) = position(records, &tx_hash, |record| open(record.state))
                 && let Some(record) = records.get_mut(index)
                 && open(record.state)
             {
@@ -796,7 +806,8 @@ pub fn apply(records: &mut [EvmRecord], transition: &Transition) -> Vec<usize> {
             tx_hash,
             at_unix_ms,
         } => {
-            if let Some(index) = position(records, &tx_hash)
+            if let Some(index) =
+                position(records, &tx_hash, |record| record.state == TxState::Signed)
                 && let Some(record) = records.get_mut(index)
                 && record.state == TxState::Signed
             {
@@ -810,8 +821,9 @@ pub fn apply(records: &mut [EvmRecord], transition: &Transition) -> Vec<usize> {
             tx_hash,
             at_unix_ms,
         } => {
-            if let Some(index) = position(records, &tx_hash)
-                && let Some(record) = records.get_mut(index)
+            if let Some(index) = position(records, &tx_hash, |record| {
+                record.state == TxState::Signed && !record.has_flag(FLAG_MANUAL_RESEND)
+            }) && let Some(record) = records.get_mut(index)
                 && record.state == TxState::Signed
                 && !record.has_flag(FLAG_MANUAL_RESEND)
             {
@@ -827,7 +839,7 @@ pub fn apply(records: &mut [EvmRecord], transition: &Transition) -> Vec<usize> {
             success,
             at_unix_ms,
         } => {
-            let Some(index) = position(records, &tx_hash) else {
+            let Some(index) = position(records, &tx_hash, |record| open(record.state)) else {
                 return changed;
             };
             let Some(key) = records
@@ -860,8 +872,9 @@ pub fn apply(records: &mut [EvmRecord], transition: &Transition) -> Vec<usize> {
             tx_hash,
             at_unix_ms,
         } => {
-            if let Some(index) = position(records, &tx_hash)
-                && let Some(record) = records.get_mut(index)
+            if let Some(index) = position(records, &tx_hash, |record| {
+                record.state == TxState::Included
+            }) && let Some(record) = records.get_mut(index)
                 && record.state == TxState::Included
             {
                 record.state = TxState::Finalized;

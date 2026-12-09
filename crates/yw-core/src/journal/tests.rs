@@ -750,6 +750,70 @@ fn one_confirmation_is_final_and_frees_the_nonce() {
 }
 
 #[test]
+fn a_second_record_of_one_hash_is_moved_by_its_own_state() {
+    // 2026-12-10 A6-5 (spec/03 §5.2): the same transaction signed twice (a node that answered a
+    // nonce the journal had already used) leaves two records of one hash. A transition moves the
+    // record of that hash whose state the row allows; before, the first (here Finalized) was
+    // taken, the open one never moved, and tracking asked a new round at once, forever.
+    let signer = Signer::new(15);
+    let mut plain = JournalPlain::default();
+    let tx = signer.tx(11_155_111, 0, 100, 0);
+    let first = signer.record(&tx, Role::Original, T0);
+    let second = signer.record(&tx, Role::Original, T0 + 60_000);
+    assert_eq!(first.tx_hash, second.tx_hash);
+    push_record(&mut plain, &first).unwrap();
+    let receipt = |at: u64| {
+        [
+            Transition::Included {
+                tx_hash: first.tx_hash,
+                block_number: 9,
+                block_hash: [9; 32],
+                success: true,
+                at_unix_ms: at,
+            },
+            Transition::Finalized {
+                tx_hash: first.tx_hash,
+                at_unix_ms: at,
+            },
+        ]
+    };
+    apply_to_plain(
+        &mut plain,
+        &[Transition::Broadcast {
+            tx_hash: first.tx_hash,
+            at_unix_ms: T0 + 1,
+        }],
+    );
+    assert_eq!(apply_to_plain(&mut plain, &receipt(T0 + 12_000)), 1);
+    push_record(&mut plain, &second).unwrap();
+    assert_eq!(
+        apply_to_plain(
+            &mut plain,
+            &[Transition::Broadcast {
+                tx_hash: second.tx_hash,
+                at_unix_ms: T0 + 60_001,
+            }],
+        ),
+        1
+    );
+    let records = EvmEntries::from_plain(&plain).records();
+    assert_eq!(records[0].state, TxState::Finalized);
+    assert_eq!(records[1].state, TxState::Broadcast);
+    // The next round's receipt finalizes the open record; the first keeps its own block.
+    assert_eq!(apply_to_plain(&mut plain, &receipt(T0 + 72_000)), 1);
+    let records = EvmEntries::from_plain(&plain).records();
+    assert!(
+        records
+            .iter()
+            .all(|record| record.state == TxState::Finalized)
+    );
+    assert_eq!(records[0].updated_unix_ms, T0 + 12_000);
+    assert_eq!(records[1].updated_unix_ms, T0 + 72_000);
+    // Nothing is left to move: the same receipt again changes nothing.
+    assert_eq!(apply_to_plain(&mut plain, &receipt(T0 + 80_000)), 0);
+}
+
+#[test]
 fn expired_terminal_groups_move_to_activity_after_seven_days() {
     let signer = Signer::new(11);
     let mut plain = JournalPlain::default();

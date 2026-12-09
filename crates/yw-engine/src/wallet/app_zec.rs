@@ -786,13 +786,25 @@ impl Wallet {
         let url = match self.zec_url() {
             Ok(url) => url,
             Err(code) => {
-                if review {
-                    self.zec.send_error = Some(code.text_in(self.settings.language));
+                // 2026-12-09 A6-5 (spec/12 §11): the timer's refresh lays the screen out again
+                // only when its line changed. Before, every tick of the Zcash tab with no RPC
+                // address (`zec_tick` sets no next time on this path) emitted a render: on
+                // Android a new screen model each 250 ms, so the tab's views were rebuilt without
+                // a stop (accessibility content events, no idle UI). A press (`review`, `새로고침`)
+                // lays out as before.
+                let text = code.text_in(self.settings.language);
+                let changed = if review {
+                    self.zec.send_error = Some(text);
+                    true
                 } else {
-                    self.zec.error = Some(code.text_in(self.settings.language));
-                }
+                    let changed = self.zec.error.as_deref() != Some(text.as_str());
+                    self.zec.error = Some(text);
+                    changed
+                };
                 self.zec.review_after = false;
-                self.refresh();
+                if changed {
+                    self.refresh();
+                }
                 return false;
             }
         };

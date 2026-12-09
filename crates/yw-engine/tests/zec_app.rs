@@ -1,5 +1,6 @@
 //! Zcash app layer (spec/12 §4, §12.3, spec/04 §6.1): node / Blockbook answer parsing, the
-//! `zcash` settings object and the meta `zcash` key round trips.
+//! `zcash` settings object and the meta `zcash` key round trips; since 2026-12-09 (A6-5) also the
+//! Zcash tab's timer with no RPC address (the wallet alone: no worker, file or network).
 
 use yw_core::zec::{ZecAccount, ZecKeySource, ZecNetwork};
 use yw_engine::settings::{Settings, ZecIndexer};
@@ -9,6 +10,18 @@ use yw_engine::zec::rpc::{
     parse_tx_status,
 };
 use yw_json::{Limits, Value};
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use yw_core::vault::FileKind;
+use yw_engine::apikeys::ApiKeys;
+use yw_engine::app_store::{AppStore, SealedRead};
+use yw_engine::effect::Effect;
+use yw_engine::meta::{Meta, Tab};
+use yw_engine::services::Services;
+use yw_engine::wallet::{AppMode, Screen, Wallet};
+use yw_platform::clock::Clock as _;
 
 #[expect(clippy::unwrap_used, reason = "fixture JSON is valid")]
 fn json(text: &str) -> Value {
@@ -303,4 +316,125 @@ fn over_limit_answer_keeps_what_is_known() {
     assert_eq!(blind.utxos, vec![utxo(1, 90_000), utxo(2, 80_000)]);
     assert_eq!(blind.unspent_watch, None);
     assert!(blind.watch_unknowable);
+}
+
+/// A manual test clock (monotonic ms).
+struct TestClock(AtomicU64);
+
+impl yw_platform::clock::Clock for TestClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn now_unix_ms(&self) -> u64 {
+        1_800_000_000_000 + self.now_ms()
+    }
+
+    fn sleep_ms(&self, _ms: u64) {}
+}
+
+/// No files: nothing is read; every write "succeeds" and keeps nothing.
+struct NoFiles;
+
+impl AppStore for NoFiles {
+    fn write_settings(&self, _json: &[u8]) -> bool {
+        true
+    }
+
+    fn read_sealed_keys(&self) -> SealedRead {
+        SealedRead::NotFound
+    }
+
+    fn write_sealed_keys(&self, _plain: &[u8]) -> bool {
+        true
+    }
+
+    fn vault_file_info(&self) -> Option<(u64, u64)> {
+        None
+    }
+
+    fn prev_exists(&self, _kind: FileKind) -> bool {
+        false
+    }
+
+    fn reset_candidates(&self, _include_settings: bool) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// How many `Effect::Render`s are queued (the queue is emptied, unapplied).
+fn renders(wallet: &mut Wallet) -> usize {
+    let mut count = 0;
+    while let Some(effect) = wallet.next_effect() {
+        if matches!(effect, Effect::Render) {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// 2026-12-09 A6-5 (spec/12 §11): on the Zcash tab with no RPC address for its network, the
+/// timer lays the screen out once for the missing-address line and then no more, tick after
+/// tick (before, every tick emitted a render: on Android a new screen model each 250 ms, found on
+/// the sp37 emulator as a tab whose views never stopped changing). The refresh press still lays
+/// out each time.
+#[test]
+fn the_zcash_tab_without_an_rpc_address_does_not_redraw_on_every_tick() {
+    let clock = Arc::new(TestClock(AtomicU64::new(1_000_000)));
+    let mut settings = Settings::default();
+    settings.zcash.enabled = true;
+    settings.zcash.network = ZecNetwork::Testnet;
+    let mut wallet = Wallet::new(
+        Box::new(NoFiles),
+        Services {
+            llm: Arc::new(|_endpoint| None),
+            walletconnect: None,
+            ua_platform: "test",
+            seen_all: false,
+            biometrics: false,
+            session_localhost: false,
+            in_app_browser: false,
+            card_tap: false,
+            card_nfc: None,
+        },
+        true,
+        settings,
+        ApiKeys::default(),
+        clock.clone(),
+        1_000_000,
+    );
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.screen = Screen::Main;
+    let mut meta = Meta::default();
+    meta.prefs.tab = Tab::Zec;
+    let mut pubkey = [0x11_u8; 33];
+    pubkey[0] = 0x02;
+    meta.zcash.set(ZecAccount {
+        network: ZecNetwork::Testnet,
+        source: ZecKeySource::DEFAULT,
+        pubkey,
+    });
+    wallet.meta = Some(meta);
+    let _ = renders(&mut wallet);
+
+    wallet.zec_tick(clock.now_ms());
+    assert_eq!(renders(&mut wallet), 1, "the missing address is shown once");
+    assert!(wallet.zec.error.is_some());
+    for _ in 0..40 {
+        clock.0.fetch_add(250, Ordering::SeqCst);
+        wallet.zec_tick(clock.now_ms());
+    }
+    assert_eq!(
+        renders(&mut wallet),
+        0,
+        "the same line is not laid out again"
+    );
+
+    wallet.on_cmd(yw_engine::cmd::Cmd::Press {
+        press: yw_engine::cmd::Press::Zec(yw_engine::cmd::ZecPress::Refresh),
+        input: yw_engine::form::PressInput::default(),
+    });
+    assert!(renders(&mut wallet) >= 1, "the refresh press lays out");
 }
