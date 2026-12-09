@@ -1186,6 +1186,25 @@ pub fn take_expired(lang: Lang, plain: &mut JournalPlain, now_unix_ms: u64) -> V
     remove_groups(lang, plain, &expired)
 }
 
+/// Takes out every fully terminal group of `chain_id` (spec/03 §1, §3.6, §5.4; 2026-12-10
+/// android-a6 phase review): after `다시 고정`, the chain answering under that id is another chain
+/// (a new block 0), so its finished groups are history. They move to activity at once instead
+/// of after the 7-day retention, and [`settled_nonce`] no longer holds the new chain's sends
+/// behind a nonce only the old chain saw. A group with a record still open stays and is tracked.
+#[must_use]
+pub fn take_chain(lang: Lang, plain: &mut JournalPlain, chain_id: u64) -> Vec<ActivityRow> {
+    let records = EvmEntries::from_plain(plain).records();
+    let keys: Vec<GroupKey> = terminal_groups(&records)
+        .into_iter()
+        .map(|(key, _)| key)
+        .filter(|key| key.chain_id == chain_id)
+        .collect();
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    remove_groups(lang, plain, &keys)
+}
+
 /// The terminal groups whose removal makes room for one more EVM entry, oldest first; `None`
 /// when even all of them are not enough.
 fn groups_to_free(plain: &JournalPlain) -> Option<Vec<GroupKey>> {

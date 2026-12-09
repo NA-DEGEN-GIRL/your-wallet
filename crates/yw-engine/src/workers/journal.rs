@@ -10,7 +10,7 @@ use yw_core::evm::sign::{SignError, SignedTx, sign_transaction};
 use yw_core::journal::JournalPlain;
 use yw_core::journal::evm::{
     ActivityRow, EvmEntries, EvmRecord, Transition, apply_to_plain, make_room, push_record,
-    room_after_cleanup, take_expired,
+    room_after_cleanup, take_chain, take_expired,
 };
 use yw_core::journal::sol::{
     SOL_DAPP_MAX_PENDING, SOL_DAPP_MAX_PENDING_TOTAL, SolActivityRow, SolEntries, SolRecord,
@@ -878,6 +878,44 @@ impl JournalState {
                 vec![KeyOutcome::Journal(Err(error))]
             }
         }
+    }
+
+    /// `다시 고정` of `chain_id` (spec/03 §1, §3.6; 2026-12-10 android-a6 phase review): the
+    /// chain's fully terminal groups move to meta `activity` at once, so a nonce only the old
+    /// chain saw included no longer refuses the new chain's sends with E06 (`NodeBehind`) for up
+    /// to 7 days. As for the 7-day retention (`commit`), the groups stay when the activity write
+    /// fails or in an alt-passphrase session, whose meta is never stored.
+    pub fn repinned(&mut self, vault: &mut Vault, chain_id: u64, alt: bool) -> Vec<KeyOutcome> {
+        let current = match self.current(vault) {
+            Ok(plain) => plain,
+            Err(error) => return vec![KeyOutcome::Journal(Err(error))],
+        };
+        let mut next = current.clone();
+        let rows = take_chain(self.lang, &mut next, chain_id);
+        if rows.is_empty() || alt {
+            return vec![KeyOutcome::Journal(Ok(view_of(&current)))];
+        }
+        let moved = match self.persist_activity(vault, &rows, alt) {
+            Ok(moved) => moved,
+            Err(error) => {
+                logging::warn("journal", "journal.write_failed", &[]);
+                return vec![KeyOutcome::Journal(Err(error))];
+            }
+        };
+        let written = next
+            .encode()
+            .map_err(|_| VaultError::Storage(StorageError::TooLarge))
+            .and_then(|bytes| vault.save_sidecar(FileKind::Journal, &bytes).map(|_| ()));
+        if let Err(error) = written {
+            logging::warn("journal", "journal.write_failed", &[]);
+            return vec![KeyOutcome::Journal(Err(error))];
+        }
+        let view = view_of(&next);
+        self.plain = Some(next);
+        vec![
+            KeyOutcome::Journal(Ok(view)),
+            KeyOutcome::ActivityMoved(moved),
+        ]
     }
 
     /// Signs an approved transaction: room check (moving terminal groups to activity if

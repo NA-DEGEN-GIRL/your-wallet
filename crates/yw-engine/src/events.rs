@@ -322,6 +322,13 @@ pub enum KeyJob {
         /// Now.
         now_unix_ms: u64,
     },
+    /// `다시 고정` of an EVM chain was saved (spec/03 §1, §3.6; 2026-12-10 android-a6 phase
+    /// review): the chain's fully terminal journal groups move to activity at once
+    /// (`yw_core::journal::evm::take_chain`).
+    JournalRepinned {
+        /// The re-pinned chain.
+        chain_id: u64,
+    },
     /// Solana public keys (`Vault::sol_public_keys`, spec/02 §10.3).
     SolKeys {
         /// Why.
@@ -744,6 +751,7 @@ impl KeyJob {
             Self::SignSolDappCard { .. } => "SignSolDappCard",
             Self::SignBtcCard { .. } => "SignBtcCard",
             Self::JournalApply { .. } => "JournalApply",
+            Self::JournalRepinned { .. } => "JournalRepinned",
             Self::SolKeys { .. } => "SolKeys",
             Self::SignSol { .. } => "SignSol",
             Self::SolApply { .. } => "SolApply",

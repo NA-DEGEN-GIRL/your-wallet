@@ -1982,6 +1982,10 @@ impl KeyWorker {
                 Some(vault) => self.journal.apply(vault, &transitions, now_unix_ms, alt),
                 None => vec![KeyOutcome::Journal(Err(VaultError::InvalidState))],
             },
+            KeyJob::JournalRepinned { chain_id } => match self.vault.as_mut() {
+                Some(vault) => self.journal.repinned(vault, chain_id, alt),
+                None => vec![KeyOutcome::Journal(Err(VaultError::InvalidState))],
+            },
             KeyJob::SignSol {
                 approved,
                 consumed_at_ms,
@@ -2414,6 +2418,7 @@ impl KeyWorker {
             | KeyJob::SignSolCard { .. }
             | KeyJob::SignBtcCard { .. }
             | KeyJob::JournalApply { .. }
+            | KeyJob::JournalRepinned { .. }
             | KeyJob::SignSol { .. }
             | KeyJob::SignSolDapp { .. }
             | KeyJob::SignSolDappCard { .. }

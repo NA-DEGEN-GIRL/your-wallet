@@ -643,7 +643,7 @@ YubiKey(§2.19, [10]) 문구 — 정본은 `app_yubikey`·`ui::screens_yubikey`�
 
 #### 2.17.4 다시 고정 (E-CHN-008)
 - 대상: 최초 신뢰로 고정한 체인(HyperEVM `evmGenesisPins`, 사용자 체인 `genesisHash`)이 E-CHN-008일 때. 상수 제네시스 체인(1·11155111·42161·8453·56·4663)에는 없다.
-- `다시 고정` → `eth_chainId`(≠ chainId면 E-RPC-006, 다시 고정 불가)와 블록 0 해시를 새로 받는다(오류는 §2.17.2-2와 같음) → 오버레이 T-CHAIN-REPIN: 고정된 해시와 새 해시 전체를 위아래로(`Consolas`). 체크박스 T-CHAIN-REPIN-ACK를 켜야 `다시 고정`이 켜진다 → `settings.json` 쓰기 → 새 `RpcConfig`, 체인 확인 상태 초기화.
+- `다시 고정` → `eth_chainId`(≠ chainId면 E-RPC-006, 다시 고정 불가)와 블록 0 해시를 새로 받는다(오류는 §2.17.2-2와 같음) → 오버레이 T-CHAIN-REPIN: 고정된 해시와 새 해시 전체를 위아래로(`Consolas`). 체크박스 T-CHAIN-REPIN-ACK를 켜야 `다시 고정`이 켜진다 → `settings.json` 쓰기 → 새 `RpcConfig`, 체인 확인 상태 초기화. 2026-12-10(android-a6 단계 검토, [03] §3.6)부터 `Unlocked`이면 이어서 그 체인의 모두 종결된 저널 그룹을 곧바로 activity로 옮긴다(`KeyJob::JournalRepinned`): 옛 체인에서 포함된 nonce가 새 체인의 보내기를 E06으로 막지 않게. 그 전에는 저널이 그대로였다.
 
 ### 2.18 개인키로 시작하기·개인키 가져오기 (S18, S19, D9)
 형식·vault 규칙은 [02] §8.4–§8.5, Solana 서명은 [07] §3.4. 단계 표시 `1 비밀번호 정하기 · 2 개인키 입력 · 3 주소 확인` / `1 Password · 2 Private key · 3 Address`(S18 시작 전, W01 1/3, W07 2/3, S19 3/3; 비밀 창 머리 "개인키로 시작하기 · n/3단계").

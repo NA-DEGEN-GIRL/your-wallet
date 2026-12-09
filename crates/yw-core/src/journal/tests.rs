@@ -14,7 +14,8 @@ use super::evm::{
     ActivityStatus, EvmEntries, EvmRecord, FLAG_MANUAL_RESEND, FLAG_RPC_HASH_MISMATCH,
     FLAG_USER_DISCARDED, GroupKey, NonceBlock, ReceiptStatus, RecordError, Role, Transition,
     TxState, apply, apply_to_plain, group_activity, groups, in_flight, latest_candidate, make_room,
-    plan_nonce, push_record, room_after_cleanup, settled_nonce, take_expired, transfer_summary,
+    plan_nonce, push_record, room_after_cleanup, settled_nonce, take_chain, take_expired,
+    transfer_summary,
 };
 use super::{Entry, EntryKind, JournalError, JournalPlain, MAX_ENTRIES, PLAIN_MAGIC};
 use crate::error::VaultError;
@@ -894,6 +895,57 @@ fn expired_terminal_groups_move_to_activity_after_seven_days() {
     let left = EvmEntries::from_plain(&plain).records();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].tx_hash, open.tx_hash);
+}
+
+/// 2026-12-10 android-a6 phase review (spec/03 §1, §3.6): after a re-pin the chain's finished
+/// groups move to activity at once, so the old chain's included nonce no longer blocks a send
+/// (`NodeBehind`); open groups and other chains stay.
+#[test]
+fn a_repinned_chain_moves_its_terminal_groups_to_activity() {
+    let signer = Signer::new(12);
+    let mut plain = JournalPlain::default();
+    let done = signer.record(&signer.tx(1, 3, 100, 0), Role::Original, T0);
+    let open = signer.record(&signer.tx(1, 4, 100, 0), Role::Original, T0);
+    let other = signer.record(&signer.tx(5, 3, 100, 0), Role::Original, T0);
+    for record in [&done, &open, &other] {
+        push_record(&mut plain, record).unwrap();
+    }
+    let finished = |plain: &mut JournalPlain, hash: [u8; 32]| {
+        apply_to_plain(
+            plain,
+            &[
+                Transition::Included {
+                    tx_hash: hash,
+                    block_number: 1,
+                    block_hash: [1; 32],
+                    success: true,
+                    at_unix_ms: T0 + 1_000,
+                },
+                Transition::Finalized {
+                    tx_hash: hash,
+                    at_unix_ms: T0 + 1_000,
+                },
+            ],
+        );
+    };
+    finished(&mut plain, done.tx_hash);
+    finished(&mut plain, other.tx_hash);
+    let records = EvmEntries::from_plain(&plain).records();
+    assert_eq!(settled_nonce(&records, 1, &done.account), Some(3));
+    assert_eq!(
+        plan_nonce(None, settled_nonce(&records, 1, &done.account), 0, 0),
+        Err(NonceBlock::NodeBehind { nonce: 3 })
+    );
+    let rows = take_chain(crate::lang::Lang::Ko, &mut plain, 1);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].chain_id, 1);
+    let left = EvmEntries::from_plain(&plain).records();
+    assert_eq!(left.len(), 2);
+    assert!(left.iter().any(|record| record.tx_hash == open.tx_hash));
+    assert!(left.iter().any(|record| record.tx_hash == other.tx_hash));
+    assert_eq!(settled_nonce(&left, 1, &done.account), None);
+    assert_eq!(settled_nonce(&left, 5, &done.account), Some(3));
+    assert!(take_chain(crate::lang::Lang::Ko, &mut plain, 1).is_empty());
 }
 
 #[test]

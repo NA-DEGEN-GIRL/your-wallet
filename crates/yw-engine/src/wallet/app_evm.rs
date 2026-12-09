@@ -2651,6 +2651,15 @@ impl Wallet {
         let _ = self.rpc(RpcJob::ResetChain {
             chain_id: repin.chain_id,
         });
+        // 2026-12-10 (android-a6 phase review, spec/03 §1, §3.6): the old chain's finished
+        // journal groups move to activity at once. Before, they stayed up to 7 days, and every
+        // account that had sent on the old chain was refused with E06 (`NodeBehind`) on the new
+        // one with nothing the person could do.
+        if matches!(self.mode, AppMode::Unlocked { .. }) {
+            self.key(KeyJob::JournalRepinned {
+                chain_id: repin.chain_id,
+            });
+        }
     }
 
     /// The pinned genesis shown in the chain list (`None` = first connection pins it).

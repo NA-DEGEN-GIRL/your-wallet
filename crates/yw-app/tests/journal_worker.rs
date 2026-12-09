@@ -16,13 +16,14 @@ use yw_app::store::{FileStorage, LockedSlotBox};
 use yw_core::approval::ApprovalStore;
 use yw_core::codec::keccak256;
 use yw_core::evm::chain::{SEPOLIA_GENESIS, sepolia};
+use yw_core::evm::risk::E06;
 use yw_core::evm::sign::SignError;
 use yw_core::journal::evm::{Role, Transition, TxState};
 use yw_core::password::VaultPassword;
 use yw_core::vault::{FileKind, Vault};
 use yw_engine::events::{EvmSigned, KeyOutcome, SignFailure, SignInfo, SignTicket};
 use yw_engine::flow::evm::ChainCache;
-use yw_engine::flow::evm::prepare::prepare;
+use yw_engine::flow::evm::prepare::{PrepareOutcome, prepare};
 use yw_engine::meta;
 use yw_engine::workers::journal::JournalState;
 
@@ -216,6 +217,139 @@ fn signed_record_is_committed_then_tracked_and_moved_to_activity() -> TestResult
     assert_eq!(view.records.len(), 1);
     assert_eq!(view.records[0].nonce, 6);
     assert_eq!(later.overlay().len(), 1);
+    drop(vault);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 2026-12-10 android-a6 phase review (spec/03 §1, §3.6): a chain re-pinned after a restart
+/// counts this account's nonces from 0 again, so the old chain's finalized nonce refused every
+/// new send with E06 (`NodeBehind`) until the 7-day retention moved it. `다시 고정`'s journal job
+/// (`JournalState::repinned`) moves the chain's finished groups to activity at once and the next
+/// send prepares; an alt-passphrase session, whose meta is never stored, keeps them.
+#[test]
+#[expect(clippy::too_many_lines, reason = "one re-pin scenario")]
+fn a_repinned_chain_no_longer_blocks_a_send_behind_the_old_chains_nonce() -> TestResult {
+    let dir = temp_dir("repin")?;
+    let mut vault = vault(&dir)?;
+    let rpc = fake(world(11_155_111, SEPOLIA_GENESIS, Vec::new()));
+    let clock = FakeClock::at(S2_UNIX_MS);
+    let mut job = job(sepolia(), address(USER)?, send_intent()?);
+    let prepared = ready(
+        prepare(
+            &rpc.shared(),
+            &mut ChainCache::default(),
+            &job,
+            &clock,
+            &|_| {},
+        )
+        .outcome,
+    )?;
+    let mut store = ApprovalStore::new();
+    let request = store.issue(prepared.draft.clone(), 1, S2_UNIX_MS)?;
+    let approved = store.consume(request.id, request.digest, 2)?;
+    let info = SignInfo {
+        origin: "yw-app".to_owned(),
+        label: request.display.title.clone(),
+        role: Role::Original,
+        now_unix_ms: S2_UNIX_MS,
+    };
+    let mut state = JournalState::default();
+    let outcomes = state.sign(&mut vault, SignTicket(1), Box::new(approved), &info, false);
+    let Some(KeyOutcome::SignedEvm(EvmSigned {
+        result: Ok(summary),
+        ..
+    })) = outcomes.first()
+    else {
+        return Err("not signed".into());
+    };
+    let hash = summary.tx_hash;
+    let at = S2_UNIX_MS + 1_000;
+    let outcomes = state.apply(
+        &mut vault,
+        &[
+            Transition::Broadcast {
+                tx_hash: hash,
+                at_unix_ms: at,
+            },
+            Transition::Included {
+                tx_hash: hash,
+                block_number: 100,
+                block_hash: [0x5b; 32],
+                success: true,
+                at_unix_ms: at,
+            },
+            Transition::Finalized {
+                tx_hash: hash,
+                at_unix_ms: at,
+            },
+        ],
+        at,
+        false,
+    );
+    let Some(KeyOutcome::Journal(Ok(view))) = outcomes.first() else {
+        return Err("not applied".into());
+    };
+    assert_eq!(view.records[0].state, TxState::Finalized);
+    // The restarted chain answers nonce 5 again: refused before anything is signed.
+    job.id = yw_core::approval::ApprovalId([9; 16]);
+    job.records.clone_from(&view.records);
+    let refused = prepare(
+        &rpc.shared(),
+        &mut ChainCache::default(),
+        &job,
+        &clock,
+        &|_| {},
+    )
+    .outcome;
+    assert!(
+        matches!(&refused, PrepareOutcome::Failed(failure) if failure.rule() == E06),
+        "E06 before the re-pin"
+    );
+    // An alt-passphrase session keeps the group (its meta is never stored).
+    let outcomes = state.repinned(&mut vault, 11_155_111, true);
+    assert!(
+        matches!(outcomes.as_slice(), [KeyOutcome::Journal(Ok(view))] if view.records.len() == 1)
+    );
+    // Another chain's re-pin leaves it.
+    let outcomes = state.repinned(&mut vault, 1, false);
+    assert!(
+        matches!(outcomes.as_slice(), [KeyOutcome::Journal(Ok(view))] if view.records.len() == 1)
+    );
+    // `다시 고정` of this chain: the group moves to activity, on disk too.
+    let outcomes = state.repinned(&mut vault, 11_155_111, false);
+    let [
+        KeyOutcome::Journal(Ok(view)),
+        KeyOutcome::ActivityMoved(moved),
+    ] = outcomes.as_slice()
+    else {
+        return Err("not moved".into());
+    };
+    assert!(view.records.is_empty());
+    assert_eq!(moved.len(), 1);
+    assert!(JournalState::default().load(&vault)?.records.is_empty());
+    let Some((_, sidecar)) = vault.open_sidecar(FileKind::Meta)? else {
+        return Err("meta".into());
+    };
+    let document = meta::parse(sidecar.expose())
+        .map_err(|_| "meta parse")?
+        .meta;
+    let activity = document.activity_of("eip155:11155111");
+    assert_eq!(activity.len(), 1);
+    assert_eq!(activity[0].status, "succeeded");
+    // The next send prepares with nonce 5.
+    job.records.clone_from(&view.records);
+    let prepared = ready(
+        prepare(
+            &rpc.shared(),
+            &mut ChainCache::default(),
+            &job,
+            &clock,
+            &|_| {},
+        )
+        .outcome,
+    )?;
+    assert_eq!(prepared.context.tx.nonce, 5);
     drop(vault);
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

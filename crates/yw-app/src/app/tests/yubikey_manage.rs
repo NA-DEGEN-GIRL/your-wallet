@@ -530,6 +530,91 @@ fn on_android_an_applet_reset_asks_the_password_first() {
         "our slot cleared after the PIV PIN alone"
     );
 }
+
+/// 2026-12-10 android-a6 phase review (spec/10 §15.2, spec/15 §18 118 (5)): W03's checked answer
+/// runs the clear only for the card and plan it was asked for (a plan widened while W03 was open
+/// asks again and nothing reaches the card), and a plan with a factory reset asks W03 also when
+/// the other applet's `OurSlots` brings a PIN window (yw-core resets `OpenPGP` before it verifies
+/// the PIV PIN, so that window is no gate for the reset).
+#[test]
+fn on_android_the_clear_password_is_for_one_plan_and_every_reset() {
+    let (mut h, cards) = card_harness("yk-clear-plan", 8_900_022);
+    let mut seen = YkSeen::default();
+    about_wallet(&mut h);
+    h.app.services_mut().card_nfc = Some(yw_engine::yubikey::NfcSwitch::new());
+    h.app.on_command(yk::SECTION_YUBIKEY);
+    h.pump();
+    h.app.on_command(yk::ENROL_START);
+    wizard_import(&mut h, &mut seen, true);
+    finish_result(&mut h, yk::FINISH);
+    yk_pump(&mut h, &mut seen);
+    cards.lock().unwrap()[0].log.clear();
+    let plan = |openpgp, piv| yw_core::yubikey::manage::ClearPlan { openpgp, piv };
+    let reset = Some(yw_core::yubikey::manage::ClearMethod::Reset);
+    let ours = Some(yw_core::yubikey::manage::ClearMethod::OurSlots);
+    let answer = |h: &mut Harness, serial: u64, purpose: Purpose| {
+        h.app
+            .set_secret_session(Some(yw_engine::testkit::secret_session(
+                serial,
+                yw_engine::secret::SecretKind::ConfirmPassword,
+                purpose,
+                false,
+            )));
+        h.app.mark_secret_shown();
+        h.submit(purpose, &[super::WALLET_PW]);
+    };
+    // W03 asked for the OpenPGP reset alone.
+    h.app.on_command(yk::CLEAR_BASE);
+    h.app.on_command(yk::CLEAR_PGP_TOGGLE);
+    h.app.on_command(yk::CLEAR_PGP_RESET);
+    h.app.yk_manage_set_text(
+        yw_engine::form::EditField::YkClearConfirm,
+        CLEAR_WORD.to_owned(),
+    );
+    let serial = h.app.secret_serial();
+    h.app.on_command(yk::CLEAR_RUN);
+    assert_eq!(h.app.secret_serial(), serial + 1);
+    let first = Purpose::CardClear {
+        serial: 8_900_022,
+        plan: plan(reset, None),
+    };
+    // The plan is widened (PIV reset too) while W03 is open; the right password for the first
+    // plan reaches no card and asks W03 again.
+    h.app.on_command(yk::CLEAR_PIV_TOGGLE);
+    h.app.on_command(yk::CLEAR_PIV_RESET);
+    answer(&mut h, serial + 1, first);
+    yk_pump(&mut h, &mut seen);
+    assert_eq!(h.app.secret_serial(), serial + 2, "W03 asked again");
+    assert_eq!(clear_step(&h), Some(ClearStep::Choose));
+    assert!(h.app.key_queue.is_empty(), "no card job");
+    assert!(
+        cards.lock().unwrap()[0].log.is_empty(),
+        "the card untouched"
+    );
+    // The mixed plan (OpenPGP reset, PIV our slots) asks W03 too, before its PIV PIN window.
+    h.app.on_command(yk::CLEAR_PIV_OURS);
+    h.app.on_command(yk::CLEAR_RUN);
+    assert_eq!(h.app.secret_serial(), serial + 3, "W03 for the mixed plan");
+    assert!(h.app.key_queue.is_empty());
+    let mixed = Purpose::CardClear {
+        serial: 8_900_022,
+        plan: plan(reset, ours),
+    };
+    answer(&mut h, serial + 3, mixed);
+    yk_pump(&mut h, &mut seen);
+    assert_eq!(h.app.secret_serial(), serial + 4, "then the PIV PIN window");
+    assert!(
+        cards.lock().unwrap()[0].log.is_empty(),
+        "the card untouched before the PIV PIN"
+    );
+    h.submit(Purpose::YubiKey(YkPurpose::ClearPivPin), &[b"123456"]);
+    yk_pump(&mut h, &mut seen);
+    assert_eq!(clear_step(&h), Some(ClearStep::Result));
+    let card = &cards.lock().unwrap()[0];
+    assert!(card.log.iter().any(|header| header[1] == 0xE6));
+    assert!(card.piv_keys.is_empty(), "our PIV slot cleared");
+}
+
 /// Every fixed text of a `YubiKey` screen: item texts, labels, card titles, steps and controls.
 fn english_texts(items: &[crate::ui::main_window::Item]) -> Vec<String> {
     use crate::ui::main_window::Item;

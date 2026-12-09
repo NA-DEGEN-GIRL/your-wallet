@@ -457,8 +457,10 @@ pub enum Purpose {
     /// 116 (1); Android only): turning on a transport that carries the PIN in clear asks the
     /// password, as the fingerprint switches do; `끄기` does not.
     CardNfcOn,
-    /// W03 of `YubiKey의 키 지우기` when no card PIN window follows (2026-12-10 A6-5 review,
-    /// spec/10 §15.2, spec/15 §18 118 (5); Android only): an applet's factory reset asks no PIN,
+    /// W03 of `YubiKey의 키 지우기` when its plan holds an applet's factory reset (2026-12-10 A6-5
+    /// review, spec/10 §15.2, spec/15 §18 118 (5); Android only; since the android-a6 phase
+    /// review the same day also beside the other applet's `OurSlots`, before only when no card
+    /// PIN window followed): an applet's factory reset asks no PIN,
     /// and a main-screen button and edit can be driven by an accessibility service the person
     /// turned on, so the password is asked before the card is touched. Holds the card and the
     /// plan it was asked for; the clear runs only for that same card and plan.

@@ -932,6 +932,12 @@ impl Wallet {
     /// accessibility service's `ACTION_SET_TEXT`: a service the person turned on could erase
     /// every key of both applets of an attached card. A clear of our slots is gated by its
     /// admin PIN or PIV PIN window (the app keyboard). Windows is unchanged.
+    ///
+    /// 2026-12-10 (android-a6 phase review): W03 is asked whenever the plan holds a factory reset
+    /// (`ClearMethod::Reset`), also beside the other applet's `OurSlots`. Before, a plan with
+    /// any `OurSlots` skipped it as "the PIN window is the gate"; but yw-core `clear_card` resets
+    /// `OpenPGP` before it verifies the PIV PIN, so with `OpenPGP` reset and PIV our slots any
+    /// 6–8 character entry in W12, even a wrong PIN, erased every `OpenPGP` key.
     pub fn yk_clear_run(&mut self, confirmed: Option<(u32, ClearPlan)>) {
         let (ready, lost) = match self.card.manage.as_ref() {
             Some(YkManage::Clear(flow)) => (
@@ -960,10 +966,10 @@ impl Wallet {
             return;
         }
         flow.error = None;
-        let pin_window =
-            flow.openpgp == Some(ClearMethod::OurSlots) || flow.piv == Some(ClearMethod::OurSlots);
+        let reset =
+            flow.openpgp == Some(ClearMethod::Reset) || flow.piv == Some(ClearMethod::Reset);
         let asked = (flow.serial, flow.plan());
-        if self.services.card_nfc.is_some() && !pin_window && confirmed != Some(asked) {
+        if self.services.card_nfc.is_some() && reset && confirmed != Some(asked) {
             let (serial, plan) = asked;
             self.open_input(
                 SecretKind::ConfirmPassword,
