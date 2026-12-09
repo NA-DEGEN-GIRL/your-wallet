@@ -162,6 +162,17 @@ pub enum CardJobError {
         /// The card whose PIN has one try left.
         serial: u32,
     },
+    /// A one-tap card job ([`card_job`], 2026-12-09 android-a6 phase review, spec/10 §9.1) whose
+    /// VERIFY card `serial` refused with one try left: shown as `WrongPin { retries: 1 }` ("one
+    /// more mistake locks it"), and the approval is unused. The serial is the person's warning
+    /// already given, so the next submit's job sends the PIN to that card (`last_try`) instead of
+    /// holding it back once more ([`Self::PinLastTry`]). Before, the one-tap job answered
+    /// `Card(WrongPin { retries: 1 })` with no serial, and the warned resubmit was held back
+    /// and had to be submitted a third time.
+    WrongPinLast {
+        /// The card whose PIN has one try left after the refused VERIFY.
+        serial: u32,
+    },
 }
 
 impl CardJobError {
@@ -172,6 +183,7 @@ impl CardJobError {
             Self::Card(error)
             | Self::Enrol(EnrolError::Card(error) | EnrolError::Partial(error)) => Some(error),
             Self::Removed { .. } => Some(CardError::CardRemoved),
+            Self::WrongPinLast { .. } => Some(CardError::WrongPin { retries: 1 }),
             Self::NoCard | Self::Enrol(_) | Self::PinLastTry { .. } => None,
         }
     }
@@ -276,6 +288,7 @@ impl CardJobError {
             Self::Removed { pin_sent: false } => text::TAP_LOST.get(lang).to_owned(),
             Self::Removed { pin_sent: true } => text::TAP_LOST_PIN.get(lang).to_owned(),
             Self::PinLastTry { .. } => text::TAP_LAST_TRY.get(lang).to_owned(),
+            Self::WrongPinLast { .. } => CardError::WrongPin { retries: 1 }.text_in(lang),
         }
     }
 }
@@ -606,12 +619,14 @@ impl CardTransport for PinWatch<'_> {
 ///   left on a card other than `last_try` nothing more is sent: [`CardJobError::PinLastTry`]
 ///   (the approval unused, W11 shows the warning) — the VERIFY goes to that card only when the
 ///   person submits the PIN again (`last_try` = its serial). Windows reads the counters when W11
-///   opens and ignores `last_try` (unchanged).
+///   opens and ignores `last_try` (unchanged). (2026-12-09 android-a6 phase review) A VERIFY that
+///   card refused with one try left is [`CardJobError::WrongPinLast`] with its serial: W11 has
+///   then warned already, and the wallet confirms that card for the next submit.
 ///
 /// # Errors
 ///
 /// [`CardJobError::NoCard`], [`CardJobError::Card`] (PIN, wrong card), [`CardJobError::Removed`],
-/// [`CardJobError::PinLastTry`].
+/// [`CardJobError::PinLastTry`], [`CardJobError::WrongPinLast`].
 pub fn card_job<T>(
     source: &mut dyn CardSource,
     records: &[HwKeyRecord],
@@ -631,6 +646,7 @@ pub fn card_job<T>(
     let mut output = None;
     let mut pin_sent = false;
     let mut held_back = None;
+    let mut wrong_last = None;
     let visited = on_card(source, records, role, &mut |transport, key| {
         let mut watch = PinWatch {
             inner: transport,
@@ -642,6 +658,11 @@ pub fn card_job<T>(
         }
         let checked = yw_core::yubikey::sign::check_pin(&mut watch, MODE, key, pin);
         pin_sent = watch.sent;
+        // 2026-12-09 android-a6 phase review: the card that refused the PIN with one try left
+        // (`CardJobError::WrongPinLast`).
+        if matches!(checked, Err(CardError::WrongPin { retries: 1 })) {
+            wrong_last = Some(key.serial);
+        }
         checked?;
         output = Some(job(&mut CardSigner::Session {
             transport,
@@ -656,6 +677,11 @@ pub fn card_job<T>(
     }
     if let Some(serial) = held_back {
         return Err(CardJobError::PinLastTry { serial });
+    }
+    if let (Err(CardJobError::Card(CardError::WrongPin { retries: 1 })), Some(serial)) =
+        (visited, wrong_last)
+    {
+        return Err(CardJobError::WrongPinLast { serial });
     }
     match visited {
         Err(CardJobError::Card(CardError::CardRemoved)) => Err(CardJobError::Removed { pin_sent }),
@@ -1073,6 +1099,9 @@ impl CardJobError {
     pub fn text_for_in(self, lang: Lang, kind: PinKind, context: &PinContext) -> String {
         match self {
             Self::Card(error) => kind.error_text_in(lang, error, context),
+            Self::WrongPinLast { .. } => {
+                kind.error_text_in(lang, CardError::WrongPin { retries: 1 }, context)
+            }
             Self::Enrol(EnrolError::Card(error) | EnrolError::Partial(error)) => {
                 kind.error_text_in(lang, error, context)
             }
@@ -2983,6 +3012,75 @@ mod one_tap_tests {
         .unwrap()
         .unwrap();
         assert!(log(&cards).contains(&VERIFY));
+    }
+
+    /// 2026-12-09 android-a6 phase review (spec/10 §9.1): a wrong PIN that leaves one try comes
+    /// back with the card's serial (`WrongPinLast`, the "one more mistake locks it" text), so the
+    /// wallet can confirm that card: the warned resubmit (`last_try` = that serial) sends its
+    /// VERIFY at once; one not confirmed is still held back. Windows keeps `Card(WrongPin)`.
+    #[test]
+    fn a_wrong_pin_with_one_try_left_names_its_card() {
+        for (link, role, sigs) in [
+            (CardLink::Nfc, evm(), Sigs::Evm),
+            (CardLink::Contact, sol(), Sigs::Sol),
+        ] {
+            let (cards, records) = enrolled();
+            {
+                let card = &mut cards.lock().unwrap()[0];
+                card.pgp_retries[0] = 2;
+                card.piv_retries = 2;
+            }
+            let error = card_job::<()>(
+                &mut TapSource::new(&cards, link),
+                &records,
+                role,
+                (b"654321", None),
+                &mut |_| unreachable!("the job runs only after the PIN check"),
+            )
+            .unwrap_err();
+            assert_eq!(error, CardJobError::WrongPinLast { serial: SERIAL });
+            assert_eq!(
+                error.text_in(yw_core::lang::Lang::Ko),
+                CardError::WrongPin { retries: 1 }.text_in(yw_core::lang::Lang::Ko)
+            );
+            assert_eq!(error.card_error(), Some(CardError::WrongPin { retries: 1 }));
+            let error = card_job::<()>(
+                &mut TapSource::new(&cards, link),
+                &records,
+                role,
+                (b"123456", None),
+                &mut |_| unreachable!("held back"),
+            )
+            .unwrap_err();
+            assert_eq!(error, CardJobError::PinLastTry { serial: SERIAL });
+            cards.lock().unwrap()[0].log.clear();
+            card_job(
+                &mut TapSource::new(&cards, link),
+                &records,
+                role,
+                (b"123456", Some(SERIAL)),
+                &mut |signer| sign(signer, sigs),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(log(&cards).contains(&VERIFY), "{link:?}");
+        }
+        let (cards, records) = enrolled();
+        cards.lock().unwrap()[0].pgp_retries[0] = 2;
+        let error = card_job::<()>(
+            &mut MockSource {
+                cards: Arc::clone(&cards),
+            },
+            &records,
+            evm(),
+            (b"654321", None),
+            &mut |_| unreachable!("the job runs only after the PIN check"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            CardJobError::Card(CardError::WrongPin { retries: 1 })
+        );
     }
 
     /// A stop asked before the card (a lock, or the step's site request ended) sends nothing;

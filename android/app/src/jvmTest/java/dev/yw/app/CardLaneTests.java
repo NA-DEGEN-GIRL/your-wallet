@@ -455,4 +455,80 @@ final class CardLaneTests {
         gate.front(true);
         check(!gate.wanted(300_000) && !gate.offer("resumed") && gate.take() == null, "resumed with no wait: off");
     }
+
+    /**
+     * 2026-12-09 android-a6 phase review (spec/15 §10 'A6 단계 검토의 몫'): a card wait asked from the in-app browser
+     * has a wallet Activity in front. The {@code card_wait} frame is read as Rust writes it; the main screen is raised
+     * once, when only {@code :browser} is in front (the closing W11 stopped), never while a main-process Activity is
+     * started (the main screen's own sends, W11 over the main screen); the tab comes back at the wait's end only after
+     * this wait raised the main screen and while no secret or approval window is live, starting or pending.
+     */
+    static void raise() {
+        Object on = UiWire.frame(utf8x02("{\"t\":\"card_wait\",\"on\":true}"));
+        Object off = UiWire.frame(utf8x02("{\"t\":\"card_wait\",\"on\":false}"));
+        check("card_wait".equals(Json.string(on, "t")) && Boolean.TRUE.equals(Json.bool(on, "on")), "on read");
+        check(Boolean.FALSE.equals(Json.bool(off, "on")), "off read");
+        // From the tab: W11 still started when the frame comes, then it stops.
+        CardRaise raise = new CardRaise();
+        check(raise.wait(true, false, false) == CardRaise.NONE, "W11 still started: not yet");
+        check(raise.placed(true) == CardRaise.RAISE, "only :browser in front: the main screen comes up");
+        check(raise.placed(true) == CardRaise.NONE, "once per wait");
+        check(raise.placed(false) == CardRaise.NONE, "the main screen in front");
+        check(raise.wait(true, false, false) == CardRaise.NONE, "a resync's repeat raises nothing");
+        check(raise.wait(false, false, false) == CardRaise.RETURN, "the end brings the tab back");
+        check(raise.placed(true) == CardRaise.NONE, "no wait: nothing raised");
+        // The tab already in front when the frame comes (W11 stopped first).
+        check(raise.wait(true, true, false) == CardRaise.RAISE, "raised at once");
+        check(raise.wait(false, false, true) == CardRaise.NONE, "a reopened W11: the tab does not cover it");
+        check(raise.wait(true, false, false) == CardRaise.NONE, "W11 over the main screen: nothing to raise");
+        check(raise.wait(false, false, false) == CardRaise.NONE, "not raised by this wait: no return");
+        // From the main screen (an app send, WalletConnect): never raised, never returned.
+        CardRaise main = new CardRaise();
+        check(main.wait(true, false, false) == CardRaise.NONE, "main screen started");
+        check(main.placed(false) == CardRaise.NONE, "still the main screen");
+        check(main.wait(false, false, false) == CardRaise.NONE, "no tab to bring back");
+        // A wait in the background (nothing started) raises nothing.
+        CardRaise away = new CardRaise();
+        check(away.wait(true, false, false) == CardRaise.NONE && away.placed(false) == CardRaise.NONE, "background");
+        // SecretWindows.busy: live, starting or pending.
+        SecretWindows<FakeWin> windows = new SecretWindows<>();
+        check(!windows.busy(), "none");
+        check(!windows.launch(7, false) && windows.busy(), "pending");
+        check(windows.takePending() == 7 && !windows.busy(), "taken");
+        check(windows.launch(7, true) && windows.busy(), "starting");
+        FakeWin win = new FakeWin(7);
+        windows.created(win);
+        check(windows.busy(), "live");
+        windows.destroyed(win);
+        check(!windows.busy(), "gone");
+    }
+
+    private static byte[] utf8x02(String json) {
+        byte[] body = json.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] bytes = new byte[body.length + 1];
+        bytes[0] = (byte) UiWire.FRAME_UI;
+        System.arraycopy(body, 0, bytes, 1, body.length);
+        return bytes;
+    }
+
+    private static final class FakeWin implements SecretWindows.Win {
+        private final long serial;
+
+        FakeWin(long serial) {
+            this.serial = serial;
+        }
+
+        @Override
+        public long serial() {
+            return serial;
+        }
+
+        @Override
+        public int win() {
+            return 1;
+        }
+
+        @Override
+        public void closeFromRust() {}
+    }
 }

@@ -113,6 +113,7 @@ public final class JvmTests {
         run("the loopback ports speak the loopback's bytes", CardLaneTests::loop);
         run("CCID descriptors and the Yubico kind", CardLaneTests::descriptorsFound);
         run("reader mode only in front during a card step", CardLaneTests::gate);
+        run("a card wait from the in-app browser raises the main screen once and returns", CardLaneTests::raise);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);

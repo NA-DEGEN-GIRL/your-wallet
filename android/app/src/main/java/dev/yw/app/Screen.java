@@ -79,6 +79,12 @@ import java.util.Map;
  * <p>2026-12-05 A4-8 (spec/15 §7.1-§7.4): the frame {@code b_config} (Rust's localhost toggle, compatibility modes and
  * the browser's texts, sent again on a change and after a resync) goes to {@link WalletService#config} as the CONFIG
  * for {@code :browser}, and its {@code OPEN} text labels the main screen's browser button.
+ *
+ * <p>2026-12-09 android-a6 phase review (spec/15 §10 'A6 단계 검토의 몫'): the frame {@code card_wait} (Rust: a one-tap
+ * YubiKey job waits for the card). While it is on and only {@code :browser} is in front, the main screen is raised once
+ * ({@link CardRaise}, {@link #raiseMain}), so a wallet Activity is in front for the card ({@link CardFront}: NFC reader
+ * mode, the USB permission window) and the person sees the hold notice and {@code YubiKey 기다림 취소}; when it ends the
+ * tab comes back. Before, a card wait asked from the in-app browser ran with the tab in front and could not read a tap.
  */
 final class Screen {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -110,6 +116,8 @@ final class Screen {
      * finishing one, {@link StartFrom}).
      */
     private static final StartFrom<Activity> TOP = new StartFrom<>();
+    /** The main screen in front for a YubiKey wait asked from the in-app browser (2026-12-09 android-a6 phase review). */
+    private static final CardRaise CARD = new CardRaise();
 
     private Screen() {}
 
@@ -159,6 +167,8 @@ final class Screen {
         TOP.gone(activity);
         place(COUNT.mainStopped());
         browserTick();
+        // 2026-12-09 android-a6 phase review: the closing W11 stopped and only :browser is in front.
+        card(CARD.placed(COUNT.browserOnly()));
     }
 
     /**
@@ -180,6 +190,44 @@ final class Screen {
             }
         }
         browserTick();
+        // 2026-12-09 android-a6 phase review: the tab came back in front of a closing W11.
+        card(CARD.placed(COUNT.browserOnly()));
+    }
+
+    /**
+     * What {@link CardRaise} decided (2026-12-09 android-a6 phase review, class doc): raise the main screen, or bring
+     * the tab back from the main screen in front ({@link #openBrowser} starts nothing from any other Activity).
+     */
+    private static void card(int action) {
+        if (action == CardRaise.RAISE) {
+            raiseMain();
+        } else if (action == CardRaise.RETURN) {
+            openBrowser(null);
+        }
+    }
+
+    /**
+     * Brings the main screen in front of the in-app browser's tab (2026-12-09 android-a6 phase review): from the
+     * application context while only {@code :browser} is in front, which Android allows while the app has a visible
+     * window (as A4-7's windows, {@code BAL_ALLOW_VISIBLE_WINDOW}); {@code FLAG_ACTIVITY_REORDER_TO_FRONT} moves the
+     * main screen of the app's task above the tab (no second main screen). Any failure leaves the tab in front (the
+     * wait then ends by its bound or the person's stop, as before).
+     */
+    private static void raiseMain() {
+        if (app == null) {
+            return;
+        }
+        try {
+            app.startActivity(new Intent(app, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+        } catch (RuntimeException ignored) {
+            // The tab stays in front (doc).
+        }
+    }
+
+    /** Whether a secret or approval window is live, starting or waiting to start (2026-12-09 android-a6 phase review). */
+    private static boolean windowsBusy() {
+        return WINDOWS.busy() || APPROVALS.busy();
     }
 
     /**
@@ -455,6 +503,14 @@ final class Screen {
                     if (shown != null) {
                         shown.browserLabel(browserLabel);
                     }
+                }
+                break;
+            }
+            case "card_wait": {
+                // 2026-12-09 android-a6 phase review (class doc): a one-tap YubiKey job waits for the card, or ended.
+                Boolean on = Json.bool(frame, "on");
+                if (on != null) {
+                    card(CARD.wait(on, COUNT.browserOnly(), windowsBusy()));
                 }
                 break;
             }

@@ -2479,6 +2479,18 @@ fn a_site_stop_wins_over_the_bound_and_the_persons_stop() {
         // The bound comes before the stopped job's end.
         app.card_tick(u64::MAX);
         assert!(answers(&frames).is_empty());
+        // 2026-12-09 android-a6 phase review: the bound asks no stop of a step its site stopped
+        // (`card_wait_stop`'s `site_stop` guard): the wallet's own stop is the person's or none.
+        // Before, only `card_unused` deciding the site's stop first kept the outcome right, and
+        // a mutation that dropped the guard went unnoticed.
+        {
+            use yw_engine::testkit::CardStepTestExt;
+            assert_eq!(
+                app.card.step.as_ref().map(CardStepTestExt::own_stopped),
+                Some(person_first),
+                "person {person_first}"
+            );
+        }
         let no_card = CardJobError::Card(CardError::Transport(TransportFault::NoCard));
         let epoch = app.lock_epoch();
         let banners = app.banners.len();
@@ -2511,4 +2523,139 @@ fn a_site_stop_wins_over_the_bound_and_the_persons_stop() {
             "nothing signed or retried"
         );
     }
+}
+
+/// 2026-12-09 android-a6 phase review (spec/15 §10 'A6 단계 검토의 몫'): what the Android shell
+/// tells Java (yw-android `ui_host`'s `card_wait` frame, which puts the main screen in front of an
+/// in-app browser tab for the wait): `Wallet::card_tap_waiting` is `Some` exactly while a one-tap
+/// job past its PIN waits — from the PIN's submit, through a stop, until the job's end — and
+/// `None` while W11 waits for the PIN and on Windows (no one-tap shell).
+#[test]
+fn the_tap_wait_is_told_to_the_shell() {
+    use yw_core::yubikey::{CardError, TransportFault};
+    use yw_engine::cmd::{Cmd, CorePress, Press};
+    use yw_engine::events::{EvmSigned, KeyJob, KeyOutcome, KeyResult, SignFailure};
+    use yw_engine::form::PressInput;
+    use yw_engine::wallet::app_browser::SignWaiter;
+    use yw_engine::yubikey::CardJobError;
+    for tap in [true, false] {
+        let mut app = app(true);
+        app.services_mut().card_tap = tap;
+        let (events, _frames, conn) = recorded(&mut app);
+        let core = core(&app);
+        core.upsert_grant(evm_grant());
+        let site = queued_sol_tx(&app, &events, conn, 1);
+        let ticket = app.push_sign_waiter(SignWaiter::Tx(site.reply, evm_signer()));
+        app.evm
+            .slots
+            .push((yw_core::evm::chain::SEPOLIA, evm_account()));
+        app.dispatch_evm_sign(ticket, approved_card_tx(), card_tx_info(), false);
+        let id = app.card_waiting_id().unwrap();
+        assert_eq!(app.card_tap_waiting(), None, "W11 waits for the PIN");
+        let _ = job_names(&app);
+        app.card_submit(id, yw_core::secret::Zeroizing::new(b"135790".to_vec()));
+        if !tap {
+            assert_eq!(app.card_tap_waiting(), None, "Windows");
+            continue;
+        }
+        assert_eq!(app.card_tap_waiting(), Some(false));
+        let approved = std::iter::from_fn(|| {
+            (!app.key_queue.is_empty())
+                .then(|| app.key_queue.pop())
+                .flatten()
+        })
+        .find_map(|(_, job)| match job {
+            KeyJob::SignEvmCard { approved, .. } => Some(approved),
+            _ => None,
+        })
+        .expect("SignEvmCard");
+        app.on_cmd(Cmd::Press {
+            press: Press::Core(CorePress::CardStop),
+            input: PressInput::default(),
+        });
+        assert_eq!(app.card_tap_waiting(), Some(true), "stopping");
+        let no_card = CardJobError::Card(CardError::Transport(TransportFault::NoCard));
+        let epoch = app.lock_epoch();
+        app.on_key_result(KeyResult {
+            epoch,
+            outcome: KeyOutcome::CardUnused(approved, no_card),
+        });
+        app.on_key_result(KeyResult {
+            epoch,
+            outcome: KeyOutcome::SignedEvm(EvmSigned {
+                ticket,
+                result: Err(SignFailure::Card(no_card)),
+            }),
+        });
+        assert!(app.card.step.is_none());
+        assert_eq!(app.card_tap_waiting(), None, "the job ended");
+    }
+}
+
+/// 2026-12-09 android-a6 phase review (spec/10 §9.1, spec/15 §10 'A6-2의 엔진 몫' 5): a one-tap
+/// job's wrong PIN that left the card one try comes back with that card (`WrongPinLast`); W11
+/// opens again with the "one more mistake locks it" text and the card's counter line, and the
+/// warned resubmit's job confirms that card (`last_try`), so it is not held back once more
+/// (before: `PinLastTry` on the second submit, and a third submit).
+#[test]
+fn a_wrong_pin_with_one_try_left_confirms_its_card() {
+    use yw_engine::events::{KeyJob, KeyOutcome, KeyResult};
+    use yw_engine::testkit::CardStepTestExt;
+    use yw_engine::wallet::app_browser::SignWaiter;
+    use yw_engine::yubikey::CardJobError;
+    const SERIAL: u32 = 0x0102_0304;
+    let mut app = app(true);
+    app.services_mut().card_tap = true;
+    let (events, frames, conn) = recorded(&mut app);
+    let core = core(&app);
+    core.upsert_grant(evm_grant());
+    let site = queued_sol_tx(&app, &events, conn, 1);
+    let ticket = app.push_sign_waiter(SignWaiter::Tx(site.reply, evm_signer()));
+    app.evm
+        .slots
+        .push((yw_core::evm::chain::SEPOLIA, evm_account()));
+    app.dispatch_evm_sign(ticket, approved_card_tx(), card_tx_info(), false);
+    let id = app.card_waiting_id().unwrap();
+    let _ = job_names(&app);
+    let sign_job = |app: &App| {
+        std::iter::from_fn(|| {
+            (!app.key_queue.is_empty())
+                .then(|| app.key_queue.pop())
+                .flatten()
+        })
+        .find_map(|(_, job)| match job {
+            KeyJob::SignEvmCard {
+                approved, last_try, ..
+            } => Some((approved, last_try)),
+            _ => None,
+        })
+        .expect("SignEvmCard")
+    };
+    app.card_submit(id, yw_core::secret::Zeroizing::new(b"135790".to_vec()));
+    let (approved, last_try) = sign_job(&app);
+    assert_eq!(last_try, None);
+    let epoch = app.lock_epoch();
+    app.on_key_result(KeyResult {
+        epoch,
+        outcome: KeyOutcome::CardUnused(approved, CardJobError::WrongPinLast { serial: SERIAL }),
+    });
+    let step = app.card.step.as_ref().expect("the step goes on");
+    assert!(step.holds_approval());
+    assert!(
+        step.error
+            .as_deref()
+            .is_some_and(|error| error.contains("한 번 더 틀리면 잠깁니다")),
+        "{:?}",
+        step.error
+    );
+    let counters = step.counters.expect("the counter line");
+    assert_eq!((counters.serial, counters.pw1), (SERIAL, Some(1)));
+    assert!(answers(&frames).is_empty(), "the site still waits");
+    app.card_submit(id, yw_core::secret::Zeroizing::new(b"135790".to_vec()));
+    let (_, last_try) = sign_job(&app);
+    assert_eq!(
+        last_try,
+        Some(SERIAL),
+        "the warned resubmit confirms that card"
+    );
 }

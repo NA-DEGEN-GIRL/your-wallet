@@ -290,6 +290,9 @@ pub struct UiHost {
     /// The localhost toggle and language of the last `b_config` frame (2026-12-05 A4-8,
     /// [`browser_config_frame`]); `None`: none sent since the start or the last resync.
     browser_sent: Option<BrowserConfig>,
+    /// Whether the last `card_wait` frame said a one-tap card job waits (2026-12-09 android-a6
+    /// phase review, [`card_wait_frame`]); Java starts as `false`.
+    card_wait_sent: bool,
 }
 
 impl core::fmt::Debug for UiHost {
@@ -324,6 +327,7 @@ impl UiHost {
             clip: None,
             doc: None,
             browser_sent: None,
+            card_wait_sent: false,
         }
     }
 
@@ -444,6 +448,7 @@ impl UiHost {
     /// window's end of the entry ([`Self::flush_approval`]), so every entry ends with it.
     pub fn take_frames(&mut self) -> Vec<Vec<u8>> {
         self.flush_approval();
+        self.card_wait_sync();
         // 2026-12-04 A5-6: no paste id waits in the broker that no open secret window waits for
         // (the window closed, the wallet locked, another input or the time ended it): its late
         // answer is dropped and wiped.
@@ -473,6 +478,20 @@ impl UiHost {
         }
         self.browser_sent = Some(now);
         Some(browser_config_frame(&now))
+    }
+
+    /// A `card_wait` frame when whether a one-tap card job waits for the card
+    /// (`Wallet::card_tap_waiting`) differs from the last frame's (2026-12-09 android-a6 phase
+    /// review, spec/15 §10 'A6 단계 검토의 몫'): Java puts the main screen in front of an in-app
+    /// browser tab while it waits, so NFC reader mode, the USB permission window, the hold notice
+    /// and `YubiKey 기다림 취소` have a wallet Activity in front (`CardFront`), and returns to the
+    /// tab when the wait ends.
+    fn card_wait_sync(&mut self) {
+        let on = self.wallet.card_tap_waiting().is_some();
+        if on != self.card_wait_sent {
+            self.card_wait_sent = on;
+            self.frames.push(card_wait_frame(on));
+        }
     }
 
     /// The last `b_config` frame taken was not queued (a full UI queue): the next
@@ -1019,6 +1038,10 @@ impl UiHost {
         self.draw_into(&mut frames);
         self.frames.extend(frames);
         self.drain();
+        // 2026-12-09 android-a6 phase review: the card wait again (a dropped `card_wait`).
+        let on = self.wallet.card_tap_waiting().is_some();
+        self.card_wait_sent = on;
+        self.frames.push(card_wait_frame(on));
         for (timer, ms) in self.timers.clone() {
             self.frames.push(timer_frame(timer, ms));
         }
@@ -1341,6 +1364,13 @@ pub fn browser_config_frame(config: &BrowserConfig) -> Vec<u8> {
         ("notice", Value::Bool(config.notice)),
         ("texts", texts),
     ])
+}
+
+/// `{"t":"card_wait","on":B}` (2026-12-09 android-a6 phase review, spec/15 §10 'A6 단계 검토의
+/// 몫'): whether a one-tap card job waits for the card. No card, PIN or request data.
+#[must_use]
+pub fn card_wait_frame(on: bool) -> Vec<u8> {
+    frame(vec![("t", text("card_wait")), ("on", Value::Bool(on))])
 }
 
 /// `{"t":"b_open"}` or `{"t":"b_open","url":"…"}` (2026-12-07 A4-11, spec/15 §7.1): Java brings

@@ -194,6 +194,14 @@ final class SecretWindows<W extends SecretWindows.Win> {
         return live.size();
     }
 
+    /**
+     * Whether any window is live, starting or waiting for a starter (2026-12-09 android-a6 phase review: the tab does
+     * not come back over the main screen then, {@link CardRaise}).
+     */
+    boolean busy() {
+        return !live.isEmpty() || !starting.isEmpty() || pending >= 0;
+    }
+
     /** A copy of the live windows (2026-11-28 A3-10 review: the approval windows follow the main screen's gate). */
     List<W> liveWindows() {
         return new ArrayList<>(live);

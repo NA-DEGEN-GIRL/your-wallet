@@ -115,6 +115,8 @@ pub struct CardStep {
     /// The card whose PIN's one try left this step's one-tap job found and held back
     /// (`CardJobError::PinLastTry`, 2026-12-08 A6-2 review, spec/10 §9.1): W11 showed the
     /// warning, and the next submit sends the PIN to that card only (`KeyJob::*Card` `last_try`).
+    /// Since the 2026-12-09 android-a6 phase review also the card that refused a wrong PIN with
+    /// one try left (`CardJobError::WrongPinLast`), whose text was that warning.
     last_try: Option<u32>,
     /// A one-tap step past its PIN whose job the wallet asked to stop (2026-12-09 A6-4, spec/10
     /// §9.2, spec/15 §10): the person's `YubiKey 기다림 취소`, or its 120 s bound. A job not yet
@@ -327,6 +329,12 @@ impl CardStep {
     #[must_use]
     pub(crate) const fn holds_approval(&self) -> bool {
         self.approved.is_some()
+    }
+
+    /// Whether the wallet asked this one-tap step's job to stop (`own_stop`; tests, 2026-12-09
+    /// android-a6 phase review).
+    pub(crate) const fn own_stopped(&self) -> bool {
+        self.own_stop.is_some()
     }
 }
 
@@ -645,9 +653,11 @@ const fn retryable(error: CardJobError) -> bool {
         CardJobError::Card(error) => error.pin_retryable(),
         // 2026-12-08 A6-2: the card left before the approval was spent (one-tap job).
         // 2026-12-08 A6-2 review: the last try held back, nothing sent.
-        CardJobError::NoCard | CardJobError::Removed { .. } | CardJobError::PinLastTry { .. } => {
-            true
-        }
+        // 2026-12-09 android-a6 phase review: a wrong PIN with one try left (one-tap job).
+        CardJobError::NoCard
+        | CardJobError::Removed { .. }
+        | CardJobError::PinLastTry { .. }
+        | CardJobError::WrongPinLast { .. } => true,
         CardJobError::Enrol(_) => false,
     }
 }
@@ -1589,8 +1599,12 @@ impl Wallet {
     }
 
     /// Whether the header band offers `YubiKey 기다림 취소` (2026-12-09 A6-4): a one-tap step
-    /// past its PIN, `Some(stopping)`.
-    pub(crate) fn card_tap_waiting(&self) -> Option<bool> {
+    /// past its PIN, `Some(stopping)`. 2026-12-09 android-a6 phase review (spec/15 §10 'A6 단계
+    /// 검토의 몫'): `pub`, so the Android shell tells Java while a one-tap job waits for the card
+    /// (yw-android `ui_host`'s `card_wait` frame), which puts the main screen in front of an
+    /// in-app browser tab for the wait; before, `pub(crate)`.
+    #[must_use]
+    pub fn card_tap_waiting(&self) -> Option<bool> {
         if !self.services.card_tap {
             return None;
         }
@@ -1792,6 +1806,7 @@ impl Wallet {
                     CardJobError::Removed { pin_sent: false } => "removed",
                     CardJobError::Removed { pin_sent: true } => "removed_pin_sent",
                     CardJobError::PinLastTry { .. } => "pin_last_try",
+                    CardJobError::WrongPinLast { .. } => "wrong_pin_last",
                 }),
             )],
         );
@@ -1858,11 +1873,14 @@ impl Wallet {
                 _ => counters.piv_pin = Some(retries),
             }
         }
-        if let CardJobError::PinLastTry { serial } = error {
+        if let CardJobError::PinLastTry { serial } | CardJobError::WrongPinLast { serial } = error {
             // 2026-12-08 A6-2 review (spec/10 §9.1): the one-tap job held the PIN back from a card
             // with one try left. W11 opens again with that card's counter line ("남은 시도 1회 —
             // 한 번 더 틀리면 잠깁니다") before the PIN is typed again, and the next submit sends
-            // it to that card.
+            // it to that card. 2026-12-09 android-a6 phase review: so does a wrong PIN that left
+            // that card one try (`WrongPinLast`, its text the warning); before, the one-tap step
+            // had no counters and no serial, so the warned resubmit was held back once more
+            // (`PinLastTry`) and the PIN had to be submitted a third time.
             let mut counters = crate::yubikey::PinCounters {
                 serial,
                 ..crate::yubikey::PinCounters::default()

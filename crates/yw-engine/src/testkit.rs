@@ -1228,11 +1228,18 @@ pub trait FlowTestExt {
 pub trait CardStepTestExt {
     /// `CardStep::holds_approval`: the step still holds its `Approved` (a flag only).
     fn holds_approval(&self) -> bool;
+    /// `CardStep::own_stopped`: the wallet asked the step's one-tap job to stop (a flag only;
+    /// 2026-12-09 android-a6 phase review).
+    fn own_stopped(&self) -> bool;
 }
 
 impl CardStepTestExt for CardStep {
     fn holds_approval(&self) -> bool {
         Self::holds_approval(self)
+    }
+
+    fn own_stopped(&self) -> bool {
+        Self::own_stopped(self)
     }
 }
 

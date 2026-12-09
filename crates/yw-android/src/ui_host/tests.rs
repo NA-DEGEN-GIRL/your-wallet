@@ -1300,3 +1300,45 @@ fn bookmarks_are_not_opened_removed_or_kept_after_a_lock() {
             .is_none_or(|meta| meta.bookmarks.is_empty())
     );
 }
+
+/// 2026-12-09 android-a6 phase review (spec/15 §10 'A6 단계 검토의 몫'): the `card_wait` frame
+/// Java's `CardRaise` reads (the same bytes as JVM `cardRaise`). With no one-tap card job waiting
+/// an entry sends none (Java starts as not waiting), and a resync sends the state again (a dropped
+/// frame), before the timers and `shown`. The on/off of a real wait is the engine's
+/// `Wallet::card_tap_waiting`, pinned by yw-app `the_tap_wait_is_told_to_the_shell`.
+#[test]
+fn the_card_wait_frame_is_sent_on_a_change_and_on_a_resync() {
+    assert_eq!(
+        texts(&[super::card_wait_frame(true), super::card_wait_frame(false)]),
+        [
+            r#"{"t":"card_wait","on":true}"#,
+            r#"{"t":"card_wait","on":false}"#
+        ]
+    );
+    let mut host = host();
+    let start = texts(&host.start());
+    assert!(!start.iter().any(|f| f.contains("card_wait")), "{start:?}");
+    let create = slot_of(&host, Press::Core(CorePress::FirstCreate));
+    let input = format!(r#"{{"t":"press","rev":1,"slot":{create}}}"#);
+    let (_, frames) = host.on_wire_input(input.as_bytes()).unwrap();
+    let frames = texts(&frames);
+    assert!(
+        !frames.iter().any(|f| f.contains("card_wait")),
+        "{frames:?}"
+    );
+    let frames = texts(&host.resync());
+    let at = frames
+        .iter()
+        .position(|f| f == r#"{"t":"card_wait","on":false}"#)
+        .expect("the state again");
+    assert_eq!(
+        frames.last().map(String::as_str),
+        Some(r#"{"t":"shown","n":0}"#)
+    );
+    assert!(at < frames.len() - 1);
+    assert_eq!(
+        frames.iter().filter(|f| f.contains("card_wait")).count(),
+        1,
+        "{frames:?}"
+    );
+}
