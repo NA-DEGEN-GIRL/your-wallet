@@ -562,6 +562,69 @@ pub(crate) fn refuse_between() -> bool {
     named.strip_suffix(b"\n").unwrap_or(&named) == b"between"
 }
 
+/// The short foreground service's end is dropped (2026-12-11 A7-2; spec/15 §12.1, spec/09 §2.6):
+/// `true` for an end frame (`crate::ui_host::WC_SERVICE_END`) when the fault file of
+/// [`fault_points`] holds exactly `wc_keep` (optionally with one line end), so Java's
+/// `WcSendService` runs on after the answer and its own three-minute end can be seen on an
+/// emulator. It only keeps the service up (the relay worker's lifetime is untouched). Compiled
+/// only with `--cfg yw_device_test`; `crate::shell::post_frames` is its only caller.
+pub(crate) fn keeps_service(frame: &[u8]) -> bool {
+    if !frame.starts_with(crate::ui_host::WC_SERVICE_END) {
+        return false;
+    }
+    let Some(data) = crate::shell::data() else {
+        return false;
+    };
+    let Ok(file) = std::fs::File::open(data.join(FAULT_FILE)) else {
+        return false;
+    };
+    let mut named = Vec::new();
+    if std::io::Read::read_to_end(&mut std::io::Read::take(file, FAULT_MAX), &mut named).is_err() {
+        return false;
+    }
+    let keep = named.strip_suffix(b"\n").unwrap_or(&named) == b"wc_keep";
+    if keep {
+        logging::warn("devtest", "devtest.wc_keep", &[]);
+    }
+    keep
+}
+
+/// The pairing file of [`wc_pair_link`] (2026-12-11 A7-2): `<data folder>/devtest.wcpair`, written
+/// with `run-as` on the debuggable `-DeviceTest` APK; read once and deleted.
+const WC_PAIR_FILE: &str = "devtest.wcpair";
+/// The longest pairing link read (the link edit's limit, `EditField::WcUri`).
+const WC_PAIR_MAX: u64 = 2_048;
+
+/// The lab's mock dApp pairing (2026-12-11 A7-2; spec/09 §2.6, spec/15 §12.1): the `wc:` link of
+/// [`WC_PAIR_FILE`], taken once (the file is deleted first) as a wiped string, for
+/// `crate::shell::ui_input` to pair with as `연결` with the link typed would — the only way to
+/// pair on Android until A7-3's pairing input (the link edit takes no text on the wire). One
+/// `devtest.wcpair` line with its length only (the link holds the pairing key). Compiled only
+/// with `--cfg yw_device_test`.
+pub(crate) fn wc_pair_link() -> Option<yw_core::secret::Zeroizing<String>> {
+    let data = crate::shell::data()?;
+    let path = data.join(WC_PAIR_FILE);
+    let file = std::fs::File::open(&path).ok()?;
+    let mut bytes = yw_core::secret::Zeroizing::new(Vec::new());
+    let read = std::io::Read::read_to_end(&mut std::io::Read::take(file, WC_PAIR_MAX), &mut bytes);
+    let _ = std::fs::remove_file(&path);
+    read.ok()?;
+    let text = core::str::from_utf8(&bytes).ok()?.trim();
+    if !text.starts_with("wc:") {
+        return None;
+    }
+    let link = yw_core::secret::Zeroizing::new(text.to_owned());
+    logging::warn(
+        "devtest",
+        "devtest.wcpair",
+        &[(
+            "len",
+            Field::Num(u64::try_from(link.len()).unwrap_or(u64::MAX)),
+        )],
+    );
+    Some(link)
+}
+
 /// The memory probe file of [`kdf_probe`] (2026-11-27 A3-4): `<data folder>/devtest.kdf`, written
 /// with `run-as` on the debuggable `-DeviceTest` APK.
 const KDF_FILE: &str = "devtest.kdf";

@@ -4887,7 +4887,7 @@ fn wallet_chains_on_made_up_code() {
 /// §11.4 S5-10): `timer_tail`, the window timer's tail after its `Tick` (`ApprovalSignal::TimerTail`;
 /// was the shell's `Step::TimerTail` arm); `toggle_ai_panel` and `hold_shown_ai_for_ack` above
 /// are reached through `ApprovalSignal::AiExpand`/`AiPaint` since, no longer from the shell.
-static WALLET_FNS: [(&str, &str); 1052] = [
+static WALLET_FNS: [(&str, &str); 1057] = [
     ("W3", "key"),
     ("W3", "set_mode"),
     ("W3", "passphrase_unverified"),
@@ -5976,6 +5976,13 @@ static WALLET_FNS: [(&str, &str); 1052] = [
     ("A6-4", "card_nfc_set"),
     ("A6-4", "card_wait_stop"),
     ("A6-4", "card_tap_waiting"),
+    // 2026-12-11 A7-2 (spec/15 §12.1): the relay lifetime on Android and the short foreground
+    // service of a `WalletConnect` answer.
+    ("A7-2", "wc_front_only"),
+    ("A7-2", "wc_lifetime_sync"),
+    ("A7-2", "wc_hold"),
+    ("A7-2", "wc_service_end"),
+    ("A7-2", "wc_sending"),
 ];
 
 /// The `self.` field names `body` reads or writes: the first segment of each `self.` chain that
@@ -8529,7 +8536,10 @@ fn the_main_hidden_mirror_changes_where_the_window_does() {
             "evm_balance_tick",
             "hc_tick",
             "received_tick",
-            "sol_balance_tick"
+            "sol_balance_tick",
+            // 2026-12-11 (A7-2, spec/15 §12.1): the relay lifetime reads the app-level front
+            // (Android only; nothing on Windows).
+            "wc_lifetime_sync"
         ]
     );
     let accessor = impl_fns(&files, "Wallet");
@@ -8550,9 +8560,14 @@ fn the_main_hidden_mirror_changes_where_the_window_does() {
     );
     assert!(
         on_cmd.contains(
-            "if!hidden&&self.mode==AppMode::Locked&&!self.bio.prompting{self.bio_ask();}}"
+            "if!hidden&&self.mode==AppMode::Locked&&!self.bio.prompting{self.bio_ask();}"
         ),
         "the arm's fingerprint re-ask"
+    );
+    // 2026-12-11 (A7-2, spec/15 §12.1): then the relay lifetime (Android only).
+    assert!(
+        on_cmd.contains("{self.bio_ask();}self.wc_lifetime_sync();}"),
+        "the arm's relay lifetime"
     );
 }
 

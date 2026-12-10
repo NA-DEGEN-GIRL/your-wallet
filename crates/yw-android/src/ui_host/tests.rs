@@ -452,6 +452,41 @@ fn a_resync_sends_the_state_again() {
     );
 }
 
+/// 2026-12-11 A7-2 (spec/15 §12.1): the short foreground service's start and end are frames of
+/// the queue's kind `Other` with the fixed words only (the channel's name and the one text, in the
+/// app language, never an address, amount, origin or dApp name); a resync says its state again.
+#[test]
+fn the_walletconnect_service_is_a_frame_with_fixed_words() {
+    let mut host = host();
+    let _ = host.start();
+    host.wallet_mut().emit(Effect::WcService { on: true });
+    host.wallet_mut().emit(Effect::WcService { on: false });
+    host.drain();
+    let frames = texts(&host.take_frames());
+    assert_eq!(
+        frames,
+        [
+            r#"{"t":"wc_service","on":true,"title":"WalletConnect 응답","text":"서명 응답을 보내는 중"}"#,
+            r#"{"t":"wc_service","on":false,"title":"WalletConnect 응답","text":"서명 응답을 보내는 중"}"#,
+        ]
+    );
+    assert!(frames[1].as_bytes().starts_with(super::WC_SERVICE_END));
+    assert!(!frames[0].as_bytes().starts_with(super::WC_SERVICE_END));
+    assert_eq!(ui_kind(frames[0].as_bytes()), UiKind::Other);
+    assert_eq!(
+        super::wc_service_frame(true, yw_core::lang::Lang::En),
+        br#"{"t":"wc_service","on":true,"title":"WalletConnect answers","text":"Sending the signing answer"}"#
+    );
+    // No service runs here: the resync says so (Java's end is idempotent).
+    let frames = texts(&host.resync());
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.as_bytes().starts_with(super::WC_SERVICE_END)),
+        "{frames:?}"
+    );
+}
+
 /// A clock the test moves (2026-11-25 A2-8).
 #[derive(Debug, Default)]
 struct ManualClock(std::sync::atomic::AtomicU64);
@@ -523,6 +558,78 @@ fn the_screen_going_off_locks() {
             .any(|frame| frame.starts_with(r#"{"t":"model","#)),
         "{frames:?}"
     );
+}
+
+/// The `WalletConnect` platform of Android for the lifetime tests (2026-12-11 A7-2): never connects.
+struct FrontOnly;
+
+struct NoRelay;
+
+impl yw_engine::walletconnect::worker::RelayConnector for NoRelay {
+    fn connect(
+        &mut self,
+        _url: &str,
+    ) -> Result<
+        Arc<dyn yw_engine::walletconnect::worker::RelayLink>,
+        yw_engine::walletconnect::worker::ConnectError,
+    > {
+        Err(yw_engine::walletconnect::worker::ConnectError::Network)
+    }
+}
+
+fn no_p256(_: &[u8; 32], _: &[u8; 32], _: &[u8; 32], _: &[u8; 64]) -> bool {
+    false
+}
+
+impl yw_engine::services::WcPlatform for FrontOnly {
+    fn connector(&self) -> Box<dyn yw_engine::walletconnect::worker::RelayConnector> {
+        Box::new(NoRelay)
+    }
+
+    fn verify_http(&self) -> Option<Box<dyn yw_engine::walletconnect::verify::VerifyHttp + Send>> {
+        None
+    }
+
+    fn p256(&self) -> yw_engine::walletconnect::verify::P256Verify {
+        no_p256
+    }
+
+    fn front_only(&self) -> bool {
+        true
+    }
+}
+
+/// 2026-12-11 A7-2 (spec/15 §12.1): the screen going off locks before the wallet hears that the
+/// app is hidden, so the relay worker is told the lock first — its 4100 answers still go over the
+/// open connection — and never "away" before it (found on the `sp37` lab run: before, "away"
+/// closed the connection and the lock's answers were dropped). `back` alone is "away".
+#[test]
+fn the_screen_off_tells_the_relay_the_lock_first() {
+    use yw_engine::testkit::WalletTestExt as _;
+    use yw_engine::walletconnect::worker::{Input, Lifetime, WcCommand, WcHandle};
+    let commands = |rx: &std::sync::mpsc::Receiver<Input>| -> Vec<WcCommand> {
+        rx.try_iter()
+            .filter_map(|input| match input {
+                Input::Command(command) => Some(command),
+                _ => None,
+            })
+            .collect()
+    };
+    for (life, expected) in [
+        (r#"{"t":"life","e":"screen_off"}"#, Lifetime::Locked),
+        (r#"{"t":"life","e":"back"}"#, Lifetime::Away),
+    ] {
+        let (mut host, _clock) = unlocked_host();
+        let wallet = host.wallet_mut();
+        wallet.meta = Some(yw_engine::meta::Meta::new_in(yw_core::lang::Lang::Ko));
+        wallet.services_mut().walletconnect = Some(Box::new(FrontOnly));
+        let (tx, rx) = std::sync::mpsc::channel();
+        wallet.wc.handle = Some(WcHandle { tx, thread: None });
+        wallet.on_cmd(yw_engine::cmd::Cmd::MainHidden(false));
+        assert_eq!(commands(&rx), vec![WcCommand::Lifetime(Lifetime::Front)]);
+        let _ = host.on_wire_input(life.as_bytes()).unwrap();
+        assert_eq!(commands(&rx), vec![WcCommand::Lifetime(expected)], "{life}");
+    }
 }
 
 /// 2026-11-25 A2-8 (spec/15 §5.4): `back` asks for the wake; a short absence does not lock; a

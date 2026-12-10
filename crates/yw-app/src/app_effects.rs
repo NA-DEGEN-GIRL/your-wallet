@@ -473,7 +473,9 @@ impl App {
             Effect::OpenFolder(folder) => self.open_folder(folder),
             // 2026-12-07 (A4-11, spec/15 §7.1): the in-app browser is Android's; the wallet emits
             // it only with `Services::in_app_browser`, which Windows leaves off. Nothing to do.
-            Effect::OpenBrowser { .. } => None,
+            // 2026-12-11 (A7-2, spec/15 §12.1): the short foreground service is Android's too; the
+            // wallet emits it only with `WcPlatform::front_only`, which Windows leaves off.
+            Effect::OpenBrowser { .. } | Effect::WcService { .. } => None,
             // S4 P4: the main window's own work (module doc).
             Effect::Reveal(target) => {
                 self.reveal_id(match target {

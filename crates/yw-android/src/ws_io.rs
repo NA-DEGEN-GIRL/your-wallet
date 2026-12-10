@@ -580,6 +580,12 @@ impl WcPlatform for AndroidWcPlatform {
     fn p256(&self) -> P256Verify {
         self.p256
     }
+
+    /// 2026-12-11 A7-2 (spec/15 §12.1): the relay only in front and unlocked, an approved answer
+    /// through the short foreground service.
+    fn front_only(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

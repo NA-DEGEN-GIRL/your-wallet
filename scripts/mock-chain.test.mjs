@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { base58Decode, base58Encode, blake2b, hex, keccak256, onCurve, rlpDecode, rlpEncode, segwitScript } from "./lib/mock-crypto.mjs";
+import { base58Decode, base58Encode, blake2b, hex, keccak256, onCurve, rlpDecode, rlpEncode, segwitScript, sha256, wcOpen, wcSeal, wcSessionKey, x25519Pair } from "./lib/mock-crypto.mjs";
 import {
   ALL_HOSTS, APP_HOST, BIND, BTC, ECRECOVER, LAB_FILE, LAB_PAGE, TEST_DAPP_FILES, BTC_FUNDED, EVM_GENESIS, FIXED_HOSTS, GUEST, LEAF_HOSTS, MOCK_HOST, SOL_GENESIS, UNTRUSTED_HOST, WRONG_HOST, ZEC,
   REFUSED_PROJECT, RELAY_HOSTS, relayAccept, relayFrame, relayReader,
@@ -81,7 +81,9 @@ test("the mock's sources have no way to make a connection and no other bind addr
   const allowed = new Set(["node:fs", "node:https", "node:path", "node:tls", "node:url", "node:crypto", "./lib/mock-crypto.mjs", "../../extension/test-dapp/keccak.js"]);
   const named = {
     "node:fs": ["appendFileSync", "readFileSync", "realpathSync"], "node:https": ["createServer"], "node:tls": ["createSecureContext"],
-    "node:url": ["fileURLToPath"], "node:crypto": ["createHash"], "node:path": ["path"],
+    "node:url": ["fileURLToPath"], "node:path": ["path"],
+    // 2026-12-11 A7-2: the mock dApp's WalletConnect crypto (key agreement, HKDF, ChaCha20-Poly1305): computation only.
+    "node:crypto": ["createHash", "createCipheriv", "createDecipheriv", "createPublicKey", "diffieHellman", "generateKeyPairSync", "hkdfSync", "randomBytes"],
   };
   for (const file of ["scripts/mock-chain.mjs", "scripts/lib/mock-crypto.mjs", "extension/test-dapp/keccak.js"]) {
     const source = await read(file);
@@ -827,6 +829,71 @@ test("the relay: upgrade, irn calls, ping, close; a refused project, bad request
     assert.ok(!record.includes("0123456789abcdef") && !record.includes(REFUSED_PROJECT) && !record.includes("irn_subscribe") && !record.includes("jwt"), record);
     assert.ok(state.relay.some((line) => line.kind === "relay" && line.event === "text" && line.bytes > 0));
     assert.ok(state.relay.some((line) => line.kind === "relay" && line.event === "unauthorized"));
+  });
+});
+
+// 2026-12-11 A7-2 (spec/15 §12.1, spec/13 §3–§5): the relay's mailbox and mock dApp, played against by a wallet written here.
+test("the mock dApp: a pairing, its proposal kept until acknowledged, the session key, a request and its answer (2026-12-11 A7-2)", async () => {
+  await withServer(async ({ port, state }) => {
+    const paired = await ask(port, { target: "/control/wcpair", body: {} });
+    const { uri } = JSON.parse(paired.text);
+    const match = /^wc:([0-9a-f]{64})@2\?relay-protocol=irn&symKey=([0-9a-f]{64})&expiryTimestamp=\d+$/u.exec(uri);
+    assert.ok(match, uri);
+    const [, pairingTopic, symHex] = match;
+    const symKey = Buffer.from(symHex, "hex");
+    const json = (frame) => JSON.parse(frame.payload.toString("utf8"));
+    let id = 10;
+    const call = (relay, method, params) => relay.send(0x1, JSON.stringify({ id: ++id, jsonrpc: "2.0", method, params }));
+    // A first connection subscribes and gets the proposal, but does not acknowledge it: the next subscribe gets it again.
+    const first = await upgrade(port);
+    call(first, "irn_subscribe", { topic: pairingTopic });
+    assert.equal(json(await first.next()).result.length, 64);
+    const kept = json(await first.next());
+    assert.equal(kept.method, "irn_subscription");
+    first.socket.destroy();
+    const relay = await upgrade(port);
+    call(relay, "irn_subscribe", { topic: pairingTopic });
+    await relay.next();
+    const again = json(await relay.next());
+    assert.equal(again.id, kept.id, "not acknowledged: delivered again");
+    relay.send(0x1, JSON.stringify({ id: again.id, jsonrpc: "2.0", result: true }));
+    const proposal = JSON.parse(wcOpen(symKey, again.params.data.message));
+    assert.equal(proposal.method, "wc_sessionPropose");
+    // The wallet's approval: its public key gives both sides the same session key.
+    const wallet = x25519Pair();
+    const dappPublic = Buffer.from(proposal.params.proposer.publicKey, "hex");
+    const sessionKey = wcSessionKey(wallet.privateKey, dappPublic);
+    const sessionTopic = hex(sha256(sessionKey));
+    // As the wallet does: the settle on the session topic first (kept until the approval names that topic), then the answer.
+    const account = "0x9858effd232b4033e47d90003d41ec34ecaeda94";
+    call(relay, "irn_subscribe", { topic: sessionTopic });
+    await relay.next();
+    call(relay, "irn_publish", { topic: sessionTopic, tag: 1102, ttl: 300,
+      message: wcSeal(sessionKey, JSON.stringify({ id: 77, jsonrpc: "2.0", method: "wc_sessionSettle", params: { namespaces: { eip155: { accounts: [`eip155:1:${account}`] } } } })) });
+    await relay.next();
+    call(relay, "irn_publish", { topic: pairingTopic, tag: 1101, ttl: 300,
+      message: wcSeal(symKey, JSON.stringify({ id: proposal.id, jsonrpc: "2.0", result: { relay: { protocol: "irn" }, responderPublicKey: hex(wallet.publicRaw) } })) });
+    await relay.next();
+    const settled = json(await relay.next());
+    assert.deepEqual(JSON.parse(wcOpen(sessionKey, settled.params.data.message)), { id: 77, jsonrpc: "2.0", result: true });
+    relay.send(0x1, JSON.stringify({ id: settled.id, jsonrpc: "2.0", result: true }));
+    // A request on the session, and the wallet's answer.
+    const asked = JSON.parse((await ask(port, { target: "/control/wcrequest", body: {} })).text);
+    const delivered = json(await relay.next());
+    const request = JSON.parse(wcOpen(sessionKey, delivered.params.data.message));
+    assert.deepEqual([request.id, request.method, request.params.chainId, request.params.request.method, request.params.request.params[1]],
+      [asked.id, "wc_sessionRequest", "eip155:1", "personal_sign", account]);
+    call(relay, "irn_publish", { topic: sessionTopic, tag: 1109, ttl: 300,
+      message: wcSeal(sessionKey, JSON.stringify({ id: asked.id, jsonrpc: "2.0", error: { code: 4100, message: "Unauthorized" } })) });
+    await relay.next();
+    await new Promise((done) => setTimeout(done, 50));
+    assert.deepEqual(state.wc.log.map((line) => line.event), ["paired", "acked", "approved", "settled", "acked", "request", "answer"]);
+    assert.deepEqual(state.wc.log.at(-1), { dapp: 1, event: "answer", id: asked.id, ok: false, code: 4100 });
+    // Without an approved session there is no request; the record never holds a key, topic or account.
+    assert.equal((await ask(port, { target: "/control/wcpair", body: {} })).status, 200);
+    const record = JSON.stringify(state.wc.log);
+    for (const secret of [symHex, pairingTopic, sessionTopic, account.slice(2), hex(sessionKey)]) assert.ok(!record.includes(secret), secret);
+    relay.socket.destroy();
   });
 });
 

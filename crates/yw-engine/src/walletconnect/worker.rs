@@ -53,6 +53,38 @@ const MAX_QUEUED: usize = 256;
 /// refused (4001) for this long (and the UI ends its already waiting ones, 4001): a dApp cannot
 /// keep an approval window up continuously (spec/13 §5.2).
 pub const REQUEST_COOLDOWN_MS: u64 = 15_000;
+/// After an Android lock ([`Lifetime::Locked`]) the relay connection stays only this long, for the
+/// answers the lock made (4100); an answer made later is dropped, never sent at the next unlock
+/// (2026-12-11 A7-2, spec/15 §12.1).
+pub const LOCK_FLUSH_MS: u64 = 2_000;
+/// The longest a [`WcCommand::Hold`] keeps the relay connection while the app is in the
+/// background: the short foreground service's three minutes (2026-12-11 A7-2, spec/15 §12.1).
+pub const HOLD_MS: u64 = 180_000;
+/// The most answers held at once (each one is a pressed approval; more are not held).
+const MAX_HELD: usize = 64;
+
+/// Android's relay lifetime (2026-12-11 A7-2, spec/15 §12.1, spec/13 §8): the app-level front
+/// (§5.4) and the lock, as the wallet last told the worker ([`WcCommand::Lifetime`]). A worker that
+/// was never told (Windows: `Services::walletconnect`'s `WcPlatform::front_only` is `false`)
+/// keeps the rule of spec/13 §4 and §8: connected while it has a topic, locked or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lifetime {
+    /// In front and unlocked: connected while there is a topic (spec/13 §4), as on Windows.
+    Front,
+    /// In the background, unlocked: no new connection and no new request; the connection is
+    /// closed at once unless an approved answer is held ([`WcCommand::Hold`]), then right after
+    /// that answer went out (or [`HOLD_MS`] passed). Answers made meanwhile wait for the front.
+    Away,
+    /// Locked: the answers the lock made (4100) go out within [`LOCK_FLUSH_MS`] while the
+    /// connection is up; then it closes, and no answer is kept for later.
+    Locked,
+}
+
+/// A relay message that answers a dApp: a session request's answer (1109) or a proposal's
+/// (1101 approve with its settle 1102, 1120 reject). An Android lock drops those it could not send.
+const fn is_answer(tag: u32) -> bool {
+    matches!(tag, 1_101 | 1_102 | 1_109 | 1_120)
+}
 
 const RELAY_LIMITS: Limits = Limits {
     max_bytes: 4 * 1_048_576,
@@ -119,6 +151,20 @@ pub enum WcCommand {
     /// disconnected, a connect approved): each session follows its grant — gone → the session
     /// ends (`wc_sessionDelete`), other accounts → `wc_sessionUpdate` + `accountsChanged`.
     SyncGrants,
+    /// Android's relay lifetime changed (2026-12-11 A7-2, spec/15 §12.1; [`Lifetime`]). Windows
+    /// never sends it.
+    Lifetime(Lifetime),
+    /// The approval of the dispatcher request with this id was pressed (2026-12-11 A7-2, spec/15
+    /// §12.1; Android only): its answer goes out over the connection even if the app goes to the
+    /// background meanwhile, for at most [`HOLD_MS`]. The worker says whether it holds any
+    /// ([`WcEvent::Sending`]) after each one and whenever that changes. `seq` counts the holds
+    /// the wallet sent; every [`WcEvent::Sending`] carries the last one the worker took.
+    Hold {
+        /// The dispatcher request id.
+        request: [u8; 16],
+        /// The wallet's count of holds sent.
+        seq: u64,
+    },
     /// Stop.
     Shutdown,
 }
@@ -131,6 +177,8 @@ impl core::fmt::Debug for WcCommand {
             Self::Pair(text) => formatter.debug_tuple("Pair").field(&text.len()).finish(),
             Self::Disconnect(topic) => formatter.debug_tuple("Disconnect").field(topic).finish(),
             Self::SyncGrants => formatter.write_str("SyncGrants"),
+            Self::Lifetime(lifetime) => formatter.debug_tuple("Lifetime").field(lifetime).finish(),
+            Self::Hold { seq, .. } => formatter.debug_struct("Hold").field("seq", seq).finish(),
             Self::Shutdown => formatter.write_str("Shutdown"),
         }
     }
@@ -266,6 +314,15 @@ pub enum WcEvent {
     /// Connect and signing requests refused (4100) while the wallet was locked, reported once
     /// at the next unlock (no window was opened for them).
     RefusedWhileLocked(u32),
+    /// Whether an approved answer is held now ([`WcCommand::Hold`]; 2026-12-11 A7-2, spec/15
+    /// §12.1, Android only), after the hold `seq` ([`WcCommand::Hold`]) was taken: `false` ends the
+    /// short foreground service unless the wallet sent a later hold.
+    Sending {
+        /// An answer is held.
+        on: bool,
+        /// The last hold taken.
+        seq: u64,
+    },
 }
 
 /// Where worker events go (the UI event queue; a recorder in tests).
@@ -357,6 +414,17 @@ pub struct Worker {
     locked_refusals: u32,
     counter: u64,
     status: RelayStatus,
+    /// Android's lifetime (2026-12-11 A7-2; [`Lifetime`]); `None`: never told (Windows).
+    lifetime: Option<Lifetime>,
+    /// After an Android lock: the monotonic ms until which the lock's answers may still be sent.
+    lock_flush_until: Option<u64>,
+    /// Dispatcher request ids whose approval was pressed, each with the monotonic ms its hold
+    /// ends at ([`WcCommand::Hold`]).
+    held: HashMap<[u8; 16], u64>,
+    /// What the last [`WcEvent::Sending`] said.
+    sending: bool,
+    /// The last [`WcCommand::Hold`]'s `seq`.
+    hold_seq: u64,
 }
 
 impl core::fmt::Debug for Worker {
@@ -491,6 +559,10 @@ pub mod text {
             / "The link has expired. Get a new WalletConnect link from the dApp.";
         PAIR_WAITING = "dApp의 연결 요청을 기다리는 중입니다…"
             / "Waiting for the dApp's connection request…";
+        // 2026-12-11 A7-2 (spec/15 §12.1, Android only): the short foreground service's
+        // notification text and its channel's name; no address, amount, origin or dApp name.
+        SERVICE_TEXT = "서명 응답을 보내는 중" / "Sending the signing answer";
+        SERVICE_CHANNEL = "WalletConnect 응답" / "WalletConnect answers";
     }
 }
 
@@ -536,6 +608,11 @@ impl Worker {
             locked_refusals: 0,
             counter: 0,
             status: RelayStatus::NoProject,
+            lifetime: None,
+            lock_flush_until: None,
+            held: HashMap::new(),
+            sending: false,
+            hold_seq: 0,
         };
         (worker, tx, rx)
     }
@@ -580,6 +657,7 @@ impl Worker {
             Input::Relay(..) | Input::Closed(_) => {}
             Input::Dispatcher(outbound) => self.dispatcher(outbound),
         }
+        self.keep_lifetime();
     }
 
     fn set_status(&mut self, status: RelayStatus) {
@@ -645,7 +723,125 @@ impl Worker {
                 self.apply(outs);
             }
             WcCommand::SyncGrants => self.sync_grants(None),
+            WcCommand::Lifetime(lifetime) => self.set_lifetime(lifetime),
+            WcCommand::Hold { request, seq } => self.hold(request, seq),
             WcCommand::Shutdown => {}
+        }
+    }
+
+    // ----- Android's lifetime (2026-12-11 A7-2, spec/15 §12.1) -------------------------------
+
+    /// [`WcCommand::Lifetime`]: back in front, the next tick connects at once (the backoff of a
+    /// refused project id stays); a lock starts the [`LOCK_FLUSH_MS`] window for the answers it
+    /// made (they came on this channel before the command), drops every hold and every answer
+    /// still waiting to be sent; [`Self::keep_lifetime`] closes what may no longer stay open.
+    fn set_lifetime(&mut self, lifetime: Lifetime) {
+        let before = self.lifetime.replace(lifetime);
+        let now = self.now_ms();
+        match lifetime {
+            Lifetime::Front => {
+                self.lock_flush_until = None;
+                if before != Some(Lifetime::Front)
+                    && !matches!(self.status, RelayStatus::Unauthorized(_))
+                {
+                    self.next_attempt_ms = 0;
+                    self.backoff_ms = BACKOFF_MIN_MS;
+                }
+            }
+            Lifetime::Away => {}
+            Lifetime::Locked => {
+                if before != Some(Lifetime::Locked) {
+                    self.lock_flush_until = Some(now.saturating_add(LOCK_FLUSH_MS));
+                }
+                self.held.clear();
+                let before = self.queued.len();
+                self.queued.retain(|publish| !is_answer(publish.tag));
+                if self.queued.len() != before {
+                    logging::info(
+                        "walletconnect",
+                        "answers.dropped",
+                        &[(
+                            "n",
+                            Field::Num(u64::try_from(before - self.queued.len()).unwrap_or(0)),
+                        )],
+                    );
+                }
+            }
+        }
+        logging::info(
+            "walletconnect",
+            "lifetime",
+            &[(
+                "now",
+                Field::Word(match lifetime {
+                    Lifetime::Front => "front",
+                    Lifetime::Away => "away",
+                    Lifetime::Locked => "locked",
+                }),
+            )],
+        );
+    }
+
+    /// [`WcCommand::Hold`]: only an Android worker that is not locked holds, and only a request
+    /// of its own still waiting for its answer; [`WcEvent::Sending`] says the outcome either way
+    /// (the wallet already started the service when it sent the hold).
+    fn hold(&mut self, request: [u8; 16], seq: u64) {
+        self.hold_seq = seq;
+        if matches!(self.lifetime, Some(Lifetime::Front | Lifetime::Away))
+            && matches!(self.waiting.get(&request), Some(Waiting::Request { .. }))
+            && (self.held.len() < MAX_HELD || self.held.contains_key(&request))
+        {
+            let until = self.now_ms().saturating_add(HOLD_MS);
+            self.held.insert(request, until);
+        }
+        self.sending = !self.held.is_empty();
+        self.sink.push(WcEvent::Sending {
+            on: self.sending,
+            seq: self.hold_seq,
+        });
+    }
+
+    /// Whether the worker may open a connection and take new requests: never told (Windows) or in
+    /// front (Android).
+    const fn may_connect(&self) -> bool {
+        matches!(self.lifetime, None | Some(Lifetime::Front))
+    }
+
+    /// Whether the [`LOCK_FLUSH_MS`] window of an Android lock is still open.
+    fn lock_flushing(&self) -> bool {
+        let now = self.now_ms();
+        self.lock_flush_until.is_some_and(|until| now < until)
+    }
+
+    /// Android's rule after every input and tick: holds past [`HOLD_MS`] end; in the background
+    /// the connection stays only while an answer is held, locked only while the lock's answers
+    /// may still go and one is still awaited; then it is closed (its reader's end is no failure).
+    /// [`WcEvent::Sending`] when the holds changed.
+    fn keep_lifetime(&mut self) {
+        let Some(lifetime) = self.lifetime else {
+            return;
+        };
+        let now = self.now_ms();
+        self.held.retain(|_, until| *until > now);
+        let keep = match lifetime {
+            Lifetime::Front => true,
+            Lifetime::Away => !self.held.is_empty(),
+            Lifetime::Locked => self.lock_flushing() && !self.waiting.is_empty(),
+        };
+        if !keep && let Some(link) = self.link.take() {
+            self.generation = self.generation.wrapping_add(1);
+            self.subscribed.clear();
+            self.idle_since_ms = None;
+            link.abort();
+            logging::info("walletconnect", "relay.paused", &[]);
+        }
+        let sending = !self.held.is_empty();
+        if sending != self.sending {
+            self.sending = sending;
+            self.sink.push(WcEvent::Sending {
+                on: sending,
+                seq: self.hold_seq,
+            });
         }
     }
 
@@ -713,6 +909,7 @@ impl Worker {
         self.queued.clear();
         self.waiting.clear();
         self.cooldowns.clear();
+        self.held.clear();
         self.locked_refusals = 0;
         self.client_seed = None;
         self.loaded = false;
@@ -753,11 +950,18 @@ impl Worker {
 
     // ----- relay connection ------------------------------------------------------------
 
+    /// 2026-12-11 (A7-2, spec/15 §12.1): and, on Android, only in front and unlocked
+    /// ([`Self::may_connect`]); Windows unchanged.
     fn wants_connection(&self) -> bool {
-        self.project_id.is_some() && self.client_seed.is_some() && !self.engine.topics().is_empty()
+        self.may_connect()
+            && self.project_id.is_some()
+            && self.client_seed.is_some()
+            && !self.engine.topics().is_empty()
     }
 
-    /// Periodic work: session expiry, (re)connect with backoff, idle close.
+    /// Periodic work: session expiry, (re)connect with backoff, idle close. 2026-12-11 (A7-2,
+    /// spec/15 §12.1): on Android away from the front the connection is [`Self::keep_lifetime`]'s
+    /// (no idle close of its own then); Windows unchanged.
     pub fn tick(&mut self) {
         let now_s = self.now_s();
         let outs = self.engine.tick(now_s);
@@ -768,7 +972,7 @@ impl Worker {
             if self.link.is_none() && now >= self.next_attempt_ms {
                 self.connect(now);
             }
-        } else if self.link.is_some() {
+        } else if self.link.is_some() && self.may_connect() {
             let since = *self.idle_since_ms.get_or_insert(now);
             if now.saturating_sub(since) >= IDLE_CLOSE_MS {
                 if let Some(link) = self.link.take() {
@@ -781,6 +985,7 @@ impl Worker {
         if self.link.is_none() && self.project_id.is_some() && !self.wants_connection() {
             self.set_status(RelayStatus::Idle);
         }
+        self.keep_lifetime();
     }
 
     fn relay_url(&self) -> Option<String> {
@@ -911,7 +1116,15 @@ impl Worker {
         }
     }
 
+    /// 2026-12-11 (A7-2, spec/15 §12.1): an Android lock sends an answer only inside its
+    /// [`LOCK_FLUSH_MS`] window and never keeps one for later (a dApp sees its request expire);
+    /// Windows unchanged.
     fn send_publish(&mut self, publish: &Publish) {
+        let locked = self.lifetime == Some(Lifetime::Locked) && is_answer(publish.tag);
+        if locked && !self.lock_flushing() {
+            logging::info("walletconnect", "answer.dropped", &[]);
+            return;
+        }
         let params = json_object(vec![
             ("topic", json_str(&hex(&publish.topic))),
             ("message", json_str(&publish.message)),
@@ -925,6 +1138,8 @@ impl Worker {
                 let now = self.now_s();
                 self.engine.settle_reachable(&publish.topic, now);
             }
+        } else if locked {
+            logging::info("walletconnect", "answer.dropped", &[]);
         } else if self.queued.len() < MAX_QUEUED {
             self.queued.push(publish.clone());
         }
@@ -939,6 +1154,12 @@ impl Worker {
         };
         let method = object.get("method").and_then(Value::as_str);
         if method == Some("irn_subscription") {
+            // 2026-12-11 (A7-2, spec/15 §12.1): on Android away from the front (the one held
+            // answer going out, or the lock's 4100s) nothing new is taken — not acknowledged
+            // either, so the relay keeps it in the mailbox for the next connection.
+            if !self.may_connect() {
+                return;
+            }
             if let (Some(id), Some(link)) = (object.get("id"), self.link.clone()) {
                 let ack = yw_json::to_vec(&json_object(vec![
                     ("id", id.clone()),
@@ -1292,6 +1513,9 @@ impl Worker {
                         self.connect_answer(proposal, &origin, &body);
                     }
                     Waiting::Request { topic, id } => {
+                        // 2026-12-11 (A7-2, spec/15 §12.1): a held answer is made now; the
+                        // background connection closes after it ([`Self::keep_lifetime`]).
+                        self.held.remove(&correlation.request_id.0);
                         // Ended without an answer (the dApp's own short deadline included):
                         // the session's next requests wait (spec/13 §5.2).
                         if matches!(

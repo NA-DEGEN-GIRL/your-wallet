@@ -1,7 +1,7 @@
 // scripts/lib/mock-crypto.mjs — 로컬 모의 체인 서버(scripts/mock-chain.mjs, spec/09 §2.6)의 해시·코덱. 시험 전용이다: 상수 시간이
 // 아니고 비밀 값을 받지 않는다(서명도 키도 없다 — 앱이 보낸 공개 시험 거래를 읽어 노드가 돌려줄 txid와 보낸 주소를 계산할 뿐).
 // Node 내장 모듈에 없는 것만 있다: Keccak-256(test-dapp의 것), 개인화 BLAKE2b, secp256k1 공개키 복구, base58·bech32 읽기, RLP.
-import { createHash } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes } from "node:crypto";
 import { keccak256 } from "../../extension/test-dapp/keccak.js";
 
 export { keccak256 };
@@ -237,4 +237,40 @@ export function findProgramAddress(seeds, program) {
     if (!onCurve(hash)) return [hash, bump];
   }
   throw new Error("no program address");
+}
+
+// --- WalletConnect's dApp side for the lab's mock relay (2026-12-11 A7-2, spec/13 §3, spec/09 §2.6) -------------------------
+// X25519 + HKDF-SHA256 (no salt, empty info) → the session key, its topic SHA-256(key); envelopes of type 0: 0x00 ‖ 12-byte
+// nonce ‖ ChaCha20-Poly1305(key, nonce, text), base64. Pure computation, no connection.
+const X25519_SPKI = Buffer.from("302a300506032b656e032100", "hex");
+/** A fresh 32-byte key (a pairing's symKey, a topic). */
+export const randomKey = () => randomBytes(32);
+/** A fresh X25519 pair: the private key object and the raw 32-byte public key. */
+export function x25519Pair() {
+  const { publicKey, privateKey } = generateKeyPairSync("x25519");
+  return { privateKey, publicRaw: publicKey.export({ format: "der", type: "spki" }).subarray(X25519_SPKI.length) };
+}
+/** The session key of a WalletConnect pairing: HKDF-SHA256 of X25519(ours, theirs), 32 bytes. */
+export function wcSessionKey(privateKey, peerRaw) {
+  const publicKey = createPublicKey({ key: Buffer.concat([X25519_SPKI, Buffer.from(peerRaw)]), format: "der", type: "spki" });
+  return Buffer.from(hkdfSync("sha256", diffieHellman({ privateKey, publicKey }), Buffer.alloc(0), Buffer.alloc(0), 32));
+}
+/** A type-0 envelope of `text` under `key`. */
+export function wcSeal(key, text) {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("chacha20-poly1305", key, nonce, { authTagLength: 16 });
+  const sealed = Buffer.concat([cipher.update(text, "utf8"), cipher.final(), cipher.getAuthTag()]);
+  return Buffer.concat([Buffer.from([0]), nonce, sealed]).toString("base64");
+}
+/** The text of a type-0 envelope under `key`, or null (another type, too short, or it does not open). */
+export function wcOpen(key, message) {
+  const raw = Buffer.from(String(message), "base64");
+  if (raw.length < 1 + 12 + 16 || raw[0] !== 0) return null;
+  const decipher = createDecipheriv("chacha20-poly1305", key, raw.subarray(1, 13), { authTagLength: 16 });
+  decipher.setAuthTag(raw.subarray(raw.length - 16));
+  try {
+    return Buffer.concat([decipher.update(raw.subarray(13, raw.length - 16)), decipher.final()]).toString("utf8");
+  } catch {
+    return null;
+  }
 }

@@ -514,6 +514,19 @@ final class Screen {
                 }
                 break;
             }
+            case "wc_service": {
+                // 2026-12-11 A7-2 (spec/15 §12.1): Rust starts the short foreground service of a WalletConnect answer
+                // at the approval's press (the app is in front), and ends it; the words are Rust's fixed texts.
+                Boolean on = Json.bool(frame, "on");
+                String title = Json.string(frame, "title");
+                String text = Json.string(frame, "text");
+                if (Boolean.TRUE.equals(on) && title != null && text != null) {
+                    WcSendService.start(app, title, text);
+                } else if (Boolean.FALSE.equals(on)) {
+                    WcSendService.end();
+                }
+                break;
+            }
             case "b_open":
                 // 2026-12-07 A4-11 (spec/15 §7.1, §7.4): Rust opens the in-app browser (after its first-run notice):
                 // the browser button's, or an explorer link or a bookmark in a new tab (its address, which the tab

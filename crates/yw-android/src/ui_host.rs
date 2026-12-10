@@ -857,6 +857,24 @@ impl UiHost {
         self.drain();
     }
 
+    /// `-DeviceTest` builds only (2026-12-11 A7-2, spec/09 §2.6): `link` (the lab's mock dApp
+    /// pairing) as the link edit's text, then `연결` — what typing it and pressing would do, the
+    /// only way to pair on Android before A7-3's pairing input. The frames it made.
+    #[cfg(yw_device_test)]
+    pub fn devtest_pair(&mut self, link: Zeroizing<String>) -> Vec<Vec<u8>> {
+        self.wallet.on_cmd(Cmd::Edit {
+            field: yw_engine::form::EditField::WcUri,
+            text: link,
+        });
+        self.drain();
+        self.wallet.on_cmd(Cmd::Press {
+            press: yw_engine::cmd::Press::Wc(yw_engine::cmd::WcPress::Pair),
+            input: yw_engine::form::PressInput::default(),
+        });
+        self.drain();
+        self.take_frames()
+    }
+
     /// The time away (tests).
     #[must_use]
     pub const fn away(&self) -> &Away {
@@ -897,9 +915,16 @@ impl UiHost {
         self.drain();
     }
 
-    /// A lifetime event (2026-11-25 A2-8, module doc): `screen_off` locks after the wallet took
-    /// it; `back` starts the time away and asks for the wake; `front` checks the time away first
-    /// and locks when due, then the wallet takes it, then the screen is drawn and `shown` sent.
+    /// A lifetime event (2026-11-25 A2-8, module doc): `screen_off` locks; `back` starts the time
+    /// away and asks for the wake; `front` checks the time away first and locks when due, then the
+    /// wallet takes it, then the screen is drawn and `shown` sent.
+    ///
+    /// 2026-12-11 A7-2 (spec/15 §12.1): `screen_off` locks before the wallet takes it (before,
+    /// after): the lock's `WalletConnect` answers (4100, and the shown request's) then reach the
+    /// relay worker while its connection is still up and go out within its 2 s; taken first, the
+    /// wallet's "hidden" made the worker close the connection for the background, and the lock's
+    /// answers were dropped (found on the `sp37` lab run). Nothing else reads the order: the
+    /// hidden mirror pauses only the unlocked wallet's polling reads.
     fn life(&mut self, life: Life) -> InputOutcome {
         let now = self.wallet.clock.now_ms();
         let due = life == Life::Front && self.away.front(now, self.background_ms);
@@ -907,13 +932,13 @@ impl UiHost {
             logging::info("app", "background.due", &[]);
             self.lock(LockReason::Background);
         }
+        if life == Life::ScreenOff {
+            self.lock(LockReason::ScreenOff);
+        }
         let outcome = self.wallet.on_input(Input::Life(life), &self.facts);
         self.drain();
         match life {
-            Life::ScreenOff => {
-                self.lock(LockReason::ScreenOff);
-                logging::flush();
-            }
+            Life::ScreenOff => logging::flush(),
             Life::Back => {
                 // 2026-11-27 A3-3: the credential buffers and window are wiped in the background.
                 let mut frames = Vec::new();
@@ -1038,6 +1063,12 @@ impl UiHost {
         self.draw_into(&mut frames);
         self.frames.extend(frames);
         self.drain();
+        // 2026-12-11 A7-2 (spec/15 §12.1): the short foreground service's state again (a dropped
+        // start or end; Java's start fails quietly when the app is not in front).
+        self.frames.push(wc_service_frame(
+            self.wallet.wc_sending(),
+            self.wallet.settings.language,
+        ));
         // 2026-12-09 android-a6 phase review: the card wait again (a dropped `card_wait`).
         let on = self.wallet.card_tap_waiting().is_some();
         self.card_wait_sent = on;
@@ -1177,6 +1208,11 @@ impl UiHost {
             }
             // 2026-12-07 A4-11: the browser button's open, or a bookmark's (after the notice).
             Effect::OpenBrowser { url } => frames.push(browser_open_frame(url.as_deref())),
+            // 2026-12-11 A7-2 (spec/15 §12.1): the short foreground service of a `WalletConnect`
+            // answer, with its fixed words in the app language.
+            Effect::WcService { on } => {
+                frames.push(wc_service_frame(on, self.wallet.settings.language));
+            }
             Effect::OpenFolder(Folder::Extension) => answers.push(Answer::Cmd(Cmd::FolderMissing)),
             // 2026-11-28 A3-8: the approval window (`crate::approval_host`); an open is answered
             // when Java's window is ready (or fails after 10 s). Before, every open was answered
@@ -1407,6 +1443,26 @@ pub fn decode_bookmark(bytes: &[u8]) -> Option<String> {
     (!url.is_empty() && url.len() <= URL_MAX && url.bytes().all(|byte| byte.is_ascii_graphic()))
         .then(|| url.to_owned())
 }
+
+/// `{"t":"wc_service","on":B,"title":"…","text":"…"}` (2026-12-11 A7-2, spec/15 §12.1): Java
+/// starts (`on`) or ends the short foreground service `WcSendService`, whose notification channel
+/// is named `title` and whose one notification says `text` — the fixed words of yw-engine
+/// `walletconnect::worker::text`, never an address, amount, origin or dApp name. The words come
+/// with an end too, so every frame has the same shape.
+#[must_use]
+pub fn wc_service_frame(on: bool, lang: Lang) -> Vec<u8> {
+    use yw_engine::walletconnect::worker::text as wc_text;
+    frame(vec![
+        ("t", text("wc_service")),
+        ("on", Value::Bool(on)),
+        ("title", text(wc_text::SERVICE_CHANNEL.get(lang))),
+        ("text", text(wc_text::SERVICE_TEXT.get(lang))),
+    ])
+}
+
+/// The prefix of an end of the short foreground service (the `-DeviceTest` build's `wc_keep`
+/// fault drops such frames, `crate::shell`; 2026-12-11 A7-2).
+pub const WC_SERVICE_END: &[u8] = br#"{"t":"wc_service","on":false,"#;
 
 /// `{"t":"wake","ms":N}`: Java's one-shot wake for the background lock (2026-11-25 A2-8).
 fn wake_frame(ms: u64) -> Vec<u8> {

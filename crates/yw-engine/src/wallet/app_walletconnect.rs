@@ -129,6 +129,15 @@ pub struct WcUi {
     pub file_open: bool,
     /// The topic behind each `연결 해제` row button as last drawn.
     pub rows: std::cell::RefCell<Vec<[u8; 32]>>,
+    /// The relay lifetime last sent to the worker (2026-12-11 A7-2, spec/15 §12.1; Android only,
+    /// `WcPlatform::front_only`); `None`: none sent to this worker yet.
+    pub lifetime: Option<crate::walletconnect::worker::Lifetime>,
+    /// The short foreground service was started and not yet ended (2026-12-11 A7-2;
+    /// `Effect::WcService`).
+    pub sending: bool,
+    /// The holds sent to the worker (2026-12-11 A7-2, `WcCommand::Hold`'s `seq`): a
+    /// `WcEvent::Sending` that took an older one never ends the service.
+    pub hold_seq: u64,
 }
 
 impl Wallet {
@@ -348,6 +357,81 @@ impl Wallet {
         if self.wc.handle.is_none() {
             logging::warn("walletconnect", "worker.start_failed", &[]);
         }
+        // 2026-12-11 (A7-2, spec/15 §12.1): a new worker hears the lifetime first, before its
+        // project id and sessions (Android only).
+        self.wc.lifetime = None;
+        self.wc_lifetime_sync();
+    }
+
+    /// The relay's lifetime follows the app (2026-12-11 A7-2, spec/15 §12.1): Android's
+    /// (`WcPlatform::front_only`) only. Windows keeps spec/13 §8.
+    fn wc_front_only(&self) -> bool {
+        self.services
+            .walletconnect
+            .as_ref()
+            .is_some_and(|platform| platform.front_only())
+    }
+
+    /// Tells the worker the app's relay lifetime when it changed (2026-12-11 A7-2, spec/15
+    /// §12.1; Android only): in front (`Cmd::MainHidden(false)`, the app-level front of §5.4)
+    /// and unlocked, in the background, or locked (any vault state but `Unlocked`; during the
+    /// lock's first half the dispatcher already reads locked). Sent after the change on this
+    /// thread, so a lock's 4100 answers reach the worker before the lock itself.
+    pub(crate) fn wc_lifetime_sync(&mut self) {
+        use crate::walletconnect::worker::Lifetime;
+        if !self.wc_front_only() || self.wc.handle.is_none() {
+            return;
+        }
+        let lifetime = if self.vault_view() != VaultView::Unlocked {
+            Lifetime::Locked
+        } else if self.main_hidden() {
+            Lifetime::Away
+        } else {
+            Lifetime::Front
+        };
+        if self.wc.lifetime != Some(lifetime) {
+            self.wc.lifetime = Some(lifetime);
+            self.wc_send(WcCommand::Lifetime(lifetime));
+        }
+    }
+
+    /// The approval of a `WalletConnect` session request was consumed (2026-12-11 A7-2, spec/15
+    /// §12.1; Android only): the worker holds its answer for the background, and the short
+    /// foreground service starts now, while the app is in front (the person just pressed).
+    pub(crate) fn wc_hold(&mut self, site: &crate::browser::SiteRequest) {
+        if !self.wc_front_only()
+            || self.wc.handle.is_none()
+            || !crate::walletconnect::is_session_origin(&site.origin)
+        {
+            return;
+        }
+        self.wc.hold_seq = self.wc.hold_seq.wrapping_add(1);
+        self.wc_send(WcCommand::Hold {
+            request: site.reply.correlation.request_id.0,
+            seq: self.wc.hold_seq,
+        });
+        if !self.wc.sending {
+            self.wc.sending = true;
+            logging::info("walletconnect", "service.start", &[]);
+            self.emit(crate::effect::Effect::WcService { on: true });
+        }
+    }
+
+    /// Ends the short foreground service when it runs (2026-12-11 A7-2): the worker holds no
+    /// answer any more, or the wallet locks or stops.
+    pub(crate) fn wc_service_end(&mut self) {
+        if self.wc.sending {
+            self.wc.sending = false;
+            logging::info("walletconnect", "service.end", &[]);
+            self.emit(crate::effect::Effect::WcService { on: false });
+        }
+    }
+
+    /// Whether the short foreground service was started and not yet ended (2026-12-11 A7-2; the
+    /// Android shell's resync says it again).
+    #[must_use]
+    pub const fn wc_sending(&self) -> bool {
+        self.wc.sending
     }
 
     fn wc_send(&self, command: WcCommand) {
@@ -387,6 +471,8 @@ impl Wallet {
             return;
         }
         self.wc_start();
+        // 2026-12-11 (A7-2, spec/15 §12.1): unlocked again, in front (Android only).
+        self.wc_lifetime_sync();
         let Some(store) = self.wc_store() else {
             return;
         };
@@ -397,6 +483,9 @@ impl Wallet {
 
     /// Shutdown: stop the worker (it closes the relay connection).
     pub(crate) fn wc_shutdown(&mut self) {
+        // 2026-12-11 (A7-2): no service outlives the worker (Android only; a no-op on Windows).
+        self.wc_service_end();
+        self.wc.lifetime = None;
         if let Some(mut handle) = self.wc.handle.take() {
             let _ = handle.send(WcCommand::Shutdown);
             if let Some(thread) = handle.thread.take() {
@@ -414,6 +503,16 @@ impl Wallet {
     /// A worker event.
     pub(crate) fn on_wc_event(&mut self, event: WcEvent) {
         match event {
+            // 2026-12-11 (A7-2, spec/15 §12.1): no answer held any more ends the short
+            // foreground service — unless a later hold was sent that the worker had not taken
+            // yet; the worker never starts one (only a consume does, in front). Nothing on the
+            // screen changes.
+            WcEvent::Sending { on, seq } => {
+                if !on && seq == self.wc.hold_seq {
+                    self.wc_service_end();
+                }
+                return;
+            }
             WcEvent::Status(status) => self.wc.status = status,
             WcEvent::Notice(notice) => {
                 self.wc.notice = Some(notice.text(self.settings.language));

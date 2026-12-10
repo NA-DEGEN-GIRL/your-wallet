@@ -47,6 +47,13 @@ pub trait WcPlatform: Send {
     fn verify_http(&self) -> Option<Box<dyn VerifyHttp + Send>>;
     /// The P-256 signature check of Verify v3 attestations (Windows: CNG).
     fn p256(&self) -> P256Verify;
+    /// The relay is connected only while the app is in front and unlocked, and an approved
+    /// answer goes out through the shell's short foreground service (2026-12-11 A7-2, spec/15
+    /// §12.1; Android `true`). Windows keeps the default `false`: connected while there is a
+    /// topic, locked or not (spec/13 §8), and nothing of the lifetime is sent.
+    fn front_only(&self) -> bool {
+        false
+    }
 }
 
 /// What the platform gives the application logic to start its optional network workers.

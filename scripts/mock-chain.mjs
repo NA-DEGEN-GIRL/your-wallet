@@ -12,7 +12,7 @@ import { createSecureContext } from "node:tls";
 import { fileURLToPath } from "node:url";
 import {
   base58CheckDecode, base58Decode, base58Encode, blake2b, findProgramAddress, hex, keccak256, recoverAddress, rlpDecode, rlpEncode, segwitScript,
-  sha1, sha256, sha256d,
+  randomKey, sha1, sha256, sha256d, wcOpen, wcSeal, wcSessionKey, x25519Pair,
 } from "./lib/mock-crypto.mjs";
 
 export const BIND = "127.0.0.1";
@@ -87,7 +87,7 @@ function freshState(options) {
   return {
     started: Date.now(), confirmMs: options.confirmMs ?? CONFIRM_MS, slowReadMs: options.slowReadMs ?? SLOW_READ_MS, requests: [], sends: [],
     evm: new Map(), sol: new Map(), btc: new Map(), zec: new Map(), hc: [], solHeldAt: null, solHeldMs: 0, refused: [], simExtra: false, regenesis: false,
-    relay: [],
+    relay: [], wc: { conns: new Set(), mailbox: [], nextMsg: 1, dapps: [], log: [], unknown: [] },
   };
 }
 const bucket = (map, key, make) => { if (!map.has(key)) map.set(key, make()); return map.get(key); };
@@ -1138,7 +1138,15 @@ export function createMock(options = {}) {
           } catch { send(400, "application/json", { error: "invalid address" }); }
         } else rpc((method, params) => zcash(state, network, method, params));
       } else if (url.pathname === "/llm/v1/chat/completions" && request.method === "POST" && json !== undefined) send(200, "application/json", llmAnswer(json));
-      else if (url.pathname === "/control/log" && request.method === "GET") send(200, "application/json", { requests: state.requests, sends: state.sends, refused: state.refused, relay: state.relay });
+      else if (url.pathname === "/control/log" && request.method === "GET") send(200, "application/json", { requests: state.requests, sends: state.sends, refused: state.refused, relay: state.relay, wc: state.wc.log });
+      // 2026-12-11 A7-2 (spec/15 §12.1, spec/09 §2.6): the mock dApp of the relay — a new pairing (its link, which holds the
+      // pairing key, is in this answer only, never in a record), and a session request on the newest approved session.
+      else if (url.pathname === "/control/wcpair" && request.method === "POST") send(200, "application/json", wcPair(state));
+      else if (url.pathname === "/control/wcrequest" && request.method === "POST") {
+        const id = wcRequest(state, json?.method === "eth_sendTransaction" ? "eth_sendTransaction" : "personal_sign", typeof json?.chain === "string" ? json.chain : null);
+        if (id === null) send(409, "application/json", { error: "no approved session" });
+        else send(200, "application/json", { id });
+      }
       else if (url.pathname === "/control/confirm" && request.method === "POST" && Number.isSafeInteger(json?.ms) && json.ms >= 0) { state.confirmMs = json.ms; send(200, "application/json", { ok: true }); }
       else if (url.pathname === "/control/regenesis" && request.method === "POST" && typeof json?.on === "boolean") { state.regenesis = json.on; send(200, "application/json", { on: state.regenesis }); }
       else if (url.pathname === "/control/simextra" && request.method === "POST" && typeof json?.on === "boolean") { state.simExtra = json.on; send(200, "application/json", { on: state.simExtra }); }
@@ -1217,16 +1225,158 @@ export function relayReader(masked) {
   };
 }
 
-function relayAnswer(text) {
+// 2026-12-11 A7-2 (spec/15 §12.1, spec/13 §4–§5, spec/09 §2.6): the relay keeps a mailbox and a mock dApp. A message for a topic
+// is delivered to every open connection that subscribed to it (`irn_subscription`) and stays in the mailbox until a connection
+// acknowledges it (an answer `{"id":<its id>,"result":true}`), so one not acknowledged comes again at the next subscribe — as the
+// real relay keeps a message for its TTL. `/control/wcpair` makes a pairing of the mock dApp (an X25519 pair, a random topic and
+// symKey) whose `wc_sessionPropose` (EVM chains 1 and Sepolia, optional; `personal_sign` and `eth_sendTransaction`) waits in the
+// mailbox; the wallet's answer on the pairing topic (1101) gives the session key (spec/13 §3), its settle (1102) the accounts and an
+// acknowledgement (1103); `/control/wcrequest` posts a `wc_sessionRequest` (1108, 5-minute `expiryTimestamp`) on the newest
+// approved session; each answer (1109) is recorded. The record (`wc` in `/control/log`) holds event names, the dApp's number,
+// request ids and error codes only — never a key, a topic, a message, an account or a result value.
+const WC_SUBSCRIPTION = "5f5f6d6f636b5f73756273637269707469696f6e5f5f5f5f5f5f5f5f5f5f5f5f";
+const WC_MAILBOX_MAX = 256;
+const WC_DAPPS_MAX = 16;
+
+function wcNote(state, line) {
+  if (state.wc.log.length < 4_096) state.wc.log.push(line);
+}
+
+function wcDeliver(conn, item) {
+  conn.send(JSON.stringify({ id: item.msg, jsonrpc: "2.0", method: "irn_subscription",
+    params: { id: WC_SUBSCRIPTION, data: { topic: item.topic, message: item.message, attestation: null, publishedAt: Date.now(), tag: item.tag } } }));
+}
+
+/** The mock dApp posts `value` on `topic` under `key` with `tag`: into the mailbox, and to every connection subscribed to it. */
+function wcPost(state, topic, key, value, tag) {
+  const item = { msg: state.wc.nextMsg++, topic, message: wcSeal(key, JSON.stringify(value)), tag };
+  if (state.wc.mailbox.length >= WC_MAILBOX_MAX) state.wc.mailbox.shift();
+  state.wc.mailbox.push(item);
+  for (const conn of state.wc.conns) if (conn.subs.has(topic)) wcDeliver(conn, item);
+}
+
+const wcId = (state) => Date.now() * 1_000 + (state.wc.nextMsg % 1_000);
+
+/** A new pairing of the mock dApp: its `wc:` link (for the lab to type into the wallet) and its number. */
+function wcPair(state) {
+  if (state.wc.dapps.length >= WC_DAPPS_MAX) state.wc.dapps.shift();
+  const pair = x25519Pair();
+  const n = (state.wc.dapps.at(-1)?.n ?? 0) + 1;
+  const dapp = { n, symKey: randomKey(), pairingTopic: hex(randomKey()), ...pair, sessionKey: null, sessionTopic: null, accounts: [] };
+  state.wc.dapps.push(dapp);
+  const now = Math.floor(Date.now() / 1_000);
+  const chains = ["eip155:1", "eip155:11155111"];
+  wcPost(state, dapp.pairingTopic, dapp.symKey, {
+    id: wcId(state), jsonrpc: "2.0", method: "wc_sessionPropose",
+    params: {
+      relays: [{ protocol: "irn" }],
+      proposer: { publicKey: hex(dapp.publicRaw), metadata: { name: "Lab dApp", description: "lab", url: "https://dapp.mock.test", icons: [] } },
+      requiredNamespaces: {},
+      optionalNamespaces: { eip155: { chains, methods: ["personal_sign", "eth_sendTransaction"], events: ["chainChanged", "accountsChanged"] } },
+      expiryTimestamp: now + 300,
+    },
+  }, 1100);
+  wcNote(state, { dapp: n, event: "paired" });
+  return { n, uri: `wc:${dapp.pairingTopic}@2?relay-protocol=irn&symKey=${hex(dapp.symKey)}&expiryTimestamp=${now + 3_600}` };
+}
+
+/** A session request on the newest approved session (on `chain`, a CAIP-2 name, when given): its id, or null. */
+function wcRequest(state, method, chain) {
+  const dapp = [...state.wc.dapps].reverse().find((entry) => entry.sessionKey !== null && entry.accounts.length > 0);
+  if (dapp === undefined) return null;
+  const account = chain === null ? dapp.accounts[0] : dapp.accounts.find((entry) => entry.startsWith(`${chain}:`));
+  if (account === undefined) return null;
+  const [namespace, reference, address] = account.split(":");
+  const id = wcId(state);
+  const params = method === "personal_sign"
+    ? [`0x${Buffer.from("lab request", "utf8").toString("hex")}`, address]
+    : [{ from: address, to: address, value: "0x0" }];
+  wcPost(state, dapp.sessionTopic, dapp.sessionKey, {
+    id, jsonrpc: "2.0", method: "wc_sessionRequest",
+    params: { request: { method, params, expiryTimestamp: Math.floor(Date.now() / 1_000) + 300 }, chainId: `${namespace}:${reference}` },
+  }, 1108);
+  wcNote(state, { dapp: dapp.n, event: "request", id });
+  return id;
+}
+
+/**
+ * What the wallet published, as the mock dApp reads it. The wallet sends its settle (1102, on the session topic) before its answer
+ * on the pairing topic (1101) that names that topic, so a message for a topic no dApp knows yet is kept (at most 64) and read again
+ * once an approval names its topic.
+ */
+function wcPublished(state, params) {
+  const topic = String(params?.topic ?? "");
+  if (!state.wc.dapps.some((dapp) => topic === dapp.pairingTopic || topic === dapp.sessionTopic)) {
+    if (state.wc.unknown.length >= 64) state.wc.unknown.shift();
+    state.wc.unknown.push(params);
+    return;
+  }
+  wcRead(state, params);
+  for (const dapp of state.wc.dapps) {
+    if (dapp.sessionTopic === null) continue;
+    const kept = state.wc.unknown.filter((item) => String(item?.topic ?? "") === dapp.sessionTopic);
+    state.wc.unknown = state.wc.unknown.filter((item) => String(item?.topic ?? "") !== dapp.sessionTopic);
+    for (const item of kept) wcRead(state, item);
+  }
+}
+
+function wcRead(state, params) {
+  const topic = String(params?.topic ?? "");
+  const tag = Number(params?.tag);
+  for (const dapp of state.wc.dapps) {
+    const key = topic === dapp.pairingTopic ? dapp.symKey : topic === dapp.sessionTopic ? dapp.sessionKey : null;
+    if (key === null) continue;
+    let value;
+    try { value = JSON.parse(wcOpen(key, params?.message) ?? "null"); } catch { value = null; }
+    if (value === null || typeof value !== "object") { wcNote(state, { dapp: dapp.n, event: "unreadable", tag }); return; }
+    if (topic === dapp.pairingTopic && tag === 1101 && typeof value.result?.responderPublicKey === "string") {
+      dapp.sessionKey = wcSessionKey(dapp.privateKey, Buffer.from(value.result.responderPublicKey, "hex"));
+      dapp.sessionTopic = hex(sha256(dapp.sessionKey));
+      wcNote(state, { dapp: dapp.n, event: "approved" });
+    } else if (topic === dapp.pairingTopic && tag === 1120) {
+      wcNote(state, { dapp: dapp.n, event: "rejected", code: value.error?.code ?? null });
+    } else if (value.method === "wc_sessionSettle") {
+      const accounts = value.params?.namespaces?.eip155?.accounts;
+      dapp.accounts = Array.isArray(accounts) ? accounts.filter((account) => typeof account === "string") : [];
+      wcPost(state, dapp.sessionTopic, dapp.sessionKey, { id: value.id, jsonrpc: "2.0", result: true }, 1103);
+      wcNote(state, { dapp: dapp.n, event: "settled", accounts: dapp.accounts.length });
+    } else if (value.method === undefined && tag === 1109) {
+      wcNote(state, { dapp: dapp.n, event: "answer", id: value.id, ok: Object.hasOwn(value, "result"), code: value.error?.code ?? null });
+    } else {
+      wcNote(state, { dapp: dapp.n, event: typeof value.method === "string" ? value.method : "other", tag });
+    }
+    return;
+  }
+}
+
+/** One relay call of connection `conn`: its answer (sent at once), then the mailbox's messages for a new subscription. */
+function relayCall(state, conn, text) {
   let call;
-  try { call = JSON.parse(text); } catch { return null; }
-  if (typeof call !== "object" || call === null || call.jsonrpc !== "2.0") return null;
-  if (call.method === undefined) return null;   // an answer to our irn_subscription
-  const ok = (result) => JSON.stringify({ id: call.id, jsonrpc: "2.0", result });
+  try { call = JSON.parse(text); } catch { return; }
+  if (typeof call !== "object" || call === null || call.jsonrpc !== "2.0") return;
+  if (call.method === undefined) {
+    // An acknowledgement of one of our irn_subscription messages: it leaves the mailbox.
+    if (call.result === true) {
+      const at = state.wc.mailbox.findIndex((item) => item.msg === call.id);
+      if (at >= 0) { state.wc.mailbox.splice(at, 1); wcNote(state, { event: "acked" }); }
+    }
+    return;
+  }
+  const ok = (result) => conn.send(JSON.stringify({ id: call.id, jsonrpc: "2.0", result }));
   switch (call.method) {
-    case "irn_subscribe": return ok("5f5f6d6f636b5f73756273637269707469696f6e5f5f5f5f5f5f5f5f5f5f5f5f");
-    case "irn_publish": case "irn_unsubscribe": case "irn_batchSubscribe": return ok(true);
-    default: return JSON.stringify({ id: call.id, jsonrpc: "2.0", error: { code: -32601, message: "Method not found" } });
+    case "irn_subscribe": {
+      const topic = String(call.params?.topic ?? "");
+      ok(WC_SUBSCRIPTION);
+      if (/^[0-9a-f]{64}$/u.test(topic)) {
+        conn.subs.add(topic);
+        for (const item of state.wc.mailbox) if (item.topic === topic) wcDeliver(conn, item);
+      }
+      return;
+    }
+    case "irn_unsubscribe": conn.subs.delete(String(call.params?.topic ?? "")); ok(true); return;
+    case "irn_publish": ok(true); wcPublished(state, call.params); return;
+    case "irn_batchSubscribe": ok(true); return;
+    default: conn.send(JSON.stringify({ id: call.id, jsonrpc: "2.0", error: { code: -32601, message: "Method not found" } }));
   }
 }
 
@@ -1273,6 +1423,12 @@ function relayUpgrade(state, options, names, request, socket, head) {
     send(relayFrame(0x1, Buffer.from("masked"), { mask: [1, 2, 3, 4] }));
   }
   if (kind === "dead") { socket.on("data", () => {}); return; }   // no pong, no answer, no close
+  // 2026-12-11 A7-2: a relay connection's subscriptions, for the mailbox (`relayCall`).
+  const conn = { subs: new Set(), send: (text) => send(relayFrame(0x1, Buffer.from(text, "utf8"))) };
+  if (kind === "relay") {
+    state.wc.conns.add(conn);
+    socket.on("close", () => state.wc.conns.delete(conn));
+  }
   const read = relayReader(true);
   let message = [];
   let messageBytes = 0;
@@ -1291,8 +1447,8 @@ function relayUpgrade(state, options, names, request, socket, head) {
       message = [];
       messageBytes = 0;
       note("text", Buffer.byteLength(text));
-      const answer = kind === "relay" ? relayAnswer(text) : text;
-      if (answer !== null) send(relayFrame(0x1, Buffer.from(answer, "utf8")));
+      if (kind === "relay") relayCall(state, conn, text);
+      else send(relayFrame(0x1, Buffer.from(text, "utf8")));
     }
   };
   if (head.length > 0) take(head);

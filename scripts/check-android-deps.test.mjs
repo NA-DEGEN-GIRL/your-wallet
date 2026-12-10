@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
-  APP_COMPONENT_FACTORY, COMPONENT_LIST, FEATURES, KOTLIN_TYPE, PERMISSIONS, QUERIES_ACTIONS, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkDex, checkManifest,
+  APP_COMPONENT_FACTORY, COMPONENT_LIST, FEATURES, FOREGROUND_SERVICES, KOTLIN_TYPE, PERMISSIONS, QUERIES_ACTIONS, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkDex, checkManifest,
   checkNetworkConfig, checkRuntime, configFiles, dexTables, readExpected, resolvedRuntime, zipEntries,
 } from "./check-android-deps.mjs";
 import { ASSET_ENTRY, assembleBridge } from "./android-bridge.mjs";
@@ -436,7 +436,13 @@ const walletService = ({ exported = "false", process = null, filter = false } = 
   ...(filter ? ["              E: intent-filter (line=69)", "                  E: action (line=70)",
     `                    A: ${NS}:name(0x01010003)="dev.yw.app.RELAY" (Raw: "dev.yw.app.RELAY")`] : []),
 ];
-const OTHERS = [...browserActivity(), ...walletService()];
+const wcSendService = ({ type = "(type 0x11)0x800", exported = "false" } = {}) => [
+  "          E: service (line=72)",
+  `            A: ${NS}:name(0x01010003)="dev.yw.app.WcSendService" (Raw: "dev.yw.app.WcSendService")`,
+  `            A: ${NS}:exported(0x01010010)=${exported}`,
+  ...(type === null ? [] : [`            A: ${NS}:foregroundServiceType(0x01010599)=${type}`]),
+];
+const OTHERS = [...browserActivity(), ...walletService(), ...wcSendService()];
 const QUERIES = [
   "      E: queries (line=8)",
   "          E: intent (line=9)",
@@ -498,8 +504,8 @@ test("the manifest passes: INTERNET only, no backup, only the launcher exported"
   assert.deepEqual(checkManifest(manifest({ debuggable: "true" }), "release"), ["release build is debuggable"]);
 });
 
-test("the permission list is exact: INTERNET, HIDE_OVERLAY_WINDOWS, USE_BIOMETRIC, DETECT_SCREEN_CAPTURE, DETECT_SCREEN_RECORDING and NFC once and nothing else (2026-11-26 A3-2, 2026-11-28 A5-1, 2026-12-04 A5-4, A5-6, 2026-12-08 A6-3)", () => {
-  assert.deepEqual(PERMISSIONS, ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING", "android.permission.NFC"]);
+test("the permission list is exact: INTERNET, HIDE_OVERLAY_WINDOWS, USE_BIOMETRIC, DETECT_SCREEN_CAPTURE, DETECT_SCREEN_RECORDING, NFC and FOREGROUND_SERVICE once and nothing else (2026-11-26 A3-2, 2026-11-28 A5-1, 2026-12-04 A5-4, A5-6, 2026-12-08 A6-3, 2026-12-11 A7-2)", () => {
+  assert.deepEqual(PERMISSIONS, ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING", "android.permission.NFC", "android.permission.FOREGROUND_SERVICE"]);
   for (const missing of PERMISSIONS) {
     assert.deepEqual(checkManifest(manifest({ permissions: PERMISSIONS.filter((name) => name !== missing) }), "release"),
       [`permission ${missing} is not requested`]);
@@ -559,11 +565,11 @@ test("a second exported component, or one without exported=\"false\", fails", ()
   const base = manifest({ components: [], others: [] }).split("\n");
   const build = (others) => [...base, ...others, ...launcher].join("\n");
   assert.deepEqual(checkManifest(build(OTHERS), "release"), []);
-  assert.deepEqual(checkManifest(build([...browserActivity(), ...walletService({ exported: "true" })]), "release"), [
+  assert.deepEqual(checkManifest(build([...browserActivity(), ...walletService({ exported: "true" }), ...wcSendService()]), "release"), [
     "exported component other than the launcher: service dev.yw.app.WalletService",
     "2 exported components, expected only the launcher",
   ]);
-  assert.deepEqual(checkManifest(build([...browserActivity(), ...walletService({ exported: null })]), "release"),
+  assert.deepEqual(checkManifest(build([...browserActivity(), ...walletService({ exported: null }), ...wcSendService()]), "release"),
     ["service dev.yw.app.WalletService does not set exported=\"false\""]);
   assert.deepEqual(checkManifest(manifest({ components: [] }), "release"), [
     "0 exported components, expected only the launcher",
@@ -571,10 +577,32 @@ test("a second exported component, or one without exported=\"false\", fails", ()
   ]);
 });
 
+test("the one foreground service is WcSendService, shortService only, not exported (2026-12-11 A7-2, spec/15 §12.1)", () => {
+  assert.deepEqual([...FOREGROUND_SERVICES], [["dev.yw.app.WcSendService", 0x800]]);
+  for (const type of ["(type 0x11)0x800", "0x800", "2048"]) {
+    assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService(), ...wcSendService({ type })] }), "release"), []);
+  }
+  const others = (type) => [...browserActivity(), ...walletService(), ...wcSendService({ type })];
+  assert.deepEqual(checkManifest(manifest({ others: others(null) }), "release"),
+    ["service dev.yw.app.WcSendService foreground service type is missing, expected shortService"]);
+  for (const type of ["(type 0x11)0x1", "(type 0x11)0x801", "(type 0x11)0x40000000"]) {
+    assert.deepEqual(checkManifest(manifest({ others: others(type) }), "release"),
+      [`service dev.yw.app.WcSendService foreground service type is ${type}, expected shortService`]);
+  }
+  const typed = [...walletService(), `            A: ${NS}:foregroundServiceType(0x01010599)=(type 0x11)0x800`];
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...typed, ...wcSendService()] }), "release"),
+    ["service dev.yw.app.WalletService declares a foreground service type"]);
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService(), ...wcSendService({ exported: "true" })] }), "release"), [
+    "exported component other than the launcher: service dev.yw.app.WcSendService",
+    "2 exported components, expected only the launcher",
+  ]);
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService()] }), "release"),
+    ["service dev.yw.app.WcSendService is in the manifest 0 times, expected once"]);
+});
 test("the component list is exact, each in its process, and only the launcher has an intent filter (2026-12-05 A4-6, spec/15 §7.4)", () => {
   assert.deepEqual(COMPONENT_LIST.map(([kind, name, process]) => `${kind} ${name} ${process ?? "main"}`), [
     "activity dev.yw.app.MainActivity main", "activity dev.yw.app.SecretActivity main", "activity dev.yw.app.ApprovalActivity main",
-    "activity dev.yw.app.BrowserActivity :browser", "service dev.yw.app.WalletService main",
+    "activity dev.yw.app.BrowserActivity :browser", "service dev.yw.app.WalletService main", "service dev.yw.app.WcSendService main",
   ]);
   const relay = [
     "          E: service (line=50)",
@@ -585,17 +613,17 @@ test("the component list is exact, each in its process, and only the launcher ha
   const provider = relay.map((line) => line.replace("E: service", "E: provider").replaceAll("dev.yw.app.Relay", "androidx.startup.InitializationProvider"));
   assert.deepEqual(checkManifest(manifest({ others: [...OTHERS, ...provider] }), "release"),
     ["provider androidx.startup.InitializationProvider is not in the component list"]);
-  assert.deepEqual(checkManifest(manifest({ others: walletService() }), "release"),
+  assert.deepEqual(checkManifest(manifest({ others: [...walletService(), ...wcSendService()] }), "release"),
     ["activity dev.yw.app.BrowserActivity is in the manifest 0 times, expected once"]);
   assert.deepEqual(checkManifest(manifest({ others: [...OTHERS, ...walletService()] }), "release"),
     ["service dev.yw.app.WalletService is in the manifest 2 times, expected once"]);
-  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(null), ...walletService()] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(null), ...walletService(), ...wcSendService()] }), "release"),
     ["activity dev.yw.app.BrowserActivity runs in process (main), expected :browser"]);
-  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(":web"), ...walletService()] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(":web"), ...walletService(), ...wcSendService()] }), "release"),
     ["activity dev.yw.app.BrowserActivity runs in process :web, expected :browser"]);
-  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService({ process: ":browser" })] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService({ process: ":browser" }), ...wcSendService()] }), "release"),
     ["service dev.yw.app.WalletService runs in process :browser, expected (main)"]);
-  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService({ filter: true })] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService({ filter: true }), ...wcSendService()] }), "release"),
     ["service dev.yw.app.WalletService has an intent filter"]);
   const inProcess = manifest().replace("A: " + NS + ":name(0x01010003)=\"dev.yw.app.App\" (Raw: \"dev.yw.app.App\")",
     "A: " + NS + ":name(0x01010003)=\"dev.yw.app.App\" (Raw: \"dev.yw.app.App\")\n        A: " + NS + ":process(0x01010011)=\":x\" (Raw: \":x\")");

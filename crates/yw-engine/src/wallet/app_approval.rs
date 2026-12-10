@@ -1825,6 +1825,12 @@ impl Wallet {
                     &[("net", Field::Net(item.network()))],
                 );
                 crate::workers::journal::fault_point("approval.after_consume");
+                // 2026-12-11 (A7-2, spec/15 §12.1; Android only): a `WalletConnect` request's
+                // answer is held for the background and the short foreground service starts now,
+                // in front; nothing on Windows.
+                if let QueuedItem::Site(site) = &item {
+                    self.wc_hold(site);
+                }
                 // An EVM dApp request's answer and the grant it needs: the signature or hash goes
                 // to the site only while its grant still names the signing account (spec/05
                 // §4.5, 2026-11-13).

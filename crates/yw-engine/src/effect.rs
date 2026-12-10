@@ -134,6 +134,16 @@ pub enum Effect {
         /// The bookmark to open, if any.
         url: Option<String>,
     },
+    /// Start (`on`) or end the short foreground service that keeps the process running while
+    /// an approved `WalletConnect` answer goes out (2026-12-11 A7-2, spec/15 §12.1; Android only,
+    /// emitted only with `WcPlatform::front_only`): started at the approval's consume, while the
+    /// app is in front, and ended when the relay worker holds no answer any more, at a lock or
+    /// after three minutes. The shell's notification says only the fixed words of
+    /// `walletconnect::worker::text::SERVICE_TEXT`. Not answered.
+    WcService {
+        /// Start (`true`) or end.
+        on: bool,
+    },
     /// Open one of the app's folders in the file manager (S4 P3; Windows only, spec/04 §2.14).
     /// The shell resolves the path; [`Folder::Extension`] not found is answered with
     /// `Cmd::FolderMissing`, the other folders with nothing.
@@ -252,6 +262,7 @@ impl fmt::Debug for Effect {
                 .debug_struct("OpenBrowser")
                 .field("len", &url.as_ref().map(String::len))
                 .finish(),
+            Self::WcService { on } => formatter.debug_struct("WcService").field("on", on).finish(),
             Self::OpenFolder(folder) => formatter.debug_tuple("OpenFolder").field(folder).finish(),
             Self::Reveal(target) => formatter.debug_tuple("Reveal").field(target).finish(),
             Self::RaiseMain => formatter.write_str("RaiseMain"),

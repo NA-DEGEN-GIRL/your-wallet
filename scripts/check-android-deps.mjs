@@ -18,12 +18,13 @@
 //   node scripts/check-android-deps.mjs manifest <aapt2 dump xmltree 출력> <release|debug>
 //     권한 요청이 정확히 PERMISSIONS(2026-11-26 A3-2: INTERNET 하나; 전에는 하나도 없었다, §12, §18 42 N16; 2026-11-28 A5-1:
 //     HIDE_OVERLAY_WINDOWS를 더해 둘, §8.2; 2026-12-04 A5-4: USE_BIOMETRIC, §6.1; 2026-12-04 A5-6: DETECT_SCREEN_CAPTURE·
-//     DETECT_SCREEN_RECORDING, §9.1)이고 각각 한 번; <queries>는 접근성 서비스 동작 하나의 intent만(2026-11-28 A5-1, §8.3:
+//     DETECT_SCREEN_RECORDING, §9.1; 2026-12-08 A6-3: NFC, §10; 2026-12-11 A7-2: FOREGROUND_SERVICE, §12.1)이고 각각 한 번; <queries>는 접근성 서비스 동작 하나의 intent만(2026-11-28 A5-1, §8.3:
 //     띠에 앱 이름을 쓰려고; package·provider·다른 동작은 실패) — QUERY_ALL_PACKAGES는 권한 목록이 막는다;
 //     networkSecurityConfig가 있다; 백업·기기 이전 끔(§5.1); 모든 구성 요소는 exported="false"이고 런처 Activity 하나만
 //     true(§13); release는 debuggable이 아니다. 창 Activity(비밀·승인, 2026-11-28 A3-10, §8.4·§9.1)는 하나씩 있고
 //     최근 앱에서 빠지며 앱과 다른 작업 친화성을 가진다. (2026-12-05 A4-2) appComponentFactory는 없거나 androidx.core의
-//     CoreComponentFactory뿐이다.
+//     CoreComponentFactory뿐이다. (2026-12-11 A7-2, §12.1) foregroundServiceType은 WcSendService에만 있고 정확히
+//     shortService(0x800)다 — 다른 유형(위치·카메라·데이터 동기화 등)이나 다른 구성 요소의 전경 서비스는 실패.
 //   node scripts/check-android-deps.mjs nscfiles <aapt2 dump resources 출력> <매니페스트 xmltree>  (2026-11-26 A3-2)
 //     매니페스트의 networkSecurityConfig가 가리키는 xml/network_security_config의 파일 둘(기본, v36)을 찍는다 — release는
 //     리소스 경로를 줄이므로(res/8G.xml 꼴) 이름이 아니라 리소스 표로 찾는다. raw 리소스 형식이 있으면 실패.
@@ -345,9 +346,10 @@ const PERMISSION_ELEMENTS = new Set(["uses-permission", "uses-permission-sdk-23"
  * none). Each later step that needs one adds it here in its own commit (A5-1 HIDE_OVERLAY_WINDOWS — added 2026-11-28 —,
  * A5-4 USE_BIOMETRIC — added 2026-12-04 —, A5-6 DETECT_SCREEN_CAPTURE and DETECT_SCREEN_RECORDING — added 2026-12-04, the
  * normal permissions of the screenshot (API 34) and recording (API 35) callbacks, spec/15 §9.1 —, A6-3 NFC — added
- * 2026-12-08, the YubiKey's reader mode, spec/15 §10 —, A7-2 FOREGROUND_SERVICE, A7-3 CAMERA; spec/15 §12, §18 56).
+ * 2026-12-08, the YubiKey's reader mode, spec/15 §10 —, A7-2 FOREGROUND_SERVICE — added 2026-12-11, the short foreground
+ * service of a WalletConnect answer, spec/15 §12.1 —, A7-3 CAMERA; spec/15 §12, §18 56).
  */
-export const PERMISSIONS = ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING", "android.permission.NFC"];
+export const PERMISSIONS = ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING", "android.permission.NFC", "android.permission.FOREGROUND_SERVICE"];
 /**
  * The exact hardware features the manifest names (2026-12-08 A6-3, spec/15 §10): NFC and the USB host, each once and
  * never required (a phone without them installs the wallet; it then says it cannot reach the YubiKey). No other
@@ -374,7 +376,19 @@ export const COMPONENT_LIST = [
   ["activity", "dev.yw.app.ApprovalActivity", null],
   ["activity", "dev.yw.app.BrowserActivity", ":browser"],
   ["service", "dev.yw.app.WalletService", null],
+  ["service", "dev.yw.app.WcSendService", null],
 ];
+/**
+ * The one foreground service and its one type (2026-12-11 A7-2, spec/15 §12.1): WcSendService, `shortService` (0x800;
+ * API 34+, no type permission). No other component declares a foreground service type, and this one no other type.
+ */
+export const FOREGROUND_SERVICES = new Map([["dev.yw.app.WcSendService", 0x800]]);
+
+/** A flags attribute as `aapt2 dump xmltree` prints it (`(type 0x11)0x800`, `0x800`, `2048`), or NaN. */
+function flagsValue(text) {
+  const match = /(0x[0-9a-f]+|\d+)$/u.exec(text);
+  return match === null ? Number.NaN : Number(match[1]);
+}
 /** The one component factory a library may merge in (2026-12-05 A4-2: androidx.core 1.1.0's, spec/15 §4.2). */
 export const APP_COMPONENT_FACTORY = "androidx.core.app.CoreComponentFactory";
 
@@ -463,6 +477,12 @@ export function checkManifest(text, variant) {
     }
     if (name !== "dev.yw.app.MainActivity" && element.children.some((child) => child.name === "intent-filter")) {
       problems.push(`${element.name} ${name} has an intent filter`);
+    }
+    const serviceType = element.attributes.get("foregroundServiceType");
+    if (serviceType !== undefined || FOREGROUND_SERVICES.has(name)) {
+      const expected = element.name === "service" ? FOREGROUND_SERVICES.get(name) : undefined;
+      if (expected === undefined) problems.push(`${element.name} ${name} declares a foreground service type`);
+      else if (flagsValue(serviceType ?? "") !== expected) problems.push(`${element.name} ${name} foreground service type is ${serviceType ?? "missing"}, expected shortService`);
     }
     if (element.name === "activity" && WINDOW_ACTIVITIES.includes(name)) {
       windows.push(name);

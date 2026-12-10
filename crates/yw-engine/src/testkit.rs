@@ -1696,6 +1696,7 @@ impl RecordingShell {
             | Effect::AwaitKeyLock { .. }
             | Effect::OpenFolder(Folder::Data | Folder::Logs)
             | Effect::OpenBrowser { .. }
+            | Effect::WcService { .. }
             | Effect::Approval(_)
             | Effect::Secret(_) => None,
         }
@@ -1753,6 +1754,7 @@ pub fn effect_name(effect: &Effect) -> String {
         Effect::OpenBrowser { url } => {
             format!("open-browser:len={:?}", url.as_ref().map(String::len))
         }
+        Effect::WcService { on } => format!("wc-service:{on}"),
         Effect::Reveal(_) => "reveal".to_owned(),
         Effect::RaiseMain => "raise-main".to_owned(),
         Effect::ScreenLeaving { .. } => "screen-leaving".to_owned(),

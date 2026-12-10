@@ -4261,6 +4261,8 @@
 | PAIR_LOCKED | 지갑 잠금을 해제한 뒤 다시 시도하세요. | Unlock the wallet, then try again. |
 | PAIR_EXPIRED | 연결 주소가 만료되었습니다. dApp에서 새 WalletConnect 주소를 받으세요. | The link has expired. Get a new WalletConnect link from the dApp. |
 | PAIR_WAITING | dApp의 연결 요청을 기다리는 중입니다… | Waiting for the dApp's connection request… |
+| SERVICE_TEXT | 서명 응답을 보내는 중 | Sending the signing answer |
+| SERVICE_CHANNEL | WalletConnect 응답 | WalletConnect answers |
 
 <!-- catalogue: yw_engine::wording::text -->
 

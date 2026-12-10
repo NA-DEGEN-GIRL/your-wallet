@@ -485,6 +485,13 @@ pub(crate) fn ui_input(bytes: &[u8]) {
             &[("why", Field::Word(wire_word(error)))],
         ),
     }
+    // 2026-12-11 A7-2 (spec/09 §2.6): a `-DeviceTest` build pairs with the lab's mock dApp link of
+    // the file `devtest.wcpair`, as `연결` with it typed would (no pairing input before A7-3).
+    #[cfg(yw_device_test)]
+    if let Some(link) = crate::devtest::wc_pair_link() {
+        let frames = host.devtest_pair(link);
+        post_frames(host, frames);
+    }
     // 2026-12-05 A4-7: an answer the entry gave a page (an approval's end, an events input).
     post_pages(host);
 }
@@ -544,6 +551,12 @@ fn resync_if_due(host: &mut UiHost) {
 fn post_frames(host: &mut UiHost, frames: Vec<Vec<u8>>) {
     post_browser_config(host);
     for frame in frames {
+        // 2026-12-11 A7-2 (spec/09 §2.6): a `-DeviceTest` build's `wc_keep` fault drops the end
+        // of the short foreground service, so Java's own three-minute end can be seen.
+        #[cfg(yw_device_test)]
+        if crate::devtest::keeps_service(&frame) {
+            continue;
+        }
         if !BROKER.post_ui(ui_host::ui_kind(&frame), &frame) {
             logging::warn("ui", "ui.resync", &[]);
             for frame in host.resync() {

@@ -1514,3 +1514,423 @@ fn qr_buffers_are_wiped_and_pair_debug_prints_the_length_only() {
         decode_bgra_text(8, 8, &[255; 8 * 8 * 4]);
     assert!(text.is_none());
 }
+
+// ----- Android's relay lifetime (2026-12-11 A7-2, spec/15 §12.1) ----------------------------
+
+/// A clock the test moves (monotonic ms; Unix time a fixed day plus that).
+struct LabClock(std::sync::atomic::AtomicU64);
+
+impl yw_platform::Clock for LabClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn now_unix_ms(&self) -> u64 {
+        1_794_873_600_000 + self.now_ms()
+    }
+
+    fn sleep_ms(&self, _ms: u64) {}
+}
+
+impl LabClock {
+    fn advance(&self, ms: u64) {
+        self.0.fetch_add(ms, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// A connector that opens a fresh mocked connection each time (the relay side of each kept).
+struct FreshWires(Arc<Mutex<Vec<Arc<MockWire>>>>);
+
+impl super::worker::RelayConnector for FreshWires {
+    fn connect(
+        &mut self,
+        _url: &str,
+    ) -> Result<Arc<dyn super::worker::RelayLink>, super::worker::ConnectError> {
+        let wire = Arc::new(MockWire::default());
+        self.0.lock().unwrap().push(Arc::clone(&wire));
+        Ok(Arc::new(MockLink(wire)))
+    }
+}
+
+/// An `irn_subscription` with its own relay message id (the ack names it).
+fn subscription_with_id(irn_id: u64, topic: &[u8; 32], message: &str) -> String {
+    format!(
+        r#"{{"id":{irn_id},"jsonrpc":"2.0","method":"irn_subscription","params":{{"id":"s","data":{{"topic":"{}","message":"{message}","attestation":null,"publishedAt":1,"tag":1108}}}}}}"#,
+        yw_core::hex::encode(topic)
+    )
+}
+
+/// Whether the worker acknowledged relay message `irn_id` on `wire`.
+fn acked(wire: &MockWire, irn_id: u64) -> bool {
+    wire.sent.lock().unwrap().iter().any(|text| {
+        let value = json(text);
+        let object = value.as_object().unwrap();
+        object.get("method").is_none()
+            && object
+                .get("id")
+                .and_then(Value::as_number)
+                .and_then(yw_json::Number::as_u64)
+                == Some(irn_id)
+    })
+}
+
+/// The session answers (1109) on `wire`, decrypted: `(id, result or error code)`.
+fn answers(wire: &MockWire, key: &[u8; 32]) -> Vec<(u64, Result<Value, i64>)> {
+    let topic = topic_of(key);
+    publishes(wire)
+        .into_iter()
+        .filter(|(t, _, tag)| *t == topic && *tag == 1109)
+        .map(|(_, message, _)| {
+            let value = Dapp::open(key, &message);
+            let id = get(&value, &["id"]).as_number().unwrap().as_u64().unwrap();
+            let object = value.as_object().unwrap();
+            let body = object.get("result").cloned().ok_or_else(|| {
+                get(&value, &["error", "code"])
+                    .as_number()
+                    .unwrap()
+                    .as_i64()
+                    .unwrap()
+            });
+            (id, body)
+        })
+        .collect()
+}
+
+/// spec/15 §12.1 on Android (2026-12-11 A7-2), every case against a mocked relay and a restored
+/// session: connected only in front; going to the background closes the connection at once and
+/// keeps the request (its answer, made meanwhile, waits and goes out at the next connection in
+/// front — never 4100); an approved answer that is held keeps the connection in the background
+/// until it went out (no new request is taken or acknowledged meanwhile), and at most
+/// [`HOLD_MS`]; a lock sends the answers it made (4100) and closes, keeps the connection up to
+/// [`LOCK_FLUSH_MS`] for answers still awaited, then drops what comes later (never sent at the
+/// next unlock) and holds nothing; a worker never told (Windows) keeps spec/13 §4.
+#[test]
+fn android_relay_lifetime_follows_the_front_and_the_lock() {
+    use super::worker::{HOLD_MS, Input, LOCK_FLUSH_MS, Lifetime, WcCommand, WcEvent, Worker};
+    use crate::browser::{BrowserCore, ChainEntry, DappEvent, SiteRequest, VaultView, WalletView};
+    use yw_core::evm::address::Address;
+    use yw_core::policy::ProviderError;
+
+    let recorder = Arc::new(Recorder::default());
+    let clock = Arc::new(LabClock(std::sync::atomic::AtomicU64::new(1_000)));
+    let core = BrowserCore::new(
+        "abcdefghijklmnopabcdefghijklmnop",
+        Arc::clone(&recorder) as Arc<dyn crate::browser::DappSink>,
+        Arc::clone(&clock) as Arc<dyn yw_platform::Clock>,
+    );
+    core.set_wallet(WalletView {
+        vault: VaultView::Unlocked,
+        chains: vec![ChainEntry {
+            info: yw_core::evm::chain::builtin_chain(1).unwrap(),
+            url: None,
+        }],
+        evm_chain_id: 1,
+        ..WalletView::default()
+    });
+    let now_s = yw_platform::Clock::now_unix_ms(&*clock) / 1000;
+    let key = [0x91_u8; 32];
+    let topic = topic_of(&key);
+    let origin = super::session_origin(&topic).unwrap();
+    let account = Address::from_bytes([3; 20]);
+    core.upsert_grant(
+        yw_core::policy::ConnectedSite::new(origin.clone(), vec![account], 1, 0).unwrap(),
+    );
+    let wires = Arc::new(Mutex::new(Vec::<Arc<MockWire>>::new()));
+    let (mut worker, tx, rx) = Worker::new(
+        Arc::clone(&core),
+        Arc::new(WcRecorder(Arc::clone(&recorder))),
+        Box::new(FreshWires(Arc::clone(&wires))),
+        None,
+        no_p256,
+        "android",
+    );
+    worker.refresh_chains();
+    let pump = |worker: &mut Worker| {
+        let mut quiet = 0;
+        for _ in 0..400 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let mut got = false;
+            while let Ok(input) = rx.try_recv() {
+                worker.handle(input);
+                got = true;
+            }
+            quiet = if got { 0 } else { quiet + 1 };
+            if quiet >= 30 {
+                break;
+            }
+        }
+    };
+    let wire = |n: usize| Arc::clone(&wires.lock().unwrap()[n]);
+    let opened = || wires.lock().unwrap().len();
+    let closed = |n: usize| {
+        wires.lock().unwrap()[n]
+            .closed
+            .load(std::sync::atomic::Ordering::Acquire)
+    };
+    let mut next_id = 1_700_000_000_000_100_u64;
+    // A dApp request on the session topic of the newest connection: its `id` and the request the
+    // dispatcher queued for the window (`None`: none came).
+    let mut ask = |worker: &mut Worker, irn: u64| -> (u64, Option<SiteRequest>) {
+        next_id += 1;
+        let id = next_id;
+        let expiry = yw_platform::Clock::now_unix_ms(&*clock) / 1000 + 300;
+        let text = format!(
+            r#"{{"id":{id},"jsonrpc":"2.0","method":"wc_sessionRequest","params":{{"request":{{"method":"personal_sign","params":["0x48656c6c6f","0x{}"],"expiryTimestamp":{expiry}}},"chainId":"eip155:1"}}}}"#,
+            yw_core::hex::encode(account.as_bytes())
+        );
+        let last = wires.lock().unwrap().len() - 1;
+        wire(last)
+            .inbox
+            .lock()
+            .unwrap()
+            .push_back(subscription_with_id(irn, &topic, &Dapp::seal(&key, &text)));
+        pump(worker);
+        let site = recorder
+            .dapp
+            .lock()
+            .unwrap()
+            .drain(..)
+            .rev()
+            .find_map(|event| match event {
+                DappEvent::Request(site) if site.origin == origin => Some(*site),
+                _ => None,
+            });
+        (id, site)
+    };
+    let sending = || {
+        recorder
+            .wc
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                WcEvent::Sending { on, seq } => Some((*on, *seq)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Told before its project id and sessions (as the wallet does), the worker connects in front.
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Front)));
+    worker.handle(Input::Command(WcCommand::Configure(Some(
+        "0123456789abcdef0123456789abcdef".to_owned(),
+    ))));
+    worker.handle(Input::Command(WcCommand::Load(Box::new(
+        super::store::WcStore {
+            client_seed: Some(yw_core::secret::Zeroizing::new([9; 32])),
+            sessions: vec![test_session(&key, vec![1], now_s)],
+        },
+    ))));
+    worker.tick();
+    assert_eq!(opened(), 1, "connected in front");
+
+    // 1. A request in front, then the background before its answer: the connection closes at
+    // once, no new one opens while away; the answer made meanwhile waits and goes out at the next
+    // connection in front — the request's own answer, never 4100.
+    let (first, site) = ask(&mut worker, 9_001);
+    let site = site.unwrap();
+    assert!(acked(&wire(0), 9_001), "taken in front");
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Away)));
+    assert!(closed(0), "closed at once in the background");
+    core.respond(&site.reply, Ok(Value::String("0xsigned".to_owned())));
+    pump(&mut worker);
+    clock.advance(120_000);
+    worker.tick();
+    assert_eq!(opened(), 1, "no connection while away");
+    assert!(answers(&wire(0), &key).is_empty());
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Front)));
+    worker.tick();
+    assert_eq!(opened(), 2, "reconnected in front at once");
+    assert_eq!(
+        answers(&wire(1), &key),
+        vec![(first, Ok(Value::String("0xsigned".to_owned())))],
+        "the resumed request's own answer, not 4100"
+    );
+
+    // 2. A held answer: the background keeps the connection for it; a request coming meanwhile is
+    // neither taken nor acknowledged (the relay keeps it); the answer goes out, then the
+    // connection closes and the hold ends.
+    let (second, site) = ask(&mut worker, 9_002);
+    let site = site.unwrap();
+    worker.handle(Input::Command(WcCommand::Hold {
+        request: site.reply.correlation.request_id.0,
+        seq: 1,
+    }));
+    assert_eq!(sending(), vec![(true, 1)]);
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Away)));
+    assert!(!closed(1), "kept for the held answer");
+    let (_, taken) = ask(&mut worker, 9_003);
+    assert!(taken.is_none(), "no new request while away");
+    assert!(
+        !acked(&wire(1), 9_003),
+        "not acknowledged: the relay keeps it"
+    );
+    core.respond(&site.reply, Ok(Value::String("0xheld".to_owned())));
+    pump(&mut worker);
+    assert!(
+        answers(&wire(1), &key).contains(&(second, Ok(Value::String("0xheld".to_owned())))),
+        "the held answer went out in the background"
+    );
+    assert!(closed(1), "closed right after it");
+    assert_eq!(sending(), vec![(true, 1), (false, 1)]);
+    worker.tick();
+    assert_eq!(opened(), 2);
+
+    // 3. A hold ends after three minutes even when its answer never came.
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Front)));
+    worker.tick();
+    assert_eq!(opened(), 3);
+    let (_, site) = ask(&mut worker, 9_004);
+    let stuck = site.unwrap();
+    worker.handle(Input::Command(WcCommand::Hold {
+        request: stuck.reply.correlation.request_id.0,
+        seq: 2,
+    }));
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Away)));
+    clock.advance(HOLD_MS - 1);
+    worker.tick();
+    assert!(!closed(2));
+    clock.advance(1);
+    worker.tick();
+    assert!(closed(2), "closed when the hold's three minutes ended");
+    assert_eq!(sending().last(), Some(&(false, 2)));
+    // A hold of a request the worker is not waiting for holds nothing, and says so.
+    worker.handle(Input::Command(WcCommand::Hold {
+        request: [0x77; 16],
+        seq: 3,
+    }));
+    assert_eq!(sending().last(), Some(&(false, 3)));
+
+    // 4. The lock: its 4100 answers (on the channel before it, as the wallet sends them) go out,
+    // then the connection closes at once — nothing left to wait for.
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Front)));
+    worker.tick();
+    assert_eq!(opened(), 4);
+    core.respond(&stuck.reply, Err(ProviderError::Unauthorized));
+    let (third, site) = ask(&mut worker, 9_005);
+    let site = site.unwrap();
+    core.respond(&site.reply, Err(ProviderError::Unauthorized));
+    tx.send(Input::Command(WcCommand::Lifetime(Lifetime::Locked)))
+        .unwrap();
+    pump(&mut worker);
+    assert!(answers(&wire(3), &key).contains(&(third, Err(4_100))));
+    assert!(closed(3), "closed after the lock's answers");
+    clock.advance(60_000);
+    worker.tick();
+    assert_eq!(opened(), 4, "no connection while locked");
+    // A hold while locked holds nothing.
+    worker.handle(Input::Command(WcCommand::Hold {
+        request: [0x78; 16],
+        seq: 4,
+    }));
+    assert_eq!(sending().last(), Some(&(false, 4)));
+
+    // 5. A lock with an answer still awaited keeps the connection up to 2 s for it; one made
+    // later is dropped, and the next unlock does not send it.
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Front)));
+    worker.tick();
+    assert_eq!(opened(), 5);
+    let (fourth, site) = ask(&mut worker, 9_006);
+    let early = site.unwrap();
+    let (fifth, site) = ask(&mut worker, 9_007);
+    let late = site.unwrap();
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Locked)));
+    assert!(!closed(4), "kept for the lock's answers");
+    core.respond(&early.reply, Err(ProviderError::Unauthorized));
+    pump(&mut worker);
+    assert!(answers(&wire(4), &key).contains(&(fourth, Err(4_100))));
+    clock.advance(LOCK_FLUSH_MS);
+    worker.tick();
+    assert!(closed(4), "closed when the lock's 2 s ended");
+    core.respond(&late.reply, Err(ProviderError::Unauthorized));
+    pump(&mut worker);
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Front)));
+    worker.tick();
+    assert_eq!(opened(), 6);
+    pump(&mut worker);
+    assert!(
+        !answers(&wire(5), &key).iter().any(|(id, _)| *id == fifth),
+        "an answer the lock could not send is never sent later"
+    );
+    assert!(!answers(&wire(4), &key).iter().any(|(id, _)| *id == fifth));
+    worker.handle(Input::Command(WcCommand::Shutdown));
+}
+
+/// A worker never told its lifetime (Windows) keeps spec/13 §4 and §8 (2026-12-11 A7-2): it is
+/// connected while it has a topic, takes requests, never closes for a lock it does not hear of,
+/// and holds nothing.
+#[test]
+fn a_worker_never_told_keeps_the_windows_rule() {
+    use super::worker::{Input, WcCommand, WcEvent, Worker};
+    use crate::browser::{BrowserCore, ChainEntry, VaultView, WalletView};
+
+    let recorder = Arc::new(Recorder::default());
+    let clock = Arc::new(LabClock(std::sync::atomic::AtomicU64::new(1_000)));
+    let core = BrowserCore::new(
+        "abcdefghijklmnopabcdefghijklmnop",
+        Arc::clone(&recorder) as Arc<dyn crate::browser::DappSink>,
+        Arc::clone(&clock) as Arc<dyn yw_platform::Clock>,
+    );
+    core.set_wallet(WalletView {
+        vault: VaultView::Unlocked,
+        chains: vec![ChainEntry {
+            info: yw_core::evm::chain::builtin_chain(1).unwrap(),
+            url: None,
+        }],
+        evm_chain_id: 1,
+        ..WalletView::default()
+    });
+    let now_s = yw_platform::Clock::now_unix_ms(&*clock) / 1000;
+    let key = [0x92_u8; 32];
+    let origin = super::session_origin(&topic_of(&key)).unwrap();
+    core.upsert_grant(
+        yw_core::policy::ConnectedSite::new(
+            origin,
+            vec![yw_core::evm::address::Address::from_bytes([3; 20])],
+            1,
+            0,
+        )
+        .unwrap(),
+    );
+    let wires = Arc::new(Mutex::new(Vec::<Arc<MockWire>>::new()));
+    let (mut worker, _tx, _rx) = Worker::new(
+        Arc::clone(&core),
+        Arc::new(WcRecorder(Arc::clone(&recorder))),
+        Box::new(FreshWires(Arc::clone(&wires))),
+        None,
+        no_p256,
+        "windows",
+    );
+    worker.refresh_chains();
+    worker.handle(Input::Command(WcCommand::Configure(Some(
+        "0123456789abcdef0123456789abcdef".to_owned(),
+    ))));
+    worker.handle(Input::Command(WcCommand::Load(Box::new(
+        super::store::WcStore {
+            client_seed: Some(yw_core::secret::Zeroizing::new([9; 32])),
+            sessions: vec![test_session(&key, vec![1], now_s)],
+        },
+    ))));
+    worker.tick();
+    assert_eq!(wires.lock().unwrap().len(), 1);
+    core.set_wallet(WalletView {
+        vault: VaultView::Locked,
+        ..WalletView::default()
+    });
+    clock.advance(super::worker::HOLD_MS * 2);
+    worker.tick();
+    let first = Arc::clone(&wires.lock().unwrap()[0]);
+    assert!(
+        !first.closed.load(std::sync::atomic::Ordering::Acquire),
+        "locked, still connected (spec/13 §8)"
+    );
+    assert_eq!(wires.lock().unwrap().len(), 1);
+    assert!(
+        !recorder
+            .wc
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, WcEvent::Sending { .. }))
+    );
+}

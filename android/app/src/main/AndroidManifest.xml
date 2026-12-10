@@ -21,7 +21,11 @@
      and a wallet Activity is in front); the features nfc and usb.host are used but not required (a phone without them
      installs and says it cannot reach the YubiKey). No intent filter (no TECH_DISCOVERED, no USB_DEVICE_ATTACHED) and
      no new component: a tag or device intent from another app never reaches the wallet, and the USB permission
-     answer comes to a receiver registered at run time, not exported on API 33+. -->
+     answer comes to a receiver registered at run time, not exported on API 33+.
+     2026-12-11 A7-2 (spec/15 §12.1): FOREGROUND_SERVICE, a normal permission, and the short foreground service
+     WcSendService (type shortService on API 34+, so no type permission; untyped below): started only from the app in
+     front at the press that approved a WalletConnect request, for that one answer and at most three minutes; not
+     exported, no intent filter. No POST_NOTIFICATIONS: its fixed-words notification may not show on API 33+. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
@@ -29,6 +33,7 @@
     <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
     <uses-permission android:name="android.permission.DETECT_SCREEN_RECORDING" />
     <uses-permission android:name="android.permission.NFC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <queries>
@@ -95,5 +100,11 @@
         <service
             android:name=".WalletService"
             android:exported="false" />
+        <!-- The short foreground service of a WalletConnect answer (spec/15 §12.1; 2026-12-11 A7-2): main process, not
+             exported, no intent filter; Rust starts and ends it through the main screen's frames. -->
+        <service
+            android:name=".WcSendService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
     </application>
 </manifest>

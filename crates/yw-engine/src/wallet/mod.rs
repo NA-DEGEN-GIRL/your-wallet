@@ -1588,6 +1588,11 @@ impl Wallet {
         let at_exit = self.mode == AppMode::ShuttingDown;
         self.emit(Effect::Secret(SecretEffect::ClearClip { at_exit }));
         self.evm_lock();
+        // 2026-12-11 (A7-2, spec/15 §12.1; Android only): the `WalletConnect` 4100 answers of
+        // `evm_lock` are on the relay worker's channel; now the lock, after which the worker sends
+        // what it can within 2 s and closes, and the short foreground service ends.
+        self.wc_lifetime_sync();
+        self.wc_service_end();
         self.book = crate::wallet::app_book::BookUi::default();
         self.sol_lock();
         self.btc_lock();
@@ -3541,6 +3546,9 @@ impl Wallet {
                 if !hidden && self.mode == AppMode::Locked && !self.bio.prompting {
                     self.bio_ask();
                 }
+                // 2026-12-11 (A7-2, spec/15 §12.1): the relay follows the app-level front
+                // (Android only; Windows' main window does not move the relay).
+                self.wc_lifetime_sync();
             }
             // The shell's named steps (2026-11-24, spec/15 §11.4 S5-9; before, the shell called
             // these wallet fns itself, each listed in `SHELL_WALLET_CALLS`).

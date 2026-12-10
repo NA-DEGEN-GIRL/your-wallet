@@ -54,6 +54,7 @@ public final class JvmTests {
         run("the bands get smaller only in a window lower than they are", JvmTests::bandFit);
         run("the app is in the background only with no Activity started, in either process", RelayTests::startedCount);
         run("the main screen shows only after the check of its own front", JvmTests::frontGate);
+        run("the WalletConnect service runs from a start until its end or three minutes", JvmTests::wcServiceRule);
         run("an approval scroll report names only what a draw put on the screen", JvmTests::drawnScroll);
         run("approval window facts are the bytes Rust decodes", JvmTests::approvalFacts);
         run("a long batch of samples is split in order, none lost", JvmTests::approvalTouchSplit);
@@ -571,6 +572,28 @@ public final class JvmTests {
     }
 
     /** 2026-11-25 A2-8 (spec/15 §5.4): hidden from back until Rust's shown of the last front; an older one does not show. */
+    /** 2026-12-11 A7-2 (spec/15 §12.1): the short foreground service of a WalletConnect answer. */
+    private static void wcServiceRule() {
+        WcServiceRule rule = new WcServiceRule();
+        check(!rule.keep(0), "nothing runs before a start");
+        long first = rule.start(1_000);
+        check(rule.keep(1_000) && rule.keep(1_000 + WcServiceRule.CAP_MS - 1), "runs for three minutes");
+        check(!rule.keep(1_000 + WcServiceRule.CAP_MS), "never past three minutes");
+        check(!rule.keep(999), "nor before its start");
+        rule.end();
+        check(!rule.keep(1_001), "Rust's end ends it");
+        check(!rule.capped(first), "an ended start's cap ends nothing more");
+        long second = rule.start(5_000);
+        check(!rule.capped(first), "an earlier start's cap never ends a later one");
+        check(rule.keep(5_001), "the later start runs");
+        check(rule.capped(second), "its own cap ends it");
+        check(!rule.keep(5_002), "ended by its cap");
+        rule.start(9_000);
+        rule.end();
+        rule.end();
+        check(!rule.keep(9_001), "an end is idempotent");
+        check(WcServiceRule.CAP_MS == 180_000L, "three minutes");
+    }
     private static void frontGate() {
         FrontGate gate = new FrontGate();
         check(!gate.hidden(), "shown at start");
