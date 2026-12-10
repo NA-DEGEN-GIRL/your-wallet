@@ -109,21 +109,24 @@ final class WsHandshake {
         }
     }
 
-    /** A host name the socket opens: lowercase letters, digits, dots and hyphens, at least one letter, no IP literal. */
+    /**
+     * A host name the socket opens: lowercase letters, digits, dots and hyphens, the last label starting
+     * with a letter, so no IP literal (2026-12-11 A7-1 review: before, one letter anywhere was enough, and
+     * an inet_aton form such as "0x7f.1" or "1.0x7f", which the resolver dials as an address, passed;
+     * every part of such a form is a number, so none starts with a letter).
+     */
     static boolean dnsName(String host) {
         if (host.isEmpty() || host.length() > HOST_MAX || host.startsWith(".") || host.endsWith(".")) {
             return false;
         }
-        boolean letter = false;
         for (int at = 0; at < host.length(); at++) {
             char c = host.charAt(at);
-            if (c >= 'a' && c <= 'z') {
-                letter = true;
-            } else if (!(c >= '0' && c <= '9') && c != '.' && c != '-') {
+            if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '.' && c != '-') {
                 return false;
             }
         }
-        return letter;
+        char lastStart = host.charAt(host.lastIndexOf('.') + 1);
+        return lastStart >= 'a' && lastStart <= 'z';
     }
 
     /** Whether the request bytes at offset start with "GET /" (Rust's upgrade request). */

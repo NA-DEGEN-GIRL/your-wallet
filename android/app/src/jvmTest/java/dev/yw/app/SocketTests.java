@@ -95,6 +95,11 @@ final class SocketTests {
         check(WsHandshake.open(wrong) == null, "version");
         check(!WsHandshake.dnsName("10.0.2.2") && !WsHandshake.dnsName("[::1]") && !WsHandshake.dnsName("Mock.test")
                 && !WsHandshake.dnsName(".mock.test") && WsHandshake.dnsName("relay.walletconnect.org"), "host names");
+        // 2026-12-11 A7-1 review: inet_aton forms with a letter in them are addresses too.
+        check(!WsHandshake.dnsName("0x7f.1") && !WsHandshake.dnsName("1.0x7f") && !WsHandshake.dnsName("0x7f.0.0.1")
+                && !WsHandshake.dnsName("0x7f000001") && !WsHandshake.dnsName("mock.test.")
+                && WsHandshake.dnsName("mock.test") && WsHandshake.dnsName("localhost")
+                && WsHandshake.dnsName("a1.xn--p1ai"), "inet_aton host forms");
         byte[] key = frame.clone();
         key[IoFrame.HEADER + 1 + 4 + 2 + 1 + 9 + 1 + 22] = 'A';
         check(WsHandshake.open(key) == null, "key not canonical base64 of 16 bytes");

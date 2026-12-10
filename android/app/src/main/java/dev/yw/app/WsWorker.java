@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,7 +47,9 @@ import javax.net.ssl.SSLSocket;
  *   <li><b>Close (op 23)</b>, a cancel of any of the connection's ids (Rust's deadline passed), a failed write, or
  *       {@link #IDLE_MS} with no read (Rust stopped reading) close the TCP socket at once (no TLS close_notify, which
  *       could block); every waiting read and write is answered {@link IoFrame#WS_CLOSED}. At most {@link #CONN_MAX}
- *       connections, opening or open; another open is answered OTHER.
+ *       connections, opening or open; another open is answered OTHER. A closed connection counts until its open
+ *       thread returned (2026-12-11 A7-1 review: before, it stopped counting at its close, and an open thread stuck
+ *       in a name lookup, which nothing can interrupt, could be left behind by every new open).
  *   <li>Nothing is logged; a failure is a fixed status ({@link HttpFrame#statusOf}), never an exception's text. The
  *       request bytes (the relay's auth token and project id) are written from the frame and zeroed; they never become
  *       a String. The host is a String. Every chunk is zeroed after it was handed to Rust.
@@ -65,6 +68,8 @@ final class WsWorker {
     private static final Object LOCK = new Object();
     /** The connections by their open's id (guarded by LOCK). */
     private static final Map<Long, Conn> CONNS = new HashMap<>();
+    /** The connections whose open thread has not returned, closed ones too: what {@link #CONN_MAX} counts (LOCK). */
+    private static final Set<Conn> LIVE = new HashSet<>();
     /** The end of the stream in {@link Conn#chunks}. */
     private static final byte[] END = new byte[0];
 
@@ -155,11 +160,12 @@ final class WsWorker {
     private static void open(long id, byte[] frame) {
         Conn conn;
         synchronized (LOCK) {
-            if (CONNS.size() >= CONN_MAX) {
+            if (LIVE.size() >= CONN_MAX) {
                 conn = null;
             } else {
                 conn = new Conn(id);
                 CONNS.put(id, conn);
+                LIVE.add(conn);
             }
         }
         if (conn == null) {
@@ -169,10 +175,21 @@ final class WsWorker {
         }
         Conn opening = conn;
         try {
-            daemon(() -> opening.run(frame), "ws-open").start();
+            daemon(() -> {
+                try {
+                    opening.run(frame);
+                } finally {
+                    synchronized (LOCK) {
+                        LIVE.remove(opening);
+                    }
+                }
+            }, "ws-open").start();
         } catch (Throwable notRun) {
             Arrays.fill(frame, (byte) 0);
             opening.close();
+            synchronized (LOCK) {
+                LIVE.remove(opening);
+            }
             answer(id, IoFrame.OTHER, null);
         }
     }
@@ -208,7 +225,12 @@ final class WsWorker {
     private static final class Conn {
         final long openId;
         final Set<Long> held = ConcurrentHashMap.newKeySet();
-        final ArrayBlockingQueue<byte[]> chunks = new ArrayBlockingQueue<>(CHUNKS + 1);
+        /**
+         * At most {@link #CHUNKS} data chunks, then {@link #END} only when a place is free: {@link #ended} says the
+         * end either way (2026-12-11 A7-1 review: before, CHUNKS + 1 places all open to data, so 17 chunks could be
+         * held and the end marker could be lost).
+         */
+        final ArrayBlockingQueue<byte[]> chunks = new ArrayBlockingQueue<>(CHUNKS);
         final ArrayBlockingQueue<Read> reads = new ArrayBlockingQueue<>(4);
         final ArrayBlockingQueue<Write> writes = new ArrayBlockingQueue<>(4);
         volatile boolean closed;
@@ -306,6 +328,7 @@ final class WsWorker {
                 // The stream ended badly or the socket was closed: the reads say WS_CLOSED from now on.
             }
             ended = true;
+            // Wakes a waiting read; when the chunks fill every place, `ended` alone says the end.
             chunks.offer(END);
         }
 
@@ -348,7 +371,7 @@ final class WsWorker {
                     if (read == STOP_READ) {
                         break;
                     }
-                    if (closed) {
+                    if (closed || (ended && chunks.isEmpty())) {
                         done(read.id, IoFrame.WS_CLOSED, null);
                         continue;
                     }

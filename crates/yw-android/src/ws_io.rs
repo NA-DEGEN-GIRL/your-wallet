@@ -118,12 +118,19 @@ pub fn upgrade_key() -> Result<String, HttpError> {
 }
 
 /// Whether `host` is a DNS name this socket opens: not an IP literal (the relay is a name, and
-/// Java's SNI takes names only).
+/// Java's SNI takes names only). Its last label starts with a lowercase letter (2026-12-11 A7-1
+/// review: before, one letter anywhere was enough, so an `inet_aton` form such as `0x7f.1` or
+/// `1.0x7f`, which Bionic's resolver dials as an address, passed; every part of such a form is a
+/// number, decimal, octal or `0x` hex, so none starts with a letter).
 fn dns_name(host: &str) -> bool {
     !host.starts_with('[')
-        && host.bytes().any(|byte| byte.is_ascii_lowercase())
         && !host.starts_with('.')
         && !host.ends_with('.')
+        && host
+            .rsplit('.')
+            .next()
+            .and_then(|last| last.bytes().next())
+            .is_some_and(|first| first.is_ascii_lowercase())
 }
 
 /// The upgrade request for `url` with `key` (RFC 6455 §4.1), wiped on drop: its target holds the

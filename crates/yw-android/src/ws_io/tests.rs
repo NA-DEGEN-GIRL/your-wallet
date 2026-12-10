@@ -237,11 +237,38 @@ fn the_open_request_is_pinned_and_carries_the_upgrade() {
 #[test]
 fn an_ip_literal_host_is_refused_before_anything_is_queued() {
     let broker = leak();
-    for url in ["https://10.0.2.2:8443/", "https://[::1]/"] {
+    // 2026-12-11 A7-1 review: also the inet_aton forms with a letter in them.
+    for url in [
+        "https://10.0.2.2:8443/",
+        "https://[::1]/",
+        "https://0x7f.1/",
+        "https://1.0x7f/",
+        "https://0x7f.0.0.1/",
+        "https://0x7f000001/",
+    ] {
         let url = HttpsUrl::parse(url).unwrap();
         assert_eq!(open(broker, &url).unwrap_err(), HttpError::InvalidUrl);
     }
     assert_eq!(broker.waiting(), 0);
+    for host in [
+        "relay.walletconnect.org",
+        "mock.test",
+        "localhost",
+        "a1.xn--p1ai",
+    ] {
+        assert!(super::dns_name(host), "{host}");
+    }
+    for host in [
+        "0x7f.1",
+        "1.0x7f",
+        "0x7f.0.0.1",
+        "127.0.0.1",
+        "[::1]",
+        ".mock.test",
+        "mock.test.",
+    ] {
+        assert!(!super::dns_name(host), "{host}");
+    }
 }
 
 #[test]

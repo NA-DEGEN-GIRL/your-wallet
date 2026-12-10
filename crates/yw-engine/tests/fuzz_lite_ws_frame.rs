@@ -1,16 +1,20 @@
 //! spec/09 §2.4 `ws_frame` target (fallback; cargo-fuzz/nightly are not installed offline): the
 //! server side of yw-engine `walletconnect::ws_frame::Decoder` (2026-12-11 spec/15 §12 A7-1: the
 //! Android relay socket's RFC 6455 parser) over xorshift64* mutations of good server streams
-//! (texts, fragments with pings between, a pong, a binary message, a close), each pushed in
-//! random-sized reads of at most `READ_MAX` bytes. Invariants: no panic; the buffer never holds
-//! more than `BUFFER_MAX`; a text event is at most `MAX_MESSAGE_BYTES` and a ping payload at most
-//! 125 bytes; nothing follows a close; an unmutated stream gives the same events however it is
-//! split; every client frame the encoder makes is final and masked and unmasks to its payload.
+//! (texts, fragments with pings between, a pong, a binary message, a close, and headers that
+//! announce a length at or just past `MAX_MESSAGE_BYTES`), each pushed in random-sized reads of at
+//! most `READ_MAX` bytes. Invariants: no panic; a push after the events were drained never fails,
+//! so the buffer never passes `BUFFER_MAX` (2026-12-11 A7-1 review: before, a failed push counted
+//! as a normal end and the reads stopped at 4 KiB); a text event is at most `MAX_MESSAGE_BYTES` and
+//! a ping payload at most 125 bytes; nothing follows a close; an unmutated stream gives the same
+//! events however it is split, the two of exactly `MAX_MESSAGE_BYTES` (one frame, and fragments)
+//! too, and one byte more ends with `TooLarge` and no text; every client frame the encoder makes is
+//! final and masked and unmasks to its payload.
 //! `scripts/check.ps1` runs 20,000. Run with
 //! `cargo test --release -p yw-engine --test fuzz_lite_ws_frame -- --ignored`.
 
 use yw_engine::walletconnect::ws_frame::{
-    Decoder, Event, MAX_CONTROL_PAYLOAD, MAX_MESSAGE_BYTES, Opcode, READ_MAX, encode,
+    Decoder, Event, FrameError, MAX_CONTROL_PAYLOAD, MAX_MESSAGE_BYTES, Opcode, READ_MAX, encode,
 };
 
 struct Mutator {
@@ -108,27 +112,65 @@ fn seeds() -> Vec<Vec<u8>> {
     mixed.extend(server(true, 0x1, &[b'x'; 300]));
     mixed.extend(server(true, 0x8, &1000_u16.to_be_bytes()));
     mixed.extend(server(true, 0x1, b"after the close"));
+    // Headers announcing a length at and just past the message limit, with a few of its bytes
+    // (the mutations move the length around the limit; the stream ends before the payload).
+    let mut at_limit = header(true, 0x1, MAX_MESSAGE_BYTES);
+    at_limit.extend_from_slice(&[b'z'; 64]);
+    let mut past_limit = header(true, 0x1, MAX_MESSAGE_BYTES + 1);
+    past_limit.extend_from_slice(&[b'z'; 64]);
+    let mut continued_past = server(false, 0x1, &[b'z'; 100]);
+    continued_past.extend(header(true, 0x0, MAX_MESSAGE_BYTES - 99));
+    continued_past.extend_from_slice(&[b'z'; 64]);
     vec![
         server(true, 0x1, relay),
         fragmented,
         mixed,
         server(true, 0x1, &[b'y'; 70_000]),
         server(true, 0x8, b""),
+        at_limit,
+        past_limit,
+        continued_past,
     ]
 }
 
-/// Pushes `stream` in reads of random sizes; the events, or the error that ended it.
-fn run(stream: &[u8], mutator: &mut Mutator) -> (Vec<Event>, bool) {
+/// A server frame header announcing `length` (the 8-byte length form).
+fn header(fin: bool, opcode: u8, length: usize) -> Vec<u8> {
+    let mut frame = vec![if fin { 0x80 } else { 0 } | opcode, 127];
+    frame.extend_from_slice(&u64::try_from(length).unwrap_or(0).to_be_bytes());
+    frame
+}
+
+/// Whole streams of exactly the message limit, and of one byte past it (run unmutated only).
+fn limit_streams() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let whole = server(true, 0x1, &vec![b'w'; MAX_MESSAGE_BYTES]);
+    let half = MAX_MESSAGE_BYTES / 2;
+    let mut fragments = server(false, 0x1, &vec![b'f'; half]);
+    fragments.extend(server(true, 0x9, b"between"));
+    fragments.extend(server(true, 0x0, &vec![b'f'; MAX_MESSAGE_BYTES - half]));
+    let over = server(true, 0x1, &vec![b'o'; MAX_MESSAGE_BYTES + 1]);
+    let mut over_fragments = server(false, 0x1, &vec![b'p'; half]);
+    over_fragments.extend(server(true, 0x0, &vec![b'p'; MAX_MESSAGE_BYTES + 1 - half]));
+    (vec![whole, fragments], vec![over, over_fragments])
+}
+
+/// Pushes `stream` in reads of random sizes (up to `READ_MAX`, mostly small); the events, and
+/// the error that ended it.
+fn run(stream: &[u8], mutator: &mut Mutator) -> (Vec<Event>, Option<FrameError>) {
     let mut decoder = Decoder::new();
     let mut events = Vec::new();
     let mut rest = stream;
     while !rest.is_empty() {
-        let take = (1 + mutator.below(READ_MAX.min(4_096))).min(rest.len());
+        let most = if mutator.below(8) == 0 {
+            READ_MAX
+        } else {
+            4_096
+        };
+        let take = (1 + mutator.below(most)).min(rest.len());
         let (chunk, after) = rest.split_at(take);
         rest = after;
-        if decoder.push(chunk).is_err() {
-            return (events, true);
-        }
+        // The events were drained before this push, so the buffer holds less than one frame and
+        // one more read never passes `BUFFER_MAX` (the bound of the module doc).
+        assert!(decoder.push(chunk).is_ok(), "a push after the drain failed");
         loop {
             match decoder.next_event() {
                 Ok(Some(event)) => {
@@ -144,11 +186,11 @@ fn run(stream: &[u8], mutator: &mut Mutator) -> (Vec<Event>, bool) {
                     events.push(event);
                 }
                 Ok(None) => break,
-                Err(_) => return (events, true),
+                Err(error) => return (events, Some(error)),
             }
         }
     }
-    (events, false)
+    (events, None)
 }
 
 #[test]
@@ -159,12 +201,36 @@ fn fuzz_lite_ws_frame() {
         state: 0x5eed_0f00_d00d_cafe,
     };
     // The unmutated streams give the same events however they are split.
-    for seed in &seeds {
+    // Every seed runs clean but the two whose header passes the limit.
+    for (at, seed) in seeds.iter().enumerate() {
         let (first, failed) = run(seed, &mut mutator);
-        assert!(!failed);
+        let past = at + 2 >= seeds.len();
+        assert_eq!(failed, past.then_some(FrameError::TooLarge), "seed {at}");
         for _ in 0..8 {
-            assert_eq!(run(seed, &mut mutator), (first.clone(), false));
+            assert_eq!(run(seed, &mut mutator), (first.clone(), failed));
         }
+    }
+    // The limit itself: exactly `MAX_MESSAGE_BYTES` is one text however it is read; one byte more
+    // ends with `TooLarge` before its bytes, and no text.
+    let (at_limit, past_limit) = limit_streams();
+    for stream in &at_limit {
+        for _ in 0..3 {
+            let (events, failed) = run(stream, &mut mutator);
+            assert_eq!(failed, None);
+            let texts: Vec<usize> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Text(text) => Some(text.len()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(texts, [MAX_MESSAGE_BYTES]);
+        }
+    }
+    for stream in &past_limit {
+        let (events, failed) = run(stream, &mut mutator);
+        assert_eq!(failed, Some(FrameError::TooLarge));
+        assert!(!events.iter().any(|event| matches!(event, Event::Text(_))));
     }
     for round in 0..runs() {
         let seed = seeds
