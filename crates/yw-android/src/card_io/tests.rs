@@ -154,10 +154,12 @@ impl Reader {
     }
 }
 
-/// A Java stand-in serving the card lane until `done`.
+/// A Java stand-in serving the card lane until `done`, or, once `drain` is set, until the lane
+/// has nothing left for it ([`Java::finish`]).
 struct Java {
     seen: Arc<Mutex<Seen>>,
     done: Arc<AtomicBool>,
+    drain: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -180,9 +182,11 @@ impl Java {
     ) -> Self {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let done = Arc::new(AtomicBool::new(false));
+        let drain = Arc::new(AtomicBool::new(false));
         let thread = std::thread::spawn({
             let seen = Arc::clone(&seen);
             let done = Arc::clone(&done);
+            let drain = Arc::clone(&drain);
             move || {
                 let (extensions, part) = match found {
                     Found::Usb { extensions, part } => (extensions, part),
@@ -199,9 +203,15 @@ impl Java {
                     stalling: None,
                 };
                 while !done.load(Ordering::SeqCst) {
-                    let Some(frame) = broker.take(SHORT) else {
-                        continue;
-                    };
+                    // Read before the take: a take that finds nothing after the drain began is
+                    // the end (read after it, a take that came up empty just before Rust's last
+                    // cancel would end the thread with that cancel still queued).
+                    let draining = drain.load(Ordering::SeqCst);
+                    let frame = broker.take(SHORT);
+                    if frame.is_none() && draining {
+                        break;
+                    }
+                    let Some(frame) = frame else { continue };
                     let (op, _, id, body) = parse_frame(&frame).unwrap();
                     let mut seen = seen.lock().unwrap();
                     let answer = |code: i32, body: Vec<u8>| {
@@ -270,12 +280,26 @@ impl Java {
         Self {
             seen,
             done,
+            drain,
             thread: Some(thread),
         }
     }
 
     fn seen<T>(&self, read: impl FnOnce(&Seen) -> T) -> T {
         read(&self.seen.lock().unwrap())
+    }
+
+    /// Ends the stand-in once it took every frame queued for it and handled each in full
+    /// (2026-12-11 android-a6 phase review): call it only when Rust queues nothing more, e.g.
+    /// after the call returned. Each cancel frame is queued by `IoBroker::cancel_card` before the
+    /// call returns, and only a `take` begun after the drain was set that finds nothing for
+    /// [`SHORT`] ends the thread, so the counts read after it are final: no frame taken and not yet
+    /// counted, no cancel still on its way.
+    fn finish(&mut self) {
+        self.drain.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
     }
 }
 
@@ -605,7 +629,7 @@ fn the_wait_for_a_card_ends_at_its_cap() {
     let card = Arc::new(Mutex::new(MockCard::new(7_700_023)));
     let queue = Arc::new(KeyQueue::default());
     let broker = broker();
-    let java = Java::start(broker, card, Found::Never, false);
+    let mut java = Java::start(broker, card, Found::Never, false);
     let mut cards = source(broker, &queue).with_wait_max(Duration::from_millis(300));
     assert_eq!(
         cards.each_card(&mut |_, _| unreachable!("no card came")),
@@ -613,11 +637,10 @@ fn the_wait_for_a_card_ends_at_its_cap() {
     );
     // 2026-12-10 A6-6 review: the wait Java took is cancelled; one the 300 ms cap ended before
     // Java took it (the gate's load) leaves the queue with no cancel frame. Before, exactly one
-    // cancel within 5 s, which load could break.
-    let deadline = Instant::now() + Duration::from_mins(1);
-    while java.seen(|seen| seen.cancels < seen.waits) && Instant::now() < deadline {
-        std::thread::sleep(SHORT);
-    }
+    // cancel within 5 s, which load could break. 2026-12-11 android-a6 phase review: the counts
+    // are read once the stand-in has handled every frame it took (`Java::finish`); before, a
+    // settle loop read them while a taken wait could still be uncounted or its cancel on its way.
+    java.finish();
     let (waits, cancels) = java.seen(|seen| (seen.waits, seen.cancels));
     assert!(waits <= 1, "{waits} waits");
     assert_eq!(cancels, waits);

@@ -180,6 +180,8 @@ fn a_card_that_leaves_answers_gone_until_the_next_wait() {
 
 /// A stand-in of Java's card thread over the loopback: each card frame becomes one loopback
 /// input; a pending wait is asked again until Rust cancels it (`CardLane`'s loopback ports).
+/// It serves until `done`, or, once `drain` is set, until the lane has nothing left for it
+/// ([`Java::finish`]).
 struct Java {
     lane: Arc<Mutex<Loopback>>,
     /// The wait frames it took (2026-12-10 A6-6 review): a wait Rust ends before Java took it is
@@ -187,6 +189,7 @@ struct Java {
     waits: Arc<Mutex<u64>>,
     cancels: Arc<Mutex<u64>>,
     done: Arc<AtomicBool>,
+    drain: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -196,14 +199,20 @@ impl Java {
         let waits = Arc::new(Mutex::new(0));
         let cancels = Arc::new(Mutex::new(0));
         let done = Arc::new(AtomicBool::new(false));
+        let drain = Arc::new(AtomicBool::new(false));
         let thread = std::thread::spawn({
             let lane = Arc::clone(&lane);
             let waits = Arc::clone(&waits);
             let cancels = Arc::clone(&cancels);
             let done = Arc::clone(&done);
+            let drain = Arc::clone(&drain);
             move || {
                 let mut pending: Option<u64> = None;
                 while !done.load(Ordering::SeqCst) {
+                    // Read before the take: a take that finds nothing after the drain began is
+                    // the end (read after it, a take that came up empty just before Rust's last
+                    // cancel would end the thread with that cancel still queued).
+                    let draining = drain.load(Ordering::SeqCst);
                     let Some(frame) = broker.take(Duration::from_millis(10)) else {
                         if let Some(id) = pending {
                             let answer = lane.lock().unwrap().answer(&[Op::CardWait.number()]);
@@ -212,6 +221,9 @@ impl Java {
                                 pending = None;
                                 broker.complete(id, i32::from(state), Zeroizing::new(body));
                             }
+                        }
+                        if draining {
+                            break;
                         }
                         continue;
                     };
@@ -243,7 +255,21 @@ impl Java {
             waits,
             cancels,
             done,
+            drain,
             thread: Some(thread),
+        }
+    }
+
+    /// Ends the stand-in once it took every frame queued for it and handled each in full
+    /// (2026-12-11 android-a6 phase review): call it only when Rust queues nothing more, e.g.
+    /// after the probe returned. Each cancel frame is queued by `IoBroker::cancel_card` before the
+    /// call returns, and only a `take` begun after the drain was set that finds nothing for
+    /// 10 ms ends the thread, so the counts read after it are final: no wait taken and not yet
+    /// counted, no cancel still on its way.
+    fn finish(&mut self) {
+        self.drain.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
         }
     }
 }
@@ -301,7 +327,7 @@ fn the_probe_ends_each_mode_as_the_device_run_must_log_it() {
         (Mode::Usb, Some(4), ["removed", "removed", "removed"]),
     ] {
         let broker: &'static IoBroker = Box::leak(Box::new(IoBroker::new()));
-        let java = Java::start(broker, mode, gone);
+        let mut java = Java::start(broker, mode, gone);
         let queue = Arc::new(KeyQueue::default());
         let mut cards = AndroidCards::new(
             broker,
@@ -311,16 +337,12 @@ fn the_probe_ends_each_mode_as_the_device_run_must_log_it() {
         .with_wait_max(wait_max(mode));
         let words = probe(&mut cards);
         assert_eq!(words, want, "{mode:?} gone {gone:?}");
+        // The last cancel frame reaches the stand-in after the probe returned: the counts are read
+        // once it has handled every frame it took (2026-12-11 android-a6 phase review; before, a
+        // settle loop read the two counters one after the other while a taken wait could still be
+        // uncounted or its cancel on its way).
+        java.finish();
         let seen = java.lane.lock().unwrap().seen().clone();
-        if mode == Mode::Never {
-            // The last cancel frame reaches the stand-in after the probe returned.
-            let until = std::time::Instant::now() + Duration::from_mins(1);
-            while *java.cancels.lock().unwrap() < *java.waits.lock().unwrap()
-                && std::time::Instant::now() < until
-            {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
         let cancels = *java.cancels.lock().unwrap();
         if mode == Mode::Never {
             // 2026-12-10 A6-6 review: each wait Java took is ended by Rust's cancel; a wait whose
