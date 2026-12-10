@@ -61,6 +61,9 @@ struct Seen {
     releases: Vec<u8>,
     frames: usize,
     ciphers: usize,
+    /// The card stopped answering (2026-12-10 A6-6 review: the stall tests lock only once it
+    /// has, never at a fixed time that the gate's load could put before it).
+    stalled: bool,
 }
 
 /// The fake CCID reader in front of the card.
@@ -230,6 +233,7 @@ impl Java {
                     } else if op == Op::CardNfc.number() {
                         seen.frames += 1;
                         if stall == Stall::Frame {
+                            seen.stalled = true;
                             continue;
                         }
                         let response = card.lock().unwrap().transmit(body).unwrap();
@@ -237,6 +241,7 @@ impl Java {
                     } else if op == Op::CardUsb.number() {
                         seen.frames += 1;
                         let message = reader.exchange(body, &mut card.lock().unwrap());
+                        seen.stalled |= reader.stalling.is_some();
                         answer(status::OK, message);
                     } else if op == Op::CardRelease.number() {
                         let flags = body[0];
@@ -439,10 +444,17 @@ fn a_lock_ends_the_wait_for_a_card() {
     let broker = broker();
     let java = Java::start(broker, Arc::clone(&card), Found::Never, false);
     let mut cards = source(broker, &queue);
+    // 2026-12-10 A6-6 review: the lock comes once Java took the wait (before, after a fixed
+    // 300 ms, which the gate's load could put before Java took it: then the wait left the queue
+    // with no cancel frame, `IoBroker::cancel_card`, and the count below was 0).
     let locker = std::thread::spawn({
         let queue = Arc::clone(&queue);
+        let seen = Arc::clone(&java.seen);
         move || {
-            std::thread::sleep(Duration::from_millis(300));
+            let deadline = Instant::now() + Duration::from_mins(1);
+            while seen.lock().unwrap().waits == 0 && Instant::now() < deadline {
+                std::thread::sleep(SHORT);
+            }
             queue.push(1, KeyJob::Lock);
         }
     });
@@ -450,8 +462,8 @@ fn a_lock_ends_the_wait_for_a_card() {
     let result = cards.each_card(&mut |_, _| unreachable!("no card came"));
     locker.join().unwrap();
     assert_eq!(result, Err(CardError::Transport(TransportFault::NoCard)));
-    assert!(started.elapsed() < Duration::from_secs(5));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    assert!(started.elapsed() < Duration::from_mins(1));
+    let deadline = Instant::now() + Duration::from_mins(1);
     while java.seen(|seen| seen.cancels) == 0 && Instant::now() < deadline {
         std::thread::sleep(SHORT);
     }
@@ -539,10 +551,16 @@ fn a_lock_stops_a_stalled_frame_before_the_commit() {
         let broker = broker();
         let java = Java::start_with(broker, Arc::clone(&card), found, false, stall);
         let mut cards = source(broker, &queue);
+        // 2026-12-10 A6-6 review: the lock comes once the card stalled (before, after a fixed
+        // 300 ms, which the gate's load could put before the session reached the stall).
         let locker = std::thread::spawn({
             let queue = Arc::clone(&queue);
+            let seen = Arc::clone(&java.seen);
             move || {
-                std::thread::sleep(Duration::from_millis(300));
+                let deadline = Instant::now() + Duration::from_mins(1);
+                while !seen.lock().unwrap().stalled && Instant::now() < deadline {
+                    std::thread::sleep(SHORT);
+                }
                 queue.push(1, KeyJob::Lock);
             }
         });
@@ -556,7 +574,9 @@ fn a_lock_stops_a_stalled_frame_before_the_commit() {
             true
         });
         locker.join().unwrap();
-        assert!(started.elapsed() < Duration::from_secs(5), "within a poll");
+        // Within a poll of the lock, never after the exchange's 30 s (2026-12-10 A6-6 review: the
+        // bound counts the way to the stall too, so it is no longer 5 s under the gate's load).
+        assert!(started.elapsed() < Duration::from_secs(20), "within a poll");
         if stall == Stall::PowerOn {
             assert_eq!(result, Err(CardError::Transport(TransportFault::NoCard)));
             assert_eq!(opened, None);
@@ -591,11 +611,16 @@ fn the_wait_for_a_card_ends_at_its_cap() {
         cards.each_card(&mut |_, _| unreachable!("no card came")),
         Err(CardError::Transport(TransportFault::NoCard))
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while java.seen(|seen| seen.cancels) == 0 && Instant::now() < deadline {
+    // 2026-12-10 A6-6 review: the wait Java took is cancelled; one the 300 ms cap ended before
+    // Java took it (the gate's load) leaves the queue with no cancel frame. Before, exactly one
+    // cancel within 5 s, which load could break.
+    let deadline = Instant::now() + Duration::from_mins(1);
+    while java.seen(|seen| seen.cancels < seen.waits) && Instant::now() < deadline {
         std::thread::sleep(SHORT);
     }
-    assert_eq!(java.seen(|seen| seen.cancels), 1);
+    let (waits, cancels) = java.seen(|seen| (seen.waits, seen.cancels));
+    assert!(waits <= 1, "{waits} waits");
+    assert_eq!(cancels, waits);
 }
 
 /// A lock after the tap and before VERIFY: the PIN never goes to the card and the card is left as

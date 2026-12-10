@@ -182,6 +182,9 @@ fn a_card_that_leaves_answers_gone_until_the_next_wait() {
 /// input; a pending wait is asked again until Rust cancels it (`CardLane`'s loopback ports).
 struct Java {
     lane: Arc<Mutex<Loopback>>,
+    /// The wait frames it took (2026-12-10 A6-6 review): a wait Rust ends before Java took it is
+    /// dropped from the queue with no cancel frame (`IoBroker::cancel_card`).
+    waits: Arc<Mutex<u64>>,
     cancels: Arc<Mutex<u64>>,
     done: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -190,10 +193,12 @@ struct Java {
 impl Java {
     fn start(broker: &'static IoBroker, mode: Mode, gone: Option<u64>) -> Self {
         let lane = Arc::new(Mutex::new(Loopback::new(mode, gone)));
+        let waits = Arc::new(Mutex::new(0));
         let cancels = Arc::new(Mutex::new(0));
         let done = Arc::new(AtomicBool::new(false));
         let thread = std::thread::spawn({
             let lane = Arc::clone(&lane);
+            let waits = Arc::clone(&waits);
             let cancels = Arc::clone(&cancels);
             let done = Arc::clone(&done);
             move || {
@@ -218,6 +223,9 @@ impl Java {
                         }
                         continue;
                     }
+                    if op == Op::CardWait.number() {
+                        *waits.lock().unwrap() += 1;
+                    }
                     let mut input = vec![op];
                     input.extend_from_slice(body);
                     let answer = lane.lock().unwrap().answer(&input);
@@ -232,6 +240,7 @@ impl Java {
         });
         Self {
             lane,
+            waits,
             cancels,
             done,
             thread: Some(thread),
@@ -245,6 +254,20 @@ impl Drop for Java {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+/// The card wait's cap in these tests (2026-12-10 A6-6 review): only [`Mode::Never`] leaves a
+/// wait unanswered, so only it ends at a short cap (300 ms, its expected `no_card`); every other
+/// mode answers the wait at once, and its cap only stops a broken test. Before, every mode had the
+/// 300 ms cap, and under the gate's load the stand-in thread once answered `Nfc(261) gone 1`'s
+/// first wait after it, so the probe logged `no_card` for `removed` (a timing race, not a lane
+/// fault).
+fn wait_max(mode: Mode) -> Duration {
+    if mode == Mode::Never {
+        Duration::from_millis(300)
+    } else {
+        Duration::from_mins(1)
     }
 }
 
@@ -285,20 +308,27 @@ fn the_probe_ends_each_mode_as_the_device_run_must_log_it() {
             CardStop::new(queue),
             ALLOW_NFC | ALLOW_USB | ALLOW_LOOPBACK,
         )
-        .with_wait_max(Duration::from_millis(300));
+        .with_wait_max(wait_max(mode));
         let words = probe(&mut cards);
         assert_eq!(words, want, "{mode:?} gone {gone:?}");
         let seen = java.lane.lock().unwrap().seen().clone();
         if mode == Mode::Never {
             // The last cancel frame reaches the stand-in after the probe returned.
-            let until = std::time::Instant::now() + Duration::from_secs(2);
-            while *java.cancels.lock().unwrap() < 3 && std::time::Instant::now() < until {
+            let until = std::time::Instant::now() + Duration::from_mins(1);
+            while *java.cancels.lock().unwrap() < *java.waits.lock().unwrap()
+                && std::time::Instant::now() < until
+            {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
         let cancels = *java.cancels.lock().unwrap();
         if mode == Mode::Never {
-            assert_eq!(cancels, 3, "each wait ended by Rust's cancel");
+            // 2026-12-10 A6-6 review: each wait Java took is ended by Rust's cancel; a wait whose
+            // 300 ms cap passed before the stand-in took it (the gate's load) leaves the queue
+            // with no cancel frame. Before, exactly 3 cancels within 2 s, which load could break.
+            let waits = *java.waits.lock().unwrap();
+            assert!(waits <= 3, "{waits} waits");
+            assert_eq!(cancels, waits, "each wait Java took ended by Rust's cancel");
             assert!(seen.releases.is_empty());
         } else {
             assert_eq!(cancels, 0);
@@ -348,7 +378,7 @@ fn the_flow_probe_runs_every_card_operation() {
             CardStop::new(queue),
             ALLOW_NFC | ALLOW_USB | ALLOW_LOOPBACK,
         )
-        .with_wait_max(Duration::from_millis(300));
+        .with_wait_max(wait_max(mode));
         assert_eq!(super::flow(&mut cards), want, "{mode:?}");
     }
 }
