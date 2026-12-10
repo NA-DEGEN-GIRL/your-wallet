@@ -1244,12 +1244,13 @@ function wcNote(state, line) {
 
 function wcDeliver(conn, item) {
   conn.send(JSON.stringify({ id: item.msg, jsonrpc: "2.0", method: "irn_subscription",
-    params: { id: WC_SUBSCRIPTION, data: { topic: item.topic, message: item.message, attestation: null, publishedAt: Date.now(), tag: item.tag } } }));
+    params: { id: WC_SUBSCRIPTION, data: { topic: item.topic, message: item.message, attestation: null, publishedAt: item.published, tag: item.tag } } }));
 }
 
 /** The mock dApp posts `value` on `topic` under `key` with `tag`: into the mailbox, and to every connection subscribed to it. */
 function wcPost(state, topic, key, value, tag) {
-  const item = { msg: state.wc.nextMsg++, topic, message: wcSeal(key, JSON.stringify(value)), tag };
+  // 2026-12-11 A7-2 review: `publishedAt` is the time of the post, as the real relay's (before, the time of each delivery).
+  const item = { msg: state.wc.nextMsg++, topic, message: wcSeal(key, JSON.stringify(value)), tag, published: Date.now() };
   if (state.wc.mailbox.length >= WC_MAILBOX_MAX) state.wc.mailbox.shift();
   state.wc.mailbox.push(item);
   for (const conn of state.wc.conns) if (conn.subs.has(topic)) wcDeliver(conn, item);

@@ -607,6 +607,8 @@ impl yw_engine::services::WcPlatform for FrontOnly {
 fn the_screen_off_tells_the_relay_the_lock_first() {
     use yw_engine::testkit::WalletTestExt as _;
     use yw_engine::walletconnect::worker::{Input, Lifetime, WcCommand, WcHandle};
+    const OFF: &str = r#"{"t":"life","e":"screen_off"}"#;
+    const BACK: &str = r#"{"t":"life","e":"back"}"#;
     let commands = |rx: &std::sync::mpsc::Receiver<Input>| -> Vec<WcCommand> {
         rx.try_iter()
             .filter_map(|input| match input {
@@ -615,9 +617,14 @@ fn the_screen_off_tells_the_relay_the_lock_first() {
             })
             .collect()
     };
-    for (life, expected) in [
-        (r#"{"t":"life","e":"screen_off"}"#, Lifetime::Locked),
-        (r#"{"t":"life","e":"back"}"#, Lifetime::Away),
+    // 2026-12-11 A7-2 review (spec/15 §18 121 (4)): also Java's `back` (the Activities'
+    // `onStop`) before the screen-off broadcast, an order the platform does not fix: the relay is
+    // told away, then the lock, whose answers the worker's `AWAY_GRACE_MS` still sends
+    // (yw-engine `android_relay_lifetime_follows_the_front_and_the_lock`, step 7).
+    for (lives, expected) in [
+        (&[OFF][..], &[Lifetime::Locked][..]),
+        (&[BACK][..], &[Lifetime::Away][..]),
+        (&[BACK, OFF][..], &[Lifetime::Away, Lifetime::Locked][..]),
     ] {
         let (mut host, _clock) = unlocked_host();
         let wallet = host.wallet_mut();
@@ -627,8 +634,11 @@ fn the_screen_off_tells_the_relay_the_lock_first() {
         wallet.wc.handle = Some(WcHandle { tx, thread: None });
         wallet.on_cmd(yw_engine::cmd::Cmd::MainHidden(false));
         assert_eq!(commands(&rx), vec![WcCommand::Lifetime(Lifetime::Front)]);
-        let _ = host.on_wire_input(life.as_bytes()).unwrap();
-        assert_eq!(commands(&rx), vec![WcCommand::Lifetime(expected)], "{life}");
+        for life in lives {
+            let _ = host.on_wire_input(life.as_bytes()).unwrap();
+        }
+        let expected: Vec<WcCommand> = expected.iter().map(|l| WcCommand::Lifetime(*l)).collect();
+        assert_eq!(commands(&rx), expected, "{lives:?}");
     }
 }
 

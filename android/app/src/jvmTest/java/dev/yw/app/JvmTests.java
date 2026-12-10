@@ -571,7 +571,6 @@ public final class JvmTests {
         check(!fresh.admits(1, false), "nor one of a closed session");
     }
 
-    /** 2026-11-25 A2-8 (spec/15 §5.4): hidden from back until Rust's shown of the last front; an older one does not show. */
     /** 2026-12-11 A7-2 (spec/15 §12.1): the short foreground service of a WalletConnect answer. */
     private static void wcServiceRule() {
         WcServiceRule rule = new WcServiceRule();
@@ -593,7 +592,19 @@ public final class JvmTests {
         rule.end();
         check(!rule.keep(9_001), "an end is idempotent");
         check(WcServiceRule.CAP_MS == 180_000L, "three minutes");
+        // 2026-12-11 A7-2 review: a repeated start (a resync) while the service runs keeps the first start's cap.
+        WcServiceRule repeat = new WcServiceRule();
+        long once = repeat.start(10_000, false);
+        check(once != 0, "a first start is numbered");
+        check(repeat.start(100_000, true) == 0, "a start while it runs and is wanted is a repeat");
+        check(!repeat.keep(10_000 + WcServiceRule.CAP_MS), "the repeat did not push the three minutes on");
+        check(repeat.capped(once), "the first start's cap still ends it");
+        check(repeat.start(200_000, true) != 0, "once ended, a start while the old one stops is a new start");
+        repeat.end();
+        check(repeat.start(300_000, false) != 0, "with nothing running, every start is new");
     }
+
+    /** 2026-11-25 A2-8 (spec/15 §5.4): hidden from back until Rust's shown of the last front; an older one does not show. */
     private static void frontGate() {
         FrontGate gate = new FrontGate();
         check(!gate.hidden(), "shown at start");

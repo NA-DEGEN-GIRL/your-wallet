@@ -62,6 +62,18 @@ pub const LOCK_FLUSH_MS: u64 = 2_000;
 pub const HOLD_MS: u64 = 180_000;
 /// The most answers held at once (each one is a pressed approval; more are not held).
 const MAX_HELD: usize = 64;
+/// After going to the background ([`Lifetime::Away`]) with a request still awaiting its answer,
+/// the relay connection stays this long more (2026-12-11 A7-2 review, spec/15 §12.1, §18 121
+/// (4)): Java's `back` (the Activities' `onStop`) and the screen-off broadcast come from two
+/// sources in no fixed order, and a lock that comes right after `back` still finds the
+/// connection for its answers (4100, and the shown request's 4001). Nothing new is taken
+/// meanwhile.
+pub const AWAY_GRACE_MS: u64 = 2_000;
+/// The longest a request may wait in the relay's mailbox (the `wc_sessionRequest` TTL of the
+/// reference sign-client): on Android a request whose relay `publishedAt` is older is answered
+/// 8000 without a window, and a newer one's deadline is at most this after it (2026-12-11 A7-2
+/// review, spec/15 §12.1, §18 121 (2)).
+pub const MAILBOX_TTL_S: u64 = 300;
 
 /// Android's relay lifetime (2026-12-11 A7-2, spec/15 §12.1, spec/13 §8): the app-level front
 /// (§5.4) and the lock, as the wallet last told the worker ([`WcCommand::Lifetime`]). A worker that
@@ -73,7 +85,11 @@ pub enum Lifetime {
     Front,
     /// In the background, unlocked: no new connection and no new request; the connection is
     /// closed at once unless an approved answer is held ([`WcCommand::Hold`]), then right after
-    /// that answer went out (or [`HOLD_MS`] passed). Answers made meanwhile wait for the front.
+    /// the last held answer went out (or [`HOLD_MS`] passed), and unless a request still awaits
+    /// its answer, then after [`AWAY_GRACE_MS`]. While the connection is up, every answer made
+    /// goes out on it (a held one, the dispatcher's deadline or cancel answers, a session update);
+    /// once it is closed, answers wait for the front (2026-12-11 A7-2 review: before, this said
+    /// "answers made meanwhile wait for the front", which held only once it was closed).
     Away,
     /// Locked: the answers the lock made (4100) go out within [`LOCK_FLUSH_MS`] while the
     /// connection is up; then it closes, and no answer is kept for later.
@@ -425,6 +441,13 @@ pub struct Worker {
     sending: bool,
     /// The last [`WcCommand::Hold`]'s `seq`.
     hold_seq: u64,
+    /// After going to the background: the monotonic ms until which [`AWAY_GRACE_MS`] keeps the
+    /// connection for a request still awaiting its answer (2026-12-11 A7-2 review).
+    away_until: Option<u64>,
+    /// The connection `generation` on which an `irn_subscription` was left unacknowledged away
+    /// from the front: back in front that connection is replaced, so the relay gives the message
+    /// again (2026-12-11 A7-2 review, spec/15 §18 121 (2)).
+    unacked_on: Option<u64>,
 }
 
 impl core::fmt::Debug for Worker {
@@ -613,6 +636,8 @@ impl Worker {
             held: HashMap::new(),
             sending: false,
             hold_seq: 0,
+            away_until: None,
+            unacked_on: None,
         };
         (worker, tx, rx)
     }
@@ -735,21 +760,42 @@ impl Worker {
     /// refused project id stays); a lock starts the [`LOCK_FLUSH_MS`] window for the answers it
     /// made (they came on this channel before the command), drops every hold and every answer
     /// still waiting to be sent; [`Self::keep_lifetime`] closes what may no longer stay open.
+    ///
+    /// 2026-12-11 A7-2 review (spec/15 §18 121 (2), (4)): back in front, a connection that kept
+    /// running away from the front (a held answer, [`AWAY_GRACE_MS`], a lock's 2 s) and left an
+    /// `irn_subscription` unacknowledged is replaced at once — the relay gives a message again
+    /// only to a new subscription, and on the same connection the request would wait unseen
+    /// until some later reconnect and could expire; the background starts [`AWAY_GRACE_MS`].
     fn set_lifetime(&mut self, lifetime: Lifetime) {
         let before = self.lifetime.replace(lifetime);
         let now = self.now_ms();
         match lifetime {
             Lifetime::Front => {
                 self.lock_flush_until = None;
+                self.away_until = None;
                 if before != Some(Lifetime::Front)
                     && !matches!(self.status, RelayStatus::Unauthorized(_))
                 {
                     self.next_attempt_ms = 0;
                     self.backoff_ms = BACKOFF_MIN_MS;
                 }
+                if self.unacked_on.take() == Some(self.generation)
+                    && let Some(link) = self.link.take()
+                {
+                    self.generation = self.generation.wrapping_add(1);
+                    self.subscribed.clear();
+                    self.idle_since_ms = None;
+                    link.abort();
+                    logging::info("walletconnect", "relay.renewed", &[]);
+                }
             }
-            Lifetime::Away => {}
+            Lifetime::Away => {
+                if before != Some(Lifetime::Away) {
+                    self.away_until = Some(now.saturating_add(AWAY_GRACE_MS));
+                }
+            }
             Lifetime::Locked => {
+                self.away_until = None;
                 if before != Some(Lifetime::Locked) {
                     self.lock_flush_until = Some(now.saturating_add(LOCK_FLUSH_MS));
                 }
@@ -814,7 +860,8 @@ impl Worker {
     }
 
     /// Android's rule after every input and tick: holds past [`HOLD_MS`] end; in the background
-    /// the connection stays only while an answer is held, locked only while the lock's answers
+    /// the connection stays only while an answer is held or, for [`AWAY_GRACE_MS`] after going
+    /// there, one is still awaited (2026-12-11 A7-2 review), locked only while the lock's answers
     /// may still go and one is still awaited; then it is closed (its reader's end is no failure).
     /// [`WcEvent::Sending`] when the holds changed.
     fn keep_lifetime(&mut self) {
@@ -823,9 +870,10 @@ impl Worker {
         };
         let now = self.now_ms();
         self.held.retain(|_, until| *until > now);
+        let away_grace = self.away_until.is_some_and(|until| now < until);
         let keep = match lifetime {
             Lifetime::Front => true,
-            Lifetime::Away => !self.held.is_empty(),
+            Lifetime::Away => !self.held.is_empty() || (away_grace && !self.waiting.is_empty()),
             Lifetime::Locked => self.lock_flushing() && !self.waiting.is_empty(),
         };
         if !keep && let Some(link) = self.link.take() {
@@ -843,6 +891,38 @@ impl Worker {
                 seq: self.hold_seq,
             });
         }
+    }
+
+    /// Android (2026-12-11 A7-2 review, spec/15 §12.1, §18 121 (2)): a session request waits in
+    /// the relay's mailbox for at most [`MAILBOX_TTL_S`] after the relay's `publishedAt`, whatever
+    /// TTL the dApp published it with (the relay takes up to 30 days) and whether or not it sent
+    /// `expiryTimestamp`. An older one is answered 8000 with no window; a newer one's expiry is
+    /// cut to that bound, so its window's deadline is too. A `publishedAt` missing or later than
+    /// now counts as now (the bound then is the receipt's 300 s). A clock more than 300 s ahead
+    /// of the relay's refuses every mailbox request — as a dApp's `expiryTimestamp` already does.
+    fn mailbox_bound(&self, outs: Vec<Out>, published_s: Option<u64>, now_s: u64) -> Vec<Out> {
+        let bound = published_s
+            .map_or(now_s, |published| published.min(now_s))
+            .saturating_add(MAILBOX_TTL_S);
+        let mut kept = Vec::with_capacity(outs.len());
+        for out in outs {
+            match out {
+                Out::Request(request) if bound <= now_s => {
+                    logging::info("walletconnect", "request.stale", &[]);
+                    kept.extend(self.engine.respond(
+                        &request.topic,
+                        request.id,
+                        Err((8_000, "Session request expired".to_owned())),
+                    ));
+                }
+                Out::Request(mut request) => {
+                    request.expiry = Some(request.expiry.map_or(bound, |e| e.min(bound)));
+                    kept.push(Out::Request(request));
+                }
+                other => kept.push(other),
+            }
+        }
+        kept
     }
 
     /// Registers session `topic`'s synthetic origin as a document of the bridge connection.
@@ -1156,8 +1236,11 @@ impl Worker {
         if method == Some("irn_subscription") {
             // 2026-12-11 (A7-2, spec/15 §12.1): on Android away from the front (the one held
             // answer going out, or the lock's 4100s) nothing new is taken — not acknowledged
-            // either, so the relay keeps it in the mailbox for the next connection.
+            // either, so the relay keeps it in the mailbox for the next connection. (2026-12-11
+            // A7-2 review: and this connection is replaced back in front, `unacked_on`, since the
+            // relay gives it again only to a new subscription.)
             if !self.may_connect() {
+                self.unacked_on = Some(self.generation);
                 return;
             }
             if let (Some(id), Some(link)) = (object.get("id"), self.link.clone()) {
@@ -1185,7 +1268,15 @@ impl Worker {
                 .and_then(Value::as_str);
             if let (Some(topic), Some(message)) = (topic, message) {
                 let now = self.now_s();
-                let outs = self.engine.on_message(&topic, message, attestation, now);
+                let mut outs = self.engine.on_message(&topic, message, attestation, now);
+                if self.lifetime.is_some() {
+                    let published_s = data
+                        .and_then(|d| d.get("publishedAt"))
+                        .and_then(Value::as_number)
+                        .and_then(yw_json::Number::as_u64)
+                        .map(|ms| ms / 1_000);
+                    outs = self.mailbox_bound(outs, published_s, now);
+                }
                 self.apply(outs);
             }
             return;

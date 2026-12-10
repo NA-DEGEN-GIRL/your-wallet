@@ -24,6 +24,19 @@ final class WcServiceRule {
         return starts;
     }
 
+    /**
+     * A start at uptime {@code now} while the service {@code running} (2026-12-11 A7-2 review): a start that comes
+     * while a running service is still wanted (Rust's resync sends its state again) is a repeat — 0, and the first
+     * start's number, time and cap stay, so repeated starts never push the three minutes on; otherwise
+     * {@link #start(long)}.
+     */
+    long start(long now, boolean running) {
+        if (running && keep(now)) {
+            return 0;
+        }
+        return start(now);
+    }
+
     /** Rust's end, the system's time-out, or a start the system refused. */
     void end() {
         wanted = false;

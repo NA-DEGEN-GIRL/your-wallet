@@ -1552,10 +1552,11 @@ impl super::worker::RelayConnector for FreshWires {
     }
 }
 
-/// An `irn_subscription` with its own relay message id (the ack names it).
-fn subscription_with_id(irn_id: u64, topic: &[u8; 32], message: &str) -> String {
+/// An `irn_subscription` with its own relay message id (the ack names it) and the relay's
+/// `publishedAt` (Unix ms; 2026-12-11 A7-2 review: before, always 1).
+fn subscription_with_id(irn_id: u64, published_ms: u64, topic: &[u8; 32], message: &str) -> String {
     format!(
-        r#"{{"id":{irn_id},"jsonrpc":"2.0","method":"irn_subscription","params":{{"id":"s","data":{{"topic":"{}","message":"{message}","attestation":null,"publishedAt":1,"tag":1108}}}}}}"#,
+        r#"{{"id":{irn_id},"jsonrpc":"2.0","method":"irn_subscription","params":{{"id":"s","data":{{"topic":"{}","message":"{message}","attestation":null,"publishedAt":{published_ms},"tag":1108}}}}}}"#,
         yw_core::hex::encode(topic)
     )
 }
@@ -1606,7 +1607,9 @@ fn answers(wire: &MockWire, key: &[u8; 32]) -> Vec<(u64, Result<Value, i64>)> {
 /// next unlock) and holds nothing; a worker never told (Windows) keeps spec/13 §4.
 #[test]
 fn android_relay_lifetime_follows_the_front_and_the_lock() {
-    use super::worker::{HOLD_MS, Input, LOCK_FLUSH_MS, Lifetime, WcCommand, WcEvent, Worker};
+    use super::worker::{
+        AWAY_GRACE_MS, HOLD_MS, Input, LOCK_FLUSH_MS, Lifetime, WcCommand, WcEvent, Worker,
+    };
     use crate::browser::{BrowserCore, ChainEntry, DappEvent, SiteRequest, VaultView, WalletView};
     use yw_core::evm::address::Address;
     use yw_core::policy::ProviderError;
@@ -1683,7 +1686,12 @@ fn android_relay_lifetime_follows_the_front_and_the_lock() {
             .inbox
             .lock()
             .unwrap()
-            .push_back(subscription_with_id(irn, &topic, &Dapp::seal(&key, &text)));
+            .push_back(subscription_with_id(
+                irn,
+                yw_platform::Clock::now_unix_ms(&*clock),
+                &topic,
+                &Dapp::seal(&key, &text),
+            ));
         pump(worker);
         let site = recorder
             .dapp
@@ -1724,14 +1732,21 @@ fn android_relay_lifetime_follows_the_front_and_the_lock() {
     worker.tick();
     assert_eq!(opened(), 1, "connected in front");
 
-    // 1. A request in front, then the background before its answer: the connection closes at
-    // once, no new one opens while away; the answer made meanwhile waits and goes out at the next
-    // connection in front — the request's own answer, never 4100.
+    // 1. A request in front, then the background before its answer: the connection closes once
+    // `AWAY_GRACE_MS` passed (2026-12-11 A7-2 review: before, at once), no new one opens while
+    // away; the answer made after that waits and goes out at the next connection in front — the
+    // request's own answer, never 4100.
     let (first, site) = ask(&mut worker, 9_001);
     let site = site.unwrap();
     assert!(acked(&wire(0), 9_001), "taken in front");
     worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Away)));
-    assert!(closed(0), "closed at once in the background");
+    assert!(!closed(0), "kept for a lock that comes right after");
+    clock.advance(AWAY_GRACE_MS - 1);
+    worker.tick();
+    assert!(!closed(0));
+    clock.advance(1);
+    worker.tick();
+    assert!(closed(0), "closed once the grace ended");
     core.respond(&site.reply, Ok(Value::String("0xsigned".to_owned())));
     pump(&mut worker);
     clock.advance(120_000);
@@ -1853,6 +1868,124 @@ fn android_relay_lifetime_follows_the_front_and_the_lock() {
         "an answer the lock could not send is never sent later"
     );
     assert!(!answers(&wire(4), &key).iter().any(|(id, _)| *id == fifth));
+
+    // 6. (2026-12-11 A7-2 review, spec/15 §18 121 (2)) Back in front with a held answer and
+    // nothing left unacknowledged: the same connection stays. Then away again, a request comes
+    // and is left unacknowledged: back in front before the held answer, that connection is
+    // replaced at once and the new one subscribes, so the relay gives the request again (the
+    // mock wire does not: the test posts it on the new connection), and it is taken there; the
+    // held answer goes out on the new connection.
+    let subscribes_on = |n: usize| {
+        wire(n)
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|text| text.contains("\"irn_subscribe\""))
+    };
+    let (sixth, site) = ask(&mut worker, 9_008);
+    let held = site.unwrap();
+    worker.handle(Input::Command(WcCommand::Hold {
+        request: held.reply.correlation.request_id.0,
+        seq: 5,
+    }));
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Away)));
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Front)));
+    worker.tick();
+    assert!(!closed(5), "nothing unacknowledged: the connection stays");
+    assert_eq!(opened(), 6);
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Away)));
+    let (_, taken) = ask(&mut worker, 9_009);
+    assert!(taken.is_none() && !acked(&wire(5), 9_009));
+    assert!(!closed(5), "kept for the held answer");
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Front)));
+    assert!(closed(5), "replaced at once back in front");
+    worker.tick();
+    assert_eq!(opened(), 7, "a new connection at once");
+    assert!(
+        subscribes_on(6),
+        "subscribed again: the relay gives the mailbox again"
+    );
+    let (redelivered, again) = ask(&mut worker, 9_009);
+    let again = again.expect("the request is taken on the new connection");
+    assert!(acked(&wire(6), 9_009));
+    core.respond(&again.reply, Ok(Value::String("0xagain".to_owned())));
+    pump(&mut worker);
+    assert!(
+        answers(&wire(6), &key).contains(&(redelivered, Ok(Value::String("0xagain".to_owned()))))
+    );
+    core.respond(&held.reply, Ok(Value::String("0xsixth".to_owned())));
+    pump(&mut worker);
+    assert!(answers(&wire(6), &key).contains(&(sixth, Ok(Value::String("0xsixth".to_owned())))));
+    assert_eq!(sending().last(), Some(&(false, 5)));
+
+    // 7. (2026-12-11 A7-2 review, spec/15 §18 121 (4)) Java's `back` before the screen-off
+    // lock: the background keeps the connection `AWAY_GRACE_MS` while a request awaits its
+    // answer, so the lock that comes right after still sends its 4100, then closes.
+    let mut waiting_requests = Vec::new();
+    for irn in [9_010, 9_011] {
+        let (id, site) = ask(&mut worker, irn);
+        waiting_requests.push((id, site.unwrap()));
+    }
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Away)));
+    assert!(!closed(6));
+    clock.advance(AWAY_GRACE_MS / 2);
+    worker.tick();
+    for (_, site) in &waiting_requests {
+        core.respond(&site.reply, Err(ProviderError::Unauthorized));
+    }
+    tx.send(Input::Command(WcCommand::Lifetime(Lifetime::Locked)))
+        .unwrap();
+    pump(&mut worker);
+    for (id, _) in &waiting_requests {
+        assert!(answers(&wire(6), &key).contains(&(*id, Err(4_100))));
+    }
+    assert!(closed(6), "closed after the lock's answers");
+
+    // 8. (2026-12-11 A7-2 review, spec/15 §12.1, §18 121 (2)) A request the relay published
+    // more than 300 s ago, with no `expiryTimestamp` of its own, is answered 8000 with no window;
+    // one published 200 s ago gets a deadline at most 100 s from now.
+    worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Front)));
+    worker.tick();
+    assert_eq!(opened(), 8);
+    let mailbox = |worker: &mut Worker, irn: u64, id: u64, age_ms: u64| -> Option<SiteRequest> {
+        let text = format!(
+            r#"{{"id":{id},"jsonrpc":"2.0","method":"wc_sessionRequest","params":{{"request":{{"method":"personal_sign","params":["0x48656c6c6f","0x{}"]}},"chainId":"eip155:1"}}}}"#,
+            yw_core::hex::encode(account.as_bytes())
+        );
+        let published = yw_platform::Clock::now_unix_ms(&*clock) - age_ms;
+        wire(7)
+            .inbox
+            .lock()
+            .unwrap()
+            .push_back(subscription_with_id(
+                irn,
+                published,
+                &topic,
+                &Dapp::seal(&key, &text),
+            ));
+        pump(worker);
+        recorder
+            .dapp
+            .lock()
+            .unwrap()
+            .drain(..)
+            .find_map(|event| match event {
+                DappEvent::Request(site) if site.origin == origin => Some(*site),
+                _ => None,
+            })
+    };
+    assert!(
+        mailbox(&mut worker, 9_012, 7_001, 301_000).is_none(),
+        "no window for a stale request"
+    );
+    assert!(answers(&wire(7), &key).contains(&(7_001, Err(8_000))));
+    let site = mailbox(&mut worker, 9_013, 7_002, 200_000).unwrap();
+    let now = yw_platform::Clock::now_ms(&*clock);
+    assert!(
+        site.deadline_ms <= now + 100_000 && site.deadline_ms > now + 98_000,
+        "the deadline is the mailbox's bound, not the 10-minute default"
+    );
     worker.handle(Input::Command(WcCommand::Shutdown));
 }
 

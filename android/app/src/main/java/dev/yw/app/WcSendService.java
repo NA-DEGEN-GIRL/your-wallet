@@ -40,12 +40,20 @@ public final class WcSendService extends Service {
     /** The service while it runs (main thread only). */
     private static WcSendService running;
 
-    /** Rust's start (main thread): the service runs for at most three minutes. */
+    /**
+     * Rust's start (main thread): the service runs for at most three minutes. 2026-12-11 A7-2 review: a start while
+     * the service runs and is still wanted (a resync) changes nothing — before, each one renumbered the rule and posted a
+     * fresh cap, so repeated resyncs pushed Java's three minutes on; and a start the system refuses also stops a
+     * service an earlier start left running (before, that one ran on with no Java cap).
+     */
     static void start(Context context, String title, String text) {
         if (context == null || title.isEmpty() || text.isEmpty()) {
             return;
         }
-        long number = RULE.start(SystemClock.uptimeMillis());
+        long number = RULE.start(SystemClock.uptimeMillis(), running != null);
+        if (number == 0) {
+            return;
+        }
         MAIN.removeCallbacksAndMessages(CAP);
         MAIN.postAtTime(() -> {
             if (RULE.capped(number)) {
@@ -59,6 +67,7 @@ public final class WcSendService extends Service {
             // Not in front any more (ForegroundServiceStartNotAllowedException), or refused otherwise: no service.
             RULE.end();
             MAIN.removeCallbacksAndMessages(CAP);
+            stopRunning();
         }
     }
 
