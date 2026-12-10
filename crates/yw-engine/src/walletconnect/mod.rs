@@ -15,6 +15,7 @@ pub mod qr_decode;
 pub mod store;
 pub mod verify;
 pub mod worker;
+pub mod ws_frame;
 
 #[cfg(test)]
 mod qr_round_trip;

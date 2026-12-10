@@ -355,6 +355,193 @@ fn log_line(number: u64, word: &'static str, status: Option<u16>, bytes: u64, ms
     );
 }
 
+/// The relay socket probe file of [`ws_probe`] (2026-12-11 A7-1): `<data folder>/devtest.ws`,
+/// written with `run-as` on the debuggable `-DeviceTest` APK. Read at most this many bytes.
+const WS_FILE: &str = "devtest.ws";
+const WS_MAX: u64 = 8_192;
+
+/// The relay socket probe of A7-1 (spec/15 §12, spec/09 §2.6): when the probe file exists, one
+/// thread runs its lines through the connector the relay worker gets (`crate::ws_io`, the
+/// broker's socket lane, Java's `WsWorker`) and logs one `devtest.ws` line per line: its line
+/// number, the outcome word, the HTTP status of a refused upgrade, the bytes of a message and the
+/// time taken — never the URL or a message. The lines (ASCII, `#` starts a comment): `open <url>`
+/// (connect and close), `echo <url> <n>` (one text of `n` bytes, at most 4 MiB, and the answer's
+/// length), `recv <url>` (the first message's length, or `closed`), `dead <url>` (receive until
+/// the connection ends: the keepalive's verdict on a server that stops answering), `relay <url>`
+/// (one `irn_subscribe` and its answer), `p256 good|bad` (the RFC 6979 A.2.5 vector, or it with
+/// another digest, through Java's `Signature`) and `sleep <ms>`. Compiled only with `--cfg
+/// yw_device_test`; the start input is its only caller.
+pub(crate) fn ws_probe() {
+    let Some(data) = crate::shell::data() else {
+        return;
+    };
+    let Ok(file) = std::fs::File::open(data.join(WS_FILE)) else {
+        return;
+    };
+    let mut text = Vec::new();
+    if std::io::Read::read_to_end(&mut std::io::Read::take(file, WS_MAX), &mut text).is_err() {
+        return;
+    }
+    let Ok(text) = String::from_utf8(text) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("devtest-ws".into())
+        .spawn(move || run_ws_probe(&text));
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of probe lines, each a few calls and one log line (-DeviceTest builds only)"
+)]
+fn run_ws_probe(text: &str) {
+    use std::time::Instant;
+    use yw_platform::http::{HttpError, HttpsUrl};
+    use yw_platform::ws::WsLink;
+
+    // The connector's own path (`ws_io::open`, which `WsConnector::connect` maps to the relay
+    // worker's `ConnectError`), so the line says which check refused.
+    let open = |url: &str| -> Result<crate::ws_io::WsSocket, (&'static str, u32)> {
+        let url = HttpsUrl::parse(url).map_err(|_| ("invalid_url", 0))?;
+        crate::ws_io::open(&crate::shell::BROKER, &url).map_err(|error| match error {
+            HttpError::UpgradeRefused(status) => ("refused", u32::from(status)),
+            HttpError::Tls => ("tls", 0),
+            HttpError::Timeout => ("timeout", 0),
+            HttpError::InvalidUrl => ("invalid_url", 0),
+            HttpError::Os(crate::ws_io::os::HANDSHAKE) => ("handshake", 0),
+            HttpError::Os(crate::ws_io::os::DNS) => ("dns", 0),
+            HttpError::Os(crate::ws_io::os::NET) => ("net", 0),
+            HttpError::Os(crate::ws_io::os::BUSY) => ("busy", 0),
+            HttpError::Os(code) => ("os", code),
+            HttpError::InvalidHeader | HttpError::TooLarge => ("other", 0),
+        })
+    };
+    for (index, line) in text.lines().enumerate() {
+        let number = u64::try_from(index).map_or(0, |at| at.saturating_add(1));
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let started = Instant::now();
+        let ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match parts.as_slice() {
+            [] => {}
+            [first, ..] if first.starts_with('#') => {}
+            ["open", url] => match open(url) {
+                Ok(link) => {
+                    link.abort();
+                    ws_line(number, "open_ok", 0, 0, ms());
+                }
+                Err((word, code)) => ws_line(number, word, code, 0, ms()),
+            },
+            ["echo", url, size] => {
+                let size = size.parse::<usize>().unwrap_or(0).min(4 * 1_048_576);
+                match open(url) {
+                    Ok(link) => {
+                        let sent = link.send(&"e".repeat(size));
+                        let back = if sent { link.receive() } else { None };
+                        let word = match &back {
+                            Some(text) if text.len() == size && text.bytes().all(|b| b == b'e') => {
+                                "echo_ok"
+                            }
+                            Some(_) => "echo_other",
+                            None if sent => "closed",
+                            None => "send_failed",
+                        };
+                        let bytes = back.map_or(0, |text| u64::try_from(text.len()).unwrap_or(0));
+                        link.abort();
+                        ws_line(number, word, 0, bytes, ms());
+                    }
+                    Err((word, code)) => ws_line(number, word, code, 0, ms()),
+                }
+            }
+            ["recv" | "dead", url] => match open(url) {
+                Ok(link) => {
+                    let first = link.receive();
+                    let (word, bytes) = match (&first, parts.first()) {
+                        (Some(text), Some(&"recv")) => {
+                            ("message", u64::try_from(text.len()).unwrap_or(0))
+                        }
+                        (Some(_), _) => {
+                            // `dead`: keep receiving until the keepalive ends it.
+                            while link.receive().is_some() {}
+                            ("ended", 0)
+                        }
+                        (None, Some(&"dead")) => ("ended", 0),
+                        (None, _) => ("closed", 0),
+                    };
+                    link.abort();
+                    ws_line(number, word, 0, bytes, ms());
+                }
+                Err((word, code)) => ws_line(number, word, code, 0, ms()),
+            },
+            ["relay", url] => match open(url) {
+                Ok(link) => {
+                    let sent = link.send(
+                        r#"{"id":1,"jsonrpc":"2.0","method":"irn_subscribe","params":{"topic":"0000000000000000000000000000000000000000000000000000000000000000"}}"#,
+                    );
+                    let back = if sent { link.receive() } else { None };
+                    let word = match &back {
+                        Some(text) if text.contains("\"result\"") => "relay_ok",
+                        Some(_) => "relay_other",
+                        None => "closed",
+                    };
+                    let bytes = back.map_or(0, |text| u64::try_from(text.len()).unwrap_or(0));
+                    link.abort();
+                    ws_line(number, word, 0, bytes, ms());
+                }
+                Err((word, code)) => ws_line(number, word, code, 0, ms()),
+            },
+            ["p256", which] => {
+                let hex32 = |text: &str| -> [u8; 32] {
+                    let bytes = yw_core::hex::decode(text).unwrap_or_default();
+                    <[u8; 32]>::try_from(bytes.as_slice()).unwrap_or([0; 32])
+                };
+                let x = hex32("60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6");
+                let y = hex32("7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299");
+                let r = hex32("efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716");
+                let s = hex32("f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
+                let mut digest = yw_core::codec::sha256(b"sample");
+                if *which == "bad"
+                    && let Some(first) = digest.first_mut()
+                {
+                    *first ^= 1;
+                }
+                let mut signature = [0_u8; 64];
+                let (head, tail) = signature.split_at_mut(32);
+                head.copy_from_slice(&r);
+                tail.copy_from_slice(&s);
+                let valid = crate::shell::p256_verify(&x, &y, &digest, &signature);
+                ws_line(
+                    number,
+                    if valid { "p256_valid" } else { "p256_invalid" },
+                    0,
+                    0,
+                    ms(),
+                );
+            }
+            ["sleep", millis] => {
+                let millis = millis.parse::<u64>().unwrap_or(0).min(120_000);
+                std::thread::sleep(std::time::Duration::from_millis(millis));
+            }
+            _ => ws_line(number, "bad_line", 0, 0, 0),
+        }
+    }
+    logging::info("devtest", "devtest.ws_done", &[]);
+    logging::flush();
+}
+
+fn ws_line(number: u64, word: &'static str, status: u32, bytes: u64, ms: u64) {
+    logging::info(
+        "devtest",
+        "devtest.ws",
+        &[
+            ("n", Field::Num(number)),
+            ("result", Field::Word(word)),
+            ("status", Field::Num(u64::from(status))),
+            ("bytes", Field::Num(bytes)),
+            ("ms", Field::Num(ms)),
+        ],
+    );
+}
+
 /// The forced refusal between two Argon2 runs (2026-11-27 A3-4; spec/15 §5.3 (나), spec/09 §2.6):
 /// `true` when the fault file of [`fault_points`] holds exactly `between` (optionally with one line
 /// end). Then the shell's step between the runs (`crate::shell::argon2_between`) refuses as on a

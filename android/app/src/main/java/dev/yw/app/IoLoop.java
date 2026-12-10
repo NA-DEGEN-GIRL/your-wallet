@@ -31,6 +31,10 @@ import java.util.Arrays;
  * the frame from here; a card wait (a person who has not tapped yet) never holds this thread. A cancel (op 6) also
  * drops a card request of its id still queued there (2026-12-08 A6-3: and ends one running there, CardLane).
  *
+ * <p>2026-12-11 A7-1 (spec/15 §12): a WalletConnect relay socket op (20-23) goes to {@link WsWorker}, which owns the
+ * frame from here and runs it on the connection's own threads; a cancel (op 6) also closes the connection of its id.
+ * The Verify attestation's P-256 check (op 24, {@link EcVerify}) is served here: no network, no person.
+ *
  * <p>2026-12-05 A4-7 (spec/15 §7.5): a page text ({@link PageWire#FRAME_PAGE}) goes to the relay link
  * ({@link WalletService#reply}), which sends it to {@code :browser} on the main thread.
  */
@@ -112,8 +116,23 @@ final class IoLoop implements Runnable {
             }
             return;
         }
+        if (IoFrame.valid(frame) && IoFrame.isSocket(IoFrame.op(frame))) {
+            // 2026-12-11 A7-1: the relay socket, off this thread.
+            try {
+                WsWorker.submit(id, frame);
+            } catch (Throwable notRun) {
+                Arrays.fill(frame, (byte) 0);
+                Native.ioComplete(id, IoFrame.OTHER, null);
+            }
+            return;
+        }
         if (IoFrame.valid(frame) && IoFrame.op(frame) == IoFrame.OP_CANCEL) {
             Arrays.fill(frame, (byte) 0);
+            try {
+                WsWorker.cancel(id);
+            } catch (Throwable ignored) {
+                // Nothing to report: Rust has already forgotten the request.
+            }
             try {
                 CardWorker.cancel(id);
             } catch (Throwable ignored) {
@@ -153,6 +172,9 @@ final class IoLoop implements Runnable {
                 answer = BioKeys.confirmMake();
             } else if (IoFrame.op(frame) == IoFrame.OP_CONFIRM_DELETE) {
                 answer = BioKeys.confirmDelete();
+            } else if (IoFrame.op(frame) == IoFrame.OP_P256) {
+                // 2026-12-11 A7-1: the Verify attestation's ES256 check (one byte, 1 = valid).
+                answer = DeviceKeys.Answer.ok(EcVerify.answer(frame));
             } else {
                 answer = DeviceKeys.Answer.of(IoFrame.BAD_REQUEST);
             }

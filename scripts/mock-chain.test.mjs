@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
+import { connect as tlsConnect } from "node:tls";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { base58Decode, base58Encode, blake2b, hex, keccak256, onCurve, rlpDecode, rlpEncode, segwitScript } from "./lib/mock-crypto.mjs";
 import {
   ALL_HOSTS, APP_HOST, BIND, BTC, ECRECOVER, LAB_FILE, LAB_PAGE, TEST_DAPP_FILES, BTC_FUNDED, EVM_GENESIS, FIXED_HOSTS, GUEST, LEAF_HOSTS, MOCK_HOST, SOL_GENESIS, UNTRUSTED_HOST, WRONG_HOST, ZEC,
+  REFUSED_PROJECT, RELAY_HOSTS, relayAccept, relayFrame, relayReader,
   EVM_DEPOSIT_BLOCK, EVM_DEPOSIT_SENDER, SOL_T22_MINT, SPL_MINTS, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, associatedTokenAddress, solDepositSignature, createMock, decodeBtc, ecrecover, decodeZec, fundingTx, listText, parseArguments, solBlockhash, solMessageBlockhash, solMessageFee, startMock,
 } from "./mock-chain.mjs";
 
@@ -731,6 +733,100 @@ test("the ecrecover precompile answers eth_call to address 1 (2026-12-06 A4-9)",
     assert.equal(answer.result, answers[0]);
     // Address 1 is no token afterwards.
     assert.equal((await rpc(port, "/evm/11155111", "eth_getCode", [ECRECOVER, "latest"])).result, "0x");
+  });
+});
+
+// 2026-12-11 A7-1 (spec/15 §12, spec/13 §4): the relay. A raw TLS client makes the upgrade, so the mock's answer is seen byte by byte.
+const upgraded = new Set();
+function upgrade(port, { host = RELAY_HOSTS[0], hostHeader = host, target = "/?auth=jwt&projectId=0123456789abcdef&ua=wc-2", key = randomBytes(16).toString("base64"), headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = tlsConnect({ host: BIND, port, servername: host, ca: leaf.cert }, () => {
+      upgraded.add(socket);
+      const lines = [`GET ${target} HTTP/1.1`, `host: ${hostHeader}`, "upgrade: websocket", "connection: Upgrade", `sec-websocket-key: ${key}`, "sec-websocket-version: 13",
+        ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`)];
+      socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+    });
+    let buffer = Buffer.alloc(0);
+    const onData = (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      const end = buffer.indexOf("\r\n\r\n");
+      if (end < 0) return;
+      socket.off("data", onData);
+      const head = buffer.subarray(0, end).toString("latin1").split("\r\n");
+      const fields = Object.fromEntries(head.slice(1).map((line) => [line.slice(0, line.indexOf(":")).toLowerCase(), line.slice(line.indexOf(":") + 1).trim()]));
+      const read = relayReader(false);
+      const frames = [];
+      const waiters = [];
+      let failure = null;
+      const settle = () => {
+        while (waiters.length > 0 && frames.length > 0) waiters.shift().done(frames.shift());
+        if (failure !== null) while (waiters.length > 0) waiters.shift().fail(failure);
+      };
+      const take = (more) => { try { frames.push(...read(more)); } catch (error) { failure = error; } settle(); };
+      socket.on("data", take);
+      socket.on("end", () => { while (waiters.length > 0) waiters.shift().done(null); });
+      const next = () => new Promise((done, fail) => { waiters.push({ done, fail }); settle(); });
+      take(buffer.subarray(end + 4));
+      resolve({ status: Number(head[0].split(" ")[1]), fields, key, socket, next, send: (opcode, text) => socket.write(relayFrame(opcode, Buffer.from(text), { mask: [9, 8, 7, 6] })) });
+    };
+    socket.on("data", onData);
+    socket.on("error", reject);
+  });
+}
+
+test("the relay: upgrade, irn calls, ping, close; a refused project, bad requests and the lab kinds (2026-12-11 A7-1)", async () => {
+  await withServer(async ({ port, state }) => {
+    const relay = await upgrade(port);
+    assert.equal(relay.status, 101);
+    assert.equal(relay.fields["sec-websocket-accept"], relayAccept(relay.key));
+    assert.equal(relayAccept("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    assert.equal(relay.fields["sec-websocket-extensions"], undefined);
+    relay.send(0x1, JSON.stringify({ id: 5, jsonrpc: "2.0", method: "irn_subscribe", params: { topic: "00".repeat(32) } }));
+    const subscribed = await relay.next();
+    assert.equal(subscribed.opcode, 0x1);
+    assert.equal(JSON.parse(subscribed.payload.toString("utf8")).id, 5);
+    assert.equal(typeof JSON.parse(subscribed.payload.toString("utf8")).result, "string");
+    relay.send(0x1, JSON.stringify({ id: 6, jsonrpc: "2.0", method: "irn_publish", params: {} }));
+    assert.equal(JSON.parse((await relay.next()).payload.toString("utf8")).result, true);
+    relay.send(0x1, JSON.stringify({ id: 7, jsonrpc: "2.0", method: "irn_other", params: {} }));
+    assert.equal(JSON.parse((await relay.next()).payload.toString("utf8")).error.code, -32601);
+    relay.send(0x9, "p");
+    assert.deepEqual(await relay.next(), { fin: true, opcode: 0xa, payload: Buffer.from("p") });
+    relay.socket.write(relayFrame(0x8, Buffer.from([0x03, 0xe8]), { mask: [1, 1, 1, 1] }));
+    assert.deepEqual(await relay.next(), { fin: true, opcode: 0x8, payload: Buffer.from([0x03, 0xe8]) });
+    // The project id the mock refuses: 401 (spec/13 §4's 5-minute retry).
+    const refused = await upgrade(port, { target: `/?auth=jwt&projectId=${REFUSED_PROJECT}&ua=wc-2` });
+    assert.equal(refused.status, 401);
+    // Bad requests: no key, a wrong version, another path, a host that is not ours.
+    assert.equal((await upgrade(port, { key: "short" })).status, 400);
+    assert.equal((await upgrade(port, { target: "/other" })).status, 400);
+    assert.equal((await upgrade(port, { hostHeader: "example.com" })).status, 421);
+    // The lab kinds.
+    const echo = await upgrade(port, { host: MOCK_HOST, target: "/ws/echo" });
+    echo.send(0x1, "x".repeat(70_000));
+    assert.equal((await echo.next()).payload.length, 70_000);
+    const fragments = await upgrade(port, { host: MOCK_HOST, target: "/ws/fragments" });
+    const got = [await fragments.next(), await fragments.next(), await fragments.next(), await fragments.next()];
+    assert.deepEqual(got.map((frame) => [frame.fin, frame.opcode, frame.payload.toString("utf8")]),
+      [[false, 0x1, "frag"], [true, 0x9, "between"], [false, 0x0, "men"], [true, 0x0, "ted"]]);
+    const bad = await upgrade(port, { host: MOCK_HOST, target: "/ws/badaccept" });
+    assert.equal(bad.status, 101);
+    assert.notEqual(bad.fields["sec-websocket-accept"], relayAccept(bad.key));
+    const extension = await upgrade(port, { host: MOCK_HOST, target: "/ws/extension" });
+    assert.equal(extension.fields["sec-websocket-extensions"], "permessage-deflate");
+    const oversize = await upgrade(port, { host: MOCK_HOST, target: "/ws/oversize" });
+    await assert.rejects(oversize.next(), /size/u);
+    // An unmasked client frame is refused with 1002.
+    const strict = await upgrade(port, { host: MOCK_HOST, target: "/ws/echo" });
+    strict.socket.write(relayFrame(0x1, Buffer.from("plain")));
+    assert.deepEqual(await strict.next(), { fin: true, opcode: 0x8, payload: Buffer.from([0x03, 0xea]) });
+    for (const socket of upgraded) socket.destroy();
+    upgraded.clear();
+    // The record names paths and counts, never the query (the auth token and the project id) or a message.
+    const record = JSON.stringify({ requests: state.requests, relay: state.relay });
+    assert.ok(!record.includes("0123456789abcdef") && !record.includes(REFUSED_PROJECT) && !record.includes("irn_subscribe") && !record.includes("jwt"), record);
+    assert.ok(state.relay.some((line) => line.kind === "relay" && line.event === "text" && line.bytes > 0));
+    assert.ok(state.relay.some((line) => line.kind === "relay" && line.event === "unauthorized"));
   });
 });
 

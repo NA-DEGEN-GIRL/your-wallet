@@ -72,6 +72,24 @@ final class IoFrame {
     static final int OP_CARD_RELEASE = 18;
     /** One management-key cipher block ({@link CardCipher}). */
     static final int OP_CARD_CIPHER = 19;
+    /**
+     * The WalletConnect relay socket (2026-12-11 A7-1, spec/15 §12; yw-android ws_io), run by {@link WsWorker}, never
+     * on the I/O thread. Open: TLS with the host name checked, the upgrade and its check (body: {@link WsHandshake};
+     * answer: the HTTP status, 2 bytes). The connection is named by this request's id.
+     */
+    static final int OP_WS_OPEN = 20;
+    /** Bytes that came in (body: connection (8) ‖ most (4) ‖ wait ms (4); answer: 0 to most bytes). */
+    static final int OP_WS_READ = 21;
+    /** Bytes to send (body: connection (8) ‖ bytes; no answer body). */
+    static final int OP_WS_WRITE = 22;
+    /** Close a connection (body: connection (8); no answer body). */
+    static final int OP_WS_CLOSE = 23;
+    /** The Verify attestation's P-256 check, on the I/O thread ({@link EcVerify}; answer: one byte). */
+    static final int OP_P256 = 24;
+    /** The largest socket write: a frame of 4 MiB and its header (yw-engine ws_frame). */
+    static final int WS_WRITE_MAX = 4 * 1_048_576 + 14;
+    /** One read of the relay socket ({@link WsWorker}): a read asks for at least this many bytes. */
+    static final int WS_CHUNK = 16_384;
     /** The longest APDU frame (yw-android ccid FRAME_MAX). */
     static final int CARD_FRAME_MAX = 261;
     /** The CCID message header. */
@@ -128,6 +146,10 @@ final class IoFrame {
     static final int CARD_BUSY = 19;
     static final int CARD_DENIED = 20;
     static final int CARD_UNSUPPORTED = 21;
+    // 2026-12-11 A7-1 (spec/15 §12): the relay socket — a 101 that failed a check (or a broken header block), and a
+    // connection that is closed.
+    static final int WS_HANDSHAKE = 22;
+    static final int WS_CLOSED = 23;
 
     /**
      * The Keystore aliases of the device keys are this prefix and a number: yw.device.v1, v2, ... (spec/15 §5.2,
@@ -306,9 +328,32 @@ final class IoFrame {
                 return body == 1 && kind(frame) == 0 && (frame[HEADER] & ~0x03) == 0;
             case OP_CARD_CIPHER:
                 return CardCipher.valid(frame);
+            // 2026-12-11 A7-1: the relay socket and the P-256 check.
+            case OP_WS_OPEN:
+                return kind(frame) == 0 && WsHandshake.open(frame) != null;
+            case OP_WS_READ: {
+                if (body != 16 || kind(frame) != 0) {
+                    return false;
+                }
+                ByteBuffer in = ByteBuffer.wrap(frame, HEADER + 8, 8).order(ByteOrder.LITTLE_ENDIAN);
+                int most = in.getInt();
+                int waitMs = in.getInt();
+                return most >= WS_CHUNK && most <= 1_048_576 && waitMs >= 0 && waitMs <= 10_000;
+            }
+            case OP_WS_WRITE:
+                return body > 8 && body <= 8 + WS_WRITE_MAX && kind(frame) == 0;
+            case OP_WS_CLOSE:
+                return body == 8 && kind(frame) == 0;
+            case OP_P256:
+                return body == EcVerify.BODY && kind(frame) == 0;
             default:
                 return false;
         }
+    }
+
+    /** Whether op is a relay socket op (2026-12-11 A7-1), served by {@link WsWorker}. */
+    static boolean isSocket(int op) {
+        return op >= OP_WS_OPEN && op <= OP_WS_CLOSE;
     }
 
     /** Whether op is a card-lane op (2026-12-08 A6-1), served by {@link CardWorker}. */

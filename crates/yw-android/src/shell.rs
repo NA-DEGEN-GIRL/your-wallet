@@ -37,6 +37,10 @@
 //!   whose doorbell rings the events doorbell. Its page inputs ([`page_input`]) run under the host
 //!   lock; the texts it made go out after every entry ([`post_pages`], the page lane of
 //!   [`BROKER`]). Before A4-7 the main process only counted the page messages (A4-6).
+//! - 2026-12-11 A7-1 (spec/15 §12, spec/13 §4): the `WalletConnect` platform parts
+//!   (`crate::ws_io::AndroidWcPlatform`: the relay socket over [`BROKER`]'s socket lane, the
+//!   Verify client on the HTTP lane, Java's P-256 check), which the wallet asks for when it starts
+//!   the relay worker (unlocked, with a project id). Before, `Services::walletconnect` was `None`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,6 +89,17 @@ use crate::ui_host::{self, EVENTS_FRAME, UiHost};
 
 /// The process's platform I/O broker.
 pub(crate) static BROKER: IoBroker = IoBroker::new();
+
+/// The Verify attestation's P-256 check on [`BROKER`] (2026-12-11 A7-1): the plain fn the
+/// engine's `P256Verify` seam takes (`crate::ws_io::p256_verify`, Java's `Signature`).
+pub(crate) fn p256_verify(
+    x: &[u8; 32],
+    y: &[u8; 32],
+    digest: &[u8; 32],
+    signature: &[u8; 64],
+) -> bool {
+    crate::ws_io::p256_verify(&BROKER, x, y, digest, signature)
+}
 
 /// The data folder, once started.
 static DATA: OnceLock<PathBuf> = OnceLock::new();
@@ -268,7 +283,13 @@ fn start_screen(folder: &Path) {
         Box::new(store),
         Services {
             llm: Arc::new(|_endpoint| None),
-            walletconnect: None,
+            // 2026-12-11 A7-1 (spec/15 §12, spec/13 §4): the relay socket, the Verify client and
+            // Java's P-256 check; the wallet starts the relay worker only unlocked with a project
+            // id (before, `None`: no worker).
+            walletconnect: Some(Box::new(crate::ws_io::AndroidWcPlatform::new(
+                &BROKER,
+                p256_verify,
+            ))),
             ua_platform: "android",
             // 2026-11-28 (A3-7 review, spec/15 §8.5): every approval flow opens with the
             // "모두 본 뒤 arm" rule on and waits for the window's first display facts.

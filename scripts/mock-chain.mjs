@@ -12,7 +12,7 @@ import { createSecureContext } from "node:tls";
 import { fileURLToPath } from "node:url";
 import {
   base58CheckDecode, base58Decode, base58Encode, blake2b, findProgramAddress, hex, keccak256, recoverAddress, rlpDecode, rlpEncode, segwitScript,
-  sha256, sha256d,
+  sha1, sha256, sha256d,
 } from "./lib/mock-crypto.mjs";
 
 export const BIND = "127.0.0.1";
@@ -87,6 +87,7 @@ function freshState(options) {
   return {
     started: Date.now(), confirmMs: options.confirmMs ?? CONFIRM_MS, slowReadMs: options.slowReadMs ?? SLOW_READ_MS, requests: [], sends: [],
     evm: new Map(), sol: new Map(), btc: new Map(), zec: new Map(), hc: [], solHeldAt: null, solHeldMs: 0, refused: [], simExtra: false, regenesis: false,
+    relay: [],
   };
 }
 const bucket = (map, key, make) => { if (!map.has(key)) map.set(key, make()); return map.get(key); };
@@ -1137,7 +1138,7 @@ export function createMock(options = {}) {
           } catch { send(400, "application/json", { error: "invalid address" }); }
         } else rpc((method, params) => zcash(state, network, method, params));
       } else if (url.pathname === "/llm/v1/chat/completions" && request.method === "POST" && json !== undefined) send(200, "application/json", llmAnswer(json));
-      else if (url.pathname === "/control/log" && request.method === "GET") send(200, "application/json", { requests: state.requests, sends: state.sends, refused: state.refused });
+      else if (url.pathname === "/control/log" && request.method === "GET") send(200, "application/json", { requests: state.requests, sends: state.sends, refused: state.refused, relay: state.relay });
       else if (url.pathname === "/control/confirm" && request.method === "POST" && Number.isSafeInteger(json?.ms) && json.ms >= 0) { state.confirmMs = json.ms; send(200, "application/json", { ok: true }); }
       else if (url.pathname === "/control/regenesis" && request.method === "POST" && typeof json?.on === "boolean") { state.regenesis = json.on; send(200, "application/json", { on: state.regenesis }); }
       else if (url.pathname === "/control/simextra" && request.method === "POST" && typeof json?.on === "boolean") { state.simExtra = json.on; send(200, "application/json", { on: state.simExtra }); }
@@ -1159,8 +1160,145 @@ export function createMock(options = {}) {
   const listener = (request, response) => {
     handle(request, response).catch(() => { if (!response.headersSent) response.writeHead(500); response.end(); });
   };
-  return { state, listener };
+  return { state, listener, upgrade: (request, socket, head) => relayUpgrade(state, options, names, request, socket, head) };
 }
+// --- The WalletConnect relay (2026-12-11 A7-1, spec/15 §12, spec/13 §4, spec/09 §2.6) ------------------------------------
+// The relay hosts answer an upgrade of `/` (RFC 6455 §4.2) and then a minimal `irn_*` JSON-RPC: `irn_subscribe` → a fixed
+// subscription id, `irn_publish`/`irn_unsubscribe`/`irn_batchSubscribe` → true, an answer to our `irn_subscription` is taken,
+// anything else -32601. The project id `REFUSED_PROJECT` is refused with 401 (the app's 5-minute retry, spec/13 §4). For the
+// transport's own rows `mock.test` answers `/ws/<kind>`: `echo` (a text comes back), `fragments` (a text in three fragments with
+// a ping between, then echo), `oversize` (a text frame announcing 4 MiB + 1 byte), `masked` (a masked frame from the server),
+// `dead` (the upgrade, then nothing at all: no pong), `badaccept` (a 101 with a wrong accept) and `extension` (a 101 naming an
+// extension). Client frames must be masked and at most 4 MiB (else the mock closes with 1002/1009). The record (`relay` in
+// `/control/log` and `--record`) holds the path, the kind and counts, never the query (the auth token and the project id) or a
+// message. Header names are written in lower case (HTTP's names are case-blind).
+export const RELAY_HOSTS = ["relay.walletconnect.org", "relay.walletconnect.com"];
+export const RELAY_KINDS = ["echo", "fragments", "oversize", "masked", "dead", "badaccept", "extension"];
+export const REFUSED_PROJECT = "0000000000000000000000000000dead";
+export const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const RELAY_MESSAGE_MAX = 4 * 1_048_576;
+export const relayAccept = (key) => sha1(Buffer.from(key + WS_GUID, "ascii")).toString("base64");
+
+/** One server frame (unmasked unless `mask` is given). */
+export function relayFrame(opcode, payload = Buffer.alloc(0), { fin = true, mask = null, length = payload.length } = {}) {
+  const head = [(fin ? 0x80 : 0) | opcode];
+  const masked = mask === null ? 0 : 0x80;
+  if (length < 126) head.push(masked | length);
+  else if (length < 65_536) head.push(masked | 126, length >> 8, length & 255);
+  else { head.push(masked | 127); const big = Buffer.alloc(8); big.writeBigUInt64BE(BigInt(length)); head.push(...big); }
+  const body = mask === null ? Buffer.from(payload) : Buffer.from(payload.map((byte, at) => byte ^ mask[at % 4]));
+  return Buffer.concat([Buffer.from(head), ...(mask === null ? [] : [Buffer.from(mask)]), body]);
+}
+
+/** Reads frames from a byte stream; `masked` says whether frames must be masked (a server reading a client) or not. */
+export function relayReader(masked) {
+  let buffer = Buffer.alloc(0);
+  return (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    const frames = [];
+    while (buffer.length >= 2) {
+      const first = buffer[0];
+      const second = buffer[1];
+      if (((second & 0x80) !== 0) !== masked) throw Object.assign(new Error("mask"), { code: 1002 });
+      let length = second & 0x7f;
+      let at = 2;
+      if (length === 126) { if (buffer.length < 4) break; length = buffer.readUInt16BE(2); at = 4; }
+      else if (length === 127) { if (buffer.length < 10) break; const big = buffer.readBigUInt64BE(2); if (big > BigInt(RELAY_MESSAGE_MAX)) throw Object.assign(new Error("size"), { code: 1009 }); length = Number(big); at = 10; }
+      if (length > RELAY_MESSAGE_MAX) throw Object.assign(new Error("size"), { code: 1009 });
+      const key = masked ? buffer.subarray(at, at + 4) : null;
+      if (masked) at += 4;
+      if (buffer.length < at + length) break;
+      const raw = buffer.subarray(at, at + length);
+      const payload = key === null ? Buffer.from(raw) : Buffer.from(raw.map((byte, index) => byte ^ key[index % 4]));
+      frames.push({ fin: (first & 0x80) !== 0, opcode: first & 0x0f, payload });
+      buffer = buffer.subarray(at + length);
+    }
+    return frames;
+  };
+}
+
+function relayAnswer(text) {
+  let call;
+  try { call = JSON.parse(text); } catch { return null; }
+  if (typeof call !== "object" || call === null || call.jsonrpc !== "2.0") return null;
+  if (call.method === undefined) return null;   // an answer to our irn_subscription
+  const ok = (result) => JSON.stringify({ id: call.id, jsonrpc: "2.0", result });
+  switch (call.method) {
+    case "irn_subscribe": return ok("5f5f6d6f636b5f73756273637269707469696f6e5f5f5f5f5f5f5f5f5f5f5f5f");
+    case "irn_publish": case "irn_unsubscribe": case "irn_batchSubscribe": return ok(true);
+    default: return JSON.stringify({ id: call.id, jsonrpc: "2.0", error: { code: -32601, message: "Method not found" } });
+  }
+}
+
+function relayUpgrade(state, options, names, request, socket, head) {
+  const host = String(request.headers.host ?? "").toLowerCase().replace(/:\d+$/u, "");
+  const target = String(request.url ?? "");
+  const refuse = (status) => {
+    socket.end(`HTTP/1.1 ${status}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
+    setTimeout(() => socket.destroy(), 1_000).unref();
+  };
+  if (!names.has(host) || !target.startsWith("/") || target.startsWith("//")) { refuse("421 Misdirected Request"); return; }
+  const url = new URL(target, `https://${host}`);
+  const parts = url.pathname.split("/").filter((part) => part !== "");
+  const kind = RELAY_HOSTS.includes(host) && url.pathname === "/" ? "relay"
+    : host === MOCK_HOST && parts.length === 2 && parts[0] === "ws" && RELAY_KINDS.includes(parts[1]) ? parts[1] : null;
+  const key = String(request.headers["sec-websocket-key"] ?? "");
+  const tokens = String(request.headers.connection ?? "").toLowerCase().split(",").map((token) => token.trim());
+  const valid = request.method === "GET" && String(request.headers.upgrade ?? "").toLowerCase() === "websocket" && tokens.includes("upgrade")
+    && request.headers["sec-websocket-version"] === "13" && Buffer.from(key, "base64").length === 16 && Buffer.from(key, "base64").toString("base64") === key;
+  const entry = { n: state.requests.length + 1, host, http: request.method, path: url.pathname, upgrade: kind ?? "none", headers: Object.keys(request.headers).sort() };
+  state.requests.push(entry);
+  options.record?.(entry);
+  const note = (event, bytes = 0) => { const line = { n: entry.n, kind: kind ?? "none", event, bytes }; state.relay.push(line); options.record?.({ relay: line }); };
+  if (kind === null || !valid) { note("refused"); refuse("400 Bad Request"); return; }
+  if (kind === "relay" && url.searchParams.get("projectId") === REFUSED_PROJECT) { note("unauthorized"); refuse("401 Unauthorized"); return; }
+  const accept = kind === "badaccept" ? relayAccept(`${key}x`) : relayAccept(key);
+  const extension = kind === "extension" ? "sec-websocket-extensions: permessage-deflate\r\n" : "";
+  socket.setNoDelay(true);
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n${extension}\r\n`);
+  note("open");
+  socket.on("error", () => socket.destroy());
+  socket.on("close", () => note("gone"));
+  if (kind === "badaccept" || kind === "extension") return;   // the client must refuse and close
+  const send = (frame) => { if (!socket.destroyed) socket.write(frame); };
+  const close = (code) => { const body = Buffer.alloc(2); body.writeUInt16BE(code); send(relayFrame(0x8, body)); socket.end(); };
+  if (kind === "fragments") {
+    send(relayFrame(0x1, Buffer.from("frag"), { fin: false }));
+    send(relayFrame(0x9, Buffer.from("between")));
+    send(relayFrame(0x0, Buffer.from("men"), { fin: false }));
+    send(relayFrame(0x0, Buffer.from("ted"), { fin: true }));
+  } else if (kind === "oversize") {
+    send(relayFrame(0x1, Buffer.alloc(1_024, 0x61), { length: RELAY_MESSAGE_MAX + 1 }));
+  } else if (kind === "masked") {
+    send(relayFrame(0x1, Buffer.from("masked"), { mask: [1, 2, 3, 4] }));
+  }
+  if (kind === "dead") { socket.on("data", () => {}); return; }   // no pong, no answer, no close
+  const read = relayReader(true);
+  let message = [];
+  let messageBytes = 0;
+  const take = (chunk) => {
+    let frames;
+    try { frames = read(chunk); } catch (error) { note("refused_frame"); close(error.code); return; }
+    for (const frame of frames) {
+      if (frame.opcode === 0x8) { note("close"); send(relayFrame(0x8, frame.payload.subarray(0, 2))); socket.end(); return; }
+      if (frame.opcode === 0x9) { send(relayFrame(0xa, frame.payload)); continue; }
+      if (frame.opcode === 0xa) continue;
+      message.push(frame.payload);
+      messageBytes += frame.payload.length;
+      if (messageBytes > RELAY_MESSAGE_MAX) { note("refused_frame"); close(1009); return; }
+      if (!frame.fin) continue;
+      const text = Buffer.concat(message).toString("utf8");
+      message = [];
+      messageBytes = 0;
+      note("text", Buffer.byteLength(text));
+      const answer = kind === "relay" ? relayAnswer(text) : text;
+      if (answer !== null) send(relayFrame(0x1, Buffer.from(answer, "utf8")));
+    }
+  };
+  if (head.length > 0) take(head);
+  socket.on("data", take);
+}
+
 /** Starts the TLS server on 127.0.0.1 (the only address); `tls.leaf`/`tls.untrusted` are `{ pfx, passphrase }` or `{ key, cert }`. */
 export function startMock({ tls, port = 0, ...options }) {
   const mock = createMock(options);
@@ -1169,8 +1307,9 @@ export function startMock({ tls, port = 0, ...options }) {
     ...tls.leaf, minVersion: "TLSv1.2", ALPNProtocols: ["http/1.1"],
     SNICallback: (name, done) => done(null, name === UNTRUSTED_HOST ? other : undefined),
   }, mock.listener);
-  server.on("connect", (_request, socket) => socket.destroy());   // CONNECT (a proxy request) and protocol upgrades are closed
-  server.on("upgrade", (_request, socket) => socket.destroy());
+  server.on("connect", (_request, socket) => socket.destroy());   // CONNECT (a proxy request) is closed
+  // 2026-12-11 A7-1: an upgrade goes to the relay (`relayUpgrade`); before, every protocol upgrade was closed.
+  server.on("upgrade", mock.upgrade);
   server.on("clientError", (_error, socket) => socket.destroy());
   return new Promise((resolve, reject) => {
     server.once("error", reject);

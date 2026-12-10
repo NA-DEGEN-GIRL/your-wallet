@@ -114,6 +114,12 @@ public final class JvmTests {
         run("CCID descriptors and the Yubico kind", CardLaneTests::descriptorsFound);
         run("reader mode only in front during a card step", CardLaneTests::gate);
         run("a card wait from the in-app browser raises the main screen once and returns", CardLaneTests::raise);
+        // 2026-12-11 A7-1 (spec/15 §12, spec/13 §4, §7): the WalletConnect relay socket and the Verify P-256 check.
+        run("socket ops and statuses are Rust's", SocketTests::constants);
+        run("the open request is the bytes Rust writes, read strictly", SocketTests::openFrames);
+        run("the upgrade answer passes only with the right accept, upgrade and no extension", SocketTests::upgradeAnswers);
+        run("the header block ends at its blank line and never passes 16 KiB", SocketTests::headerBlock);
+        run("P-256: the RFC 6979 vector and a fresh key pass, every other input is 0", SocketTests::p256);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);

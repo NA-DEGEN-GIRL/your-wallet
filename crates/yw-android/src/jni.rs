@@ -193,6 +193,9 @@ extern "C" fn call(jni: JniEnv, _class: JObject, input: JObject) -> JObject {
                         // 2026-12-08 A6-3: the card probe (its own thread), spec/09 §2.6.
                         #[cfg(yw_device_test)]
                         crate::devtest::card_probe();
+                        // 2026-12-11 A7-1: the relay socket probe (its own thread), spec/09 §2.6.
+                        #[cfg(yw_device_test)]
+                        crate::devtest::ws_probe();
                         new_byte_array(jni, interim::STATUS_LINE.as_bytes())
                     } else {
                         core::ptr::null_mut()

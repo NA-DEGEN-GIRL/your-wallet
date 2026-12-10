@@ -7,6 +7,8 @@ import { keccak256 } from "../../extension/test-dapp/keccak.js";
 export { keccak256 };
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest();
 export const sha256d = (bytes) => sha256(sha256(bytes));
+// 2026-12-11 A7-1: the relay's upgrade answer (RFC 6455 §1.3, base64(SHA-1(key ‖ GUID))).
+export const sha1 = (bytes) => createHash("sha1").update(bytes).digest();
 export const hex = (bytes) => Buffer.from(bytes).toString("hex");
 
 // --- BLAKE2b (RFC 7693) with a 16-byte personalisation (ZIP 244) --------------------------------------------------

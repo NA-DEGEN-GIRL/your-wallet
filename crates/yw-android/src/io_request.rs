@@ -92,6 +92,18 @@
 //! [`status::OTHER`] at once ([`IoBroker::undelivered`]). The frames carry APDUs (a PIN in a
 //! VERIFY, a key in an import) and the PIV management key (op 19): wiped here on drop, zeroed by
 //! Java after use (the Java-heap copies are the residual of spec/15 §2.4).
+//!
+//! 2026-12-11 A7-1 (spec/15 §12, §3.2, spec/13 §4): a seventh lane, the `WalletConnect` relay
+//! socket (`crate::ws_io`). Java opens the TLS socket and makes the upgrade ([`Op::WsOpen`]; the
+//! connection is named by that request's id), then carries bytes only: a read ([`Op::WsRead`],
+//! answered with what came in or nothing after a short wait), a write ([`Op::WsWrite`]) and the
+//! close ([`Op::WsClose`]). Java runs them on the connection's own threads (`WsWorker`), never on
+//! the I/O thread; `take` hands a socket frame out after the card requests and before the HTTP
+//! requests. At most [`WS_QUEUE_MAX`] wait at once (the relay link sends one read and one write
+//! at a time). A socket request whose deadline passes after Java took it gets a cancel frame,
+//! which closes its connection (fail closed); one Java never got is answered [`status::OTHER`] at
+//! once ([`IoBroker::undelivered`]). The Verify attestation's P-256 check ([`Op::P256`]) is a
+//! Keystore-lane request (no person, no network: Java's `Signature` on the I/O thread).
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -144,6 +156,9 @@ pub const PROMPT_CANCELLED: i32 = -1;
 /// The most card requests waiting at once (2026-12-08 A6-1): one, a card job's frames go one by
 /// one.
 pub const CARD_QUEUE_MAX: usize = 1;
+/// The most relay socket requests waiting at once, taken or not (2026-12-11 A7-1): an open, a
+/// read, a write and a close of two connections (an old one closing while a new one opens).
+pub const WS_QUEUE_MAX: usize = 8;
 
 /// What a UI frame is to the queue (2026-11-25 A2-6 review; module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +227,20 @@ pub enum Op {
     /// padding; body: algorithm ‖ direction ‖ key ‖ block, no length byte (the algorithm fixes both
     /// lengths; 2026-12-08 A6-1 review: this said "key length ‖" by mistake); answer: the block).
     CardCipher,
+    /// Open the relay socket: TLS with the host name checked, the HTTP upgrade and its
+    /// `Sec-WebSocket-Accept` check (2026-12-11 A7-1, the socket lane; body and answer:
+    /// `crate::ws_io`). The connection is named by this request's id from then on.
+    WsOpen,
+    /// Bytes that came in on a connection (body: connection ‖ most bytes ‖ wait ms; answer: 0 to
+    /// that many bytes).
+    WsRead,
+    /// Bytes to send on a connection (body: connection ‖ bytes; answer: none).
+    WsWrite,
+    /// Close a connection (body: connection; answer: none).
+    WsClose,
+    /// The Verify attestation's ES256 check (2026-12-11 A7-1; Keystore lane; body: x ‖ y ‖ the
+    /// SHA-256 digest ‖ r ‖ s, 160 bytes; answer: 1 byte, 1 for a valid signature).
+    P256,
 }
 
 impl Op {
@@ -238,6 +267,11 @@ impl Op {
             Self::CardUsb => 17,
             Self::CardRelease => 18,
             Self::CardCipher => 19,
+            Self::WsOpen => 20,
+            Self::WsRead => 21,
+            Self::WsWrite => 22,
+            Self::WsClose => 23,
+            Self::P256 => 24,
         }
     }
 }
@@ -255,6 +289,8 @@ enum Lane {
     Clip,
     /// 2026-12-08 A6-1: the `YubiKey` card (module doc).
     Card,
+    /// 2026-12-11 A7-1: the relay socket (module doc).
+    Ws,
 }
 
 /// The answer statuses Java sends (fixed numbers, never an exception text, spec/15 §3.3).
@@ -309,6 +345,12 @@ pub mod status {
     /// Card: this phone cannot (no NFC, NFC off, an NFC tag whose frames are shorter than 261
     /// bytes, no USB host), or Java does not serve the op yet.
     pub const CARD_UNSUPPORTED: i32 = 21;
+    /// Relay socket (2026-12-11 A7-1, spec/15 §12): the server answered the upgrade with 101 but
+    /// its `Sec-WebSocket-Accept`, `Upgrade` or `Connection` was wrong, it named an extension or a
+    /// subprotocol, or its header block broke the rules or passed 16 KiB.
+    pub const WS_HANDSHAKE: i32 = 22;
+    /// Relay socket: the connection is closed (the peer ended the stream, or it was closed).
+    pub const WS_CLOSED: i32 = 23;
 }
 
 /// Why a request got no answer. Codes only.
@@ -374,6 +416,8 @@ struct State {
     prompt_queue: VecDeque<Queued>,
     /// Card requests not yet taken (2026-12-08 A6-1).
     card_queue: VecDeque<Queued>,
+    /// Relay socket requests not yet taken (2026-12-11 A7-1).
+    ws_queue: VecDeque<Queued>,
     /// UI frames for Java, tagged, with their kind (2026-11-25 A2-6).
     ui: VecDeque<(UiKind, Vec<u8>)>,
     /// Page frames for Java, tagged (2026-12-05 A4-7), and their bytes.
@@ -445,6 +489,7 @@ impl IoBroker {
                 cancels: VecDeque::new(),
                 prompt_queue: VecDeque::new(),
                 card_queue: VecDeque::new(),
+                ws_queue: VecDeque::new(),
                 ui: VecDeque::new(),
                 page: VecDeque::new(),
                 page_bytes: 0,
@@ -475,10 +520,12 @@ impl IoBroker {
             op,
             Op::Http | Op::Cancel | Op::BioSeal | Op::BioOpen | Op::ConfirmPrompt
         ) || is_card(op)
+            || is_ws(op)
         {
             // 2026-11-26 A3-2: the HTTP lane has its own entry; a cancel is never requested.
             // 2026-12-04 A5-4: neither is a prompt, which is never waited for here.
             // 2026-12-08 A6-1: nor a card op (the card lane, never Java's Keystore thread).
+            // 2026-12-11 A7-1: nor a relay socket op (the socket lane).
             return Err(IoError::Busy);
         }
         self.queue_and_wait(Lane::Keystore, op, kind, body, ANSWER_MAX, timeout)
@@ -537,6 +584,31 @@ impl IoBroker {
             return Err(IoError::Busy);
         }
         self.queue_and_wait(Lane::Card, op, 0, body, limit, timeout)
+    }
+
+    /// Queues one relay socket op (2026-12-11 A7-1, module doc) and waits up to `timeout` for its
+    /// answer, reading at most `limit` bytes of it; the answer comes with the request's id (an
+    /// open's id names its connection). When the deadline passes the request fails with
+    /// [`IoError::Timeout`]; if Java holds it by then, a cancel frame closes its connection.
+    ///
+    /// # Errors
+    ///
+    /// [`IoError`]: another op, no answer in time, a non-OK status, the lane full, or a poisoned
+    /// lock.
+    pub fn request_ws(
+        &self,
+        op: Op,
+        body: &[u8],
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<(u64, Zeroizing<Vec<u8>>), IoError> {
+        if !is_ws(op) {
+            return Err(IoError::Busy);
+        }
+        let deadline = Instant::now().checked_add(timeout).ok_or(IoError::Busy)?;
+        let mut state = self.lock()?;
+        let id = self.submit(&mut state, Lane::Ws, op, 0, body, limit)?;
+        self.wait(state, id, deadline).map(|answer| (id, answer))
     }
 
     /// Queues the card op `op` (2026-12-08 A6-1: the wait for a card, [`Op::CardWait`]; since the
@@ -771,6 +843,7 @@ impl IoBroker {
             Lane::PageHttp => HTTP_PAGE_QUEUE_MAX,
             Lane::Prompt | Lane::Clip => PROMPT_MAX,
             Lane::Card => CARD_QUEUE_MAX,
+            Lane::Ws => WS_QUEUE_MAX,
         };
         if state.count(lane) >= max {
             return Err(IoError::Busy);
@@ -787,6 +860,7 @@ impl IoBroker {
             Lane::PageHttp => state.page_http_queue.push_back(queued),
             Lane::Prompt => state.prompt_queue.push_back(queued),
             Lane::Card => state.card_queue.push_back(queued),
+            Lane::Ws => state.ws_queue.push_back(queued),
             // Never submitted here (`submit_clip` makes its id without a frame).
             Lane::Clip => return Err(IoError::Busy),
         }
@@ -847,8 +921,8 @@ impl IoBroker {
             else {
                 // Fail closed: forget the id (a late answer is dropped) and the request too if Java
                 // has not taken it; an HTTP request Java holds is cancelled (2026-11-26 A3-2), and
-                // so is a prompt Java holds (2026-12-04 A5-4) and a card request Java holds
-                // (2026-12-08 A6-1).
+                // so is a prompt Java holds (2026-12-04 A5-4), a card request Java holds
+                // (2026-12-08 A6-1) and a relay socket request Java holds (2026-12-11 A7-1).
                 let lane = state.waiting.remove(&id).map(|entry| entry.lane);
                 state.queue.retain(|queued| queued.id != id);
                 state.http_queue.retain(|queued| queued.id != id);
@@ -856,16 +930,19 @@ impl IoBroker {
                 let untaken = state
                     .prompt_queue
                     .len()
-                    .saturating_add(state.card_queue.len());
+                    .saturating_add(state.card_queue.len())
+                    .saturating_add(state.ws_queue.len());
                 state.prompt_queue.retain(|queued| queued.id != id);
                 state.card_queue.retain(|queued| queued.id != id);
+                state.ws_queue.retain(|queued| queued.id != id);
                 let taken = untaken
                     == state
                         .prompt_queue
                         .len()
-                        .saturating_add(state.card_queue.len());
+                        .saturating_add(state.card_queue.len())
+                        .saturating_add(state.ws_queue.len());
                 if state.http_out.contains(&id)
-                    || (matches!(lane, Some(Lane::Prompt | Lane::Card)) && taken)
+                    || (matches!(lane, Some(Lane::Prompt | Lane::Card | Lane::Ws)) && taken)
                 {
                     state.cancels.push_back(id);
                     self.queued.notify_one();
@@ -900,6 +977,10 @@ impl IoBroker {
             }
             // 2026-12-08 A6-1: then a card request.
             if let Some(queued) = state.card_queue.pop_front() {
+                return Some(queued.frame);
+            }
+            // 2026-12-11 A7-1: then a relay socket request.
+            if let Some(queued) = state.ws_queue.pop_front() {
                 return Some(queued.frame);
             }
             if state.http_out.len() < HTTP_POOL
@@ -1039,8 +1120,9 @@ impl IoBroker {
                 || op == Op::ConfirmPrompt.number()
             {
                 self.complete(id, status::BIO_BLOCKED, Zeroizing::new(Vec::new()));
-            } else if is_card_number(op) {
-                // 2026-12-08 A6-1: a card frame Java never got ends at once.
+            } else if is_card_number(op) || is_ws_number(op) {
+                // 2026-12-08 A6-1: a card frame Java never got ends at once; 2026-12-11 A7-1: so
+                // does a relay socket frame.
                 self.complete(id, status::OTHER, Zeroizing::new(Vec::new()));
             }
         }
@@ -1093,6 +1175,18 @@ fn is_card_number(op: u8) -> bool {
     ]
     .iter()
     .any(|card| card.number() == op)
+}
+
+/// Whether `op` is a relay socket op (2026-12-11 A7-1; not [`Op::P256`], a Keystore-lane op).
+const fn is_ws(op: Op) -> bool {
+    matches!(op, Op::WsOpen | Op::WsRead | Op::WsWrite | Op::WsClose)
+}
+
+/// Whether the op byte `op` is a relay socket op (2026-12-11 A7-1).
+fn is_ws_number(op: u8) -> bool {
+    [Op::WsOpen, Op::WsRead, Op::WsWrite, Op::WsClose]
+        .iter()
+        .any(|ws| ws.number() == op)
 }
 
 /// The parts of a request frame (what Java's `IoFrame` reads), for tests and checks.

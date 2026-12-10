@@ -72,6 +72,11 @@
 //! (2026-12-08 A6-3: they came — Java `CardWorker` over `CardLane`, `NfcReader`, `UsbCcid` — and
 //! the shell's key worker has `AndroidCards` with the USB transport (NFC off until A6-4's switch);
 //! `card_loopback` is the `-DeviceTest` build's mock card behind Java's loopback ports.)
+//!
+//! 2026-12-11 A7-1 (spec/15 §12, spec/13 §4): the `WalletConnect` relay — [`ws_io`] (the relay
+//! socket over the broker's socket lane, yw-engine's RFC 6455 framing over Java's TLS bytes, and
+//! the `WcPlatform` with the Verify client and Java's P-256 check), handed to the wallet by the
+//! shell.
 
 pub mod approval_host;
 pub mod approval_input;
@@ -104,6 +109,7 @@ pub mod slot_plan;
 pub mod storage;
 pub mod tz;
 pub mod ui_host;
+pub mod ws_io;
 
 #[cfg(target_os = "android")]
 mod android_files;

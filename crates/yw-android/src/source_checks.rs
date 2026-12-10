@@ -919,3 +919,44 @@ fn every_card_transport_wrapper_forwards_its_link() {
         );
     }
 }
+
+/// 2026-12-11 A7-1 (spec/15 §12): the relay socket checks the host name. A plain `SSLSocket`
+/// checks none, so `WsWorker` turns the handshake's check on (`HTTPS` endpoint identification),
+/// names the host for SNI and checks the session again with the default verifier; no Java file
+/// of the app replaces a trust manager or a host name verifier, or names an insecure factory.
+#[test]
+fn the_relay_socket_checks_the_host_name() {
+    let files = java_sources();
+    let worker = files
+        .iter()
+        .find(|(name, _)| name == "WsWorker.java")
+        .map(|(_, lines)| lines.join("\n"))
+        .unwrap();
+    for needed in [
+        "parameters.setEndpointIdentificationAlgorithm(\"HTTPS\");",
+        "parameters.setServerNames(Collections.singletonList(new SNIHostName(open.host)));",
+        "tls.setSSLParameters(parameters);",
+        "tls.startHandshake();",
+        "if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(open.host, tls.getSession())) {",
+        "SSLSocket tls = (SSLSocket) HttpWorker.Tls12.FACTORY.createSocket(socket, open.host, open.port, true);",
+    ] {
+        assert!(worker.contains(needed), "WsWorker.java lost: {needed}");
+    }
+    for (name, lines) in &files {
+        for line in lines {
+            for refused in [
+                "X509TrustManager",
+                "TrustManagerFactory",
+                "setHostnameVerifier(",
+                "setDefaultHostnameVerifier(",
+                "implements HostnameVerifier",
+                "setDefaultSSLSocketFactory(",
+                "SSLContext.getInstance(",
+                "getInsecure(",
+                "ws://",
+            ] {
+                assert!(!line.contains(refused), "{name}: {line}");
+            }
+        }
+    }
+}
