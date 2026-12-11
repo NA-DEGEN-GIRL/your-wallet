@@ -32,12 +32,28 @@ const ANDROID_LABEL_KO = "android/app/src/main/res/values-ko/strings.xml";
 const ANDROID_MAIN_JAVA = "android/app/src/main/java/";
 const ANDROID_TESTAPPS = "android/testapps/";
 // The Java and Android calls whose arguments a person sees (views, prompts, notifications, toasts, accessibility, the
-// canvas). A literal with a letter directly among their arguments (not inside a nested call such as texts.get("GO"))
-// is a fixed text of the Java side.
+// canvas). A literal with a letter directly among their arguments (not inside a nested call such as texts.get("GO"),
+// but inside a TRANSPARENT_CALLS one) is a fixed text of the Java side. (2026-12-12 A7-6 review: also append (but a
+// StringBuilder's or StringBuffer's), setSummary, addAction, setBigContentTitle, bigText, setQueryHint and the other
+// shown-text setters below; before, those passed.)
 const JAVA_TEXT_CALLS = ["setText", "setHint", "setTitle", "setSubtitle", "setDescription", "setNegativeButton",
   "setNegativeButtonText", "setPositiveButton", "setNeutralButton", "setMessage", "setContentTitle", "setContentText",
   "setSubText", "setTicker", "setContentDescription", "setTooltipText", "setStateDescription", "setPaneTitle",
-  "setAccessibilityPaneTitle", "setError", "setLabel", "setPrompt", "makeText", "drawText", "NotificationChannel"];
+  "setAccessibilityPaneTitle", "setError", "setLabel", "setPrompt", "makeText", "drawText", "NotificationChannel",
+  "append", "setSummary", "setSummaryText", "addAction", "setBigContentTitle", "bigText", "setQueryHint", "setButton",
+  "setTextOn", "setTextOff", "setShortLabel", "setLongLabel", "setDisabledMessage", "announceForAccessibility",
+  "TaskDescription", "setRoleDescription", "setHintText"];
+// 2026-12-12 (A7-6 review): calls that only pass their arguments' words on, so a literal inside them counts as passed
+// directly: setText(String.format("Lock %d", n)), TextUtils.concat("Lock", x), Html.fromHtml("<b>Lock</b>"),
+// new StringBuilder("Lock"), "x".concat("Lock"), … (before, any nested call hid its literals).
+const TRANSPARENT_CALLS = new Set(["format", "formatted", "valueOf", "copyValueOf", "concat", "join", "fromHtml",
+  "StringBuilder", "StringBuffer", "String", "SpannableString", "SpannedString", "SpannableStringBuilder", "append",
+  "insert", "toString", "trim", "strip", "toUpperCase", "toLowerCase", "repeat"]);
+// A shown-text helper's parameter: a String or CharSequence (javaTextHelpers).
+const JAVA_TEXT_TYPES = new Set(["String", "CharSequence", "String...", "CharSequence..."]);
+const JAVA_NOT_A_TYPE = new Set(["new", "return", "else", "throw", "case", "yield", "assert"]);
+const JAVA_NOT_A_NAME = new Set(["if", "for", "while", "switch", "catch", "synchronized", "try", "do", "return", "new",
+  "super", "this", "else"]);
 const LETTER = /\p{L}/u;
 const CATALOGUE_MACROS = ["texts!", "rules!"];
 // The language card shows the first two in both languages (spec/14 §1); the last two are font
@@ -226,50 +242,257 @@ export function violations(text, rust) {
   });
 }
 
-// 2026-12-12 (A7-6, spec/14 §1, spec/15 §3.3 N24): the literals with a letter passed directly to a text call of the
-// wallet's Java (JAVA_TEXT_CALLS): `setText("OK")`, `drawText("abc", …)` or `setTitle(on ? "On" : t)` are fixed texts;
-// `setText(texts.get("GO"))` (a catalogue key inside a nested call), `setText("")` and `drawText(n + ".", …)` are not.
-// Comments are skipped. What this cannot see — a word kept in a constant and passed by name — is left to review; the
-// keyboard's key marks (`KeyLayout.label`: the character itself, ⇧ ⌫ ⏎ ␣, 123 abc #+=) are returned, never passed.
-export function javaTextViolations(text) {
+// Java source with its literals and comments blanked (same offsets), and its literals by start offset.
+function maskJava(text) {
   const { literals, comments } = lex(text, false);
-  const skipped = (at) => comments.some(([begin, end]) => at >= begin && at < end)
-    || literals.some(({ start, end }) => at > start && at < end);
-  const out = [];
-  const call = new RegExp(`\\b(${JAVA_TEXT_CALLS.join("|")})\\s*\\(`, "gu");
-  for (let match = call.exec(text); match !== null; match = call.exec(text)) {
-    if (skipped(match.index)) {
+  const spans = [...literals.map(({ start, end }) => [start, end]), ...comments].sort((x, y) => x[0] - y[0]);
+  let masked = "";
+  let at = 0;
+  for (const [begin, end] of spans) {
+    if (begin >= at) {
+      masked += text.slice(at, begin) + blank(text.slice(begin, end));
+      at = end;
+    }
+  }
+  return { masked: masked + text.slice(at), literalAt: new Map(literals.map((literal) => [literal.start, literal])) };
+}
+
+// The identifier right before `at` (spaces skipped), or "".
+function nameBefore(masked, at) {
+  return /([\w$]+)\s*$/u.exec(masked.slice(Math.max(0, at - 96), at))?.[1] ?? "";
+}
+
+// The arguments of the call whose `(` is at `open`: per argument the literals and identifiers passed directly, i.e.
+// not inside a nested call, bracket or block other than a TRANSPARENT_CALLS call; and the offset of the closing `)`.
+function callArgs(masked, literalAt, open) {
+  const args = [{ literals: [], names: [] }];
+  const stack = [];
+  let cursor = open + 1;
+  for (; cursor < masked.length; cursor += 1) {
+    const literal = literalAt.get(cursor);
+    if (literal !== undefined) {
+      if (stack.every(Boolean)) {
+        args[args.length - 1].literals.push(literal);
+      }
+      cursor = literal.end - 1;
       continue;
     }
-    const open = match.index + match[0].length - 1;
-    // The argument list's end and the literals at depth 1 (not inside a nested call or bracket).
-    let depth = 0;
-    let cursor = open;
-    const direct = [];
-    for (; cursor < text.length; cursor += 1) {
-      const literal = literals.find(({ start }) => start === cursor);
-      if (literal !== undefined) {
-        if (depth === 1) {
-          direct.push(literal);
-        }
-        cursor = literal.end - 1;
-        continue;
+    const character = masked[cursor];
+    if (character === "(" || character === "[" || character === "{") {
+      stack.push(character === "(" && TRANSPARENT_CALLS.has(nameBefore(masked, cursor)));
+    } else if (character === ")" || character === "]" || character === "}") {
+      if (stack.length === 0) {
+        break;
       }
-      const character = text[cursor];
-      if (character === "(" || character === "[" || character === "{") {
+      stack.pop();
+    } else if (character === "," && stack.length === 0) {
+      args.push({ literals: [], names: [] });
+    } else if (/[A-Za-z_$]/u.test(character) && !/[\w$]/u.test(masked[cursor - 1] ?? "")) {
+      const name = /^[\w$]+/u.exec(masked.slice(cursor, cursor + 128))[0];
+      const before = /(\S)\s*$/u.exec(masked.slice(Math.max(0, cursor - 32), cursor))?.[1] ?? "";
+      if (before !== "." && stack.every(Boolean)) {
+        args[args.length - 1].names.push(name);
+      }
+      cursor += name.length - 1;
+    }
+  }
+  return { args, close: cursor };
+}
+
+// Whether the `append` named at `at` is a StringBuilder's or StringBuffer's (its receiver chain starts at such a
+// variable or a `new StringBuilder(…)`), which builds a string for code, not a shown text.
+function builderAppend(masked, at) {
+  let cursor = at - 1;
+  const skip = () => {
+    while (cursor >= 0 && /\s/u.test(masked[cursor])) {
+      cursor -= 1;
+    }
+  };
+  skip();
+  if (masked[cursor] !== ".") {
+    return false;
+  }
+  for (;;) {
+    cursor -= 1;
+    skip();
+    if (masked[cursor] === ")") {
+      let depth = 0;
+      for (; cursor >= 0; cursor -= 1) {
+        if (masked[cursor] === ")") {
+          depth += 1;
+        } else if (masked[cursor] === "(") {
+          depth -= 1;
+          if (depth === 0) {
+            break;
+          }
+        }
+      }
+      cursor -= 1;
+      skip();
+    }
+    const name = /([\w$]+)$/u.exec(masked.slice(Math.max(0, cursor - 95), cursor + 1))?.[1] ?? "";
+    if (name === "") {
+      return false;
+    }
+    cursor -= name.length;
+    skip();
+    if (masked[cursor] === ".") {
+      continue;
+    }
+    if (/^(StringBuilder|StringBuffer)$/u.test(name)) {
+      return true;
+    }
+    return new RegExp(`\\b(StringBuilder|StringBuffer)\\s+${name.replace(/\$/gu, "\\$")}\\b`, "u").test(masked);
+  }
+}
+
+// The calls of masked Java source that show their argument words: [{ name, at, open, positions }], positions null for
+// every argument (JAVA_TEXT_CALLS) or the shown-text parameters of a wallet helper (javaTextHelpers).
+function textCalls(masked, helpers) {
+  const out = [];
+  const call = /\b([A-Za-z_$][\w$]*)\s*\(/gu;
+  for (let match = call.exec(masked); match !== null; match = call.exec(masked)) {
+    const name = match[1];
+    const open = match.index + match[0].length - 1;
+    if (JAVA_TEXT_CALLS.includes(name)) {
+      if (name !== "append" || !builderAppend(masked, match.index)) {
+        out.push({ name, at: match.index, open, positions: null });
+      }
+    } else if (helpers.has(name)) {
+      out.push({ name, at: match.index, open, positions: helpers.get(name) });
+    }
+  }
+  return out;
+}
+
+// The methods declared in masked Java source with their String/CharSequence parameters and body span.
+function javaMethods(masked) {
+  const out = [];
+  const head = /(?:^|[;{}])\s*(?:@[\w$.]+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|static|final|synchronized|abstract|native|default)\s+)*(?:<[^;{}()]*?>\s+)?([\w$.]+(?:<[^;{}()]*?>)?(?:\[\])*)\s+([\w$]+)\s*\(/gu;
+  for (let match = head.exec(masked); match !== null; match = head.exec(masked)) {
+    const [, type, name] = match;
+    const open = match.index + match[0].length - 1;
+    head.lastIndex = open;
+    if (JAVA_NOT_A_TYPE.has(type) || JAVA_NOT_A_NAME.has(name)) {
+      continue;
+    }
+    let depth = 0;
+    let close = open;
+    for (; close < masked.length; close += 1) {
+      if (masked[close] === "(") {
         depth += 1;
-      } else if (character === ")" || character === "]" || character === "}") {
+      } else if (masked[close] === ")") {
         depth -= 1;
         if (depth === 0) {
           break;
         }
       }
     }
-    for (const literal of direct) {
-      if (LETTER.test(literal.value)) {
-        out.push({ value: `${match[1]}(… "${literal.value}" …)` });
+    const after = /^\s*(?:throws\s+[\w$.,\s]+?)?\s*\{/u.exec(masked.slice(close + 1, close + 256));
+    if (after === null) {
+      continue;
+    }
+    const bodyStart = close + after[0].length;
+    let bodyEnd = bodyStart;
+    for (depth = 0; bodyEnd < masked.length; bodyEnd += 1) {
+      if (masked[bodyEnd] === "{") {
+        depth += 1;
+      } else if (masked[bodyEnd] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          break;
+        }
       }
     }
+    const params = [];
+    let part = "";
+    depth = 0;
+    for (const character of `${masked.slice(open + 1, close)},`) {
+      if (character === "<") {
+        depth += 1;
+      } else if (character === ">") {
+        depth -= 1;
+      }
+      if (character === "," && depth === 0) {
+        params.push(part.replace(/@[\w$.]+(?:\([^)]*\))?|\bfinal\b/gu, "").trim());
+        part = "";
+      } else {
+        part += character;
+      }
+    }
+    const shown = [];
+    params.forEach((param, index) => {
+      const parts = /^(.+?)\s+([\w$]+)$/u.exec(param);
+      if (parts !== null && JAVA_TEXT_TYPES.has(parts[1].replace(/\s+/gu, ""))) {
+        shown.push([index, parts[2]]);
+      }
+    });
+    out.push({ name, shown, bodyStart, bodyEnd });
+  }
+  return out;
+}
+
+// 2026-12-12 (A7-6 review, spec/14 §4): the wallet's own shown-text helpers (ScreenView.text, SecretActivity.button,
+// BrowserActivity.text …): name → the argument positions whose String or CharSequence parameter the helper passes
+// directly to a text call (JAVA_TEXT_CALLS or another such helper), found over all the given sources to a fixed point.
+// Before, only the framework setters were checked, so text("Lock now", …) passed.
+export function javaTextHelpers(sources) {
+  const files = sources.map((text) => {
+    const { masked, literalAt } = maskJava(text);
+    return { masked, literalAt, methods: javaMethods(masked) };
+  });
+  const helpers = new Map();
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const { masked, literalAt, methods } of files) {
+      const calls = textCalls(masked, helpers);
+      for (const { name, shown, bodyStart, bodyEnd } of methods) {
+        for (const [index, param] of shown) {
+          if (helpers.get(name)?.has(index)) {
+            continue;
+          }
+          const reaches = calls.some(({ at, open, positions }) => at > bodyStart && at < bodyEnd
+            && callArgs(masked, literalAt, open).args.some(({ names }, position) =>
+              (positions === null || positions.has(position)) && names.includes(param)));
+          if (reaches) {
+            helpers.set(name, new Set([...(helpers.get(name) ?? []), index]));
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+  return helpers;
+}
+
+// A literal's words: its escapes (\n, \u00e9) and format specifiers (%d, %1$s) are no words.
+function hasWord(value) {
+  return LETTER.test(value.replace(/\\(?:u+[0-9a-fA-F]{4}|.)/gu, " ")
+    .replace(/%(?:\d+\$)?[-#+ 0,(<]*\d*(?:\.\d+)?[a-zA-Z%]/gu, " "));
+}
+
+// 2026-12-12 (A7-6, spec/14 §1, spec/15 §3.3 N24): the literals with a letter passed directly to a text call of the
+// wallet's Java (JAVA_TEXT_CALLS, and the wallet's own shown-text helpers `helpers`, by default those of `text` itself):
+// `setText("OK")`, `drawText("abc", …)`, `setTitle(on ? "On" : t)`, `setText(String.format("Lock %d", n))` or
+// `text("Lock", 17, true, INK)` are fixed texts; `setText(texts.get("GO"))` (a catalogue key inside a nested call),
+// `setText("")`, `drawText(n + ".", …)` and `button(label, "checkbox", …)` (a word key, not the shown parameter) are
+// not. Comments are skipped. What this cannot see — a word kept in a variable or constant and passed by name, or
+// carried on through a field, an Intent extra or a collection — is left to review; the keyboard's key marks
+// (`KeyLayout.label`: the character itself, ⇧ ⌫ ⏎ ␣, 123 abc #+=) are returned, never passed.
+export function javaTextViolations(text, helpers = javaTextHelpers([text])) {
+  const { masked, literalAt } = maskJava(text);
+  const out = [];
+  for (const { name, open, positions } of textCalls(masked, helpers)) {
+    callArgs(masked, literalAt, open).args.forEach(({ literals }, position) => {
+      if (positions !== null && !positions.has(position)) {
+        return;
+      }
+      for (const literal of literals) {
+        if (hasWord(literal.value)) {
+          out.push({ value: `${name}(… "${literal.value}" …)` });
+        }
+      }
+    });
   }
   return out;
 }
@@ -277,7 +500,15 @@ export function javaTextViolations(text) {
 // Problems of one Android XML file (repository-relative `rel`): Hangul anywhere but the Korean label resource, and an
 // android:label that is not a string resource (spec/15 §3.3 N24, spec/14 §1). (2026-12-12 A7-6: also any other string
 // resource than app_name, any plurals or string-array, and any text attribute — android:text, hint, title, summary,
-// description, contentDescription, tooltipText, subtitle — of the wallet's XML; the lab apps' XML only for Hangul.)
+// description, contentDescription, tooltipText, subtitle — of the wallet's XML; the lab apps' XML only for Hangul.
+// 2026-12-12 A7-6 review: also an `<item type="string|plurals|array|string-array">` resource and an `<array>`, and every
+// text attribute of XML_TEXT_ATTRIBUTES in the android: or app: namespace; before, `<item type="string">` and
+// android:entries, summaryOn/summaryOff, queryHint, prompt … passed.)
+const XML_TEXT_ATTRIBUTES = ["text", "hint", "title", "titleCondensed", "summary", "summaryOn", "summaryOff",
+  "description", "contentDescription", "tooltipText", "subtitle", "entries", "queryHint", "prompt", "textOn", "textOff",
+  "dialogTitle", "dialogMessage", "positiveButtonText", "negativeButtonText", "stateDescription",
+  "accessibilityPaneTitle", "error", "shortcutShortLabel", "shortcutLongLabel", "shortcutDisabledMessage",
+  "roleDescription", "settingsActivityLabel"];
 export function androidXmlViolations(rel, text) {
   const out = [];
   if (rel !== ANDROID_LABEL_KO && HANGUL.test(text)) {
@@ -292,14 +523,19 @@ export function androidXmlViolations(rel, text) {
       out.push({ count: 1, first: `android:label="${match[1]}" is not a string resource` });
     }
   }
-  const attribute = /android:(text|hint|title|summary|description|contentDescription|tooltipText|subtitle)\s*=\s*"([^"]*)"/gu;
+  const attribute = new RegExp(`\\b(android|app):(${XML_TEXT_ATTRIBUTES.join("|")})\\s*=\\s*"([^"]*)"`, "gu");
   for (const match of text.matchAll(attribute)) {
-    out.push({ count: 1, first: `android:${match[1]}="${match[2]}" is a fixed text` });
+    out.push({ count: 1, first: `${match[1]}:${match[2]}="${match[3]}" is a fixed text` });
   }
-  for (const match of text.matchAll(/<(string-array|plurals|string)(?=[\s>/])([^>]*)>/gu)) {
+  for (const match of text.matchAll(/<(string-array|plurals|string|array|item)(?=[\s>/])([^>]*)>/gu)) {
     const name = /\bname\s*=\s*"([^"]*)"/u.exec(match[2])?.[1] ?? "";
+    const type = /\btype\s*=\s*"([^"]*)"/u.exec(match[2])?.[1] ?? "";
+    if (match[1] === "item" && !/^(string|plurals|array|string-array)$/u.test(type)) {
+      continue;
+    }
     if (match[1] !== "string" || name !== "app_name") {
-      out.push({ count: 1, first: `<${match[1]} name="${name}"> is a text resource other than app_name` });
+      const typed = match[1] === "item" ? ` type="${type}"` : "";
+      out.push({ count: 1, first: `<${match[1]} name="${name}"${typed}> is a text resource other than app_name` });
     }
   }
   return out;
@@ -310,6 +546,10 @@ export function scan(repositoryRoot) {
   for (const root of ROOTS) {
     walk(join(repositoryRoot, root), files);
   }
+  const wallet = (rel) => rel.startsWith(ANDROID_MAIN_JAVA) && rel.endsWith(".java");
+  // The wallet's shown-text helpers over all its Java, so a helper of one class called from another counts too.
+  const helpers = javaTextHelpers(files.map((path) => relative(repositoryRoot, path).split(sep).join("/")).filter(wallet)
+    .map((rel) => readFileSync(join(repositoryRoot, rel), "utf8")));
   const offending = [];
   for (const path of files) {
     const rel = relative(repositoryRoot, path).split(sep).join("/");
@@ -326,8 +566,8 @@ export function scan(repositoryRoot) {
     }
     const text = readFileSync(path, "utf8");
     const found = violations(text, rel.endsWith(".rs"));
-    if (rel.startsWith(ANDROID_MAIN_JAVA) && rel.endsWith(".java")) {
-      found.push(...javaTextViolations(text));
+    if (wallet(rel)) {
+      found.push(...javaTextViolations(text, helpers));
     }
     if (found.length > 0) {
       offending.push({ path: rel, count: found.length, first: found[0].value });

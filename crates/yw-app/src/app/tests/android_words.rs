@@ -158,9 +158,30 @@ struct Found {
     texts: [BTreeSet<String>; 2],
 }
 
-/// `app`'s state drawn for Android in `lang`: its Windows words (into `found`) and every text of
-/// its wire model (returned).
-fn draw(app: &mut App, lang: Lang, what: &str, found: &mut Found) -> Vec<String> {
+/// The strings with Hangul under a kind key (`KIND_KEYS`) of a wire model value: texts
+/// `wire_texts` would not read (2026-12-12 A7-6 review: the Korean check's control).
+fn hangul_kind_words(value: &Value, key: &str, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) if KIND_KEYS.contains(&key) && has_hangul(text) => {
+            out.push(format!("{key}: {text}"));
+        }
+        Value::Array(values) => {
+            for value in values {
+                hangul_kind_words(value, key, out);
+            }
+        }
+        Value::Object(object) => {
+            for (key, value) in object.iter() {
+                hangul_kind_words(value, key, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `app`'s state drawn for Android in `lang`: its Windows words (into `found`) and its wire model
+/// as Java gets it.
+fn draw_wire(app: &mut App, lang: Lang, what: &str, found: &mut Found) -> Value {
     let kept = app.wallet.settings.language;
     app.wallet.settings.language = lang;
     let items = app.wallet.screen(&AndroidFacts(ANDROID_FLAGS));
@@ -171,13 +192,35 @@ fn draw(app: &mut App, lang: Lang, what: &str, found: &mut Found) -> Vec<String>
             .map(|text| format!("{what} {lang:?}: {text}")),
     );
     let wire = yw_engine::wire::model::encode_model(0, &items, lang);
+    yw_json::parse(&wire, &Limits::RESPONSE).unwrap()
+}
+
+/// `app`'s state drawn for Android in `lang`: its Windows words (into `found`) and every text of
+/// its wire model (returned).
+fn draw(app: &mut App, lang: Lang, what: &str, found: &mut Found) -> Vec<String> {
     let mut texts = Vec::new();
-    wire_texts(
-        &yw_json::parse(&wire, &Limits::RESPONSE).unwrap(),
-        "",
-        &mut texts,
-    );
+    wire_texts(&draw_wire(app, lang, what, found), "", &mut texts);
     texts
+}
+
+/// What a state holds in Korean before any English press: what the census's build wrote
+/// (notices, names; its English drawing's Korean) and `HELD_KOREAN`.
+fn held_korean(app: &mut App) -> BTreeSet<String> {
+    let mut held: BTreeSet<String> = HELD_KOREAN.map(str::to_owned).into();
+    let mut scratch = Found::default();
+    held.extend(
+        draw(app, Lang::En, "", &mut scratch)
+            .into_iter()
+            .filter(|text| has_hangul(text)),
+    );
+    held
+}
+
+/// The texts of an English drawing that fault the English pass: Korean the state did not hold.
+fn unheld<'a>(texts: &'a [String], held: &'a BTreeSet<String>) -> impl Iterator<Item = &'a String> {
+    texts
+        .iter()
+        .filter(|text| has_hangul(text) && !held.contains(*text))
 }
 
 /// The census's state after a Korean press (the census's own), drawn in both languages: the
@@ -199,12 +242,9 @@ fn visit_english(app: &mut App, what: &str, held: &BTreeSet<String>, found: &mut
         return;
     }
     let texts = draw(app, Lang::En, what, found);
-    found.korean.extend(
-        texts
-            .iter()
-            .filter(|text| has_hangul(text) && !held.contains(*text))
-            .map(|text| format!("{what}: {text}")),
-    );
+    found
+        .korean
+        .extend(unheld(&texts, held).map(|text| format!("{what}: {text}")));
     found.texts[1].extend(texts);
 }
 
@@ -229,15 +269,7 @@ fn census_pass() -> Found {
                     let mut found = Found::default();
                     let (mut app, _rx) = census.state(base);
                     visit_korean(&mut app, &base.name(), &mut found);
-                    // What the state holds in Korean before any English press: what the build
-                    // wrote (notices, names) and `HELD_KOREAN`.
-                    let mut held: BTreeSet<String> = HELD_KOREAN.map(str::to_owned).into();
-                    let mut scratch = Found::default();
-                    held.extend(
-                        draw(&mut app, Lang::En, "", &mut scratch)
-                            .into_iter()
-                            .filter(|text| has_hangul(text)),
-                    );
+                    let held = held_korean(&mut app);
                     drop(app);
                     for &id in ids {
                         let (mut app, _rx) = census.state(base);
@@ -297,13 +329,29 @@ fn census_states_drawn_for_android_use_no_windows_word() {
     // The scan sees the words: the lock screen drawn with the Android flags but Windows words
     // names S07's auto-lock line.
     let census = Census::new("android-control");
-    let (app, _rx) = census.state(Base::Locked);
+    let (mut app, _rx) = census.state(Base::Locked);
     let windows = AndroidFacts(PlatformFlags {
         wording: Wording::Windows,
         ..ANDROID_FLAGS
     });
     let items = app.wallet.screen(&windows);
     assert!(!yw_engine::wording::windows_texts(&items).is_empty());
+    // 2026-12-12 (A7-6 review): and the Korean check sees the texts. The same lock screen drawn in
+    // Korean shows Korean the English pass would fault (`unheld`, its rule, against the English
+    // drawing's `held_korean`), and no Korean of its wire model sits under a kind key, so a text
+    // key `wire_texts` stopped reading (renamed to a kind key, or texts sent another way) fails
+    // here instead of leaving the check above empty.
+    let held = held_korean(&mut app);
+    let mut scratch = Found::default();
+    let korean = draw(&mut app, Lang::Ko, "", &mut scratch);
+    assert!(unheld(&korean, &held).count() > 0, "{korean:#?}");
+    let mut hidden = Vec::new();
+    hangul_kind_words(
+        &draw_wire(&mut app, Lang::Ko, "", &mut scratch),
+        "",
+        &mut hidden,
+    );
+    assert!(hidden.is_empty(), "{hidden:#?}");
     drop(app);
 }
 
