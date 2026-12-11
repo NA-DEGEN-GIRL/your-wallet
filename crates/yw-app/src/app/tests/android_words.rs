@@ -7,9 +7,19 @@
 //! messages) are in the model too. S23 is left out: Android never enters it (its links are drawn
 //! only with `browser_extension`). The census's own goldens do not see this pass: it reads the
 //! state, and the Windows model each census observation builds is built after it.
+//!
+//! 2026-12-12 (A7-6, spec/14 §4, spec/15 §17 A7-6): every census press is also made once with
+//! the app language English, and that state's English drawing — every text of the wire model
+//! Java gets (`yw_engine::wire::model::encode_model`), not only the Windows words — shows no
+//! Korean but what the state held before the press (the census builds its states in Korean:
+//! their notices and names; the language card). `print_android_screen_texts` writes the
+//! both-language text dump of the same pass for review.
 
-use yw_core::lang::Lang;
+use std::collections::BTreeSet;
+
+use yw_core::lang::{Lang, has_hangul};
 use yw_engine::screen::facts::{PipeStatus, PlatformFlags, ScreenFacts, Wording};
+use yw_json::{Limits, Value};
 
 use super::s3_census::{Base, Census, EDIT_IDS};
 use super::{App, Screen};
@@ -112,43 +122,138 @@ fn command_ids() -> Vec<u16> {
     ids
 }
 
-/// The Windows words Android would show of `app`'s state, in both languages.
-fn windows_words(app: &mut App, what: &str, found: &mut Vec<String>) {
+/// The wire model's keys whose strings are kind words, not texts (`yw_engine::wire::model`).
+const KIND_KEYS: [&str; 8] = ["t", "k", "c", "f", "mark", "tone", "style", "bits"];
+
+/// Every text of a wire model value (what Java gets and draws), the kind words left out.
+fn wire_texts(value: &Value, key: &str, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) if !KIND_KEYS.contains(&key) && !text.is_empty() => {
+            out.push(text.clone());
+        }
+        Value::Array(values) => {
+            for value in values {
+                wire_texts(value, key, out);
+            }
+        }
+        Value::Object(object) => {
+            for (key, value) in object.iter() {
+                wire_texts(value, key, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What the census pass found.
+#[derive(Default)]
+struct Found {
+    /// Windows words Android would show (`<state> <lang>: <text>`).
+    windows: Vec<String>,
+    /// Korean in an English drawing that the state did not hold before the press
+    /// (`<state>: <text>`).
+    korean: Vec<String>,
+    /// Every text Java would get: the Korean drawings of the Korean presses and the English
+    /// drawings of the English presses, for the dump.
+    texts: [BTreeSet<String>; 2],
+}
+
+/// `app`'s state drawn for Android in `lang`: its Windows words (into `found`) and every text of
+/// its wire model (returned).
+fn draw(app: &mut App, lang: Lang, what: &str, found: &mut Found) -> Vec<String> {
+    let kept = app.wallet.settings.language;
+    app.wallet.settings.language = lang;
+    let items = app.wallet.screen(&AndroidFacts(ANDROID_FLAGS));
+    app.wallet.settings.language = kept;
+    found.windows.extend(
+        yw_engine::wording::windows_texts(&items)
+            .into_iter()
+            .map(|text| format!("{what} {lang:?}: {text}")),
+    );
+    let wire = yw_engine::wire::model::encode_model(0, &items, lang);
+    let mut texts = Vec::new();
+    wire_texts(
+        &yw_json::parse(&wire, &Limits::RESPONSE).unwrap(),
+        "",
+        &mut texts,
+    );
+    texts
+}
+
+/// The census's state after a Korean press (the census's own), drawn in both languages: the
+/// Windows words of both, the Korean drawing's texts for the dump.
+fn visit_korean(app: &mut App, what: &str, found: &mut Found) {
     if matches!(app.wallet.screen, Screen::Extension) {
         return;
     }
-    let kept = app.wallet.settings.language;
-    for lang in [Lang::Ko, Lang::En] {
-        app.wallet.settings.language = lang;
-        let items = app.wallet.screen(&AndroidFacts(ANDROID_FLAGS));
-        found.extend(
-            yw_engine::wording::windows_texts(&items)
-                .into_iter()
-                .map(|text| format!("{what} {lang:?}: {text}")),
-        );
-    }
-    app.wallet.settings.language = kept;
+    let texts = draw(app, Lang::Ko, what, found);
+    found.texts[0].extend(texts);
+    let _ = draw(app, Lang::En, what, found);
 }
 
-#[test]
-fn census_states_drawn_for_android_use_no_windows_word() {
+/// The state after an English press (the language set before it) drawn in English: its Windows
+/// words, its texts for the dump and the Korean it shows that the state held before the press
+/// (`held`: texts the census's build made in Korean, the data's names and the language card).
+fn visit_english(app: &mut App, what: &str, held: &BTreeSet<String>, found: &mut Found) {
+    if matches!(app.wallet.screen, Screen::Extension) {
+        return;
+    }
+    let texts = draw(app, Lang::En, what, found);
+    found.korean.extend(
+        texts
+            .iter()
+            .filter(|text| has_hangul(text) && !held.contains(*text))
+            .map(|text| format!("{what}: {text}")),
+    );
+    found.texts[1].extend(texts);
+}
+
+/// The Korean an English drawing of the census may show without a fault: the language card's
+/// words, the same in both languages, and the name of the census wallet's account, which the
+/// census made in Korean (spec/14 §1: an app-made name is stored in the language of the moment
+/// it is made, and is data from then on).
+const HELD_KOREAN: [&str; 3] = ["언어 · Language", "한국어", "계정 1"];
+
+/// Every census state and every state one census press away, drawn for Android: the census's
+/// Korean presses (both drawings) and, since 2026-12-12 (A7-6), the same presses made in English.
+fn census_pass() -> Found {
     let ids = command_ids();
     let bases: Vec<Base> = Base::ALL.iter().chain(&Base::ALT).copied().collect();
-    let found: Vec<String> = std::thread::scope(|scope| {
+    let parts: Vec<Found> = std::thread::scope(|scope| {
         let workers: Vec<_> = bases
             .iter()
             .map(|&base| {
                 let ids = &ids;
                 scope.spawn(move || {
                     let census = Census::new(&format!("android-{}", base.name()));
-                    let mut found = Vec::new();
+                    let mut found = Found::default();
                     let (mut app, _rx) = census.state(base);
-                    windows_words(&mut app, &base.name(), &mut found);
+                    visit_korean(&mut app, &base.name(), &mut found);
+                    // What the state holds in Korean before any English press: what the build
+                    // wrote (notices, names) and `HELD_KOREAN`.
+                    let mut held: BTreeSet<String> = HELD_KOREAN.map(str::to_owned).into();
+                    let mut scratch = Found::default();
+                    held.extend(
+                        draw(&mut app, Lang::En, "", &mut scratch)
+                            .into_iter()
+                            .filter(|text| has_hangul(text)),
+                    );
                     drop(app);
                     for &id in ids {
                         let (mut app, _rx) = census.state(base);
                         App::on_command(&mut app, id);
-                        windows_words(&mut app, &format!("{} {id}", base.name()), &mut found);
+                        visit_korean(&mut app, &format!("{} {id}", base.name()), &mut found);
+                        drop(app);
+                        census.guard();
+                        let (mut app, _rx) = census.state(base);
+                        app.wallet.settings.language = Lang::En;
+                        App::on_command(&mut app, id);
+                        visit_english(
+                            &mut app,
+                            &format!("{} {id} en", base.name()),
+                            &held,
+                            &mut found,
+                        );
                         drop(app);
                         census.guard();
                     }
@@ -158,10 +263,37 @@ fn census_states_drawn_for_android_use_no_windows_word() {
             .collect();
         workers
             .into_iter()
-            .flat_map(|worker| worker.join().unwrap())
+            .map(|worker| worker.join().unwrap())
             .collect()
     });
-    assert!(found.is_empty(), "{} texts: {found:#?}", found.len());
+    let mut found = Found::default();
+    for part in parts {
+        found.windows.extend(part.windows);
+        found.korean.extend(part.korean);
+        for (all, texts) in found.texts.iter_mut().zip(part.texts) {
+            all.extend(texts);
+        }
+    }
+    found
+}
+
+#[test]
+fn census_states_drawn_for_android_use_no_windows_word() {
+    let found = census_pass();
+    assert!(
+        found.windows.is_empty(),
+        "{} texts: {:#?}",
+        found.windows.len(),
+        found.windows
+    );
+    // 2026-12-12 (A7-6, spec/14 §4): a press made in English draws no Korean but what the state
+    // held before it (the census builds its states in Korean).
+    assert!(
+        found.korean.is_empty(),
+        "{} texts: {:#?}",
+        found.korean.len(),
+        found.korean
+    );
     // The scan sees the words: the lock screen drawn with the Android flags but Windows words
     // names S07's auto-lock line.
     let census = Census::new("android-control");
@@ -173,4 +305,27 @@ fn census_states_drawn_for_android_use_no_windows_word() {
     let items = app.wallet.screen(&windows);
     assert!(!yw_engine::wording::windows_texts(&items).is_empty());
     drop(app);
+}
+
+/// 2026-12-12 (A7-6, spec/14 §4, spec/15 §17 A7-6): the both-language text dump of the Android
+/// screens — every text Java would get for the census's states, one file per language
+/// (`ko.txt`, `en.txt`, sorted, each text once) in the folder `YW_ANDROID_TEXT_OUT`. Run on
+/// request with `--ignored --exact --nocapture`; the dump is read by a person, never committed.
+#[test]
+#[ignore = "writes the Android text dump for review (spec/14 §4)"]
+fn print_android_screen_texts() {
+    let out = std::path::PathBuf::from(std::env::var("YW_ANDROID_TEXT_OUT").unwrap());
+    let found = census_pass();
+    for (name, texts) in ["ko.txt", "en.txt"].into_iter().zip(&found.texts) {
+        let lines: Vec<String> = texts
+            .iter()
+            .map(|text| text.replace('\\', "\\\\").replace('\n', "\\n"))
+            .collect();
+        std::fs::write(out.join(name), lines.join("\n") + "\n").unwrap();
+    }
+    std::fs::write(
+        out.join("korean-in-english.txt"),
+        found.korean.join("\n") + "\n",
+    )
+    .unwrap();
 }

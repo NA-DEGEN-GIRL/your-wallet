@@ -440,7 +440,7 @@ final class ScreenView {
             case "bar": {
                 LinearLayout bar = column();
                 bar.addView(text(Json.string(item, "title"), 17, true, INK));
-                bar.addView(row(Json.list(item, "ctls")));
+                bar.addView(pairs(Json.list(item, "ctls")));
                 return bar;
             }
             case "badged": {
@@ -517,6 +517,39 @@ final class ScreenView {
             }
         }
         return stack;
+    }
+
+    /**
+     * A toolbar's controls two to a line at equal widths, a label wrapping inside its button (2026-12-12 A7-6, spec/15
+     * §17 A7-6: before, one scrolled line, on which the English main screen's last button, Lock, began off the screen
+     * and its Korean one was cut at the edge).
+     */
+    private LinearLayout pairs(List<?> ctls) {
+        LinearLayout pairs = column();
+        LinearLayout line = null;
+        for (Object ctl : ctls) {
+            View view = control(ctl);
+            if (view == null) {
+                continue;
+            }
+            if (line == null || line.getChildCount() == 2) {
+                line = new LinearLayout(context);
+                line.setOrientation(LinearLayout.HORIZONTAL);
+                pairs.addView(line, spaced());
+            }
+            line.addView(view, half());
+        }
+        if (line != null && line.getChildCount() == 1) {
+            line.addView(new Space(context), half());
+        }
+        return pairs;
+    }
+
+    private LinearLayout.LayoutParams half() {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        params.leftMargin = dp(2);
+        params.rightMargin = dp(2);
+        return params;
     }
 
     /** Small controls side by side, scrolled when they do not fit. */

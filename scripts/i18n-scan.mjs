@@ -4,6 +4,9 @@
 // 있어야 한다. 아직 옮기지 않은 파일은 scripts/i18n-allowlist.txt에 적고(3단계에서 비운다),
 // 목록에 있는데 더는 한글 리터럴이 없는 파일도 실패로 본다(목록이 줄어들기만 하게).
 // 주석, #[cfg(test)] 항목(모듈·선언·단일 항목), tests 파일은 보지 않는다.
+// (2026-12-12 A7-6, spec/14 §1·§4) Android: Java 쪽은 고정 문구를 갖지 않는다 — 지갑의 Java가 글 호출(setText·drawText·
+// 알림·프롬프트 …)에 글자 있는 리터럴을 바로 넘기면 위반, 리소스의 글은 app_name 하나뿐, 페이지 다리 자산의 원본
+// android/bridge와 실험실 앱 android/testapps에도 한글이 없다.
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -17,9 +20,25 @@ const HANGUL = /[ᄀ-ᇿ㄰-㆏ꥠ-꥿가-힯ힰ-퟿]/u;
 // only in res/values-ko/strings.xml (the manifest label, the one exception; spec/14 §1). (2026-11-25 A2-3 review: every
 // .xml under android/app/src is checked, the manifest included, and a manifest label must name a string resource;
 // before, only res/ was checked, so a Hangul or literal android:label in AndroidManifest.xml passed.)
+// (2026-12-12 A7-6, spec/14 §1·§4, spec/15 §3.3: the page bridge asset's source android/bridge (fixed English like
+// extension/src; the asset itself is assembled from it and extension/src by scripts/android-bridge.mjs) and the emulator
+// lab apps android/testapps (no Hangul at all: they are English lab tools, never in the wallet APK — check-android-deps.mjs
+// apk — so their literal labels, the bidi one included, are not the wallet's label rule's business) are scanned too; the
+// wallet's Java passes no literal word to a text call (javaTextViolations), its resources hold no text but app_name
+// (androidXmlViolations).)
 const ROOTS = ["crates/yw-core/src", "crates/yw-platform/src", "crates/yw-engine/src", "crates/yw-app/src", "crates/yw-android/src",
-  "extension/src", "android/app/src"];
+  "extension/src", "android/app/src", "android/bridge", "android/testapps"];
 const ANDROID_LABEL_KO = "android/app/src/main/res/values-ko/strings.xml";
+const ANDROID_MAIN_JAVA = "android/app/src/main/java/";
+const ANDROID_TESTAPPS = "android/testapps/";
+// The Java and Android calls whose arguments a person sees (views, prompts, notifications, toasts, accessibility, the
+// canvas). A literal with a letter directly among their arguments (not inside a nested call such as texts.get("GO"))
+// is a fixed text of the Java side.
+const JAVA_TEXT_CALLS = ["setText", "setHint", "setTitle", "setSubtitle", "setDescription", "setNegativeButton",
+  "setNegativeButtonText", "setPositiveButton", "setNeutralButton", "setMessage", "setContentTitle", "setContentText",
+  "setSubText", "setTicker", "setContentDescription", "setTooltipText", "setStateDescription", "setPaneTitle",
+  "setAccessibilityPaneTitle", "setError", "setLabel", "setPrompt", "makeText", "drawText", "NotificationChannel"];
+const LETTER = /\p{L}/u;
 const CATALOGUE_MACROS = ["texts!", "rules!"];
 // The language card shows the first two in both languages (spec/14 §1); the last two are font
 // measurement probes, never shown.
@@ -207,17 +226,80 @@ export function violations(text, rust) {
   });
 }
 
+// 2026-12-12 (A7-6, spec/14 §1, spec/15 §3.3 N24): the literals with a letter passed directly to a text call of the
+// wallet's Java (JAVA_TEXT_CALLS): `setText("OK")`, `drawText("abc", …)` or `setTitle(on ? "On" : t)` are fixed texts;
+// `setText(texts.get("GO"))` (a catalogue key inside a nested call), `setText("")` and `drawText(n + ".", …)` are not.
+// Comments are skipped. What this cannot see — a word kept in a constant and passed by name — is left to review; the
+// keyboard's key marks (`KeyLayout.label`: the character itself, ⇧ ⌫ ⏎ ␣, 123 abc #+=) are returned, never passed.
+export function javaTextViolations(text) {
+  const { literals, comments } = lex(text, false);
+  const skipped = (at) => comments.some(([begin, end]) => at >= begin && at < end)
+    || literals.some(({ start, end }) => at > start && at < end);
+  const out = [];
+  const call = new RegExp(`\\b(${JAVA_TEXT_CALLS.join("|")})\\s*\\(`, "gu");
+  for (let match = call.exec(text); match !== null; match = call.exec(text)) {
+    if (skipped(match.index)) {
+      continue;
+    }
+    const open = match.index + match[0].length - 1;
+    // The argument list's end and the literals at depth 1 (not inside a nested call or bracket).
+    let depth = 0;
+    let cursor = open;
+    const direct = [];
+    for (; cursor < text.length; cursor += 1) {
+      const literal = literals.find(({ start }) => start === cursor);
+      if (literal !== undefined) {
+        if (depth === 1) {
+          direct.push(literal);
+        }
+        cursor = literal.end - 1;
+        continue;
+      }
+      const character = text[cursor];
+      if (character === "(" || character === "[" || character === "{") {
+        depth += 1;
+      } else if (character === ")" || character === "]" || character === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          break;
+        }
+      }
+    }
+    for (const literal of direct) {
+      if (LETTER.test(literal.value)) {
+        out.push({ value: `${match[1]}(… "${literal.value}" …)` });
+      }
+    }
+  }
+  return out;
+}
+
 // Problems of one Android XML file (repository-relative `rel`): Hangul anywhere but the Korean label resource, and an
-// android:label that is not a string resource (spec/15 §3.3 N24, spec/14 §1).
+// android:label that is not a string resource (spec/15 §3.3 N24, spec/14 §1). (2026-12-12 A7-6: also any other string
+// resource than app_name, any plurals or string-array, and any text attribute — android:text, hint, title, summary,
+// description, contentDescription, tooltipText, subtitle — of the wallet's XML; the lab apps' XML only for Hangul.)
 export function androidXmlViolations(rel, text) {
   const out = [];
   if (rel !== ANDROID_LABEL_KO && HANGUL.test(text)) {
     const line = text.split("\n").find((candidate) => HANGUL.test(candidate)) ?? "";
     out.push({ count: [...text].filter((character) => HANGUL.test(character)).length, first: line.trim() });
   }
+  if (rel.startsWith(ANDROID_TESTAPPS)) {
+    return out;
+  }
   for (const match of text.matchAll(/android:label\s*=\s*"([^"]*)"/gu)) {
     if (!/^@string\/\w+$/u.test(match[1])) {
       out.push({ count: 1, first: `android:label="${match[1]}" is not a string resource` });
+    }
+  }
+  const attribute = /android:(text|hint|title|summary|description|contentDescription|tooltipText|subtitle)\s*=\s*"([^"]*)"/gu;
+  for (const match of text.matchAll(attribute)) {
+    out.push({ count: 1, first: `android:${match[1]}="${match[2]}" is a fixed text` });
+  }
+  for (const match of text.matchAll(/<(string-array|plurals|string)(?=[\s>/])([^>]*)>/gu)) {
+    const name = /\bname\s*=\s*"([^"]*)"/u.exec(match[2])?.[1] ?? "";
+    if (match[1] !== "string" || name !== "app_name") {
+      out.push({ count: 1, first: `<${match[1]} name="${name}"> is a text resource other than app_name` });
     }
   }
   return out;
@@ -235,14 +317,18 @@ export function scan(repositoryRoot) {
       continue;
     }
     if (rel.endsWith(".xml")) {
-      if (rel.startsWith("android/app/src/")) {
+      if (rel.startsWith("android/app/src/") || rel.startsWith(ANDROID_TESTAPPS)) {
         for (const found of androidXmlViolations(rel, readFileSync(path, "utf8"))) {
           offending.push({ path: rel, ...found });
         }
       }
       continue;
     }
-    const found = violations(readFileSync(path, "utf8"), rel.endsWith(".rs"));
+    const text = readFileSync(path, "utf8");
+    const found = violations(text, rel.endsWith(".rs"));
+    if (rel.startsWith(ANDROID_MAIN_JAVA) && rel.endsWith(".java")) {
+      found.push(...javaTextViolations(text));
+    }
     if (found.length > 0) {
       offending.push({ path: rel, count: found.length, first: found[0].value });
     }
@@ -369,7 +455,7 @@ export function check(repositoryRoot) {
   const problems = [];
   for (const { path, count, first } of offending) {
     if (!allow.has(path)) {
-      problems.push(`${path}: 카탈로그 밖 한글 리터럴 ${count}개 (예: "${first.slice(0, 40)}")`);
+      problems.push(`${path}: 카탈로그 밖 문구(한글 리터럴, Java 고정 문구, 리소스 문구) ${count}개 (예: "${first.slice(0, 40)}")`);
     }
   }
   const found = new Set(offending.map(({ path }) => path));

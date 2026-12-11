@@ -1089,6 +1089,10 @@ test("the lab script uses the SDK's adb with the one-device server, a private po
   const port = /\$ServerPort\s*=\s*(\d+)/u.exec(code);
   const scan = /ADB_LOCAL_TRANSPORT_MAX_PORT\s*=\s*"(\d+)"/u.exec(code);
   assert.ok(Number(port[1]) > Number(scan[1]) && Number(port[1]) !== 5_037, "the server port is outside adb's emulator scan");
+  // 2026-12-12 A7-6 (spec/09 §2.6): the scan ends at the lab emulator's own adb port, so an emulator above it (another
+  // project's on 5590) is not seen by the lab's server.
+  const emulator = /\$EmulatorPort\s*=\s*(\d+)/u.exec(code);
+  assert.equal(Number(scan[1]), Number(emulator[1]) + 1, "adb's emulator scan ends at the lab emulator's adb port");
   // The app is started only right after the cut-off proof.
   const start = code.indexOf("'am', 'start'");
   assert.ok(start > 0 && code.lastIndexOf("Assert-CutOff", start) > code.lastIndexOf("\nfunction ", start), "am start only after Assert-CutOff in the same function");

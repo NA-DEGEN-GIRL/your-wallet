@@ -173,7 +173,9 @@ pub mod text {
         FROM_PASTE = "붙여넣기" / "pasted";
         FROM_TYPED = "직접 입력" / "typed";
         FROM_BROWSER = "앱 내 브라우저의 페이지" / "a page of the in-app browser";
-        FROM_OTHER_APP = "다른 앱이 열었습니다" / "Another app opened it";
+        /// (2026-12-12 A7-6: the English is a lower-case phrase like its neighbours, as it ends
+        /// `HELD_LINE`; before, "Another app opened it".)
+        FROM_OTHER_APP = "다른 앱이 열었습니다" / "opened by another app";
         FROM_CAMERA = "QR 스캔" / "QR scan";
         /// The notice after a link was received: nothing is connected yet.
         RECEIVED = "연결 주소를 받았습니다. 연결하려면 '연결'을 누르세요. 받기만 해서는 연결되지 않습니다."

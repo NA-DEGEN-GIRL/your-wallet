@@ -44,7 +44,11 @@ $AdbExe = Join-Path $LabSdk "platform-tools\adb.exe"
 $EmulatorExe = Join-Path $LabSdk "emulator\emulator.exe"
 $ServerPort = 5737
 $MockPort = 18443
-$EmulatorPort = 5600
+# 2026-12-12 A7-6(spec/09 §2.6): 5580(전에는 5600). adb 서버는 5555부터 ADB_LOCAL_TRANSPORT_MAX_PORT까지의 에뮬레이터를 찾으므로
+# 그 끝을 이 에뮬레이터의 adb 포트(5581)로 두어, 5582 위에서 도는 남의 에뮬레이터(2026-12-12 다른 프로젝트의 5590)는 서버에
+# 보이지 않는다 — 전에는 끝이 5683이라 그것이 보여 장치 검사가 실험실을 멈췄다(A7-5). 5554–5580의 다른 에뮬레이터는 여전히 보이고
+# 장치 검사가 멈춘다.
+$EmulatorPort = 5580
 $Serial = "emulator-$EmulatorPort"
 $GuestDir = "/data/local/tmp/ywlab"
 # AVD 이름(중립) = 이미지, 기기 틀. 이미지는 android-sdk-license 하나로 받는 것만(API 31 google_apis는 preview 약관이라 default).
@@ -69,7 +73,7 @@ $env:ANDROID_HOME = $LabSdk
 $env:ANDROID_USER_HOME = Join-Path $LabTools "android-home"
 $env:ANDROID_AVD_HOME = Join-Path $LabTools "android-home\avd"
 $env:ANDROID_ADB_SERVER_PORT = "$ServerPort"
-$env:ADB_LOCAL_TRANSPORT_MAX_PORT = "5683"
+$env:ADB_LOCAL_TRANSPORT_MAX_PORT = "5581"
 $env:ADB_MDNS = "0"
 $env:ADB_MDNS_AUTO_CONNECT = "0"
 $env:ADB_USB = "0"
