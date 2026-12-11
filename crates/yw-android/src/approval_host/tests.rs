@@ -437,6 +437,9 @@ fn an_open_waits_for_a_secret_window_and_the_background() {
 
     // In the background: a new open waits for the front.
     let mut lab = Lab::new();
+    // 2026-12-11 A7-4 review: an unlocked wallet's meta, so the background time is its default
+    // minute (unlocked with no meta it is 0).
+    lab.host.wallet_mut().meta = Some(yw_engine::meta::Meta::default());
     let _ = lab.send(r#"{"t":"life","e":"back"}"#);
     let frames = lab.ask();
     assert!(!kinds(&frames).contains(&"a_open".to_owned()), "{frames:?}");
@@ -1337,6 +1340,9 @@ fn a_ready_under_a_later_secret_window_or_the_background_waits_again() {
 
     // The app goes to the background after the `a_open`.
     let mut lab = Lab::new();
+    // 2026-12-11 A7-4 review: an unlocked wallet's meta, so the background time is its default
+    // minute (unlocked with no meta it is 0).
+    lab.host.wallet_mut().meta = Some(yw_engine::meta::Meta::default());
     let _ = lab.ask();
     let shown = lab.shown().unwrap();
     let _ = lab.send(r#"{"t":"life","e":"back"}"#);

@@ -470,19 +470,25 @@ impl UiHost {
     }
 
     /// The background time before the lock now: a test's, else the wallet's setting (2026-12-11
-    /// A7-4; [`crate::away::BACKGROUND_LOCK_MS`] while the wallet has no meta).
+    /// A7-4; [`crate::away::BACKGROUND_LOCK_MS`] while the wallet is locked, 0 while it may hold
+    /// secrets with no meta, since the A7-4 review).
     ///
     /// While the system's document picker of a log export the person asked for in the last
     /// [`LOG_PICK_WINDOW_MS`] is open, at least [`LOG_PICK_MS`]: the picker is another app's
     /// Activity, so the app counts as in the background, and with `바로` the wallet would lock
     /// before the pick came back and the export could never be written (spec/15 §5.1, §5.4).
+    /// 2026-12-11 A7-4 review: only while the wallet still waits for that export
+    /// (`Wallet::log_export_waiting`: unlocked, not answered), and a lock ends the shell's state
+    /// ([`Self::lock`]); before, the shell's `Asked` alone held the minute for 5 minutes, also
+    /// after a lock and a new unlock, or when Java's answer never came.
     fn background_ms(&self) -> u64 {
         let set = self
             .background_ms
             .unwrap_or_else(|| self.wallet.background_lock_ms());
         match self.log_export {
             LogExportState::Asked { at }
-                if self.wallet.clock.now_ms().saturating_sub(at) < LOG_PICK_WINDOW_MS =>
+                if self.wallet.clock.now_ms().saturating_sub(at) < LOG_PICK_WINDOW_MS
+                    && self.wallet.log_export_waiting() =>
             {
                 set.max(LOG_PICK_MS)
             }
@@ -1102,6 +1108,16 @@ impl UiHost {
         // and the camera scanner.
         self.pairing.clear(self.clip);
         self.scan.close(self.clip, &mut self.frames);
+        // 2026-12-11 A7-4 review (spec/15 §5.1, §18 123 (3)): and the log export the wallet
+        // forgets: a pick held or still to come is let go (Java removes the document the picker
+        // made), and the background time is the setting again (before, the shell stayed `Asked`
+        // and held the picker's minute after the lock, for up to 5 minutes). A write already let
+        // go runs to its end, which is dropped.
+        if matches!(self.log_export, LogExportState::Asked { .. }) {
+            self.frames
+                .push(frame(vec![("t", text("log_export_drop"))]));
+        }
+        self.log_export = LogExportState::Idle;
         let vault_present = self.wallet.lock_steps(reason);
         self.wallet.lock_after_wait(vault_present);
         self.drain();

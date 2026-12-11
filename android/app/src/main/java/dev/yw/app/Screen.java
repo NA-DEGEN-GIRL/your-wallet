@@ -334,11 +334,14 @@ final class Screen {
      */
     /**
      * The picker of the log export ended (2026-12-11 A7-4): {@code place} is the document picked, null when it was closed
-     * with none. A pick no export waits for (the process was started again meanwhile) is let go without a word.
+     * with none. A pick no export waits for (the process was started again meanwhile, or Rust let the export go) is
+     * removed and answered {@code cancel}, which Rust drops when it waits for none (2026-12-11 A7-4 review: before, no
+     * answer, and Rust could stay waiting for one).
      */
     static void logPicked(android.net.Uri place) {
         if (exportFiles == null) {
             removeDocument(place);
+            send(LogExport.answer("cancel"));
             return;
         }
         if (place == null) {
@@ -574,6 +577,9 @@ final class Screen {
                 List<String> files = LogExport.files(frame);
                 String name = Json.string(frame, "name");
                 exportFiles = null;
+                // 2026-12-11 A7-4 review: a document picked for an earlier ask (a second press) is removed, as a drop
+                // does; before, it stayed empty in the person's folder.
+                removeDocument(exportPlace);
                 exportPlace = null;
                 if (files != null && LogExport.plainName(name) && shown != null && shown.pickLogPlace(name)) {
                     exportFiles = files;

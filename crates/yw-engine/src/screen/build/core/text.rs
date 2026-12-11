@@ -485,9 +485,10 @@ yw_core::texts! {
     BACKGROUND_LOCK_NOW = "바로" / "At once";
     /// A background lock choice: {0} minutes.
     BACKGROUND_LOCK_MIN(1) = "{0}분" / "{0} min";
-    /// The background lock time's help (spec/15 §5.4: what 0 costs).
-    BACKGROUND_LOCK_HELP = "앱에서 홈 화면이나 다른 앱으로 간 뒤 이 시간이 지나면 지갑을 잠급니다(기본 1분). 지갑의 승인·비밀·브라우저 화면 사이를 오가는 것은 떠난 것이 아닙니다. '바로'는 다른 앱을 잠깐 볼 때마다 비밀번호를 다시 묻게 되므로, 짧은 비밀번호를 고르게 되지 않도록 조심하세요. 잠금이 풀린 동안에만 바꿀 수 있습니다."
-        / "Locks the wallet once this time has passed after you go to the home screen or another app (default 1 min). Moving between the wallet's approval, secret and browser screens is not leaving. 'At once' asks for the password again every time you glance at another app, so take care not to choose a short password because of it. It can be changed only while unlocked.";
+    /// The background lock time's help (spec/15 §5.4: what 0 costs; since the 2026-12-11 A7-4
+    /// review also that a wallet still visible in split screen or a desktop window was not left).
+    BACKGROUND_LOCK_HELP = "앱에서 홈 화면이나 다른 앱으로 간 뒤 이 시간이 지나면 지갑을 잠급니다(기본 1분). 지갑의 승인·비밀·브라우저 화면 사이를 오가는 것은 떠난 것이 아닙니다. '바로'는 다른 앱을 잠깐 볼 때마다 비밀번호를 다시 묻게 되므로, 짧은 비밀번호를 고르게 되지 않도록 조심하세요. 분할 화면이나 데스크톱 창에서 지갑이 아직 보이면 떠난 것이 아니라서, 그동안은 유휴 잠금과 화면 꺼짐 잠금만 지갑을 잠급니다. 잠금이 풀린 동안에만 바꿀 수 있습니다."
+        / "Locks the wallet once this time has passed after you go to the home screen or another app (default 1 min). Moving between the wallet's approval, secret and browser screens is not leaving. 'At once' asks for the password again every time you glance at another app, so take care not to choose a short password because of it. While the wallet is still visible in split screen or a desktop window you have not left it, so only the idle and screen-off locks apply then. It can be changed only while unlocked.";
     /// The device protection card (2026-12-11 A7-4, spec/15 §1.1; Android only).
     PROTECTION_TITLE = "기기 보호" / "Device protection";
     /// Field.

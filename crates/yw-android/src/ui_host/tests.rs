@@ -648,6 +648,9 @@ fn the_screen_off_tells_the_relay_the_lock_first() {
 #[test]
 fn the_background_lock_is_checked_before_drawing() {
     let (mut host, clock) = unlocked_host();
+    // 2026-12-11 A7-4 review: an unlocked wallet's meta, so the background time is its default
+    // minute (unlocked with no meta it is 0).
+    host.wallet_mut().meta = Some(yw_engine::meta::Meta::default());
     at(&clock, 1_000);
     let (_, frames) = host.on_wire_input(br#"{"t":"life","e":"back"}"#).unwrap();
     assert_eq!(
@@ -685,6 +688,9 @@ fn the_background_lock_is_checked_before_drawing() {
 #[test]
 fn the_wake_locks_in_the_background() {
     let (mut host, clock) = unlocked_host();
+    // 2026-12-11 A7-4 review: an unlocked wallet's meta, so the background time is its default
+    // minute (unlocked with no meta it is 0).
+    host.wallet_mut().meta = Some(yw_engine::meta::Meta::default());
     at(&clock, 0);
     let _ = host.on_wire_input(br#"{"t":"life","e":"back"}"#).unwrap();
     at(&clock, 1_000);
@@ -1737,6 +1743,24 @@ fn the_background_time_is_the_setting() {
     let (mut host, _clock) = browser_host_at();
     let _ = core_press(&mut host, CorePress::BackgroundLock(3));
     assert_eq!(host.wallet().meta.as_ref().unwrap().background_lock_min, 1);
+    // 2026-12-11 A7-4 review: unlocked with no meta (not read yet, T-META-FAILED or E-VLT-006's
+    // choice) the time is the strictest, 0, whatever was set; before, the default minute.
+    let (mut host, clock) = browser_host_at();
+    let _ = core_press(&mut host, CorePress::BackgroundLock(10));
+    host.wallet_mut().meta = None;
+    assert_eq!(host.wallet().background_lock_ms(), 0);
+    at(&clock, 5_000);
+    let (_, frames) = host.on_wire_input(br#"{"t":"life","e":"back"}"#).unwrap();
+    assert_eq!(
+        texts(&frames).last().map(String::as_str),
+        Some(r#"{"t":"wake","ms":500}"#)
+    );
+    at(&clock, 5_500);
+    let _ = host.on_wire_input(super::WAKE_INPUT).unwrap();
+    assert_eq!(host.wallet().mode, AppMode::Locked);
+    // On its way to unlocked too (the meta is read only after the unlock).
+    host.wallet_mut().mode = AppMode::BackupPending;
+    assert_eq!(host.wallet().background_lock_ms(), 0);
 }
 
 /// 2026-12-11 A7-4 (spec/15 §5.1): `로그 내보내기` asks Java for the picker with the log files,
@@ -1793,18 +1817,47 @@ fn the_log_export_is_written_only_while_unlocked() {
         Some(r#"{"t":"wake","ms":500}"#)
     );
     let _ = host.on_wire_input(br#"{"t":"life","e":"front"}"#).unwrap();
-    // A lock while the picker is open lets the pick go.
+    // A lock while the picker is open lets the pick go (2026-12-11 A7-4 review: at the lock, so
+    // Java removes the document now or when the pick comes back; before, only when it came back),
+    // and the pick's or Java's cancel that comes after it is dropped.
     let _ = core_press(&mut host, CorePress::ExportLog);
     host.lock(yw_engine::wallet::lock::LockReason::Manual);
-    let _ = host.take_frames();
+    let frames = texts(&host.take_frames());
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame == r#"{"t":"log_export_drop"}"#),
+        "{frames:?}"
+    );
     let (_, frames) = host.on_wire_input(super::LOG_PICKED_INPUT).unwrap();
-    assert_eq!(texts(&frames), [r#"{"t":"log_export_drop"}"#]);
+    assert!(frames.is_empty(), "{frames:?}");
+    let (_, frames) = host.on_wire_input(super::LOG_CANCELLED_INPUT).unwrap();
+    assert!(frames.is_empty(), "{frames:?}");
     // Locked: the press asks nothing.
     let frames = core_press(&mut host, CorePress::ExportLog);
     assert!(
         !frames.iter().any(|frame| frame.contains("log_export")),
         "{frames:?}"
     );
+    // Unlocked again within the picker's 5 minutes: `바로` holds, the picker's minute ended with
+    // the lock (2026-12-11 A7-4 review: before, it held about 60 s).
+    {
+        let wallet = host.wallet_mut();
+        wallet.mode = AppMode::Unlocked {
+            alt_passphrase: false,
+        };
+        wallet.meta = Some(yw_engine::meta::Meta {
+            background_lock_min: 0,
+            ..yw_engine::meta::Meta::default()
+        });
+    }
+    at(&clock, 50_000);
+    let (_, frames) = host.on_wire_input(br#"{"t":"life","e":"back"}"#).unwrap();
+    assert_eq!(
+        texts(&frames).last().map(String::as_str),
+        Some(r#"{"t":"wake","ms":500}"#)
+    );
+    let _ = host.on_wire_input(br#"{"t":"life","e":"front"}"#).unwrap();
     // A cancelled picker says nothing; a failed one says so.
     let (mut host, _clock) = browser_host_at();
     let _ = core_press(&mut host, CorePress::ExportLog);

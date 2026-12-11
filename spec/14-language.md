@@ -2126,7 +2126,7 @@
 | BACKGROUND_LOCK_LABEL | 앱을 떠난 뒤 잠금 | Lock after leaving the app |
 | BACKGROUND_LOCK_NOW | 바로 | At once |
 | BACKGROUND_LOCK_MIN | {0}분 | {0} min |
-| BACKGROUND_LOCK_HELP | 앱에서 홈 화면이나 다른 앱으로 간 뒤 이 시간이 지나면 지갑을 잠급니다(기본 1분). 지갑의 승인·비밀·브라우저 화면 사이를 오가는 것은 떠난 것이 아닙니다. '바로'는 다른 앱을 잠깐 볼 때마다 비밀번호를 다시 묻게 되므로, 짧은 비밀번호를 고르게 되지 않도록 조심하세요. 잠금이 풀린 동안에만 바꿀 수 있습니다. | Locks the wallet once this time has passed after you go to the home screen or another app (default 1 min). Moving between the wallet's approval, secret and browser screens is not leaving. 'At once' asks for the password again every time you glance at another app, so take care not to choose a short password because of it. It can be changed only while unlocked. |
+| BACKGROUND_LOCK_HELP | 앱에서 홈 화면이나 다른 앱으로 간 뒤 이 시간이 지나면 지갑을 잠급니다(기본 1분). 지갑의 승인·비밀·브라우저 화면 사이를 오가는 것은 떠난 것이 아닙니다. '바로'는 다른 앱을 잠깐 볼 때마다 비밀번호를 다시 묻게 되므로, 짧은 비밀번호를 고르게 되지 않도록 조심하세요. 분할 화면이나 데스크톱 창에서 지갑이 아직 보이면 떠난 것이 아니라서, 그동안은 유휴 잠금과 화면 꺼짐 잠금만 지갑을 잠급니다. 잠금이 풀린 동안에만 바꿀 수 있습니다. | Locks the wallet once this time has passed after you go to the home screen or another app (default 1 min). Moving between the wallet's approval, secret and browser screens is not leaving. 'At once' asks for the password again every time you glance at another app, so take care not to choose a short password because of it. While the wallet is still visible in split screen or a desktop window you have not left it, so only the idle and screen-off locks apply then. It can be changed only while unlocked. |
 | PROTECTION_TITLE | 기기 보호 | Device protection |
 | PROTECTION_TIER | 보호 등급 | Protection tier |
 | PROTECTION_TIER_VALUE | {0} (Android API {1}) | {0} (Android API {1}) |

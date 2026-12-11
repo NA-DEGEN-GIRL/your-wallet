@@ -5334,16 +5334,21 @@ impl Wallet {
 
 impl Wallet {
     /// The background lock time in milliseconds (2026-12-11 A7-4, spec/15 §5.4): the sealed meta's
-    /// `android_background_lock` minutes, the default minute without a meta (a locked wallet has
+    /// `android_background_lock` minutes. Without a meta: 0, the strictest, while the wallet may
+    /// hold secrets (`AppMode::holds_secrets`: unlocked or on its way, and the meta not read yet,
+    /// unreadable (T-META-FAILED) or set aside (E-VLT-006)), else the default minute (locked:
     /// nothing to lock). The Android shell reads it at each `life back`, wake and `life front`.
+    ///
+    /// 2026-12-11 A7-4 review: before, the default minute also while unlocked with no meta, so a
+    /// person who chose `바로` waited a minute while the meta was unreadable — which the same-UID
+    /// `:browser` can cause by damaging `meta.ywm` (spec/15 §18 123 (1): never read wider).
     #[must_use]
     pub fn background_lock_ms(&self) -> u64 {
-        let minutes = self
-            .meta
-            .as_ref()
-            .map_or(crate::meta::BACKGROUND_LOCK_DEFAULT_MIN, |meta| {
-                meta.background_lock_min
-            });
+        let minutes = match self.meta.as_ref() {
+            Some(meta) => meta.background_lock_min,
+            None if self.mode.holds_secrets() => 0,
+            None => crate::meta::BACKGROUND_LOCK_DEFAULT_MIN,
+        };
         u64::from(minutes).saturating_mul(60_000)
     }
 
