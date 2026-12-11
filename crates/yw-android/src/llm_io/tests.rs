@@ -129,8 +129,8 @@ fn the_explanation_request_is_exactly_the_engines() {
     assert_eq!(broker.waiting(), 0);
 }
 
-/// D8 (spec/15 §12, §18 57): a loopback `http://` endpoint gets no transport, so nothing reaches
-/// the broker.
+/// D8 (spec/15 §12, §18 57): a loopback `http://` endpoint, and (2026-12-12 A7-5 review) an
+/// `https://` one naming this device, gets no transport, so nothing reaches the broker.
 #[test]
 fn a_loopback_endpoint_gets_no_transport() {
     let broker = broker();
@@ -142,6 +142,17 @@ fn a_loopback_endpoint_gets_no_transport() {
     ] {
         let endpoint = EndpointUrl::parse(text).unwrap();
         assert!(matches!(endpoint, EndpointUrl::Loopback(_)), "{text}");
+        assert!(llm(&endpoint).is_none(), "{text}");
+    }
+    // 2026-12-12 A7-5 review: nor an `https://` endpoint whose host names this device.
+    for text in [
+        "https://localhost:8443/v1/chat/completions",
+        "https://127.0.0.1:8443/v1/chat/completions",
+        "https://[::1]:8443/v1/chat/completions",
+        "https://127.1/v1/chat/completions",
+    ] {
+        let endpoint = EndpointUrl::parse(text).unwrap();
+        assert!(matches!(endpoint, EndpointUrl::Https(_)), "{text}");
         assert!(llm(&endpoint).is_none(), "{text}");
     }
     assert_eq!(broker.waiting(), 0);

@@ -253,9 +253,20 @@ pub const fn error_of(error: IoError) -> HttpError {
 pub struct HttpIo<'b> {
     broker: &'b IoBroker,
     timeouts: Timeouts,
-    /// Whether the requests are the in-app browser's page reads (2026-12-05 A4-7 review:
-    /// `IoBroker::request_http_page`, behind the wallet's own).
-    pages: bool,
+    /// Whose requests these are: the wallet's, the in-app browser's page reads (2026-12-05 A4-7
+    /// review: `IoBroker::request_http_page`, behind the wallet's own) or the AI explanation's
+    /// (2026-12-12 A7-5 review: `IoBroker::request_http_llm`, behind the wallet's own; before, a
+    /// `pages` flag).
+    share: Share,
+}
+
+/// Whose requests an [`HttpIo`] sends: which of the broker's HTTP queues they wait in
+/// (2026-12-12 A7-5 review).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Share {
+    Wallet,
+    Pages,
+    Llm,
 }
 
 impl fmt::Debug for HttpIo<'_> {
@@ -274,7 +285,7 @@ impl<'b> HttpIo<'b> {
         Self {
             broker,
             timeouts,
-            pages: false,
+            share: Share::Wallet,
         }
     }
 
@@ -286,7 +297,19 @@ impl<'b> HttpIo<'b> {
         Self {
             broker,
             timeouts,
-            pages: true,
+            share: Share::Pages,
+        }
+    }
+
+    /// The client of the AI explanation (2026-12-12 A7-5 review, spec/15 §18 125 (7),
+    /// `crate::llm_io`): its requests wait in the broker's AI queue and hold at most
+    /// `crate::io_request::HTTP_LLM_POOL` of Java's pool places, behind the wallet's requests.
+    #[must_use]
+    pub const fn llm(broker: &'b IoBroker, timeouts: Timeouts) -> Self {
+        Self {
+            broker,
+            timeouts,
+            share: Share::Llm,
         }
     }
 
@@ -306,12 +329,11 @@ impl<'b> HttpIo<'b> {
         let max_response = max_response.min(MAX_RESPONSE_CAP);
         let frame = encode_request(method, &self.timeouts, url, headers, body, max_response)?;
         let total = Duration::from_millis(self.timeouts.total_ms());
-        let answer = if self.pages {
-            self.broker
-                .request_http_page(&frame, answer_max(max_response), total)
-        } else {
-            self.broker
-                .request_http(&frame, answer_max(max_response), total)
+        let limit = answer_max(max_response);
+        let answer = match self.share {
+            Share::Wallet => self.broker.request_http(&frame, limit, total),
+            Share::Pages => self.broker.request_http_page(&frame, limit, total),
+            Share::Llm => self.broker.request_http_llm(&frame, limit, total),
         }
         .map_err(error_of)?;
         decode_answer(&answer, max_response).ok_or(HttpError::Os(os::PROTOCOL))

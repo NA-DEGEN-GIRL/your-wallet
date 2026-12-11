@@ -2,7 +2,8 @@
 //! §1 13, §12, §18 57, D8; `Services::loopback_ai` `false`, Android): `저장` refuses a loopback
 //! (or any invalid) endpoint with the fixed text, a loopback endpoint already in the settings (a
 //! `settings.json` written outside the app) starts no worker, sends no connection test and cannot
-//! be turned on, and the status says it is not used. With the feature off nothing calls the
+//! be turned on, and the status says it is not used (since the A7-5 review, the same day: why,
+//! and an `https://` endpoint naming this device the same way). With the feature off nothing calls the
 //! transport factory. Windows (`loopback_ai` `true`) keeps the loopback endpoint as before. The
 //! wallet alone: no window, file or network (the factory counts and gives no transport).
 
@@ -27,6 +28,8 @@ use yw_engine::wallet::{AppMode, Screen, Wallet};
 
 const LOOPBACK: &str = "http://127.0.0.1:11434/v1/chat/completions";
 const HTTPS: &str = "https://llm.example.test/v1/chat/completions";
+/// 2026-12-12 A7-5 review: an `https://` endpoint whose host names this device.
+const LOCAL_HTTPS: &str = "https://localhost:8443/v1/chat/completions";
 
 struct TestClock(AtomicU64);
 
@@ -196,6 +199,10 @@ fn save_refuses_every_endpoint_but_https() {
         LOOPBACK,
         "http://localhost:1234/v1/chat/completions",
         "http://[::1]:8080/v1/chat/completions",
+        // 2026-12-12 A7-5 review: an `https://` endpoint naming this device too.
+        "https://localhost:8443/v1/chat/completions",
+        "https://127.0.0.1:8443/v1/chat/completions",
+        "https://[::1]:8443/v1/chat/completions",
         "http://llm.example.test/v1/chat/completions",
         "ftp://llm.example.test/v1/chat/completions",
         "https://llm.example.test/v1/responses",
@@ -257,8 +264,17 @@ fn a_saved_loopback_endpoint_is_never_used() {
         ))
     );
     let drawn = format!("{:?}", wallet.screen(&Facts));
+    // 2026-12-12 A7-5 review: the status says why (before, `STATUS_UNUSABLE`'s "missing").
+    let status = yw_engine::testkit::screen::llm::text::STATUS_LOCAL.get(lang);
+    assert!(
+        drawn.contains(status),
+        "the status: a local address, not used"
+    );
     let unusable = yw_engine::testkit::screen::llm::text::STATUS_UNUSABLE.get(lang);
-    assert!(drawn.contains(unusable), "the status: not used");
+    assert!(
+        !drawn.contains(unusable),
+        "not the missing endpoint's status"
+    );
     // Off, then on again: refused before the notice.
     press(&mut wallet, LlmPress::Enable(Some(false)));
     assert!(!wallet.settings.llm_explain.enabled);
@@ -274,6 +290,14 @@ fn a_saved_loopback_endpoint_is_never_used() {
         0,
         "the factory was never called"
     );
+
+    // 2026-12-12 A7-5 review: an `https://` endpoint naming this device the same way.
+    let (mut local, local_calls) = make(false, on_with(LOCAL_HTTPS));
+    local.llm_reconfigure();
+    assert!(!local.llm_running(), "no worker for https://localhost");
+    press(&mut local, LlmPress::Test);
+    assert!(!local.llm_ui.test_running);
+    assert_eq!(local_calls.load(Ordering::SeqCst), 0);
 
     // Windows: the worker starts (the factory runs on its thread).
     let (mut windows, _) = make(true, on_with(LOOPBACK));

@@ -2617,6 +2617,7 @@
 | INTRO | 승인 창에 dApp 요청(거래·서명)을 AI가 한국어로 풀어 쓴 참고 설명을 따로 덧붙입니다. 기본은 꺼짐입니다. AI 설명은 틀릴 수 있고, 승인 버튼·위험 표시·경고에는 전혀 쓰이지 않습니다. | Adds a separate reference explanation of dApp requests (transactions, signatures), written by an AI in English, to the approval window. Off by default. AI explanations can be wrong and are never used for the approve button, the risk display or the warnings. |
 | STATUS_ON | 상태: 켜짐 — dApp 요청마다 {0}(으)로 요청 내용을 보냅니다 | Status: on — the request content is sent to {0} for every dApp request |
 | STATUS_UNUSABLE | 상태: 켜짐으로 저장됐지만 엔드포인트·모델이 없어 쓰지 않습니다 | Status: saved as on, but not used because the endpoint or the model is missing |
+| STATUS_LOCAL | 상태: 켜짐으로 저장됐지만 엔드포인트가 이 기기의 로컬 주소라 쓰지 않습니다(이 기기에서는 https:// 엔드포인트만 씁니다) | Status: saved as on, but not used because the endpoint is a local address on this device (this device uses https:// endpoints only) |
 | STATUS_OFF | 상태: 꺼짐 — 외부로 아무것도 보내지 않습니다 | Status: off — nothing is sent out |
 | ENABLE | AI 설명 사용 | Use AI explanations |
 | ENABLE_HELP | 켤 때 어떤 정보가 어디로 전송되는지 먼저 보여주고 동의를 받습니다. 지갑에서 직접 만든 보내기(EVM·Solana·Bitcoin)는 설명하지 않습니다. | Turning it on first shows what is sent where and asks for your consent. Sends made in the wallet itself (EVM, Solana, Bitcoin) are not explained. |
@@ -3843,7 +3844,7 @@
 | KEY_SAVED | API 키를 저장했습니다. | API key saved. |
 | TEST_FAILED | 연결 테스트 실패: {0} | Connection test failed: {0} |
 | TEST_OK | 연결 테스트 성공: 표본 요청에 대한 AI 설명을 받았고 형식 검사를 통과했습니다. | Connection test passed: an AI explanation of the sample request arrived and passed the format checks. |
-| HTTPS_ONLY | 이 기기에서는 https://…/chat/completions 형식의 엔드포인트만 씁니다(사용자 이름·?·# 없이). 이 기기의 로컬 주소(http://127.0.0.1 · localhost · [::1])는 다른 앱도 열 수 있어 받지 않습니다. | This device uses only endpoints of the form https://…/chat/completions (without a user name, ? or #). A local address on this device (http://127.0.0.1 · localhost · [::1]) is not accepted, because other apps can open it too. |
+| HTTPS_ONLY | 이 기기에서는 https://…/chat/completions 형식의 엔드포인트만 씁니다(사용자 이름·?·# 없이). 이 기기의 로컬 주소(127.0.0.1 · localhost · [::1])는 http://든 https://든 다른 앱도 열 수 있어 받지 않습니다. | This device uses only endpoints of the form https://…/chat/completions (without a user name, ? or #). A local address on this device (127.0.0.1 · localhost · [::1]) is not accepted, with http:// or https://, because other apps can open it too. |
 
 <!-- catalogue: yw_engine::wallet::app_mnemonics::text -->
 

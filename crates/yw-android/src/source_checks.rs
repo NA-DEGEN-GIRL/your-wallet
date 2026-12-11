@@ -1228,3 +1228,26 @@ fn the_android_ai_panel_never_touches_the_gate() {
         }
     }
 }
+
+/// 2026-12-12 A7-5 review (spec/15 §12, §18 125 (1), D8): the shell hands the wallet the screen
+/// flag's `loopback_ai` (`ui_host::ANDROID_FLAGS`), never a value of its own, so the local-model
+/// presets the screen hides and the endpoints the wallet refuses are one rule; and that flag is
+/// off on Android (any app on a phone can listen on a loopback port).
+#[test]
+fn the_shell_takes_loopback_ai_from_the_screen_flags() {
+    const { assert!(!crate::ui_host::ANDROID_FLAGS.loopback_ai) };
+    let files = sources();
+    let shell = files
+        .iter()
+        .find(|(file, _)| file == "shell.rs")
+        .map(|(_, text)| text.clone())
+        .unwrap();
+    let lines: Vec<&str> = code_lines(&shell)
+        .filter(|line| line.contains("loopback_ai"))
+        .collect();
+    assert_eq!(
+        lines,
+        ["loopback_ai: crate::ui_host::ANDROID_FLAGS.loopback_ai,"],
+        "the shell's Services::loopback_ai"
+    );
+}

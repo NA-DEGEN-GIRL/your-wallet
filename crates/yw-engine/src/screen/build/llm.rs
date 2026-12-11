@@ -50,6 +50,11 @@ pub mod text {
             / "Status: on — the request content is sent to {0} for every dApp request";
         STATUS_UNUSABLE = "상태: 켜짐으로 저장됐지만 엔드포인트·모델이 없어 쓰지 않습니다"
             / "Status: saved as on, but not used because the endpoint or the model is missing";
+        /// 2026-12-12 A7-5 review (spec/15 §12, §18 125 (3)): a saved endpoint that names this
+        /// device on a shell that takes `https://` only (`Wallet::llm_loopback_refused`; before,
+        /// `STATUS_UNUSABLE`, whose reason was false there).
+        STATUS_LOCAL = "상태: 켜짐으로 저장됐지만 엔드포인트가 이 기기의 로컬 주소라 쓰지 않습니다(이 기기에서는 https:// 엔드포인트만 씁니다)"
+            / "Status: saved as on, but not used because the endpoint is a local address on this device (this device uses https:// endpoints only)";
         STATUS_OFF = "상태: 꺼짐 — 외부로 아무것도 보내지 않습니다"
             / "Status: off — nothing is sent out";
         ENABLE = "AI 설명 사용" / "Use AI explanations";
@@ -111,8 +116,11 @@ impl Screen<'_> {
         items.push(Item::CardStart(Some(t(text::CARD))));
         items.push(Item::Help(t(text::INTRO)));
         // 2026-12-12 A7-5 (spec/15 §12, §18 57, D8): a saved loopback endpoint on a shell that
-        // takes `https://` only is not used (`Wallet::llm_loopback_refused`).
-        let status = if effectively_enabled(settings) && !self.llm_loopback_refused() {
+        // takes `https://` only is not used (`Wallet::llm_loopback_refused`); since the A7-5
+        // review (the same day) its status says why (before, `STATUS_UNUSABLE`).
+        let status = if settings.enabled && self.llm_loopback_refused() {
+            t(text::STATUS_LOCAL)
+        } else if effectively_enabled(settings) {
             text::STATUS_ON.fill(
                 lang,
                 [&saved_endpoint

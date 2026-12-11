@@ -87,6 +87,16 @@
 //! wallet's own requests (an approval's simulation, nonce and fees, a broadcast) would wait behind
 //! them past their deadlines. Before, page reads went through the wallet's HTTP lane.
 //!
+//! 2026-12-12 A7-5 review (spec/15 §12, §18 125 (7)): the AI explanation's requests (the
+//! explanation worker and the connection test, `crate::llm_io`, `crate::http_io::HttpIo::llm`)
+//! wait in a queue of their own too ([`IoBroker::request_http_llm`], at most
+//! [`HTTP_LLM_QUEUE_MAX`]) and `take` hands one out only after every waiting wallet request and
+//! only while fewer than [`HTTP_LLM_POOL`] are in Java's hands: an LLM answer is slow by nature
+//! (about 40 s at most, a DNS wait Java cannot interrupt), so with the page reads' two places it
+//! could otherwise leave an approval's re-simulation or broadcast no place before its deadline.
+//! With both shares held the wallet still finds `HTTP_POOL - HTTP_PAGE_POOL - HTTP_LLM_POOL`
+//! places. Before (A7-5), the AI requests went through the wallet's HTTP lane with no cap.
+//!
 //! 2026-12-08 A6-1 (spec/15 §10, §3.2): a sixth lane, the `YubiKey` card. A card job of the key
 //! worker waits for a person (an NFC tap, a USB card plugged in) and then exchanges frames with the
 //! card, so it never shares Java's Keystore I/O thread: Java hands every card op to a card thread of
@@ -159,6 +169,14 @@ pub const HTTP_PAGE_POOL: usize = HTTP_POOL - 2;
 /// The most page-read requests waiting at once, taken or not (2026-12-05 A4-7 review): twice the
 /// read workers.
 pub const HTTP_PAGE_QUEUE_MAX: usize = 8;
+/// The most AI explanation requests in Java's hands at once (2026-12-12 A7-5 review, spec/15
+/// §18 125 (7), module doc): one, behind the wallet's own requests.
+pub const HTTP_LLM_POOL: usize = 1;
+/// The most AI explanation requests waiting at once, taken or not (2026-12-12 A7-5 review): the
+/// explanation worker's one and the connection tests'.
+pub const HTTP_LLM_QUEUE_MAX: usize = 4;
+// The wallet's own requests always keep a place with both shares held (2026-12-12 A7-5 review).
+const _: () = assert!(HTTP_PAGE_POOL + HTTP_LLM_POOL < HTTP_POOL);
 /// The most fingerprint prompts waiting at once (2026-12-04 A5-4): one.
 pub const PROMPT_MAX: usize = 1;
 /// The status [`IoBroker::wait_prompt`] gives a prompt [`IoBroker::cancel_prompt`] ended (never
@@ -294,6 +312,8 @@ enum Lane {
     Http,
     /// 2026-12-05 A4-7 review: the in-app browser's page reads (module doc).
     PageHttp,
+    /// 2026-12-12 A7-5 review: the AI explanation's requests (module doc).
+    LlmHttp,
     /// 2026-12-04 A5-4.
     Prompt,
     /// 2026-12-04 A5-6: a paste's answer (no frame; module doc).
@@ -432,6 +452,10 @@ struct State {
     page_http_queue: VecDeque<Queued>,
     /// The page-read ids among `http_out` (2026-12-05 A4-7 review).
     page_http_out: BTreeSet<u64>,
+    /// AI explanation requests not yet taken (2026-12-12 A7-5 review).
+    llm_http_queue: VecDeque<Queued>,
+    /// The AI explanation ids among `http_out` (2026-12-12 A7-5 review).
+    llm_http_out: BTreeSet<u64>,
     /// Ids whose cancel frame Java has not taken yet (2026-11-26 A3-2).
     cancels: VecDeque<u64>,
     /// Fingerprint prompts not yet taken (2026-12-04 A5-4).
@@ -508,6 +532,8 @@ impl IoBroker {
                 http_out: BTreeSet::new(),
                 page_http_queue: VecDeque::new(),
                 page_http_out: BTreeSet::new(),
+                llm_http_queue: VecDeque::new(),
+                llm_http_out: BTreeSet::new(),
                 cancels: VecDeque::new(),
                 prompt_queue: VecDeque::new(),
                 card_queue: VecDeque::new(),
@@ -584,6 +610,22 @@ impl IoBroker {
         timeout: Duration,
     ) -> Result<Zeroizing<Vec<u8>>, IoError> {
         self.queue_and_wait(Lane::PageHttp, Op::Http, 0, body, answer_max, timeout)
+    }
+
+    /// As [`Self::request_http`], for an AI explanation request (2026-12-12 A7-5 review, module
+    /// doc): at most [`HTTP_LLM_QUEUE_MAX`] wait and at most [`HTTP_LLM_POOL`] is in Java's hands,
+    /// behind the wallet's own HTTP requests.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::request_http`].
+    pub fn request_http_llm(
+        &self,
+        body: &[u8],
+        answer_max: usize,
+        timeout: Duration,
+    ) -> Result<Zeroizing<Vec<u8>>, IoError> {
+        self.queue_and_wait(Lane::LlmHttp, Op::Http, 0, body, answer_max, timeout)
     }
 
     /// Queues one card op (2026-12-08 A6-1, module doc; not [`Op::CardWait`], which is polled) and
@@ -922,6 +964,7 @@ impl IoBroker {
             Lane::Keystore => QUEUE_MAX,
             Lane::Http => HTTP_QUEUE_MAX,
             Lane::PageHttp => HTTP_PAGE_QUEUE_MAX,
+            Lane::LlmHttp => HTTP_LLM_QUEUE_MAX,
             Lane::Prompt | Lane::Clip | Lane::Hand(_) => PROMPT_MAX,
             Lane::Card => CARD_QUEUE_MAX,
             Lane::Ws => WS_QUEUE_MAX,
@@ -939,6 +982,7 @@ impl IoBroker {
             Lane::Keystore => state.queue.push_back(queued),
             Lane::Http => state.http_queue.push_back(queued),
             Lane::PageHttp => state.page_http_queue.push_back(queued),
+            Lane::LlmHttp => state.llm_http_queue.push_back(queued),
             Lane::Prompt => state.prompt_queue.push_back(queued),
             Lane::Card => state.card_queue.push_back(queued),
             Lane::Ws => state.ws_queue.push_back(queued),
@@ -1009,6 +1053,7 @@ impl IoBroker {
                 state.queue.retain(|queued| queued.id != id);
                 state.http_queue.retain(|queued| queued.id != id);
                 state.page_http_queue.retain(|queued| queued.id != id);
+                state.llm_http_queue.retain(|queued| queued.id != id);
                 let untaken = state
                     .prompt_queue
                     .len()
@@ -1069,6 +1114,16 @@ impl IoBroker {
                 && let Some(queued) = state.http_queue.pop_front()
             {
                 state.http_out.insert(queued.id);
+                return Some(queued.frame);
+            }
+            // 2026-12-12 A7-5 review: an AI explanation request only after every waiting wallet
+            // request, and only while fewer than HTTP_LLM_POOL are in Java's hands.
+            if state.http_out.len() < HTTP_POOL
+                && state.llm_http_out.len() < HTTP_LLM_POOL
+                && let Some(queued) = state.llm_http_queue.pop_front()
+            {
+                state.http_out.insert(queued.id);
+                state.llm_http_out.insert(queued.id);
                 return Some(queued.frame);
             }
             // 2026-12-05 A4-7 review: a page read only after every waiting wallet request, and
@@ -1168,7 +1223,12 @@ impl IoBroker {
         };
         let held = state.http_out.remove(&id);
         state.page_http_out.remove(&id);
-        if held && !(state.http_queue.is_empty() && state.page_http_queue.is_empty()) {
+        state.llm_http_out.remove(&id);
+        if held
+            && !(state.http_queue.is_empty()
+                && state.page_http_queue.is_empty()
+                && state.llm_http_queue.is_empty())
+        {
             self.queued.notify_one();
         }
         match state.waiting.get_mut(&id) {
@@ -1293,9 +1353,9 @@ mod tests {
     use yw_core::secret::Zeroizing;
 
     use super::{
-        ANSWER_MAX, CLIP_ANSWER_MAX, FRAME_IO, FRAME_UI, HTTP_PAGE_POOL, HTTP_PAGE_QUEUE_MAX,
-        HTTP_POOL, HTTP_QUEUE_MAX, IoBroker, IoError, Op, QUEUE_MAX, UI_MAX, UiKind, parse_frame,
-        status,
+        ANSWER_MAX, CLIP_ANSWER_MAX, FRAME_IO, FRAME_UI, HTTP_LLM_POOL, HTTP_LLM_QUEUE_MAX,
+        HTTP_PAGE_POOL, HTTP_PAGE_QUEUE_MAX, HTTP_POOL, HTTP_QUEUE_MAX, IoBroker, IoError, Op,
+        QUEUE_MAX, UI_MAX, UiKind, parse_frame, status,
     };
 
     const LONG: Duration = Duration::from_secs(5);
@@ -1798,6 +1858,92 @@ mod tests {
             broker.complete(id, status::OK, Zeroizing::new(Vec::new()));
         }
         for one in reads {
+            assert_eq!(one.join().unwrap(), Ok(()));
+        }
+        assert_eq!((broker.waiting(), broker.http_held()), (0, 0));
+    }
+
+    /// 2026-12-12 A7-5 review (spec/15 §18 125 (7)): with the page reads' share and the AI
+    /// explanation's share held by slow requests that never end, a wallet request still finds a
+    /// place at once; no second AI request goes to Java while one is held, and a waiting wallet
+    /// request goes before a waiting AI request when a place frees.
+    #[test]
+    fn ai_requests_never_take_the_wallets_last_http_place() {
+        let broker = Arc::new(IoBroker::new());
+        let spawn = |what: &'static [u8]| {
+            let broker = Arc::clone(&broker);
+            std::thread::spawn(move || match what {
+                b"page" => broker.request_http_page(what, 64, LONG).map(|_| ()),
+                b"llm" => broker.request_http_llm(what, 64, LONG).map(|_| ()),
+                _ => broker.request_http(what, 64, LONG).map(|_| ()),
+            })
+        };
+        let pages: Vec<_> = (0..HTTP_PAGE_POOL).map(|_| spawn(b"page")).collect();
+        let llms: Vec<_> = (0..HTTP_LLM_QUEUE_MAX).map(|_| spawn(b"llm")).collect();
+        while broker.waiting() < HTTP_PAGE_POOL + HTTP_LLM_QUEUE_MAX {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            broker.request_http_llm(b"llm", 64, LONG).map(|_| ()),
+            Err(IoError::Busy),
+            "the AI queue is full"
+        );
+        // Java takes the AI share and the page share and holds them.
+        let mut held = Vec::new();
+        let shares = HTTP_PAGE_POOL + HTTP_LLM_POOL;
+        for _ in 0..shares {
+            let frame = broker.take(SHORT).unwrap();
+            let (op, _, id, body) = parse_frame(&frame).unwrap();
+            assert_eq!(op, Op::Http.number());
+            held.push((id, body.to_vec()));
+        }
+        assert_eq!(
+            held.iter().filter(|(_, body)| body == b"llm").count(),
+            HTTP_LLM_POOL
+        );
+        assert!(broker.take(SHORT).is_none(), "no second AI request");
+        assert_eq!(broker.http_held(), HTTP_LLM_POOL + HTTP_PAGE_POOL);
+        // The wallet's request finds the place left at once.
+        let wallet = spawn(b"rpc");
+        let frame = broker.take(LONG).unwrap();
+        let (_, _, wallet_id, body) = parse_frame(&frame).unwrap();
+        assert_eq!(body, &b"rpc"[..]);
+        assert_eq!(broker.http_held(), HTTP_POOL);
+        // The AI request's answer frees its place: a wallet request waiting goes first.
+        let late = spawn(b"rpc");
+        while broker.waiting() < HTTP_PAGE_POOL + HTTP_LLM_QUEUE_MAX + 2 {
+            std::thread::yield_now();
+        }
+        let (llm_id, _) = held
+            .iter()
+            .find(|(_, body)| body == b"llm")
+            .cloned()
+            .unwrap();
+        assert!(broker.complete(llm_id, status::OK, Zeroizing::new(Vec::new())));
+        let frame = broker.take(LONG).unwrap();
+        let (_, _, late_id, body) = parse_frame(&frame).unwrap();
+        assert_eq!(body, &b"rpc"[..], "the wallet's request before the AI's");
+        assert!(
+            broker.take(SHORT).is_none(),
+            "no place left for the next AI request"
+        );
+        for id in [wallet_id, late_id] {
+            assert!(broker.complete(id, status::OK, Zeroizing::new(Vec::new())));
+        }
+        assert_eq!(wallet.join().unwrap(), Ok(()));
+        assert_eq!(late.join().unwrap(), Ok(()));
+        // The rest drain: the AI requests one at a time.
+        for (id, _) in held.iter().filter(|(_, body)| body == b"page") {
+            assert!(broker.complete(*id, status::OK, Zeroizing::new(Vec::new())));
+        }
+        for _ in 1..HTTP_LLM_QUEUE_MAX {
+            let frame = broker.take(LONG).unwrap();
+            let (_, _, id, body) = parse_frame(&frame).unwrap();
+            assert_eq!(body, &b"llm"[..]);
+            assert!(broker.take(SHORT).is_none(), "one AI request at a time");
+            assert!(broker.complete(id, status::OK, Zeroizing::new(Vec::new())));
+        }
+        for one in pages.into_iter().chain(llms) {
             assert_eq!(one.join().unwrap(), Ok(()));
         }
         assert_eq!((broker.waiting(), broker.http_held()), (0, 0));

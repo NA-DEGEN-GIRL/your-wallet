@@ -323,8 +323,11 @@ fn start_screen(folder: &Path) {
             // 2026-12-08 A6-3 (§18 114 (8)): the card source's own value, not a second fact.
             card_tap: crate::card_io::ONE_TAP,
             card_nfc: Some(nfc.clone()),
-            // 2026-12-12 A7-5 (D8): `https://` AI endpoints only.
-            loopback_ai: false,
+            // 2026-12-12 A7-5 (D8): `https://` AI endpoints only. Since the A7-5 review (the same
+            // day) the screen flag's value, so the presets the screen hides and the endpoints the
+            // wallet refuses are one rule (before, a second `false`; source check
+            // `the_shell_takes_loopback_ai_from_the_screen_flags`).
+            loopback_ai: crate::ui_host::ANDROID_FLAGS.loopback_ai,
         },
         false,
         loaded.settings,

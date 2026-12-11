@@ -127,6 +127,52 @@ impl Endpoint {
     pub fn is_anthropic(&self) -> bool {
         !self.loopback && self.host_name() == ANTHROPIC_HOST
     }
+
+    /// Whether the endpoint names the device it runs on (2026-12-12 A7-5 review, spec/15 §12,
+    /// §18 125 (1), D8): a loopback `http://` one, or an `https://` one whose host
+    /// [`local_host`] names this device. A shell without loopback AI (`Services::loopback_ai`,
+    /// Android) refuses both: any app there can listen on a loopback port, and a TLS check
+    /// against the system CAs would be the only thing left between it and the request.
+    #[must_use]
+    pub fn names_this_device(&self) -> bool {
+        self.loopback || local_host(self.host_name())
+    }
+}
+
+/// Whether an `https://` host (lowercase, an IPv6 literal in brackets, no port) names the device
+/// it runs on (2026-12-12 A7-5 review, [`Endpoint::names_this_device`]): `localhost` or a
+/// `*.localhost` name (one trailing dot allowed), an IPv4 literal in 127.0.0.0/8 or 0.0.0.0/8,
+/// any other host of numeric labels only that is not a plain dotted quad (`127.1`, `2130706433`,
+/// `0x7f.1`: a resolver may read it as a loopback address), or an IPv6 literal that is loopback,
+/// unspecified, holds such an IPv4 address or does not parse. Fails closed. A name that only
+/// resolves to a loopback address is not seen here (no lookup is made); there TLS against the
+/// system CAs is the only barrier (spec/15 §2.4).
+#[must_use]
+pub fn local_host(host: &str) -> bool {
+    fn local_v4(ip: std::net::Ipv4Addr) -> bool {
+        let [first, ..] = ip.octets();
+        first == 127 || first == 0
+    }
+    if let Some(literal) = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        return literal.parse::<std::net::Ipv6Addr>().ok().is_none_or(|ip| {
+            ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4().is_some_and(local_v4)
+        });
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if name == "localhost" || name.ends_with(".localhost") {
+        return true;
+    }
+    let numeric = name.split('.').all(|label| {
+        !label.is_empty()
+            && (label.bytes().all(|byte| byte.is_ascii_digit())
+                || label
+                    .strip_prefix("0x")
+                    .is_some_and(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit())))
+    });
+    numeric && name.parse::<std::net::Ipv4Addr>().ok().is_none_or(local_v4)
 }
 
 /// The S15 hint for a typed endpoint draft that looks like a URL but whose path does not end in
@@ -501,10 +547,55 @@ mod tests {
     use yw_core::lang::Lang;
 
     use super::{
-        LlmConfig, ReasoningEffort, effectively_enabled, endpoint_path_hint, parse_endpoint,
-        privacy_notice, valid_api_key, valid_model,
+        LlmConfig, ReasoningEffort, effectively_enabled, endpoint_path_hint, local_host,
+        parse_endpoint, privacy_notice, valid_api_key, valid_model,
     };
     use crate::settings::LlmSettings;
+
+    /// 2026-12-12 A7-5 review (spec/15 §18 125 (1), D8): the endpoints that name this device,
+    /// `http://` and `https://`, and the public ones that do not.
+    #[test]
+    fn endpoints_that_name_this_device() {
+        for local in [
+            "http://127.0.0.1:11434/v1/chat/completions",
+            "http://localhost/v1/chat/completions",
+            "http://[::1]:1234/v1/chat/completions",
+            "https://localhost:8443/v1/chat/completions",
+            "https://localhost./v1/chat/completions",
+            "https://lab.localhost/v1/chat/completions",
+            "https://127.0.0.1:8443/v1/chat/completions",
+            "https://127.9.9.9/v1/chat/completions",
+            "https://0.0.0.0/v1/chat/completions",
+            "https://127.1/v1/chat/completions",
+            "https://2130706433/v1/chat/completions",
+            "https://0x7f.1/v1/chat/completions",
+            "https://0x7f000001/v1/chat/completions",
+            "https://[::1]:8443/v1/chat/completions",
+            "https://[::]/v1/chat/completions",
+            "https://[::ffff:127.0.0.1]/v1/chat/completions",
+            "https://[::127.0.0.1]/v1/chat/completions",
+        ] {
+            let endpoint = parse_endpoint(local).expect("parses");
+            assert!(endpoint.names_this_device(), "{local}");
+        }
+        for public in [
+            "https://api.openai.com/v1/chat/completions",
+            "https://mock.test/llm/v1/chat/completions",
+            "https://8.8.8.8/v1/chat/completions",
+            "https://10.0.2.2:8443/v1/chat/completions",
+            "https://0xdead.example.com/v1/chat/completions",
+            "https://localhost.example.com/v1/chat/completions",
+            "https://[2001:db8::1]/v1/chat/completions",
+            "https://[::ffff:8.8.8.8]/v1/chat/completions",
+        ] {
+            let endpoint = parse_endpoint(public).expect("parses");
+            assert!(!endpoint.names_this_device(), "{public}");
+        }
+        assert!(
+            local_host("[zz]"),
+            "an IPv6 literal that does not parse fails closed"
+        );
+    }
 
     #[test]
     fn e12_endpoint_rules() {

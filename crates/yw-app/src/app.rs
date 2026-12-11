@@ -631,7 +631,9 @@ pub fn windows_services() -> Services {
         in_app_browser: false,
         card_tap: false,
         card_nfc: None,
-        loopback_ai: true,
+        // 2026-12-12 A7-5 review: the screen flag's value (the local-model presets shown), one
+        // rule with the endpoints the wallet takes (before, a second `true`).
+        loopback_ai: PlatformFlags::WINDOWS.loopback_ai,
     }
 }
 

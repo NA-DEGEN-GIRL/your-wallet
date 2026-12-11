@@ -70,8 +70,11 @@ pub mod text {
             / "Connection test passed: an AI explanation of the sample request arrived and passed the format checks.";
         /// 2026-12-12 A7-5 (spec/15 §1 13, §12, §18 57, D8): a shell without loopback AI
         /// (`Services::loopback_ai`, Android) refuses every endpoint but `https://` with this.
-        HTTPS_ONLY = "이 기기에서는 https://…/chat/completions 형식의 엔드포인트만 씁니다(사용자 이름·?·# 없이). 이 기기의 로컬 주소(http://127.0.0.1 · localhost · [::1])는 다른 앱도 열 수 있어 받지 않습니다."
-            / "This device uses only endpoints of the form https://…/chat/completions (without a user name, ? or #). A local address on this device (http://127.0.0.1 · localhost · [::1]) is not accepted, because other apps can open it too.";
+        /// Since the A7-5 review (the same day) an `https://` one naming this device too
+        /// (`Endpoint::names_this_device`), so the local addresses are named without a scheme
+        /// (before, `http://127.0.0.1 · localhost · [::1]`).
+        HTTPS_ONLY = "이 기기에서는 https://…/chat/completions 형식의 엔드포인트만 씁니다(사용자 이름·?·# 없이). 이 기기의 로컬 주소(127.0.0.1 · localhost · [::1])는 http://든 https://든 다른 앱도 열 수 있어 받지 않습니다."
+            / "This device uses only endpoints of the form https://…/chat/completions (without a user name, ? or #). A local address on this device (127.0.0.1 · localhost · [::1]) is not accepted, with http:// or https://, because other apps can open it too.";
     }
 }
 
@@ -464,12 +467,14 @@ impl Wallet {
 
     /// Whether the saved endpoint is a loopback `http://` one on a shell that takes `https://`
     /// only (2026-12-12 A7-5, spec/15 §1 13, §12, §18 57, D8; `Services::loopback_ai`, Android
-    /// `false`). Windows: never.
+    /// `false`). Windows: never. Since the A7-5 review (the same day) also an `https://` one that
+    /// names this device (`Endpoint::names_this_device`: `localhost`, `127.0.0.1`, `[::1]`, …;
+    /// before, `http://` only).
     #[must_use]
     pub(crate) fn llm_loopback_refused(&self) -> bool {
         !self.services.loopback_ai
             && parse_endpoint(&self.settings.llm_explain.endpoint)
-                .is_some_and(|endpoint| endpoint.loopback)
+                .is_some_and(|endpoint| endpoint.names_this_device())
     }
 
     /// Whether a stored LLM key exists but is bound to another endpoint host than the saved one
@@ -523,8 +528,10 @@ impl Wallet {
         // 2026-12-12 A7-5 (spec/15 §1 13, §12, §18 57, D8): a shell without loopback AI
         // (Android) takes `https://` only, and says so for every endpoint it refuses (the
         // Windows text names the loopback form as allowed).
+        // Since the A7-5 review (the same day) also an `https://` endpoint that names this device
+        // (before, `endpoint.loopback`).
         let refused = |parsed: Option<crate::explain::config::Endpoint>| {
-            parsed.is_none_or(|endpoint| endpoint.loopback && !self.services.loopback_ai)
+            parsed.is_none_or(|endpoint| endpoint.names_this_device() && !self.services.loopback_ai)
         };
         if !endpoint.is_empty() && refused(parse_endpoint(&endpoint)) {
             let message = if self.services.loopback_ai {

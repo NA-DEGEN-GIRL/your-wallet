@@ -1,11 +1,17 @@
 //! The AI explanation's transport on Android (2026-12-12 A7-5, spec/06 §9, spec/15 §12, §18 57,
 //! D8): the shell's `Services::llm`.
 //!
-//! - **HTTPS only.** An `https://` endpoint gets [`HttpIo`] over the broker's HTTP lane with the
-//!   explanation's own timeouts ([`LLM_TIMEOUTS`], 10 s each phase, as Windows' `WinHTTP`
-//!   session); a loopback `http://` endpoint gets no transport (`None`: every request then fails
-//!   with `ExplainError::Network` and nothing is queued). Any app on a phone can listen on a
-//!   loopback port. The wallet refuses such an endpoint before it gets here
+//! - **HTTPS only.** An `https://` endpoint gets [`HttpIo::llm`] over the broker's HTTP lane with
+//!   the explanation's own timeouts ([`LLM_TIMEOUTS`], 10 s each phase, as Windows' `WinHTTP`
+//!   session), in the AI queue of its own (2026-12-12 A7-5 review: at most
+//!   `crate::io_request::HTTP_LLM_POOL` request in Java's hands, behind the wallet's own, so a
+//!   slow LLM never takes an approval's places; before, the wallet's queue with no cap); a
+//!   loopback `http://` endpoint gets no transport (`None`: every request then fails with
+//!   `ExplainError::Network` and nothing is queued), and since the A7-5 review (the same day)
+//!   neither does an `https://` one whose host names this device (`local_host`: `localhost`,
+//!   `127.0.0.1`, `[::1]`, a numeric `127.1`, …; before, every `https://` one got one, and a TLS
+//!   check against the system CAs was all that stood in front of a local listener). Any app on a
+//!   phone can listen on a loopback port. The wallet refuses such an endpoint before it gets here
 //!   (`Services::loopback_ai` `false`, the fixed text `app_llm::text::HTTPS_ONLY`); this and
 //!   `HttpIo`'s own refusal of a non-`Https` URL are the second and third layers.
 //! - **Called only by a worker start or the connection test.** The wallet calls the factory on
@@ -22,6 +28,7 @@
 
 use std::sync::Arc;
 
+use yw_engine::explain::config::local_host;
 use yw_engine::explain::request::{LLM_TIMEOUTS, LlmTransport};
 use yw_engine::services::LlmFactory;
 use yw_platform::http::EndpointUrl;
@@ -30,14 +37,17 @@ use crate::http_io::HttpIo;
 use crate::io_request::IoBroker;
 
 /// The Android `Services::llm` over `broker` (module doc): an `https://` endpoint gets an
-/// [`HttpIo`] with [`LLM_TIMEOUTS`], a loopback one `None`.
+/// [`HttpIo::llm`] with [`LLM_TIMEOUTS`], a loopback one or (2026-12-12 A7-5 review) an `https://`
+/// one naming this device `None`.
 #[must_use]
 pub fn factory(broker: &'static IoBroker) -> LlmFactory {
     Arc::new(move |endpoint: &EndpointUrl| match endpoint {
-        EndpointUrl::Https(_) => {
-            Some(Box::new(HttpIo::new(broker, LLM_TIMEOUTS)) as Box<dyn LlmTransport>)
+        // 2026-12-12 A7-5 review: nor an `https://` endpoint whose host names this device
+        // (`local_host`: `localhost`, `127.0.0.1`, `[::1]`, …; before, every `https://` one).
+        EndpointUrl::Https(url) if !local_host(url.host()) => {
+            Some(Box::new(HttpIo::llm(broker, LLM_TIMEOUTS)) as Box<dyn LlmTransport>)
         }
-        EndpointUrl::Loopback(_) => None,
+        EndpointUrl::Https(_) | EndpointUrl::Loopback(_) => None,
     })
 }
 
