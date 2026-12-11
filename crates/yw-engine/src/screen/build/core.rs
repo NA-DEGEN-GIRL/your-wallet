@@ -29,7 +29,7 @@ use crate::screen::SettingsSection;
 use crate::screen::Tone;
 use crate::screen::address::AddressKind;
 use crate::screen::build::accounts::{AccountCard, AccountItem, SelectedLine};
-use crate::screen::facts::ScreenFacts;
+use crate::screen::facts::{DeviceProtection, ScreenFacts};
 use crate::screen::model::{Ctl, Item};
 use crate::screen::rows;
 use crate::settings::{LogLevel, RpcTemplate};
@@ -1724,8 +1724,14 @@ impl super::Screen<'_> {
                 Ctl::button(CorePress::AutolockSave, text::SAVE.get(lang)),
             ],
         ));
-        items.push(Item::CardEnd);
         let unlocked = matches!(self.mode, AppMode::Unlocked { .. });
+        if self.facts().flags().background_lock {
+            self.background_lock_rows(unlocked, items);
+        }
+        items.push(Item::CardEnd);
+        if let Some(protection) = self.facts().protection() {
+            self.protection_card(protection, items);
+        }
         let public = unlocked || self.mode == AppMode::BackupPending;
         items.push(Item::CardStart(Some(
             text::SECRETS_TITLE.get(lang).to_owned(),
@@ -1797,6 +1803,74 @@ impl super::Screen<'_> {
             ResetPress::Open,
             text::RESET_WALLET.get(lang),
         )]));
+        items.push(Item::CardEnd);
+    }
+
+    /// Settings → 보안 → 자동 잠금 `앱을 떠난 뒤 잠금` (2026-12-11 A7-4, spec/15 §5.4; drawn only
+    /// with the `background_lock` flag, Android): a choice each of
+    /// [`crate::meta::BACKGROUND_LOCK_CHOICES`], the sealed meta's minutes checked; off while
+    /// locked (no meta). A meta's other whole minute (another build's) checks none of them.
+    fn background_lock_rows(&self, unlocked: bool, items: &mut Vec<Item>) {
+        let lang = self.settings.language;
+        let now = self.meta.as_ref().map(|meta| meta.background_lock_min);
+        let choices = crate::meta::BACKGROUND_LOCK_CHOICES
+            .iter()
+            .enumerate()
+            .map(|(at, &minutes)| {
+                let label = if minutes == 0 {
+                    text::BACKGROUND_LOCK_NOW.get(lang).to_owned()
+                } else {
+                    text::BACKGROUND_LOCK_MIN.fill(lang, [&minutes.to_string()])
+                };
+                Ctl::radio(
+                    CorePress::BackgroundLock(minutes),
+                    &label,
+                    now == Some(minutes),
+                    at == 0,
+                )
+                .enabled(unlocked && now.is_some())
+            })
+            .collect();
+        items.push(Item::LabeledRow(
+            text::BACKGROUND_LOCK_LABEL.get(lang).to_owned(),
+            choices,
+        ));
+        items.push(Item::Help(text::BACKGROUND_LOCK_HELP.get(lang).to_owned()));
+    }
+
+    /// Settings → 보안 `기기 보호` (2026-12-11 A7-4, spec/15 §1.1; drawn only where the shell
+    /// reads the device's protection, Android): the tier and the security patch, information
+    /// only — the bands are `crate::protection::bands`, and nothing here blocks or allows.
+    fn protection_card(&self, protection: DeviceProtection, items: &mut Vec<Item>) {
+        let lang = self.settings.language;
+        items.push(Item::CardStart(Some(
+            text::PROTECTION_TITLE.get(lang).to_owned(),
+        )));
+        let unknown = || text::PROTECTION_UNKNOWN.get(lang).to_owned();
+        let (tier, patch) = match protection {
+            DeviceProtection::Unknown => (unknown(), unknown()),
+            DeviceProtection::Known(facts) => {
+                let tier = text::PROTECTION_TIER_VALUE
+                    .fill(lang, [facts.tier().label(lang), &facts.sdk.to_string()]);
+                let patch = match facts.patch {
+                    None => unknown(),
+                    Some(date) if facts.patch_is_old(self.clock.now_unix_ms()) => {
+                        text::PROTECTION_PATCH_OLD.fill(lang, [&date.text()])
+                    }
+                    Some(date) => date.text(),
+                };
+                (tier, patch)
+            }
+        };
+        items.push(Item::Field(
+            text::PROTECTION_TIER.get(lang).to_owned(),
+            tier,
+        ));
+        items.push(Item::Field(
+            text::PROTECTION_PATCH.get(lang).to_owned(),
+            patch,
+        ));
+        items.push(Item::Help(text::PROTECTION_HELP.get(lang).to_owned()));
         items.push(Item::CardEnd);
     }
 
@@ -2408,6 +2482,15 @@ impl super::Screen<'_> {
                 CorePress::OpenLogFolder,
                 text::OPEN_LOG_FOLDER.get(lang),
             )]));
+        }
+        // 2026-12-11 A7-4 (spec/15 §5.1): Android exports the log to a place the person picks,
+        // while unlocked only (`Wallet::log_export_start`).
+        if flags.log_export {
+            items.push(Item::Row(vec![
+                Ctl::button(CorePress::ExportLog, text::EXPORT_LOG.get(lang))
+                    .enabled(matches!(self.mode, AppMode::Unlocked { .. })),
+            ]));
+            items.push(Item::Help(text::EXPORT_LOG_HELP.get(lang).to_owned()));
         }
         if self.show_advanced {
             let level = self.settings.log_level;

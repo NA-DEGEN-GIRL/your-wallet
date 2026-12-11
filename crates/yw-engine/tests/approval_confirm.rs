@@ -546,6 +546,46 @@ fn only_the_asks_own_answer_signs_once() {
     }
 }
 
+/// 2026-12-11 (A7-4, 주인 위임 결정(2026-11-26), spec/15 §6.4): the status names the system
+/// fingerprint screen only when fingerprint approval is on and a prompt is really asked; with it
+/// never turned on, off or unknown the worker only checks (and answers at once), and the window
+/// says nothing of a fingerprint meanwhile. Before, every Android approval showed
+/// `지문으로 확인하세요 (시스템 지문 화면)` for a moment after the press. Both schedules.
+#[test]
+fn the_fingerprint_status_shows_only_when_a_prompt_is_asked() {
+    let wait = yw_engine::approval::text::CONFIRM_WAIT.get(Lang::Ko);
+    for schedule in SCHEDULES {
+        for (state, prompt) in [
+            (Some(BioConfirm::On), true),
+            (Some(BioConfirm::Never), false),
+            (Some(BioConfirm::Off), false),
+            (Some(BioConfirm::Unknown), false),
+            (None, false),
+        ] {
+            let mut run = Run::new(true, state, schedule);
+            run.ask();
+            let _ = run.jobs();
+            run.approve();
+            assert!(
+                ask_of(&run.jobs()).is_some(),
+                "{schedule:?} {state:?}: the worker is asked"
+            );
+            let status = run
+                .wallet
+                .evm
+                .approval
+                .as_ref()
+                .and_then(FlowTestExt::status)
+                .map(str::to_owned);
+            assert_eq!(
+                status.as_deref() == Some(wait),
+                prompt,
+                "{schedule:?} {state:?}: {status:?}"
+            );
+        }
+    }
+}
+
 /// A meta not loaded asks as "unknown" (the worker blocks it).
 #[test]
 fn no_meta_asks_as_unknown() {

@@ -74,8 +74,10 @@ pub mod text {
         CORE_LEFTOVER_MOVE = "남은 파일을 따로 옮기기…" / "Move the leftover files aside…";
         CORE_FIRST_YK_CONNECT_HELP = "· YubiKey 연결하기: 이미 키가 들어 있는 YubiKey(새 기기, 다시 설치)를 복구 단어 없이 연결합니다. 카드의 공개키만 읽고 아무것도 쓰지 않습니다."
             / "· Connect a YubiKey: connects a YubiKey that already holds keys (new device, reinstall) without recovery words. Only the card's public keys are read; nothing is written.";
-        CORE_LOCKED_AUTO_LOCK(1) = "{0}분 동안 쓰지 않거나, 화면이 꺼지거나, 앱을 떠나 잠시 지나면(기본 1분) 지갑이 자동으로 잠깁니다."
-            / "The wallet locks itself after {0} minutes without use, when the screen turns off, or a while after you leave the app (1 minute by default).";
+        // 2026-12-11 A7-4 (spec/15 §5.4): the time after leaving is a setting now (before, "기본
+        // 1분" / "1 minute by default" only).
+        CORE_LOCKED_AUTO_LOCK(1) = "{0}분 동안 쓰지 않거나, 화면이 꺼지거나, 앱을 떠나 정한 시간이 지나면(기본 1분, 설정 → 보안) 지갑이 자동으로 잠깁니다."
+            / "The wallet locks itself after {0} minutes without use, when the screen turns off, or once the set time has passed after you leave the app (1 minute by default, Settings → Security).";
         CORE_DONE_YK_CREATED_BACKUP = "이 지갑의 백업은 방금 적은 복구 단어 24개입니다. 이 기기에는 저장하지 않았으니 종이를 안전하게 보관하세요."
             / "This wallet's backup is the 24 recovery words you just wrote down. They are not stored on this device, so keep the paper safe.";
         CORE_DONE_YK_CONNECTED_BACKUP = "복구 단어 없이 카드의 공개키로 연결했습니다. 이 기기에는 개인키도 복구 단어도 없어 카드가 그 키의 유일한 사본일 수 있습니다 — 카드를 잃었을 때를 대비해 원래 백업(복구 단어 등)이 있는지 확인하세요."
@@ -84,8 +86,8 @@ pub mod text {
             / "Restoring the previous copy may lose the last change (for example an imported private key). The current file is not deleted: it is moved in the app's data to the name vault.ywv.corrupt-<time>, which is shown after the restore (to undo it yourself: recovery guide).";
         CORE_RECOVERY_RESET = "복구할 수 없다면: 지갑 파일을 앱 데이터 안에 따로 옮겨 두고 처음부터 시작합니다."
             / "If it cannot be restored: the wallet files are moved aside inside the app's data and you start over.";
-        CORE_AUTO_LOCK_HELP = "정한 시간 동안 쓰지 않으면 지갑을 잠급니다. 화면이 꺼질 때와 앱을 떠나 잠시 지났을 때(기본 1분)도 잠깁니다."
-            / "Locks the wallet when it is not used for the set time. It also locks when the screen turns off and a while after you leave the app (1 minute by default).";
+        CORE_AUTO_LOCK_HELP = "정한 시간 동안 쓰지 않으면 지갑을 잠급니다. 화면이 꺼질 때와 앱을 떠나 아래 '앱을 떠난 뒤 잠금'의 시간이 지났을 때도 잠깁니다."
+            / "Locks the wallet when it is not used for the set time. It also locks when the screen turns off and once the time of 'Lock after leaving the app' below has passed after you leave the app.";
         CORE_PASSWORD_HELP = "이 기기에서 지갑을 열 때 쓰는 비밀번호입니다. 바꿔도 복구 단어와 주소는 그대로입니다."
             / "The password that opens the wallet on this device. Changing it keeps the recovery words and addresses.";
         CORE_WER_PROTECTED = "이 앱은 다른 프로세스가 메모리를 읽거나 덤프하지 못하게 막아 둡니다(PR_SET_DUMPABLE 0). 다만 앱이 비정상 종료되면 시스템의 충돌 기록(tombstone)에 메모리 일부가 남을 수 있습니다."
@@ -1046,6 +1048,8 @@ mod tests {
         loopback_ai: false,
         key_shortcuts: false,
         wc_phone_pairing: true,
+        background_lock: true,
+        log_export: true,
         wording: Wording::Android,
     };
 

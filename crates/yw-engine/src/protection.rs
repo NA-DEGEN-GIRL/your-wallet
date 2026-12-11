@@ -196,6 +196,12 @@ impl PatchDate {
             .then_some(Self { year, month, day })
     }
 
+    /// The date as `YYYY-MM-DD` (2026-12-11 A7-4: Settings → 보안 `기기 보호`).
+    #[must_use]
+    pub fn text(self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+
     /// The UTC calendar day of `unix_ms`.
     fn of_unix_ms(unix_ms: u64) -> Option<Self> {
         Self::parse(format_utc(unix_ms).get(..10)?)

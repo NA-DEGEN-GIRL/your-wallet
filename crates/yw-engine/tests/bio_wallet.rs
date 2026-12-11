@@ -113,6 +113,10 @@ impl ScreenFacts for Facts {
     fn flags(&self) -> PlatformFlags {
         PlatformFlags::WINDOWS
     }
+
+    fn protection(&self) -> Option<yw_engine::screen::facts::DeviceProtection> {
+        None
+    }
 }
 
 /// A vault file one generation old (2026-12-04 A5-5: the rollback notice's store).

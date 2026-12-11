@@ -488,7 +488,12 @@ mod tests {
                 CorePress::BookmarkOpen(yw_engine::cmd::Row(row)),
                 CorePress::BookmarkRemove(yw_engine::cmd::Row(row)),
             ]
-        })) {
+        }))
+        // 2026-12-11 (A7-4): the background lock's choices (and any other minute) and the log
+        // export.
+        .chain((0..=255_u8).map(CorePress::BackgroundLock))
+        .chain([CorePress::ExportLog])
+        {
             let id = id_of(Press::Core(press));
             assert!(!ids.contains(&id), "{press:?} has a Windows control id");
             assert_eq!(press_of(id, &controls), None, "{press:?}");
@@ -526,6 +531,8 @@ mod tests {
                             | CorePress::BrowserNoticeCancel
                             | CorePress::BookmarkOpen(_)
                             | CorePress::BookmarkRemove(_)
+                            | CorePress::BackgroundLock(_)
+                            | CorePress::ExportLog
                     ))
                 ),
                 "{id}"

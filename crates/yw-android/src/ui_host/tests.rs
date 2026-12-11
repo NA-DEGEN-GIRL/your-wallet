@@ -1683,3 +1683,220 @@ fn the_reset_turns_the_link_activity_off() {
         "{frames:?}"
     );
 }
+
+/// 2026-12-11 A7-4 (spec/15 §5.4): the background time is the wallet's setting (the sealed meta's
+/// minutes, Settings → 보안 `앱을 떠난 뒤 잠금`). With `바로` (0) a quick move between the app's own
+/// windows — which Java reports as no `back` at all, or as a `back` followed by a `front` within
+/// the 500 ms settle — never locks, and a real departure locks once the settle has passed; ten
+/// minutes hold for ten minutes. The press changes the meta only while unlocked, and only to one
+/// of the offered choices.
+#[test]
+fn the_background_time_is_the_setting() {
+    let (mut host, clock) = browser_host_at();
+    let _ = core_press(&mut host, CorePress::BackgroundLock(0));
+    assert_eq!(host.wallet().meta.as_ref().unwrap().background_lock_min, 0);
+    assert_eq!(host.wallet().background_lock_ms(), 0);
+    // A window of the app's own over the main screen: the count never went to 0 (no input).
+    // One whose report came late: back, then front within the settle time.
+    at(&clock, 10_000);
+    let (_, frames) = host.on_wire_input(br#"{"t":"life","e":"back"}"#).unwrap();
+    assert_eq!(
+        texts(&frames).last().map(String::as_str),
+        Some(r#"{"t":"wake","ms":500}"#)
+    );
+    at(&clock, 10_400);
+    let _ = host.on_wire_input(br#"{"t":"life","e":"front"}"#).unwrap();
+    assert!(matches!(host.wallet().mode, AppMode::Unlocked { .. }));
+    // A real departure: locked by the wake once the settle passed.
+    at(&clock, 20_000);
+    let _ = host.on_wire_input(br#"{"t":"life","e":"back"}"#).unwrap();
+    at(&clock, 20_499);
+    let (_, frames) = host.on_wire_input(super::WAKE_INPUT).unwrap();
+    assert_eq!(texts(&frames), [r#"{"t":"wake","ms":1}"#]);
+    assert!(matches!(host.wallet().mode, AppMode::Unlocked { .. }));
+    at(&clock, 20_500);
+    let _ = host.on_wire_input(super::WAKE_INPUT).unwrap();
+    assert_eq!(host.wallet().mode, AppMode::Locked);
+    // Locked: no meta, the press does nothing, the default minute holds.
+    let _ = core_press(&mut host, CorePress::BackgroundLock(10));
+    assert_eq!(host.wallet().background_lock_ms(), 60_000);
+    // Ten minutes.
+    let (mut host, clock) = browser_host_at();
+    let _ = core_press(&mut host, CorePress::BackgroundLock(10));
+    assert_eq!(host.wallet().background_lock_ms(), 600_000);
+    at(&clock, 1_000);
+    let _ = host.on_wire_input(br#"{"t":"life","e":"back"}"#).unwrap();
+    at(&clock, 1_000 + 600_499);
+    let _ = host.on_wire_input(br#"{"t":"life","e":"front"}"#).unwrap();
+    assert!(matches!(host.wallet().mode, AppMode::Unlocked { .. }));
+    let _ = host.on_wire_input(br#"{"t":"life","e":"back"}"#).unwrap();
+    at(&clock, 1_000 + 600_499 + 600_500);
+    let _ = host.on_wire_input(br#"{"t":"life","e":"front"}"#).unwrap();
+    assert_eq!(host.wallet().mode, AppMode::Locked);
+    // A minute that is not offered does nothing.
+    let (mut host, _clock) = browser_host_at();
+    let _ = core_press(&mut host, CorePress::BackgroundLock(3));
+    assert_eq!(host.wallet().meta.as_ref().unwrap().background_lock_min, 1);
+}
+
+/// 2026-12-11 A7-4 (spec/15 §5.1): `로그 내보내기` asks Java for the picker with the log files,
+/// oldest first; the pick is written only while the wallet still waits for it, unlocked; the end
+/// is the wallet's band. A lock in between lets the pick go (`log_export_drop`, nothing written).
+/// While the picker is open the background time is at least a minute, so `바로` does not lock
+/// before the pick comes back. Locked, the press asks nothing; an answer no export waits for is
+/// dropped.
+#[test]
+fn the_log_export_is_written_only_while_unlocked() {
+    let (mut host, clock) = browser_host_at();
+    let _ = core_press(&mut host, CorePress::BackgroundLock(0));
+    let frames = core_press(&mut host, CorePress::ExportLog);
+    let ask = frames
+        .iter()
+        .find(|frame| frame.starts_with(r#"{"t":"log_export","#))
+        .unwrap();
+    assert!(ask.contains(r#""name":"yw-log-"#), "{ask}");
+    assert!(
+        ask.contains(r#""files":["yw.4.log","yw.3.log","yw.2.log","yw.1.log","yw.log"]"#),
+        "{ask}"
+    );
+    // The picker is another app's Activity: away, but not locked after the settle.
+    at(&clock, 1_000);
+    let (_, frames) = host.on_wire_input(br#"{"t":"life","e":"back"}"#).unwrap();
+    assert_eq!(
+        texts(&frames).last().map(String::as_str),
+        Some(r#"{"t":"wake","ms":60500}"#)
+    );
+    at(&clock, 30_000);
+    let _ = host.on_wire_input(br#"{"t":"life","e":"front"}"#).unwrap();
+    assert!(matches!(host.wallet().mode, AppMode::Unlocked { .. }));
+    let (_, frames) = host.on_wire_input(super::LOG_PICKED_INPUT).unwrap();
+    assert_eq!(texts(&frames), [r#"{"t":"log_export_write"}"#]);
+    let (_, frames) = host.on_wire_input(super::LOG_SAVED_INPUT).unwrap();
+    let done = yw_engine::wallet::text::EXPORT_LOG_DONE.get(yw_core::lang::Lang::Ko);
+    assert_eq!(host.wallet().info.as_deref(), Some(done));
+    assert!(
+        texts(&frames)
+            .iter()
+            .any(|frame| frame.starts_with(r#"{"t":"model","#) && frame.contains(done)),
+        "the band is drawn: {frames:?}"
+    );
+    // Answered: a second answer, and one never asked for, do nothing.
+    let (_, frames) = host.on_wire_input(super::LOG_SAVED_INPUT).unwrap();
+    assert!(frames.is_empty());
+    let (_, frames) = host.on_wire_input(super::LOG_PICKED_INPUT).unwrap();
+    assert!(frames.is_empty());
+    // After the export the background time is the setting again (0).
+    at(&clock, 40_000);
+    let (_, frames) = host.on_wire_input(br#"{"t":"life","e":"back"}"#).unwrap();
+    assert_eq!(
+        texts(&frames).last().map(String::as_str),
+        Some(r#"{"t":"wake","ms":500}"#)
+    );
+    let _ = host.on_wire_input(br#"{"t":"life","e":"front"}"#).unwrap();
+    // A lock while the picker is open lets the pick go.
+    let _ = core_press(&mut host, CorePress::ExportLog);
+    host.lock(yw_engine::wallet::lock::LockReason::Manual);
+    let _ = host.take_frames();
+    let (_, frames) = host.on_wire_input(super::LOG_PICKED_INPUT).unwrap();
+    assert_eq!(texts(&frames), [r#"{"t":"log_export_drop"}"#]);
+    // Locked: the press asks nothing.
+    let frames = core_press(&mut host, CorePress::ExportLog);
+    assert!(
+        !frames.iter().any(|frame| frame.contains("log_export")),
+        "{frames:?}"
+    );
+    // A cancelled picker says nothing; a failed one says so.
+    let (mut host, _clock) = browser_host_at();
+    let _ = core_press(&mut host, CorePress::ExportLog);
+    let _ = host.on_wire_input(super::LOG_CANCELLED_INPUT).unwrap();
+    assert!(host.wallet().banners.is_empty() && host.wallet().info.is_none());
+    let _ = core_press(&mut host, CorePress::ExportLog);
+    let _ = host.on_wire_input(super::LOG_FAILED_INPUT).unwrap();
+    assert_eq!(host.wallet().banners.len(), 1);
+}
+
+/// 2026-12-11 A7-4 (spec/04 §1.7): the scroll memory goes to Java as `scroll` frames naming the
+/// places the logic worked out (no wallet data), and a screen with no place opens at its top.
+#[test]
+fn the_scroll_memory_is_framed_for_java() {
+    use yw_engine::screen::{EnteredAt, ScrollPlace, SettingsSection};
+    let place = ScrollPlace::Settings(SettingsSection::Security);
+    let frame = |at| String::from_utf8(super::scroll_entered_frame(at)).unwrap();
+    assert_eq!(
+        frame(EnteredAt::LeftAt(Some(place))),
+        r#"{"t":"scroll","op":"back","place":"Settings(Security)"}"#
+    );
+    assert_eq!(frame(EnteredAt::LeftAt(None)), r#"{"t":"top"}"#);
+    assert_eq!(frame(EnteredAt::Top), r#"{"t":"top"}"#);
+    assert_eq!(
+        frame(EnteredAt::UnderOverlay { same: true }),
+        r#"{"t":"scroll","op":"under","same":true}"#
+    );
+    // The settings screen entered from the main screen: the main tab's place is noted.
+    let (mut host, _clock) = browser_host_at();
+    let frames = core_press(&mut host, CorePress::OpenSettings);
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame
+                .starts_with(r#"{"t":"scroll","op":"leave","under":false,"place":"Main("#)),
+        "{frames:?}"
+    );
+    for frame in frames
+        .iter()
+        .filter(|frame| frame.starts_with(r#"{"t":"scroll","#))
+    {
+        assert_eq!(ui_kind(frame.as_bytes()), UiKind::Other, "{frame}");
+    }
+}
+
+/// 2026-12-11 A7-4 (spec/15 §1.1, §1 17): Settings → 보안 has the device's protection card
+/// (information only) and the background time's choices, Settings → 기타 the export button and
+/// the version with the build's commit (here none: a development build).
+#[test]
+fn the_android_settings_are_drawn() {
+    use yw_engine::screen::SettingsSection;
+    let lang = yw_core::lang::Lang::Ko;
+    let (mut host, _clock) = browser_host_at();
+    // The facts Java sent (kept as the newest by the bands' call, as the facts input does).
+    let _ = crate::device::bands_with(
+        Some(yw_engine::protection::DeviceFacts {
+            sdk: 37,
+            patch: yw_engine::protection::PatchDate::parse("2026-08-05"),
+            adb: false,
+            adb_wifi: false,
+            a11y: yw_engine::protection::Accessibility::Unknown,
+        }),
+        yw_engine::protection::Surface::Main,
+        1_794_873_600_000,
+    );
+    host.wallet_mut().screen = Screen::Settings(SettingsSection::Security);
+    let items = format!("{:?}", host.wallet().screen(host.facts()));
+    // Through the builders' own facts wrapper (the first emulator run found the card missing
+    // there): the tier line is drawn.
+    assert!(items.contains("(Android API "), "{items}");
+    for minutes in yw_engine::meta::BACKGROUND_LOCK_CHOICES {
+        assert!(
+            items.contains(&format!("BackgroundLock({minutes})")),
+            "{minutes}"
+        );
+    }
+    host.wallet_mut().screen = Screen::Settings(SettingsSection::Other);
+    let items = format!("{:?}", host.wallet().screen(host.facts()));
+    assert!(items.contains("ExportLog"));
+    assert_eq!(
+        super::build_commit(),
+        None,
+        "a test build records no commit"
+    );
+    assert_eq!(
+        host.facts().version_text(lang),
+        yw_engine::screen::build_version_line(lang, env!("CARGO_PKG_VERSION"), None)
+    );
+    let commit = yw_engine::screen::build_version_line(lang, "0.3.0", Some("75c3136a1b2c3d4e"));
+    assert!(commit.ends_with("75c3136a1b2c"), "{commit}");
+    assert_eq!(
+        yw_engine::screen::build_version_line(lang, "0.3.0", Some("nothex")),
+        yw_engine::screen::build_version_line(lang, "0.3.0", None)
+    );
+}

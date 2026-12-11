@@ -259,6 +259,12 @@ pub mod ids {
     pub const BOOKMARK_OPEN_BASE: u16 = 16_820;
     /// A bookmark's `삭제` (Android only, as above): `BOOKMARK_REMOVE_BASE` + its row.
     pub const BOOKMARK_REMOVE_BASE: u16 = 16_870;
+    /// Settings → 보안 `앱을 떠난 뒤 잠금` (2026-12-11 A7-4, spec/15 §5.4; Android only, as
+    /// above): `BACKGROUND_LOCK_BASE` + its minutes (0–10; any other value `+ 11`).
+    pub const BACKGROUND_LOCK_BASE: u16 = 16_930;
+    /// Settings → 기타 → 진단 `로그 내보내기` (2026-12-11 A7-4, spec/15 §5.1; Android only, as
+    /// above).
+    pub const EXPORT_LOG: u16 = 16_945;
 
     /// Every fixed id of this module (`ui::command_ids` checks them against all ranges).
     pub const FIXED: &[u16] = &[
@@ -579,6 +585,10 @@ pub mod ids {
             CorePress::BrowserNoticeCancel => BROWSER_NOTICE_CANCEL,
             CorePress::BookmarkOpen(Row(row)) => BOOKMARK_OPEN_BASE.wrapping_add(row),
             CorePress::BookmarkRemove(Row(row)) => BOOKMARK_REMOVE_BASE.wrapping_add(row),
+            CorePress::BackgroundLock(minutes) => {
+                BACKGROUND_LOCK_BASE.wrapping_add(if minutes > 10 { 11 } else { minutes as u16 })
+            }
+            CorePress::ExportLog => EXPORT_LOG,
             CorePress::Network(Row(row)) => NETWORK_BASE.wrapping_add(row),
             CorePress::Account(Row(row)) => ACCOUNT_BASE.wrapping_add(row),
             CorePress::RpcRowOpen(Row(row)) => RPC_ROW_OPEN_BASE.wrapping_add(row),

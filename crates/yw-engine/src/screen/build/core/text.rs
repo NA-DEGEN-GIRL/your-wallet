@@ -479,6 +479,30 @@ yw_core::texts! {
         / "Locks the wallet when it is not used for the set time. It also locks when Windows locks or goes to sleep.";
     /// Security field.
     AUTO_LOCK_LABEL = "잠그기까지(분, 1–60)" / "Lock after (min, 1–60)";
+    /// The background lock time's row (2026-12-11 A7-4, spec/15 §5.4; Android only).
+    BACKGROUND_LOCK_LABEL = "앱을 떠난 뒤 잠금" / "Lock after leaving the app";
+    /// A background lock choice: at once (after the 0.5 s settle).
+    BACKGROUND_LOCK_NOW = "바로" / "At once";
+    /// A background lock choice: {0} minutes.
+    BACKGROUND_LOCK_MIN(1) = "{0}분" / "{0} min";
+    /// The background lock time's help (spec/15 §5.4: what 0 costs).
+    BACKGROUND_LOCK_HELP = "앱에서 홈 화면이나 다른 앱으로 간 뒤 이 시간이 지나면 지갑을 잠급니다(기본 1분). 지갑의 승인·비밀·브라우저 화면 사이를 오가는 것은 떠난 것이 아닙니다. '바로'는 다른 앱을 잠깐 볼 때마다 비밀번호를 다시 묻게 되므로, 짧은 비밀번호를 고르게 되지 않도록 조심하세요. 잠금이 풀린 동안에만 바꿀 수 있습니다."
+        / "Locks the wallet once this time has passed after you go to the home screen or another app (default 1 min). Moving between the wallet's approval, secret and browser screens is not leaving. 'At once' asks for the password again every time you glance at another app, so take care not to choose a short password because of it. It can be changed only while unlocked.";
+    /// The device protection card (2026-12-11 A7-4, spec/15 §1.1; Android only).
+    PROTECTION_TITLE = "기기 보호" / "Device protection";
+    /// Field.
+    PROTECTION_TIER = "보호 등급" / "Protection tier";
+    /// The tier's value: {0} the tier's name, {1} the API level.
+    PROTECTION_TIER_VALUE(2) = "{0} (Android API {1})" / "{0} (Android API {1})";
+    /// Field.
+    PROTECTION_PATCH = "보안 패치" / "Security patch";
+    /// The patch is more than a year old: {0} the date.
+    PROTECTION_PATCH_OLD(1) = "{0} — 1년 넘게 지났습니다" / "{0} — more than a year old";
+    /// No facts or no readable date.
+    PROTECTION_UNKNOWN = "알 수 없음(가장 낮은 등급으로 봅니다)" / "Unknown (treated as the lowest tier)";
+    /// The card's help: what the tiers mean and that the card blocks nothing.
+    PROTECTION_HELP = "등급은 이 폰의 Android 판으로 정합니다: 완전(API 36 이상), 기본(34–35), 약함(31–33), 시험용(30 이하). 낮은 등급일수록 다른 앱의 겹침·화면 읽기·캡처를 막는 장치가 적습니다. 약함·시험용이거나 보안 패치가 1년 넘게 지났으면 모든 화면 위에 띠가 보입니다. 이 표시는 정보일 뿐 아무것도 막지 않습니다. 실제 자금은 API 34 이상에서만 쓰세요."
+        / "The tier follows this phone's Android version: Full (API 36 and later), Basic (34–35), Weak (31–33), Test only (30 and earlier). The lower the tier, the fewer defences against other apps' overlays, screen reading and capture. With Weak or Test only, or a security patch more than a year old, a band shows above every screen. This is information only and blocks nothing. Use real funds only on API 34 or later.";
     /// Security card.
     SECRETS_TITLE = "복구 단어·개인키" / "Recovery words · private keys";
     /// Key-only wallet help.
@@ -765,6 +789,11 @@ yw_core::texts! {
         / "Logs contain no passwords, mnemonics, private keys, API keys or RPC endpoint URLs. They may contain addresses and transaction hashes.";
     /// Button.
     OPEN_LOG_FOLDER = "로그 폴더 열기" / "Open log folder";
+    /// Button (2026-12-11 A7-4, spec/15 §5.1; Android only, where the logs are exported).
+    EXPORT_LOG = "로그 내보내기" / "Export logs";
+    /// Help of the export.
+    EXPORT_LOG_HELP = "고른 곳(파일 앱, 클라우드 저장소 등)에 로그 파일을 한 개 씁니다. 그곳에 쓰인 것은 지갑이 지키지 못하므로, 보낼 곳을 확인하고 쓰세요. 잠금이 풀린 동안에만 내보냅니다."
+        / "Writes the log as one file to the place you pick (the Files app, cloud storage …). The wallet cannot protect it there, so check where it goes. Only while unlocked.";
     /// Field.
     LOG_LEVEL = "로그 수준" / "Log level";
     /// Help.

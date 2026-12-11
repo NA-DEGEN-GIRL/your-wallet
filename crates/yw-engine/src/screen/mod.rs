@@ -325,5 +325,32 @@ pub mod text {
         /// The source of a Bitcoin account on an EVM account's key (2026-11-15; the Bitcoin
         /// list's `EVM 계정 {i} 키` badge before): {0} the EVM account index.
         SOURCE_EVM_KEY(1) = "EVM 계정 {0} 키" / "EVM account {0} key";
+        /// The `정보` card's version line of a build that carries its commit (2026-12-11 A7-4,
+        /// spec/15 §1 17; Android, whose build records the commit it was built from, where
+        /// Windows reads its installation record): {0} version, {1} commit.
+        BUILD_COMMIT(2) = "{0} · 커밋 {1}" / "{0} · commit {1}";
+        /// The version line of a build with no commit (built outside a clean git checkout).
+        BUILD_DEV(1) = "{0} · 커밋 기록 없음 — 개발 빌드" / "{0} · no commit recorded — development build";
+    }
+}
+
+/// How many commit digits the `정보` card shows (as Windows' `build_info::COMMIT_SHOWN`).
+pub const COMMIT_SHOWN: usize = 12;
+
+/// The `정보` card's version line of a build that records its commit (2026-12-11 A7-4, spec/15
+/// §1 17): "0.3.0 · 커밋 75c3136a1b2c", or the development-build note when `commit` is no commit
+/// (`crate::logging::is_commit`).
+#[must_use]
+pub fn build_version_line(
+    lang: yw_core::lang::Lang,
+    version: &str,
+    commit: Option<&str>,
+) -> String {
+    match commit.filter(|commit| crate::logging::is_commit(commit)) {
+        Some(commit) => text::BUILD_COMMIT.fill(
+            lang,
+            [version, commit.get(..COMMIT_SHOWN).unwrap_or(commit)],
+        ),
+        None => text::BUILD_DEV.fill(lang, [version]),
     }
 }

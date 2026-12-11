@@ -735,8 +735,15 @@ impl ApprovalFlow {
     /// asked for before the consume. The status says so; a fresh interaction, so `거부`, Escape
     /// and the expiry still end the window while the system prompt is up (as after a dispatched
     /// re-simulation); `submitting` stays set (C1: no second approval meanwhile).
-    pub(crate) fn confirm_asked(&mut self, now: u64) {
-        self.status = Some(text::CONFIRM_WAIT.get(self.lang).to_owned());
+    ///
+    /// 2026-12-11 (A7-4, 주인 위임 결정(2026-11-26), spec/15 §6.4): the status names the system
+    /// fingerprint screen only when one is asked for (`prompt`: fingerprint approval is on);
+    /// with it off or unknown the key worker only checks that no approval key is left and
+    /// answers at once, and the status says nothing meanwhile (as Windows between the press and
+    /// the consume). Before, every Android approval showed `지문으로 확인하세요` for a moment
+    /// even with fingerprint approval never turned on.
+    pub(crate) fn confirm_asked(&mut self, now: u64, prompt: bool) {
+        self.status = prompt.then(|| text::CONFIRM_WAIT.get(self.lang).to_owned());
         let _ = self.session.restart_interaction(now);
     }
 

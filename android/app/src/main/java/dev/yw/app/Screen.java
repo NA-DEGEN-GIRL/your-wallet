@@ -126,6 +126,12 @@ final class Screen {
      * §12.2; {@link PairLink}).
      */
     private static final PairLink.Inbox PAIRS = new PairLink.Inbox();
+    /** The main screen's scroll memory (2026-12-11 A7-4, spec/04 §1.7; main thread). */
+    static final ScrollMemory SCROLLS = new ScrollMemory();
+    /** The log files of the export Rust asked for, until the pick comes back (2026-12-11 A7-4, spec/15 §5.1), or null. */
+    private static List<String> exportFiles;
+    /** The document the person picked for the export, until Rust lets the write go, or null. */
+    private static android.net.Uri exportPlace;
     /** Wipes a link Rust has not read in time. */
     private static final Runnable PAIRS_WIPE = PAIRS::wipe;
     /** The QR scanner that is open (2026-12-11 A7-3, spec/15 §12.2 ④), or null; main thread. */
@@ -326,6 +332,71 @@ final class Screen {
      * browser already in this task is brought back and takes the address in {@code onNewIntent}. Only from a main screen
      * that is started and not finishing; otherwise nothing opens (the person presses again).
      */
+    /**
+     * The picker of the log export ended (2026-12-11 A7-4): {@code place} is the document picked, null when it was closed
+     * with none. A pick no export waits for (the process was started again meanwhile) is let go without a word.
+     */
+    static void logPicked(android.net.Uri place) {
+        if (exportFiles == null) {
+            removeDocument(place);
+            return;
+        }
+        if (place == null) {
+            exportFiles = null;
+            send(LogExport.answer("cancel"));
+            return;
+        }
+        exportPlace = place;
+        send(LogExport.answer("picked"));
+    }
+
+    /** Copies the log files into the picked document off the main thread, then answers on it. */
+    private static void writeLog() {
+        List<String> files = exportFiles;
+        android.net.Uri place = exportPlace;
+        exportFiles = null;
+        exportPlace = null;
+        if (files == null || place == null || app == null) {
+            send(LogExport.answer("fail"));
+            return;
+        }
+        java.io.File folder = new java.io.File(new java.io.File(app.getNoBackupFilesDir(), "v3"), "logs");
+        android.content.ContentResolver resolver = app.getContentResolver();
+        new Thread(() -> {
+            boolean ok;
+            try (java.io.OutputStream out = resolver.openOutputStream(place, "wt")) {
+                ok = out != null;
+                if (ok) {
+                    LogExport.copy(folder, files, out);
+                }
+            } catch (java.io.IOException | RuntimeException failed) {
+                ok = false;
+            }
+            if (!ok) {
+                deleteQuietly(resolver, place);
+            }
+            boolean saved = ok;
+            MAIN.post(() -> send(LogExport.answer(saved ? "ok" : "fail")));
+        }, "yw-log-export").start();
+    }
+
+    /** Removes a document the picker made that will not be written (off the main thread), if it can. */
+    private static void removeDocument(android.net.Uri place) {
+        if (place == null || app == null) {
+            return;
+        }
+        android.content.ContentResolver resolver = app.getContentResolver();
+        new Thread(() -> deleteQuietly(resolver, place), "yw-log-export").start();
+    }
+
+    private static void deleteQuietly(android.content.ContentResolver resolver, android.net.Uri place) {
+        try {
+            android.provider.DocumentsContract.deleteDocument(resolver, place);
+        } catch (java.io.FileNotFoundException | RuntimeException failed) {
+            // Left as the picker made it (empty); nothing of the log is in it.
+        }
+    }
+
     private static void openBrowser(String url) {
         Activity from = TOP.from(Activity::isFinishing);
         if (!(from instanceof MainActivity)) {
@@ -487,6 +558,39 @@ final class Screen {
                 if (shown != null) {
                     shown.applyFrame(frame);
                 }
+                break;
+            // 2026-12-11 A7-4 (spec/04 §1.7): the scroll memory of a screen entry ({@link ScrollMemory}); with no main
+            // screen drawing, only its forgetting applies.
+            case "scroll":
+                if (shown != null) {
+                    shown.applyScroll(frame);
+                } else {
+                    SCROLLS.apply(frame, -1);
+                }
+                break;
+            // 2026-12-11 A7-4 (spec/15 §5.1): the log export. The picker opens only over the main screen in front; the
+            // copy waits for Rust's log_export_write (the wallet still unlocked and waiting for it).
+            case "log_export": {
+                List<String> files = LogExport.files(frame);
+                String name = Json.string(frame, "name");
+                exportFiles = null;
+                exportPlace = null;
+                if (files != null && LogExport.plainName(name) && shown != null && shown.pickLogPlace(name)) {
+                    exportFiles = files;
+                } else {
+                    send(LogExport.answer("fail"));
+                }
+                break;
+            }
+            case "log_export_write":
+                writeLog();
+                break;
+            case "log_export_drop":
+                // The wallet locked before the pick came back: nothing is written, and the empty document the picker
+                // made is removed (2026-12-11 A7-4 emulator run: before, a 0-byte file stayed in Downloads).
+                exportFiles = null;
+                removeDocument(exportPlace);
+                exportPlace = null;
                 break;
             case "timer":
                 startTimer(Json.string(frame, "id"), Json.number(frame, "ms", -1));

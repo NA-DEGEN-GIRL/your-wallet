@@ -147,4 +147,8 @@ impl ScreenFacts for Facts<'_> {
     fn flags(&self) -> PlatformFlags {
         self.0.flags()
     }
+
+    fn protection(&self) -> Option<crate::screen::facts::DeviceProtection> {
+        self.0.protection()
+    }
 }

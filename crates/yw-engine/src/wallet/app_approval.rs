@@ -1639,7 +1639,7 @@ impl Wallet {
         }
         let view_rev = flow.view_rev();
         let lang = flow.lang();
-        flow.confirm_asked(now);
+        flow.confirm_asked(now, state == BioConfirm::On);
         self.bio.confirm_seq = self.bio.confirm_seq.wrapping_add(1).max(1);
         let id = self.bio.confirm_seq;
         self.bio.confirm = Some(ConfirmAsk {

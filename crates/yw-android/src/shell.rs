@@ -185,7 +185,13 @@ pub(crate) fn start(no_backup: &Path) -> bool {
         Box::new(LogFile::open(&folder.join("logs"))),
         LogLevel::Info,
     );
-    logging::info("app", "app.start", &[]);
+    // 2026-12-11 A7-4 (spec/15 §1 17): the version and the commit the library was built from, as
+    // Windows' `app.start` (before, no field).
+    let mut fields = vec![("version", Field::Word(env!("CARGO_PKG_VERSION")))];
+    if let Some(commit) = crate::ui_host::build_commit() {
+        fields.push(("commit", Field::Commit(commit)));
+    }
+    logging::info("app", "app.start", &fields);
     start_screen(&folder);
     true
 }

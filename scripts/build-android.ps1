@@ -148,6 +148,18 @@ function Get-TargetConfig([string]$Triple, [bool]$Remap, [bool]$Devtest) {
     $items = ($flags | ForEach-Object { "'$_'" }) -join ","
     return @("--config", "target.$Triple.rustflags=[$items]", "--config", "build.rustc-wrapper=''")
 }
+# 2026-12-11 A7-4 ([15] §1 17): 빌드에 든 커밋. 바뀐 것이 없는 git 체크아웃일 때만 HEAD를 libyw.so에 넣는다
+# (yw-android ui_host::build_commit — 설정 → 정보와 app.start 로그); 그 밖(바뀐 파일, git 없음)은 "개발 빌드"다.
+$env:YW_BUILD_COMMIT = $null
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    $gitHead = "$(& git -C $RepoRoot rev-parse HEAD 2>$null)".Trim()
+    $headExit = $LASTEXITCODE
+    $gitChanges = @(& git -C $RepoRoot status --porcelain 2>$null)
+    if ($headExit -eq 0 -and $LASTEXITCODE -eq 0 -and $gitHead -match '^[0-9a-f]{40}$' -and $gitChanges.Count -eq 0) {
+        $env:YW_BUILD_COMMIT = $gitHead
+    }
+}
+Write-Host "android: build commit $(if ($env:YW_BUILD_COMMIT) { $env:YW_BUILD_COMMIT.Substring(0, 12) } else { 'none (development build)' })"
 $env:CARGO_TARGET_DIR = $TargetDir
 [void](New-Item -ItemType Directory -Force -Path $CargoTmp)
 

@@ -29,6 +29,21 @@ fn numbered(dir: &Path, index: u8) -> PathBuf {
     }
 }
 
+/// The log files' names, oldest first (2026-12-11 A7-4, spec/15 §5.1): what a log export writes,
+/// one after another, into the one file the person picked (Java's `LogExport`).
+#[must_use]
+pub fn export_names() -> Vec<String> {
+    (0..=ROTATIONS)
+        .rev()
+        .filter_map(|index| {
+            numbered(Path::new(""), index)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
 /// Opens for appending (or truncating), owner-only on unix.
 fn open(path: &Path, truncate: bool) -> Option<File> {
     let mut options = OpenOptions::new();
@@ -140,6 +155,15 @@ mod tests {
     use yw_engine::logging::{LogLevel, LogSink, format_line};
 
     use super::{LOG_FILE_MAX_BYTES, LogFile};
+
+    /// 2026-12-11 A7-4: the export reads every file the rotation keeps, oldest first.
+    #[test]
+    fn the_export_names_every_file_oldest_first() {
+        assert_eq!(
+            super::export_names(),
+            ["yw.4.log", "yw.3.log", "yw.2.log", "yw.1.log", "yw.log"]
+        );
+    }
 
     #[test]
     fn lines_rotate_at_the_bound() {

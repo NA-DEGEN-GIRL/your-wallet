@@ -96,4 +96,8 @@ impl ScreenFacts for WinFacts<'_> {
     fn flags(&self) -> PlatformFlags {
         PlatformFlags::WINDOWS
     }
+
+    fn protection(&self) -> Option<yw_engine::screen::facts::DeviceProtection> {
+        None
+    }
 }

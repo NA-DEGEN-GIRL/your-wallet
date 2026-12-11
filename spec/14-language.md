@@ -2123,6 +2123,17 @@
 | AUTO_LOCK_TITLE | 자동 잠금 | Auto-lock |
 | AUTO_LOCK_HELP | 정한 시간 동안 쓰지 않으면 지갑을 잠급니다. Windows를 잠그거나 절전에 들어갈 때도 잠깁니다. | Locks the wallet when it is not used for the set time. It also locks when Windows locks or goes to sleep. |
 | AUTO_LOCK_LABEL | 잠그기까지(분, 1–60) | Lock after (min, 1–60) |
+| BACKGROUND_LOCK_LABEL | 앱을 떠난 뒤 잠금 | Lock after leaving the app |
+| BACKGROUND_LOCK_NOW | 바로 | At once |
+| BACKGROUND_LOCK_MIN | {0}분 | {0} min |
+| BACKGROUND_LOCK_HELP | 앱에서 홈 화면이나 다른 앱으로 간 뒤 이 시간이 지나면 지갑을 잠급니다(기본 1분). 지갑의 승인·비밀·브라우저 화면 사이를 오가는 것은 떠난 것이 아닙니다. '바로'는 다른 앱을 잠깐 볼 때마다 비밀번호를 다시 묻게 되므로, 짧은 비밀번호를 고르게 되지 않도록 조심하세요. 잠금이 풀린 동안에만 바꿀 수 있습니다. | Locks the wallet once this time has passed after you go to the home screen or another app (default 1 min). Moving between the wallet's approval, secret and browser screens is not leaving. 'At once' asks for the password again every time you glance at another app, so take care not to choose a short password because of it. It can be changed only while unlocked. |
+| PROTECTION_TITLE | 기기 보호 | Device protection |
+| PROTECTION_TIER | 보호 등급 | Protection tier |
+| PROTECTION_TIER_VALUE | {0} (Android API {1}) | {0} (Android API {1}) |
+| PROTECTION_PATCH | 보안 패치 | Security patch |
+| PROTECTION_PATCH_OLD | {0} — 1년 넘게 지났습니다 | {0} — more than a year old |
+| PROTECTION_UNKNOWN | 알 수 없음(가장 낮은 등급으로 봅니다) | Unknown (treated as the lowest tier) |
+| PROTECTION_HELP | 등급은 이 폰의 Android 판으로 정합니다: 완전(API 36 이상), 기본(34–35), 약함(31–33), 시험용(30 이하). 낮은 등급일수록 다른 앱의 겹침·화면 읽기·캡처를 막는 장치가 적습니다. 약함·시험용이거나 보안 패치가 1년 넘게 지났으면 모든 화면 위에 띠가 보입니다. 이 표시는 정보일 뿐 아무것도 막지 않습니다. 실제 자금은 API 34 이상에서만 쓰세요. | The tier follows this phone's Android version: Full (API 36 and later), Basic (34–35), Weak (31–33), Test only (30 and earlier). The lower the tier, the fewer defences against other apps' overlays, screen reading and capture. With Weak or Test only, or a security patch more than a year old, a band shows above every screen. This is information only and blocks nothing. Use real funds only on API 34 or later. |
 | SECRETS_TITLE | 복구 단어·개인키 | Recovery words · private keys |
 | SECRETS_KEY_ONLY | 이 지갑은 개인키로 시작해 복구 단어가 없습니다. 각 계정의 백업은 그 원래 개인키이며, 보기 전에 비밀번호를 다시 묻고 화면 캡처에서 제외된 창에 보여줍니다. | This wallet started from a private key and has no recovery words. Each account's backup is its original private key; your password is asked again before it is shown, in a window excluded from screen capture. |
 | SECRETS_KEY_NOTE | 개인키 보기는 메인 화면에서 선택한 EVM 계정의 키를 보여줍니다. Solana·Bitcoin의 가져온 개인키는 각 탭의 계정에서 '개인키 보기'를 누르세요. | 'Show private key' shows the key of the EVM account selected on the main screen. For imported Solana and Bitcoin keys, press 'Show private key' at the account on each tab. |
@@ -2241,6 +2252,8 @@
 | DIAGNOSTICS_TITLE | 진단 | Diagnostics |
 | DIAGNOSTICS_HELP | 로그에는 비밀번호·니모닉·개인키·API 키·RPC 엔드포인트 URL이 없습니다. 주소와 거래 해시는 있을 수 있습니다. | Logs contain no passwords, mnemonics, private keys, API keys or RPC endpoint URLs. They may contain addresses and transaction hashes. |
 | OPEN_LOG_FOLDER | 로그 폴더 열기 | Open log folder |
+| EXPORT_LOG | 로그 내보내기 | Export logs |
+| EXPORT_LOG_HELP | 고른 곳(파일 앱, 클라우드 저장소 등)에 로그 파일을 한 개 씁니다. 그곳에 쓰인 것은 지갑이 지키지 못하므로, 보낼 곳을 확인하고 쓰세요. 잠금이 풀린 동안에만 내보냅니다. | Writes the log as one file to the place you pick (the Files app, cloud storage …). The wallet cannot protect it there, so check where it goes. Only while unlocked. |
 | LOG_LEVEL | 로그 수준 | Log level |
 | LOG_LEVEL_HELP | 문제를 조사할 때만 debug로 바꾸세요. 기본값은 info입니다. | Switch to debug only while investigating a problem. The default is info. |
 | ABOUT_TITLE | 정보 | About |
@@ -3363,6 +3376,8 @@
 | SOURCE_WORDS | 복구 단어 | Recovery words |
 | SOURCE_IMPORTED | 가져온 키 | Imported key |
 | SOURCE_EVM_KEY | EVM 계정 {0} 키 | EVM account {0} key |
+| BUILD_COMMIT | {0} · 커밋 {1} | {0} · commit {1} |
+| BUILD_DEV | {0} · 커밋 기록 없음 — 개발 빌드 | {0} · no commit recorded — development build |
 
 <!-- catalogue: yw_engine::secret::text -->
 
@@ -4211,6 +4226,8 @@
 | T_ALT_PASS_RECEIVE | 확인되지 않은 passphrase로 연 지갑에서는 받기를 쓸 수 없습니다. 잠그고 passphrase를 다시 입력하세요. | Receiving is not available in a wallet opened with an unverified passphrase. Lock and enter the passphrase again. |
 | T_WER_UNPROTECTED | Windows 오류 보고(WER) 제외 등록에 실패했습니다. 이 앱이 비정상 종료되면 메모리 덤프가 남을 수 있고, 덤프에는 잠금 해제 중인 지갑 키가 들어 있을 수 있습니다. | Excluding this app from Windows Error Reporting (WER) failed. If the app crashes, a memory dump may be left, and the dump may contain wallet keys of the unlocked session. |
 | T_EXT_MISSING | 확장 폴더를 찾지 못했습니다. 설치 프로그램(install.cmd)을 다시 실행하면 앱 폴더 안에 extension 폴더가 만들어집니다. | The extension folder was not found. Running the installer (install.cmd) again creates the extension folder inside the app folder. |
+| EXPORT_LOG_DONE | 로그를 내보냈습니다. | The log was exported. |
+| EXPORT_LOG_FAILED | 로그를 내보내지 못했습니다. 다른 곳을 골라 다시 해 보세요. | The log could not be exported. Pick another place and try again. |
 
 <!-- catalogue: yw_engine::walletconnect::pairing::text -->
 
@@ -4336,12 +4353,12 @@
 | CORE_LEFTOVER | 이전 지갑의 파일이 앱 데이터에 남아 있습니다. 아래 링크로 그 파일을 따로 옮겨 둔 뒤 새로 시작하세요. | Files of an earlier wallet are left in the app's data. Use the link below to move them aside, then start over. |
 | CORE_LEFTOVER_MOVE | 남은 파일을 따로 옮기기… | Move the leftover files aside… |
 | CORE_FIRST_YK_CONNECT_HELP | · YubiKey 연결하기: 이미 키가 들어 있는 YubiKey(새 기기, 다시 설치)를 복구 단어 없이 연결합니다. 카드의 공개키만 읽고 아무것도 쓰지 않습니다. | · Connect a YubiKey: connects a YubiKey that already holds keys (new device, reinstall) without recovery words. Only the card's public keys are read; nothing is written. |
-| CORE_LOCKED_AUTO_LOCK | {0}분 동안 쓰지 않거나, 화면이 꺼지거나, 앱을 떠나 잠시 지나면(기본 1분) 지갑이 자동으로 잠깁니다. | The wallet locks itself after {0} minutes without use, when the screen turns off, or a while after you leave the app (1 minute by default). |
+| CORE_LOCKED_AUTO_LOCK | {0}분 동안 쓰지 않거나, 화면이 꺼지거나, 앱을 떠나 정한 시간이 지나면(기본 1분, 설정 → 보안) 지갑이 자동으로 잠깁니다. | The wallet locks itself after {0} minutes without use, when the screen turns off, or once the set time has passed after you leave the app (1 minute by default, Settings → Security). |
 | CORE_DONE_YK_CREATED_BACKUP | 이 지갑의 백업은 방금 적은 복구 단어 24개입니다. 이 기기에는 저장하지 않았으니 종이를 안전하게 보관하세요. | This wallet's backup is the 24 recovery words you just wrote down. They are not stored on this device, so keep the paper safe. |
 | CORE_DONE_YK_CONNECTED_BACKUP | 복구 단어 없이 카드의 공개키로 연결했습니다. 이 기기에는 개인키도 복구 단어도 없어 카드가 그 키의 유일한 사본일 수 있습니다 — 카드를 잃었을 때를 대비해 원래 백업(복구 단어 등)이 있는지 확인하세요. | Connected with the card's public keys, without recovery words. This device has neither private keys nor recovery words, so the card may be the only copy of those keys — make sure the original backup (recovery words etc.) exists in case the card is lost. |
 | CORE_RECOVERY_PREV_HELP | 이전 사본으로 복구하면 마지막 변경(예: 가져온 개인키)이 사라질 수 있습니다. 지금 파일은 지우지 않고 앱 데이터 안에 vault.ywv.corrupt-<시각> 이름으로 옮겨 두며, 복구 뒤 그 이름을 알려 드립니다(직접 되돌리는 방법: 복구 안내). | Restoring the previous copy may lose the last change (for example an imported private key). The current file is not deleted: it is moved in the app's data to the name vault.ywv.corrupt-<time>, which is shown after the restore (to undo it yourself: recovery guide). |
 | CORE_RECOVERY_RESET | 복구할 수 없다면: 지갑 파일을 앱 데이터 안에 따로 옮겨 두고 처음부터 시작합니다. | If it cannot be restored: the wallet files are moved aside inside the app's data and you start over. |
-| CORE_AUTO_LOCK_HELP | 정한 시간 동안 쓰지 않으면 지갑을 잠급니다. 화면이 꺼질 때와 앱을 떠나 잠시 지났을 때(기본 1분)도 잠깁니다. | Locks the wallet when it is not used for the set time. It also locks when the screen turns off and a while after you leave the app (1 minute by default). |
+| CORE_AUTO_LOCK_HELP | 정한 시간 동안 쓰지 않으면 지갑을 잠급니다. 화면이 꺼질 때와 앱을 떠나 아래 '앱을 떠난 뒤 잠금'의 시간이 지났을 때도 잠깁니다. | Locks the wallet when it is not used for the set time. It also locks when the screen turns off and once the time of 'Lock after leaving the app' below has passed after you leave the app. |
 | CORE_PASSWORD_HELP | 이 기기에서 지갑을 열 때 쓰는 비밀번호입니다. 바꿔도 복구 단어와 주소는 그대로입니다. | The password that opens the wallet on this device. Changing it keeps the recovery words and addresses. |
 | CORE_WER_PROTECTED | 이 앱은 다른 프로세스가 메모리를 읽거나 덤프하지 못하게 막아 둡니다(PR_SET_DUMPABLE 0). 다만 앱이 비정상 종료되면 시스템의 충돌 기록(tombstone)에 메모리 일부가 남을 수 있습니다. | This app keeps other processes from reading or dumping its memory (PR_SET_DUMPABLE 0). If the app crashes, though, the system's crash record (tombstone) may keep part of its memory. |
 | CORE_RESET_CARD_HELP | 이 기기의 지갑 파일을 앱 데이터 안에 따로 옮기고(지우지 않음) 처음 화면으로 돌아갑니다. 다시 쓰려면 복구 단어·원래 개인키, 또는 YubiKey(“YubiKey 연결하기 (복구 단어 없이)”)가 필요합니다. 앱을 지우면 옮긴 파일도 함께 지워집니다. | Moves this device's wallet files aside inside the app's data (nothing is deleted) and returns to the first screen. To use the wallet again you need the recovery words, the original private keys, or a YubiKey (“Connect a YubiKey (no recovery words)”). Uninstalling the app deletes the moved files too. |

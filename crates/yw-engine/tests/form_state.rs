@@ -102,6 +102,10 @@ impl ScreenFacts for Facts {
     fn flags(&self) -> PlatformFlags {
         PlatformFlags::WINDOWS
     }
+
+    fn protection(&self) -> Option<yw_engine::screen::facts::DeviceProtection> {
+        None
+    }
 }
 
 /// An unlocked wallet with no workers, on S14 with its form open and a drafted address.

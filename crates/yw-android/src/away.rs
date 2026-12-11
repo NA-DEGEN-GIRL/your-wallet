@@ -26,8 +26,10 @@
 /// How long the started-Activity count must stay 0 before the app counts as in the background.
 pub const SETTLE_MS: u64 = 500;
 
-/// The background time before the lock (spec/15 §5.4: 0–10 minutes, default 1 minute). A2 has no
-/// settings screen on Android, so the default holds; the setting comes with the settings (A7).
+/// The background time before the lock (spec/15 §5.4: 0–10 minutes, default 1 minute). A2 had no
+/// settings screen on Android, so the default held; since 2026-12-11 A7-4 the setting is Settings
+/// → 보안 `앱을 떠난 뒤 잠금` (the sealed meta's `android_background_lock`,
+/// `Wallet::background_lock_ms`), and this default holds only while the wallet has no meta.
 pub const BACKGROUND_LOCK_MS: u64 = 60_000;
 
 /// When the app left, and how often it came back (module doc).
@@ -116,6 +118,16 @@ pub const fn lock_after(delay: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{Away, BACKGROUND_LOCK_MS, SETTLE_MS, lock_after};
+
+    /// 2026-12-11 A7-4: the shell's default is the meta's default minute
+    /// (`Wallet::background_lock_ms` without a meta).
+    #[test]
+    fn the_default_is_the_metas() {
+        assert_eq!(
+            BACKGROUND_LOCK_MS,
+            u64::from(yw_engine::meta::BACKGROUND_LOCK_DEFAULT_MIN) * 60_000
+        );
+    }
 
     #[test]
     fn a_short_absence_is_no_background() {

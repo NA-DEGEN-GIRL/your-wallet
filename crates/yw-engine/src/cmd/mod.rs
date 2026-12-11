@@ -153,7 +153,7 @@ pub use mn::MnPress;
 pub use received::ReceivedPress;
 pub use reset::ResetPress;
 pub use rpc_import::RpcImportPress;
-pub use shell::{ClipNote, MainStep, PlatformNote};
+pub use shell::{ClipNote, LogExportEnd, MainStep, PlatformNote};
 pub use sidecar::SidecarPress;
 pub use sites::SitesPress;
 pub use sol::{SolPress, SolScanAction};

@@ -47,6 +47,22 @@ pub enum PlatformNote {
     InstallCommit(Option<String>),
     /// The session notifications could not be registered after the last retry (E-APP-004).
     SessionUnregistered,
+    /// How the log export the wallet asked for ended (2026-12-11 A7-4, spec/15 §5.1; Android
+    /// only: the answer of `Effect::OpenFolder(Folder::Logs)`, which Android turns into the
+    /// system's document picker). One that was not asked for is dropped.
+    LogExport(LogExportEnd),
+}
+
+/// How a log export ended (2026-12-11 A7-4, [`PlatformNote::LogExport`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogExportEnd {
+    /// The file was written where the person picked.
+    Saved,
+    /// It was not (the picker could not open, the place refused the write, the app was not in
+    /// front).
+    Failed,
+    /// The person closed the picker without a place.
+    Cancelled,
 }
 
 /// Names and counts only (D28): never a key name or the commit.
@@ -67,6 +83,7 @@ impl fmt::Debug for PlatformNote {
                 .field("some", &commit.is_some())
                 .finish(),
             Self::SessionUnregistered => formatter.write_str("SessionUnregistered"),
+            Self::LogExport(end) => formatter.debug_tuple("LogExport").field(end).finish(),
         }
     }
 }

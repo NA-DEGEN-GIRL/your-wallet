@@ -120,7 +120,7 @@ use yw_engine::effect::{Effect, Folder, RevealTarget, TimerId, WcAsk};
 use yw_engine::form::CredField;
 use yw_engine::logging::{self, Field};
 use yw_engine::protection::Surface;
-use yw_engine::screen::facts::{PipeStatus, PlatformFlags, ScreenFacts, Wording};
+use yw_engine::screen::facts::{DeviceProtection, PipeStatus, PlatformFlags, ScreenFacts, Wording};
 use yw_engine::screen::model::Act;
 use yw_engine::secret::SecretEffect;
 use yw_engine::wallet::Wallet;
@@ -130,7 +130,7 @@ use yw_engine::wire::{self, Input, InputOutcome, Life, WireError};
 use yw_json::{Number, Object, Value};
 
 use crate::approval_host::{ApprovalHost, Step};
-use crate::away::{Away, BACKGROUND_LOCK_MS};
+use crate::away::Away;
 use crate::cred::CredHost;
 use crate::doc_host::{DocHost, PageReply};
 use crate::io_request::{IoBroker, IoError, UiKind};
@@ -157,6 +157,8 @@ pub const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     loopback_ai: false,
     key_shortcuts: false,
     wc_phone_pairing: true,
+    background_lock: true,
+    log_export: true,
     wording: Wording::Android,
 };
 
@@ -184,6 +186,40 @@ const BOOKMARK_HEAD: &[u8] = br#"{"t":"b_mark","#;
 /// The largest bookmark input: a URL of `yw_engine::browser::bookmark::URL_MAX` bytes, each
 /// escaped at most 6 bytes (`\u00XX`), and the members.
 const BOOKMARK_INPUT_MAX: usize = 6 * yw_engine::browser::bookmark::URL_MAX + 64;
+
+/// Java's answers to the log export's frame `{"t":"log_export",…}` (2026-12-11 A7-4, spec/15
+/// §5.1), matched byte for byte: the person picked a place (Java keeps it and waits for
+/// `log_write` or `log_drop`), the write ended, or the picker ended with no place (or could not
+/// open: the main screen was not in front).
+pub const LOG_PICKED_INPUT: &[u8] = br#"{"t":"log_saved","r":"picked"}"#;
+/// The export was written.
+pub const LOG_SAVED_INPUT: &[u8] = br#"{"t":"log_saved","r":"ok"}"#;
+/// The export could not be written, or the picker not opened.
+pub const LOG_FAILED_INPUT: &[u8] = br#"{"t":"log_saved","r":"fail"}"#;
+/// The picker was closed with no place.
+pub const LOG_CANCELLED_INPUT: &[u8] = br#"{"t":"log_saved","r":"cancel"}"#;
+
+/// The least background time while the log export's picker is open (2026-12-11 A7-4,
+/// `UiHost::background_ms`): one minute, the default.
+pub const LOG_PICK_MS: u64 = 60_000;
+
+/// How long after the export was asked [`LOG_PICK_MS`] holds (2026-12-11 A7-4): a picker whose
+/// answer never comes stops widening the background time after this.
+pub const LOG_PICK_WINDOW_MS: u64 = 5 * 60_000;
+
+/// Where a log export stands on the shell's side (2026-12-11 A7-4, [`UiHost`]'s `log_export`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LogExportState {
+    /// None asked.
+    Idle,
+    /// The picker was asked for at `at` (the shell's clock); its answer is awaited.
+    Asked {
+        /// When it was asked.
+        at: u64,
+    },
+    /// The write was let go; its end is awaited.
+    Writing,
+}
 
 /// The doorbell frame of the workers' events (2026-11-25 A2-8).
 pub const EVENTS_FRAME: &[u8] = br#"{"t":"events"}"#;
@@ -237,14 +273,30 @@ impl ScreenFacts for AndroidFacts {
         }
     }
 
-    /// The version only (no words to translate: the install record is a Windows fact).
-    fn version_text(&self, _lang: Lang) -> String {
-        env!("CARGO_PKG_VERSION").to_owned()
+    /// The version and the commit the library was built from (2026-12-11 A7-4, spec/15 §1 17,
+    /// [`build_commit`]); before, the version only.
+    fn version_text(&self, lang: Lang) -> String {
+        yw_engine::screen::build_version_line(lang, env!("CARGO_PKG_VERSION"), build_commit())
     }
 
     fn flags(&self) -> PlatformFlags {
         ANDROID_FLAGS
     }
+
+    /// The facts Java sent last (2026-12-11 A7-4, spec/15 §1.1; `crate::device::current`), for
+    /// Settings → 보안 `기기 보호`: information only.
+    fn protection(&self) -> Option<DeviceProtection> {
+        Some(crate::device::current().map_or(DeviceProtection::Unknown, DeviceProtection::Known))
+    }
+}
+
+/// The commit this library was built from (2026-12-11 A7-4, spec/15 §1 17): `YW_BUILD_COMMIT`,
+/// which `scripts/build-android.ps1` sets to `git rev-parse HEAD` for a clean checkout only (a
+/// tree with changes is no commit). `None` without it, or when it is no commit
+/// (`logging::is_commit`).
+#[must_use]
+pub fn build_commit() -> Option<&'static str> {
+    option_env!("YW_BUILD_COMMIT").filter(|commit| logging::is_commit(commit))
 }
 
 /// What the shell gives the wallet after a batch (the deferred schedule): an answer `Cmd`, or a
@@ -285,8 +337,15 @@ pub struct UiHost {
     timers: Vec<(TimerId, u64)>,
     /// The time away for the background lock (2026-11-25 A2-8).
     away: Away,
-    /// The background time before the lock (2026-11-25 A2-8; [`BACKGROUND_LOCK_MS`]).
-    background_ms: u64,
+    /// A test's background time before the lock (2026-11-25 A2-8; [`crate::away::BACKGROUND_LOCK_MS`]).
+    /// 2026-12-11 A7-4 (spec/15 §5.4): `None` in the app, which reads the wallet's setting
+    /// (`Wallet::background_lock_ms`, the sealed meta's 0–10 minutes) at each use; before, always
+    /// the default minute.
+    background_ms: Option<u64>,
+    /// A log export the wallet asked for (2026-12-11 A7-4, spec/15 §5.1): the person's pick is
+    /// awaited (`Asked`) or the write was let go (`Writing`); an answer in no such state is
+    /// dropped.
+    log_export: LogExportState,
     /// When the log's buffered lines were last written (2026-11-25 A2-8, [`LOG_FLUSH_MS`]).
     last_flush_ms: u64,
     /// The broker whose paste ids the secret windows' paste uses (2026-12-04 A5-6,
@@ -331,7 +390,8 @@ impl UiHost {
             answered: false,
             timers: Vec::new(),
             away: Away::NEW,
-            background_ms: BACKGROUND_LOCK_MS,
+            background_ms: None,
+            log_export: LogExportState::Idle,
             last_flush_ms: 0,
             clip: None,
             doc: None,
@@ -405,8 +465,29 @@ impl UiHost {
     /// The same host with another background time (tests; spec/15 §5.4 allows 0–10 minutes).
     #[must_use]
     pub const fn with_background_ms(mut self, ms: u64) -> Self {
-        self.background_ms = ms;
+        self.background_ms = Some(ms);
         self
+    }
+
+    /// The background time before the lock now: a test's, else the wallet's setting (2026-12-11
+    /// A7-4; [`crate::away::BACKGROUND_LOCK_MS`] while the wallet has no meta).
+    ///
+    /// While the system's document picker of a log export the person asked for in the last
+    /// [`LOG_PICK_WINDOW_MS`] is open, at least [`LOG_PICK_MS`]: the picker is another app's
+    /// Activity, so the app counts as in the background, and with `바로` the wallet would lock
+    /// before the pick came back and the export could never be written (spec/15 §5.1, §5.4).
+    fn background_ms(&self) -> u64 {
+        let set = self
+            .background_ms
+            .unwrap_or_else(|| self.wallet.background_lock_ms());
+        match self.log_export {
+            LogExportState::Asked { at }
+                if self.wallet.clock.now_ms().saturating_sub(at) < LOG_PICK_WINDOW_MS =>
+            {
+                set.max(LOG_PICK_MS)
+            }
+            _ => set,
+        }
     }
 
     /// The same host with another handling uptime (tests; 2026-11-28 A3-8).
@@ -598,6 +679,19 @@ impl UiHost {
         }
         if bytes == WAKE_INPUT {
             self.wake();
+            return Ok((InputOutcome::Done, self.take_frames()));
+        }
+        // 2026-12-11 A7-4 (spec/15 §5.1): the log export's answers.
+        if let Some(answer) = [
+            LOG_PICKED_INPUT,
+            LOG_SAVED_INPUT,
+            LOG_FAILED_INPUT,
+            LOG_CANCELLED_INPUT,
+        ]
+        .iter()
+        .position(|input| bytes == *input)
+        {
+            self.log_export_answer(answer);
             return Ok((InputOutcome::Done, self.take_frames()));
         }
         // 2026-12-07 A4-11 (spec/15 §7.1, §7.4): the main screen's browser button (the user's
@@ -1013,6 +1107,39 @@ impl UiHost {
         self.drain();
     }
 
+    /// One answer of the log export (2026-12-11 A7-4, spec/15 §5.1; `answer` indexes
+    /// [`LOG_PICKED_INPUT`], [`LOG_SAVED_INPUT`], [`LOG_FAILED_INPUT`], [`LOG_CANCELLED_INPUT`]).
+    /// A pick is written only while the wallet still waits for it, unlocked
+    /// (`Wallet::log_export_waiting`: a lock in between lets it go, `log_drop`); the end goes to
+    /// the wallet as `PlatformNote::LogExport`. An answer in no matching state is dropped.
+    fn log_export_answer(&mut self, answer: usize) {
+        use yw_engine::cmd::{LogExportEnd, PlatformNote};
+        let end = match (self.log_export, answer) {
+            (LogExportState::Asked { .. }, 0) => {
+                if self.wallet.log_export_waiting() {
+                    self.log_export = LogExportState::Writing;
+                    self.frames
+                        .push(frame(vec![("t", text("log_export_write"))]));
+                    return;
+                }
+                // The wallet no longer waits (a lock forgot the export): nothing to tell it.
+                self.log_export = LogExportState::Idle;
+                self.frames
+                    .push(frame(vec![("t", text("log_export_drop"))]));
+                return;
+            }
+            (LogExportState::Writing, 1) => LogExportEnd::Saved,
+            (LogExportState::Asked { .. } | LogExportState::Writing, 2) => LogExportEnd::Failed,
+            (LogExportState::Asked { .. }, 3) => LogExportEnd::Cancelled,
+            _ => return,
+        };
+        self.log_export = LogExportState::Idle;
+        self.answered = true;
+        self.wallet
+            .on_cmd(Cmd::Platform(PlatformNote::LogExport(end)));
+        self.drain();
+    }
+
     /// A lifetime event (2026-11-25 A2-8, module doc): `screen_off` locks; `back` starts the time
     /// away and asks for the wake; `front` checks the time away first and locks when due, then the
     /// wallet takes it, then the screen is drawn and `shown` sent.
@@ -1025,7 +1152,8 @@ impl UiHost {
     /// hidden mirror pauses only the unlocked wallet's polling reads.
     fn life(&mut self, life: Life) -> InputOutcome {
         let now = self.wallet.clock.now_ms();
-        let due = life == Life::Front && self.away.front(now, self.background_ms);
+        let delay = self.background_ms();
+        let due = life == Life::Front && self.away.front(now, delay);
         if due {
             logging::info("app", "background.due", &[]);
             self.lock(LockReason::Background);
@@ -1044,7 +1172,7 @@ impl UiHost {
                 // 2026-12-11 A7-3: and the camera scanner ends.
                 self.scan.close(self.clip, &mut frames);
                 self.frames.extend(frames);
-                let wait = self.away.back(now, self.background_ms);
+                let wait = self.away.back(now, delay);
                 self.frames.push(wake_frame(wait));
                 // Android may end a background process without notice: the lines so far.
                 logging::flush();
@@ -1091,7 +1219,7 @@ impl UiHost {
     /// it is not yet, nothing when the app is not away.
     fn wake(&mut self) {
         let now = self.wallet.clock.now_ms();
-        match self.away.wake(now, self.background_ms) {
+        match self.away.wake(now, self.background_ms()) {
             Ok(true) => self.lock(LockReason::Background),
             Ok(false) => {}
             Err(rest) => self.frames.push(wake_frame(rest)),
@@ -1180,7 +1308,7 @@ impl UiHost {
         // handled so far (a dropped `shown` would keep Java's screen hidden; Java takes only the
         // one of its own last `front`).
         let now = self.wallet.clock.now_ms();
-        if let Some(rest) = self.away.remaining(now, self.background_ms) {
+        if let Some(rest) = self.away.remaining(now, self.background_ms()) {
             self.frames.push(wake_frame(rest));
         }
         self.frames.push(self.shown_frame());
@@ -1241,6 +1369,10 @@ impl UiHost {
         self.frames = frames;
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per effect kind (2026-12-11 A7-4: the scroll memory's five)"
+    )]
     fn apply(&mut self, effect: Effect, frames: &mut Vec<Vec<u8>>, answers: &mut Vec<Answer>) {
         match effect {
             Effect::Render => self.draw_into(frames),
@@ -1265,8 +1397,37 @@ impl UiHost {
                     ]));
                 }
             }
-            Effect::ScreenEntered { .. } | Effect::ScrollTop => {
-                frames.push(frame(vec![("t", text("top"))]));
+            // 2026-12-11 A7-4 (spec/04 §1.7, spec/15 §11.3): the scroll memory, kept by Java
+            // (`dev.yw.app.ScrollMemory`: offsets of Java's own view, under the places the logic
+            // worked out); before, every screen entry went to the top.
+            Effect::ScreenEntered { at } => frames.push(scroll_entered_frame(at)),
+            Effect::ScrollTop => frames.push(frame(vec![("t", text("top"))])),
+            Effect::ScreenLeaving {
+                overlay_opens,
+                left,
+            } => {
+                let mut members = vec![
+                    ("t", text("scroll")),
+                    ("op", text("leave")),
+                    ("under", Value::Bool(overlay_opens)),
+                ];
+                if let Some(place) = left {
+                    members.push(("place", text(&scroll_place_key(place))));
+                }
+                frames.push(frame(members));
+            }
+            Effect::OverlayClosedInPlace => {
+                frames.push(frame(vec![("t", text("scroll")), ("op", text("in_place"))]));
+            }
+            Effect::TabTop { left } => {
+                let mut members = vec![("t", text("scroll")), ("op", text("tab"))];
+                if let Some(place) = left {
+                    members.push(("place", text(&scroll_place_key(place))));
+                }
+                frames.push(frame(members));
+            }
+            Effect::ScrollMemoryClear => {
+                frames.push(frame(vec![("t", text("scroll")), ("op", text("clear"))]));
             }
             Effect::StartTimer { timer, ms } => {
                 self.timers.retain(|(running, _)| *running != timer);
@@ -1355,13 +1516,19 @@ impl UiHost {
             // copy is pending (2026-11-28 A3-8: the approval effects are applied above),
             // no key worker runs yet (A2-8), the main window is the app's task, the scroll
             // memory comes later (A7). (2026-11-27 A3-3: `ClearCred` is applied above.)
-            Effect::OpenFolder(Folder::Data | Folder::Logs)
+            // 2026-12-11 A7-4 (spec/15 §5.1): Android has no folders; the logs are exported to a
+            // place the person picks (the system's document picker), the buffered lines first.
+            Effect::OpenFolder(Folder::Logs) => {
+                logging::flush();
+                self.log_export = LogExportState::Asked {
+                    at: self.wallet.clock.now_ms(),
+                };
+                let day = logging::format_utc(self.wallet.clock.now_unix_ms());
+                frames.push(log_export_frame(day.get(..10).unwrap_or("log")));
+            }
+            Effect::OpenFolder(Folder::Data)
             | Effect::AwaitKeyLock { .. }
             | Effect::RaiseMain
-            | Effect::ScreenLeaving { .. }
-            | Effect::OverlayClosedInPlace
-            | Effect::TabTop { .. }
-            | Effect::ScrollMemoryClear
             | Effect::ReleaseHold => {}
         }
     }
@@ -1590,6 +1757,51 @@ pub fn wc_service_frame(on: bool, lang: Lang) -> Vec<u8> {
 pub const WC_SERVICE_END: &[u8] = br#"{"t":"wc_service","on":false,"#;
 
 /// `{"t":"wake","ms":N}`: Java's one-shot wake for the background lock (2026-11-25 A2-8).
+/// `{"t":"log_export","name":"yw-log-<day>.txt","files":[…]}` (2026-12-11 A7-4, spec/15 §5.1):
+/// the name the picker suggests and the log files Java copies into the picked place, oldest
+/// first (`crate::log_file::export_names`, under `no_backup/v3/logs`).
+fn log_export_frame(day: &str) -> Vec<u8> {
+    frame(vec![
+        ("t", text("log_export")),
+        ("name", text(&format!("yw-log-{day}.txt"))),
+        (
+            "files",
+            Value::Array(
+                crate::log_file::export_names()
+                    .iter()
+                    .map(|name| text(name))
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+/// The key of a remembered scroll place in Java's memory (2026-12-11 A7-4): its name, which holds
+/// no wallet data (a chain tab, a settings section, S08, S13, S14).
+fn scroll_place_key(place: yw_engine::screen::ScrollPlace) -> String {
+    format!("{place:?}")
+}
+
+/// Where a screen just entered opens (2026-12-11 A7-4, `Effect::ScreenEntered`, as Windows'
+/// `App::screen_entered`): under a closing overlay where that screen was, on a way back where
+/// its place was left, else at the top.
+fn scroll_entered_frame(at: yw_engine::screen::EnteredAt) -> Vec<u8> {
+    use yw_engine::screen::EnteredAt;
+    match at {
+        EnteredAt::UnderOverlay { same } => frame(vec![
+            ("t", text("scroll")),
+            ("op", text("under")),
+            ("same", Value::Bool(same)),
+        ]),
+        EnteredAt::LeftAt(Some(place)) => frame(vec![
+            ("t", text("scroll")),
+            ("op", text("back")),
+            ("place", text(&scroll_place_key(place))),
+        ]),
+        EnteredAt::LeftAt(None) | EnteredAt::Top => frame(vec![("t", text("top"))]),
+    }
+}
+
 fn wake_frame(ms: u64) -> Vec<u8> {
     frame(vec![("t", text("wake")), ("ms", number(ms))])
 }

@@ -146,4 +146,8 @@ yw_core::texts! {
     /// T-EXT-MISSING.
     T_EXT_MISSING = "확장 폴더를 찾지 못했습니다. 설치 프로그램(install.cmd)을 다시 실행하면 앱 폴더 안에 extension 폴더가 만들어집니다."
         / "The extension folder was not found. Running the installer (install.cmd) again creates the extension folder inside the app folder.";
+    /// The log export's result (2026-12-11 A7-4, spec/15 §5.1; Android only).
+    EXPORT_LOG_DONE = "로그를 내보냈습니다." / "The log was exported.";
+    /// The log export's failure.
+    EXPORT_LOG_FAILED = "로그를 내보내지 못했습니다. 다른 곳을 골라 다시 해 보세요." / "The log could not be exported. Pick another place and try again.";
 }

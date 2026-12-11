@@ -124,6 +124,10 @@ public final class JvmTests {
         run("the upgrade answer passes only with the right accept, upgrade and no extension", SocketTests::upgradeAnswers);
         run("the header block ends at its blank line and never passes 16 KiB", SocketTests::headerBlock);
         run("P-256: the RFC 6979 vector and a fresh key pass, every other input is 0", SocketTests::p256);
+        // 2026-12-11 A7-4 (spec/15 §5.1, spec/04 §1.7): the settings' Java half.
+        run("scroll memory: back where left, under an overlay once, a tab at its top, a lock forgets",
+                SettingsTests::scrollMemory);
+        run("log export: plain names only, the list whole or none, copied in order", SettingsTests::logExport);
         System.out.println("jvmTest: " + passed + " passed, " + failed + " failed");
         if (failed != 0 || passed == 0) {
             System.exit(1);

@@ -46,6 +46,10 @@ public final class MainActivity extends Activity {
     private Button browser;
     private String label;
     private boolean shownNow = true;
+    /** The offset the scroll memory asked for, applied again after the next model's draw (2026-12-11 A7-4), or -1. */
+    private int pendingScroll = -1;
+    /** The request code of the log export's picker (2026-12-11 A7-4). */
+    private static final int REQUEST_LOG = 7;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -157,6 +161,12 @@ public final class MainActivity extends Activity {
         long before = screen.rev();
         long focus = screen.draw(model);
         Screen.send(UiWire.rendered(screen.rev(), focus, before));
+        // 2026-12-11 A7-4 (spec/04 §1.7): the remembered offset once the new content is laid out.
+        if (pendingScroll >= 0) {
+            int target = pendingScroll;
+            pendingScroll = -1;
+            scroll.post(() -> scroll.scrollTo(0, target));
+        }
         // 2026-11-25 A2 device run (spec/15 §8.2, spec/14): the bands are asked again with every model, so that they
         // follow a language change at once and fresh facts (before, only at onStart: after switching to English the
         // main screen kept its Korean bands until the app was started again).
@@ -186,7 +196,47 @@ public final class MainActivity extends Activity {
 
     /** A field, reveal or top frame. */
     void applyFrame(Object frame) {
+        if ("top".equals(Json.string(frame, "t"))) {
+            pendingScroll = -1;
+        }
         screen.apply(frame, scroll);
+    }
+
+    /**
+     * A scroll memory frame (2026-12-11 A7-4, {@link ScrollMemory}): noted at this view's offset; an offset to show goes
+     * now and again after the next model is drawn (the frame comes before the model of the screen it opens).
+     */
+    void applyScroll(Object frame) {
+        int target = Screen.SCROLLS.apply(frame, scroll.getScrollY());
+        if (target != ScrollMemory.KEEP) {
+            pendingScroll = target;
+            scroll.post(() -> scroll.scrollTo(0, target));
+        }
+    }
+
+    /**
+     * Opens the system's document picker for the log export (2026-12-11 A7-4, spec/15 §5.1), with {@code name} as the
+     * suggested name; false when it cannot open.
+     */
+    boolean pickLogPlace(String name) {
+        android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                .setType("text/plain")
+                .putExtra(android.content.Intent.EXTRA_TITLE, name);
+        try {
+            startActivityForResult(intent, REQUEST_LOG);
+            return true;
+        } catch (RuntimeException failed) {
+            return false;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, android.content.Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == REQUEST_LOG) {
+            Screen.logPicked(result == RESULT_OK && data != null ? data.getData() : null);
+        }
     }
 
     private void drawBands(String[] texts) {

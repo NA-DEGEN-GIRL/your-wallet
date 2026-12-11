@@ -74,6 +74,8 @@ pub const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     loopback_ai: false,
     key_shortcuts: false,
     wc_phone_pairing: true,
+    background_lock: true,
+    log_export: true,
     wording: Wording::Android,
 };
 
@@ -111,6 +113,10 @@ impl ScreenFacts for Facts {
 
     fn flags(&self) -> PlatformFlags {
         ANDROID_FLAGS
+    }
+
+    fn protection(&self) -> Option<yw_engine::screen::facts::DeviceProtection> {
+        None
     }
 }
 

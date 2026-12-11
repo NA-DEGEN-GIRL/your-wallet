@@ -146,6 +146,10 @@ impl ScreenFacts for Facts {
     fn flags(&self) -> PlatformFlags {
         self.0
     }
+
+    fn protection(&self) -> Option<yw_engine::screen::facts::DeviceProtection> {
+        None
+    }
 }
 
 const PHONE: PlatformFlags = PlatformFlags {
@@ -159,6 +163,8 @@ const PHONE: PlatformFlags = PlatformFlags {
     loopback_ai: false,
     key_shortcuts: false,
     wc_phone_pairing: true,
+    background_lock: true,
+    log_export: true,
     wording: Wording::Android,
 };
 

@@ -72,6 +72,11 @@ pub enum CorePress {
     BookmarkOpen(Row),
     /// A bookmark's `삭제` (Android only).
     BookmarkRemove(Row),
+    /// Settings → 보안 `앱을 떠난 뒤 잠금`, one of its choices in minutes (2026-12-11 A7-4, spec/15
+    /// §5.4; Android only, as the presses above): 0, 1, 2, 5 or 10; another value does nothing.
+    BackgroundLock(u8),
+    /// Settings → 기타 → 진단 `로그 내보내기` (2026-12-11 A7-4, spec/15 §5.1; Android only).
+    ExportLog,
     /// S04 `복구 단어 보고 백업 확인`.
     BackupCheck,
     /// `잠금`.

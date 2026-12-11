@@ -112,6 +112,26 @@ pub const BIO_CONFIRM_ROLLBACK_KEY: &str = "android_bio_confirm_rollback";
 /// on. Kept unread (as an unknown key) by earlier versions.
 pub const CARD_NFC_KEY: &str = "android_card_nfc";
 
+/// The optional top-level key of the background lock time (2026-12-11 A7-4, spec/02 §5.3, spec/15
+/// §5.4): the minutes the app may stay in the background before the lock, 0–10 (0: as soon as the
+/// started-Activity count stayed 0 for the 500 ms settle). Android only; written only when not
+/// the default [`BACKGROUND_LOCK_DEFAULT_MIN`]. Sealed here, not in `settings.json`, which the
+/// same-UID `:browser` process could write (A3 plan critique 19, as [`CARD_NFC_KEY`]). A value
+/// this build cannot read (not an integer 0–10) reads as 0, the strictest time, and the document
+/// is kept (2026-12-11 A7-4: a lock time is no reason to refuse the wallet's meta, and the
+/// strictest reading never widens). Kept unread (as an unknown key) by earlier versions.
+pub const BACKGROUND_LOCK_KEY: &str = "android_background_lock";
+
+/// The background lock time when [`BACKGROUND_LOCK_KEY`] is absent (spec/15 §5.4: 1 minute).
+pub const BACKGROUND_LOCK_DEFAULT_MIN: u8 = 1;
+
+/// The longest background lock time (spec/15 §5.4: 10 minutes).
+pub const BACKGROUND_LOCK_MAX_MIN: u8 = 10;
+
+/// The background lock times the settings offer, in minutes (2026-12-11 A7-4, spec/15 §5.4: a
+/// choice each, as the log level's; the meta reads any whole minute 0–10).
+pub const BACKGROUND_LOCK_CHOICES: [u8; 5] = [0, 1, 2, 5, 10];
+
 /// The optional top-level key of the in-app browser's bookmarks (2026-12-07 A4-11, spec/02
 /// §5.3, spec/15 §7.1, §18 65): an array of at most 50 `https` URLs
 /// (`crate::browser::bookmark`). Android only; written only when not empty. A value this build
@@ -872,6 +892,9 @@ pub struct Meta {
     /// `android_card_nfc` (optional key, 2026-12-09 A6-4, spec/15 §10): the `YubiKey` NFC signing
     /// switch is on ([`CARD_NFC_KEY`]).
     pub card_nfc: bool,
+    /// `android_background_lock` (optional key, 2026-12-11 A7-4, spec/15 §5.4): the background
+    /// lock time in minutes, 0–10 ([`BACKGROUND_LOCK_KEY`]).
+    pub background_lock_min: u8,
     /// `android_browser_bookmarks` (optional key, 2026-12-07 A4-11, spec/15 §7.1): the in-app
     /// browser's bookmarks ([`BROWSER_BOOKMARKS_KEY`]; `Debug` prints the count only).
     pub bookmarks: crate::browser::bookmark::Bookmarks,
@@ -934,6 +957,7 @@ impl Default for Meta {
             bio_confirm: BioConfirm::Never,
             bio_confirm_rollback: None,
             card_nfc: false,
+            background_lock_min: BACKGROUND_LOCK_DEFAULT_MIN,
             bookmarks: crate::browser::bookmark::Bookmarks::default(),
             browser_notice: false,
             browser_notice_unread: None,
@@ -1513,6 +1537,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
                 && *key != BIO_CONFIRM_KEY
                 && *key != BIO_CONFIRM_ROLLBACK_KEY
                 && *key != CARD_NFC_KEY
+                && *key != BACKGROUND_LOCK_KEY
                 && *key != BROWSER_BOOKMARKS_KEY
                 && *key != BROWSER_NOTICE_KEY
         })
@@ -1654,6 +1679,14 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         Some(Value::Bool(true)) => true,
         Some(_) => return Err(MetaError),
     };
+    // 2026-12-11 A7-4 (spec/15 §5.4): an integer 0–10, else the strictest time (key doc).
+    let background_lock_min = match object.get(BACKGROUND_LOCK_KEY) {
+        None => BACKGROUND_LOCK_DEFAULT_MIN,
+        Some(value) => u64_of(value)
+            .and_then(|minutes| u8::try_from(minutes).ok())
+            .filter(|minutes| *minutes <= BACKGROUND_LOCK_MAX_MIN)
+            .unwrap_or(0),
+    };
     // 2026-12-07 A4-11 (spec/15 §7.1, §7.4): view preferences of the in-app browser; a value this
     // build cannot read is none (the document is kept, like `hw_card_names`). Since the A4-11
     // review (the same day) that value is also kept as read and written back unchanged.
@@ -1724,6 +1757,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         bio_confirm,
         bio_confirm_rollback,
         card_nfc,
+        background_lock_min,
         bookmarks,
         browser_notice,
         browser_notice_unread,
@@ -1922,6 +1956,12 @@ impl Meta {
         }
         if self.card_nfc {
             members.push((CARD_NFC_KEY, Value::Bool(true)));
+        }
+        if self.background_lock_min != BACKGROUND_LOCK_DEFAULT_MIN {
+            members.push((
+                BACKGROUND_LOCK_KEY,
+                json_u64(u64::from(self.background_lock_min)),
+            ));
         }
         if let Some(bookmarks) = self.bookmarks.meta_value() {
             members.push((BROWSER_BOOKMARKS_KEY, bookmarks));
@@ -3967,6 +4007,47 @@ mod tests {
                 1,
             );
             assert!(parse(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    /// 2026-12-11 A7-4 (spec/02 §5.3, spec/15 §5.4): `android_background_lock` is written only when
+    /// not the default minute, read back as written, and any value but an integer 0–10 reads as
+    /// 0 (the strictest time) with the document kept.
+    #[test]
+    fn background_lock_key_is_minutes_or_the_strictest() {
+        let default = Meta::default();
+        assert_eq!(default.background_lock_min, 1, "1 minute by default");
+        let text = String::from_utf8(default.to_json()).unwrap();
+        assert!(!text.contains(super::BACKGROUND_LOCK_KEY));
+        assert_eq!(parse(text.as_bytes()).unwrap().meta.background_lock_min, 1);
+        for minutes in [0_u8, 2, 5, 10] {
+            let set = Meta {
+                background_lock_min: minutes,
+                ..Meta::default()
+            };
+            let text = String::from_utf8(set.to_json()).unwrap();
+            assert!(text.contains(&format!("\"android_background_lock\":{minutes}")));
+            let parsed = parse(text.as_bytes()).unwrap();
+            assert_eq!(parsed.meta.background_lock_min, minutes);
+            assert!(parsed.meta.unknown.is_empty());
+        }
+        let text = String::from_utf8(
+            Meta {
+                background_lock_min: 5,
+                ..Meta::default()
+            }
+            .to_json(),
+        )
+        .unwrap();
+        for bad in ["11", "255", "-1", "1.5", "\"5\"", "true", "null", "[]"] {
+            let bad = text.replacen(
+                "\"android_background_lock\":5",
+                &format!("\"android_background_lock\":{bad}"),
+                1,
+            );
+            let parsed = parse(bad.as_bytes());
+            assert!(parsed.is_ok(), "{bad}: the document is kept");
+            assert_eq!(parsed.unwrap().meta.background_lock_min, 0, "{bad}");
         }
     }
 

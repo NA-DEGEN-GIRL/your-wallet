@@ -692,6 +692,9 @@ pub struct Wallet {
     pub mn: crate::wallet::app_mnemonics::MnUi,
     /// Fingerprint unlock (spec/15 §6; 2026-12-04 A5-4, Android only).
     pub(crate) bio: crate::wallet::app_bio::BioUi,
+    /// A log export was asked of the shell and not answered yet (2026-12-11 A7-4, spec/15 §5.1;
+    /// Android only): an answer the wallet did not ask for is dropped.
+    pub(crate) log_export_asked: bool,
     pub browser: Option<crate::wallet::app_browser::BrowserUi>,
     /// The `yw-llm` worker, only while the AI explanation is effectively on (spec/06 §9).
     pub llm: Option<crate::explain::ExplainService>,
@@ -866,6 +869,7 @@ impl Wallet {
             card: crate::wallet::app_card::CardUi::default(),
             mn: crate::wallet::app_mnemonics::MnUi::default(),
             bio: crate::wallet::app_bio::BioUi::default(),
+            log_export_asked: false,
             browser: None,
             llm: None,
             llm_ui: crate::wallet::app_llm::LlmUi::default(),
@@ -1577,6 +1581,9 @@ impl Wallet {
         // 2026-12-07 (A4-11, spec/15 §7.4): an open waiting behind the browser notice ends with
         // the lock (the notice was not acknowledged; nothing is opened later by itself).
         self.browser_pending = None;
+        // 2026-12-11 (A7-4, spec/15 §5.1): a log export asked before the lock is not written
+        // after it (the person's pick that comes back is let go).
+        self.log_export_asked = false;
         let before = self.lock_signal.count();
         self.key(KeyJob::Lock);
         self.card_lock();
@@ -3618,6 +3625,7 @@ impl Wallet {
             PlatformNote::WerUnprotected => self.wer_unprotected_noted(),
             PlatformNote::InstallCommit(commit) => self.install_commit_read(commit),
             PlatformNote::SessionUnregistered => self.error_banner(ErrorCode::App004),
+            PlatformNote::LogExport(end) => self.log_export_end(end),
         }
     }
 
@@ -4057,6 +4065,9 @@ impl Wallet {
             CorePress::BrowserNoticeCancel => self.browser_notice_cancel(),
             CorePress::BookmarkOpen(Row(row)) => self.bookmark_open(usize::from(row)),
             CorePress::BookmarkRemove(Row(row)) => self.bookmark_remove(usize::from(row)),
+            // 2026-12-11 A7-4 (spec/15 §5.4, §5.1): Android only.
+            CorePress::BackgroundLock(minutes) => self.background_lock_set(minutes),
+            CorePress::ExportLog => self.log_export_start(),
             CorePress::AutolaunchToggle(checked) => {
                 let mut settings = self.settings.clone();
                 settings.browser_auto_launch = checked.unwrap_or(true);
@@ -5314,6 +5325,97 @@ impl Wallet {
                 .get(self.settings.language)
                 .to_owned(),
         );
+        self.refresh();
+    }
+}
+
+// 2026-12-11 A7-4 (spec/15 §5.4, §5.1): the Android settings of the background lock time and the
+// log export.
+
+impl Wallet {
+    /// The background lock time in milliseconds (2026-12-11 A7-4, spec/15 §5.4): the sealed meta's
+    /// `android_background_lock` minutes, the default minute without a meta (a locked wallet has
+    /// nothing to lock). The Android shell reads it at each `life back`, wake and `life front`.
+    #[must_use]
+    pub fn background_lock_ms(&self) -> u64 {
+        let minutes = self
+            .meta
+            .as_ref()
+            .map_or(crate::meta::BACKGROUND_LOCK_DEFAULT_MIN, |meta| {
+                meta.background_lock_min
+            });
+        u64::from(minutes).saturating_mul(60_000)
+    }
+
+    /// Settings → 보안 `앱을 떠난 뒤 잠금` (2026-12-11 A7-4, spec/15 §5.4; Android only): one of
+    /// [`crate::meta::BACKGROUND_LOCK_CHOICES`], written to the sealed meta at once while
+    /// unlocked (a locked wallet has no meta; the radio is drawn off then). Any other value does
+    /// nothing.
+    pub(crate) fn background_lock_set(&mut self, minutes: u8) {
+        if !crate::meta::BACKGROUND_LOCK_CHOICES.contains(&minutes)
+            || !matches!(self.mode, AppMode::Unlocked { .. })
+        {
+            return;
+        }
+        if let Some(meta) = self.meta.as_mut()
+            && meta.background_lock_min != minutes
+        {
+            meta.background_lock_min = minutes;
+            logging::info(
+                "app",
+                "settings.background_lock",
+                &[("min", Field::Num(u64::from(minutes)))],
+            );
+            self.save_meta();
+        }
+        self.refresh();
+    }
+
+    /// Settings → 기타 → 진단 `로그 내보내기` (2026-12-11 A7-4, spec/15 §5.1; Android only): asks
+    /// the shell for the export (`Effect::OpenFolder(Folder::Logs)`, which the Android shell
+    /// turns into the system's document picker), only while unlocked — the log names the wallet's
+    /// addresses, and a person who has the phone but not the password does not take them out.
+    pub(crate) fn log_export_start(&mut self) {
+        if !matches!(self.mode, AppMode::Unlocked { .. }) {
+            return;
+        }
+        self.log_export_asked = true;
+        self.info = None;
+        logging::info("app", "log.export_asked", &[]);
+        self.emit(Effect::OpenFolder(crate::effect::Folder::Logs));
+    }
+
+    /// Whether the log export asked for may be written now (2026-12-11 A7-4, spec/15 §5.1): asked,
+    /// not answered, and the wallet still unlocked. The Android shell asks it when the person's
+    /// pick comes back, before it lets Java write.
+    #[must_use]
+    pub fn log_export_waiting(&self) -> bool {
+        self.log_export_asked && matches!(self.mode, AppMode::Unlocked { .. })
+    }
+
+    /// The shell's answer to the export (`PlatformNote::LogExport`): the result band; an answer
+    /// not asked for is dropped. A cancelled picker says nothing.
+    fn log_export_end(&mut self, end: crate::cmd::LogExportEnd) {
+        use crate::cmd::LogExportEnd;
+        if !core::mem::replace(&mut self.log_export_asked, false) {
+            return;
+        }
+        let lang = self.settings.language;
+        let word = match end {
+            LogExportEnd::Saved => {
+                self.info = Some(crate::wallet::text::EXPORT_LOG_DONE.get(lang).to_owned());
+                "saved"
+            }
+            LogExportEnd::Failed => {
+                self.notice(
+                    crate::wallet::text::EXPORT_LOG_FAILED.get(lang).to_owned(),
+                    crate::screen::Tone::Warn,
+                );
+                "failed"
+            }
+            LogExportEnd::Cancelled => "cancelled",
+        };
+        logging::info("app", "log.export", &[("end", Field::Word(word))]);
         self.refresh();
     }
 }

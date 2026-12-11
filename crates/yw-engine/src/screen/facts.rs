@@ -103,6 +103,14 @@ pub struct PlatformFlags {
     /// instead of Windows' `클립보드에서 연결` (which pairs at once), the link edit and the image
     /// file (spec/13 §6).
     pub wc_phone_pairing: bool,
+    /// The background lock time exists (2026-12-11 A7-4, spec/15 §5.4; Android `true`, Windows
+    /// `false`): Settings → 보안 `앱을 떠난 뒤 잠금` (0·1·2·5·10 minutes, the sealed meta's
+    /// `android_background_lock`). Windows locks on the session's own events instead (D12).
+    pub background_lock: bool,
+    /// The logs are exported to a place the person picks (2026-12-11 A7-4, spec/15 §5.1; Android
+    /// `true`, Windows `false`): Settings → 기타 → 진단 `로그 내보내기`, where Windows opens the
+    /// log folder (`open_folders`).
+    pub log_export: bool,
     /// The platform's words (2026-11-28 A3-5b): no flag, it narrows and widens nothing
     /// ([`Wording`]).
     pub wording: Wording,
@@ -121,8 +129,21 @@ impl PlatformFlags {
         loopback_ai: true,
         key_shortcuts: true,
         wc_phone_pairing: false,
+        background_lock: false,
+        log_export: false,
         wording: Wording::Windows,
     };
+}
+
+/// The device's protection as a platform reads it (2026-12-11 A7-4, spec/15 §1.1): Settings → 보안
+/// `기기 보호` shows the tier and the security patch. Information only: nothing reads it to decide
+/// what is offered, signed or approved (the bands are `crate::protection::bands`, unchanged).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceProtection {
+    /// No facts were read yet (shown as unknown; the bands are the worst case then).
+    Unknown,
+    /// The facts the shell read last.
+    Known(crate::protection::DeviceFacts),
 }
 
 /// The shell facts a screen asks while it is built (spec/15 §11.3). Read-only; `&self`.
@@ -147,6 +168,10 @@ pub trait ScreenFacts {
     fn version_text(&self, lang: yw_core::lang::Lang) -> String;
     /// The platform flags.
     fn flags(&self) -> PlatformFlags;
+    /// The device's protection (2026-12-11 A7-4, spec/15 §1.1): `None` on a platform without
+    /// tiers (Windows), which draws no `기기 보호` card. Required, with no default: a wrapper that
+    /// forgot to pass it on would hide the card (the first A7-4 emulator run found exactly that).
+    fn protection(&self) -> Option<DeviceProtection>;
 }
 
 #[cfg(test)]
@@ -166,6 +191,8 @@ mod tests {
             loopback_ai,
             key_shortcuts,
             wc_phone_pairing,
+            background_lock,
+            log_export,
             wording,
         } = PlatformFlags::WINDOWS;
         assert!(
@@ -188,6 +215,10 @@ mod tests {
         assert!(
             !wc_phone_pairing,
             "Windows keeps its clipboard, link edit and image file (spec/13 §6)"
+        );
+        assert!(
+            !background_lock && !log_export,
+            "Windows locks on its session events and opens the log folder (2026-12-11 A7-4)"
         );
         assert_eq!(wording, Wording::Windows, "Windows keeps its words");
         assert_eq!(
