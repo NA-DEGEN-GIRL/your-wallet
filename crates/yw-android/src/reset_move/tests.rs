@@ -374,6 +374,32 @@ fn a_kill_at_every_step_leaves_the_old_wallet_or_the_moved_set() {
     }
 }
 
+/// 2026-12-11 (A7-4b review): a finish that fails still reports the folder by the name it has
+/// after the next start (never the suffixed one) and lists the files where they are; a failed
+/// last flush, after the suffix was dropped, is no failure. Before, the report named
+/// `reset-<stamp>.keep`, and after a failed last flush it listed no file.
+#[test]
+fn a_failed_finish_reports_the_name_the_folder_will_have() {
+    let name = format!("reset-{STAMP}");
+    let count = Killed::new(filled(), None);
+    move_wallet_files(&count, &data(), STAMP, false).unwrap();
+    let steps = count.done.load(Ordering::Relaxed);
+    // 2: the rename and its flush done, the finish's first step (the new data folder) fails;
+    // `steps - 1`: only the last change fails, the flush after the suffix was dropped.
+    for budget in [2, steps - 1] {
+        let files = filled();
+        let failing = Killed::new(files.clone(), Some(budget));
+        let report = move_wallet_files(&failing, &data(), STAMP, false).unwrap();
+        assert_eq!(report.folder.as_deref(), Some(Path::new(&name)), "{budget}");
+        assert_eq!(report.moved.len(), WALLET.len(), "{budget}");
+        assert_eq!(report.moved.first().map(String::as_str), Some("vault.ywv"));
+        assert!(!report.settings_moved);
+        finish_resets(&files, Path::new(PARENT));
+        assert_eq!(found(&files, false), Found::Moved);
+        assert!(files.is_file(&Path::new(PARENT).join(&name).join("vault.ywv")));
+    }
+}
+
 /// The start's finish puts back only kept names, never a wallet file and never over a name the
 /// data folder has (a new wallet's files and settings stay as they are).
 #[test]

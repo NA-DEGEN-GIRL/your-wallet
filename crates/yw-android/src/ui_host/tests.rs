@@ -1998,6 +1998,42 @@ fn the_reset_screen_and_its_end_speak_of_the_phone() {
     }
 }
 
+/// 2026-12-11 (A7-4b review, spec/15 §18 124 (3)): with no wallet and a leftover that the reset
+/// would not move unless the settings go too (a kept `apikeys.ks` the device key cannot open),
+/// S01 draws the way to S22 and S22 starts with the settings box on; with no leftover it starts
+/// off.
+#[test]
+fn a_leftover_kept_with_the_settings_opens_the_reset_with_them() {
+    use yw_engine::cmd::{Cmd, ResetPress};
+    use yw_engine::screen::model::{Act, Item};
+    let open = |host: &mut UiHost| {
+        host.wallet_mut().on_cmd(Cmd::Press {
+            press: Press::Reset(ResetPress::Open),
+            input: yw_engine::form::PressInput::default(),
+        });
+        host.drain();
+        assert_eq!(host.wallet().screen, Screen::Reset);
+        host.wallet().reset.include_settings
+    };
+    let (mut host, _clock) = browser_host_at();
+    host.wallet_mut().mode = AppMode::NoVault;
+    host.wallet_mut().screen = Screen::FirstRun;
+    host.wallet_mut().leftover = true;
+    let items = host.wallet().screen(host.facts());
+    let offers = items.iter().any(|item| {
+        matches!(item, Item::Row(row) if row.iter().any(|ctl| ctl.act == Act::Press(Press::Reset(ResetPress::Open))))
+    });
+    assert!(offers, "{items:?}");
+    assert!(
+        open(&mut host),
+        "the store lists nothing without the settings"
+    );
+    let (mut host, _clock) = browser_host_at();
+    host.wallet_mut().mode = AppMode::NoVault;
+    host.wallet_mut().screen = Screen::FirstRun;
+    assert!(!open(&mut host), "no leftover");
+}
+
 /// 2026-12-11 A7-4b (spec/04 §2.20, spec/15 §18 124): S22's hold area takes a finger on the
 /// phone — a start only on the model drawn last while the area is enabled (the phrase typed),
 /// an end always, and leaving the screen ends it; only 2 s held unbroken runs the reset.

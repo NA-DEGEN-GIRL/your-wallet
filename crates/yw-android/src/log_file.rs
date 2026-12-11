@@ -97,6 +97,24 @@ impl LogFile {
         }
     }
 
+    /// 2026-12-11 (A7-4b review): with no file open, each flush tries `yw.log` again (append,
+    /// never creating the folder). A rotation in the moment a reset has the data folder renamed
+    /// away (`crate::reset_move`, which puts `logs/` back) opened nothing; before, file logging
+    /// then stopped for the rest of the run, since the size bound that calls a rotation was never
+    /// reached again.
+    fn reopen(&mut self) {
+        if !self.dir.is_dir() {
+            return;
+        }
+        let current = numbered(&self.dir, 0);
+        self.file = open(&current, false);
+        self.size = self
+            .file
+            .as_ref()
+            .and_then(|file| file.metadata().ok())
+            .map_or(0, |metadata| metadata.len());
+    }
+
     fn rotate(&mut self) {
         self.flush_buffer();
         self.file = None;
@@ -119,6 +137,9 @@ impl LogFile {
     fn flush_buffer(&mut self) {
         if self.buffer.is_empty() {
             return;
+        }
+        if self.file.is_none() {
+            self.reopen();
         }
         if let Some(file) = self.file.as_mut()
             && file.write_all(&self.buffer).is_ok()
@@ -163,6 +184,35 @@ mod tests {
             super::export_names(),
             ["yw.4.log", "yw.3.log", "yw.2.log", "yw.1.log", "yw.log"]
         );
+    }
+
+    /// 2026-12-11 (A7-4b review): a rotation while the folder is away (a reset's rename) opens
+    /// nothing; once the folder is back the next flush writes to `yw.log` again.
+    #[test]
+    fn logging_comes_back_after_a_rotation_with_the_folder_away() {
+        let dir = std::env::temp_dir().join(format!("yw-android-log-away-{}", std::process::id()));
+        let away = dir.with_extension("away");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&away);
+        let mut log = LogFile::open(&dir);
+        let line = format_line(0, LogLevel::Info, "app", "app.start", &[]);
+        log.write_line(&line, true);
+        // Windows renames no folder with an open file in it (Android does: the handle follows).
+        log.file = None;
+        std::fs::rename(&dir, &away).unwrap();
+        log.rotate();
+        assert!(log.file.is_none());
+        log.write_line(&line, true);
+        assert!(!dir.exists(), "the folder is never made here");
+        std::fs::rename(&away, &dir).unwrap();
+        log.write_line(&line, true);
+        let text = std::fs::read_to_string(dir.join("yw.log")).unwrap();
+        assert!(
+            text.ends_with(&line) && text.len() >= 2 * line.len(),
+            "{text}"
+        );
+        drop(log);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

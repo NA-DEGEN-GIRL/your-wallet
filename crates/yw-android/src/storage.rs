@@ -49,7 +49,7 @@ use yw_engine::workers::key::bio::BioPlatform;
 use yw_engine::workers::key::platform::{KdfPass, KdfRuns, KeyPlatform, WalletStore};
 use yw_platform::files::{Files, FsError};
 
-use crate::device_key::MakeKey;
+use crate::device_key::{DeviceCode, MakeKey};
 use crate::sealed_files::SealedFiles;
 
 /// The data folder under `Context.getNoBackupFilesDir()` (spec/15 §5.1).
@@ -178,6 +178,26 @@ where
         _lang: Lang,
     ) -> Result<ResetReport, ResetError> {
         crate::reset_move::move_wallet_files(&self.files, dir, stamp, include_settings)
+    }
+
+    /// 2026-12-11 (A7-4b review, spec/15 §5.2, §18 124 (3)): `apikeys.ks` is there and the device
+    /// key answers "missing" or "failed" for it — the A3-1b rule then makes no key for the next
+    /// wallet's first write, so the key worker counts it as a leftover and S01 offers S22. A
+    /// damaged file (the key opened its envelope's wrap or the file is not one) or any other
+    /// answer (a timeout) is not counted. A key that only seemed missing shows the leftover until
+    /// the next start: availability only.
+    fn kept_keys_block_a_new_key(&self, dir: &Path) -> bool {
+        let sealed = SealedFiles::new(self.files.clone(), self.device.clone());
+        matches!(
+            sealed.read_sealed(
+                &dir.join(APIKEYS_NAME),
+                SealKind::ApiKeys,
+                APIKEYS_MAX_BYTES
+            ),
+            Err(FsError::Os(
+                DeviceCode::KEY_MISSING | DeviceCode::KEY_FAILED
+            ))
+        )
     }
 
     fn bio(&self) -> Option<&dyn BioPlatform> {
@@ -769,6 +789,66 @@ mod tests {
     /// public test vector, write meta, drop everything, reopen, unlock, same account 0 (spec/02
     /// §11.4) and same meta; then a damaged meta envelope is `SidecarCorrupt` (spec/02's
     /// handling), and a refusing device key fails the unlock without touching a file.
+    /// 2026-12-11 (A7-4b review, spec/15 §18 124 (3)): a reset that kept `apikeys.ks` after the
+    /// device key was lost left a folder in which no wallet could be made (the A3-1b rule makes no
+    /// key while a sealed name is there) and S01 offered no way to S22. The platform now names that
+    /// state, the key worker counts it as a leftover, and the reset S01 offers then moves the
+    /// settings (`Wallet::open_reset`); once they are moved, the first write makes a new key.
+    #[test]
+    fn a_kept_apikeys_file_under_a_lost_key_is_a_leftover() {
+        let files = MemFiles::default();
+        let key = SharedKey::default();
+        let platform = DataPlatform::new(
+            files.clone(),
+            key.clone(),
+            heap_slot,
+            super::KdfHooks::UNCHECKED,
+        );
+        let dir = Path::new(DIR);
+        assert!(!platform.kept_keys_block_a_new_key(dir), "no file");
+        let store = DataStore::new(files.clone(), key.clone(), dir);
+        assert!(store.write_sealed_keys(b"rpc:keys"));
+        files.put(&dir.join("settings.json"), b"{}");
+        assert!(!platform.kept_keys_block_a_new_key(dir), "the key opens it");
+        for lost in [SharedKey::lose as fn(&SharedKey), SharedKey::fail] {
+            lost(&key);
+            assert!(platform.kept_keys_block_a_new_key(dir));
+            // The trap: the new wallet's first write makes no key and writes nothing.
+            let mut storage = sealed_storage(&files, &key);
+            assert!(
+                storage
+                    .commit(
+                        FileKind::Meta,
+                        None,
+                        &sidecar(META_MAGIC, FileKind::Meta, 1)
+                    )
+                    .is_err()
+            );
+            assert!(!files.exists(&dir.join("meta.ywm")));
+            *key.0.lock().unwrap() = KeyState::default();
+        }
+        // A damaged file is not counted (the key is usable, a write makes the wallet).
+        files.put(&dir.join("apikeys.ks"), b"not an envelope");
+        assert!(!platform.kept_keys_block_a_new_key(dir));
+        // The settings moved by the reset S01 offers: the first write makes a new key.
+        assert!(store.write_sealed_keys(b"rpc:keys"));
+        key.lose();
+        assert!(platform.kept_keys_block_a_new_key(dir));
+        let moved =
+            crate::reset_move::move_wallet_files(&files, dir, "20261211T091530Z", true).unwrap();
+        assert!(moved.settings_moved);
+        assert!(!platform.kept_keys_block_a_new_key(dir));
+        let mut storage = sealed_storage(&files, &key);
+        storage
+            .commit(
+                FileKind::Meta,
+                None,
+                &sidecar(META_MAGIC, FileKind::Meta, 1),
+            )
+            .unwrap();
+        assert_eq!(key.made(), 1);
+    }
+
     #[test]
     fn create_reopen_unlock_over_sealed_files() {
         let files = MemFiles::default();

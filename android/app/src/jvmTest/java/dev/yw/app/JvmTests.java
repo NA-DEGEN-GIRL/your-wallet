@@ -1668,15 +1668,29 @@ public final class JvmTests {
         check(Arrays.equals(UiWire.hold(4, false), utf8("{\"t\":\"hold\",\"rev\":4,\"down\":false}")), "hold up");
         ResetHold hold = new ResetHold();
         check(hold.event(4, ResetHold.UP, true) == null && hold.end(4) == null, "nothing ends with no hold");
-        check(Arrays.equals(hold.down(4), UiWire.hold(4, true)) && hold.held(), "down starts");
+        // 2026-12-11 (A7-4b review): only a clean finger or stylus on a touchscreen starts it.
+        int screen = 0x1002;
+        int finger = ResetHold.TOOL_FINGER;
+        for (int flag : new int[] {ResetHold.FLAG_OBSCURED, ResetHold.FLAG_PARTIALLY_OBSCURED,
+                ResetHold.FLAG_ACCESSIBILITY}) {
+            check(hold.down(4, flag, screen, finger) == null && !hold.held(), "flag " + flag);
+        }
+        for (int tool : new int[] {0, 3, 4, 5}) {
+            check(hold.down(4, 0, screen, tool) == null && !hold.held(), "tool " + tool);
+        }
+        for (int source : new int[] {0x2002, 0x0010_0008, 0x0002_0004, 0x101, 0}) {
+            check(hold.down(4, 0, source, finger) == null && !hold.held(), "source " + source);
+        }
+        check(ResetHold.startsOn(0, screen, ResetHold.TOOL_STYLUS), "a stylus");
+        check(Arrays.equals(hold.down(4, 0, screen, finger), UiWire.hold(4, true)) && hold.held(), "down starts");
         check(hold.event(4, ResetHold.MOVE, true) == null && hold.held(), "a move inside keeps it");
         check(Arrays.equals(hold.event(5, ResetHold.MOVE, false), UiWire.hold(5, false)) && !hold.held(), "out ends");
         for (int ends : new int[] {ResetHold.UP, ResetHold.CANCEL, ResetHold.POINTER_DOWN}) {
-            hold.down(6);
+            hold.down(6, 0, screen, finger);
             check(Arrays.equals(hold.event(6, ends, true), UiWire.hold(6, false)) && !hold.held(), "ends " + ends);
             check(hold.event(6, ends, true) == null, "once " + ends);
         }
-        hold.down(7);
+        hold.down(7, 0, screen, finger);
         check(Arrays.equals(hold.end(7), UiWire.hold(7, false)) && hold.end(7) == null, "focus loss ends once");
     }
 

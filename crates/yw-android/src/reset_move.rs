@@ -175,7 +175,12 @@ pub fn move_wallet_files<F: Files>(
     files.rename_no_replace(data, &part).map_err(folder)?;
     // Every wallet file has moved: what follows only puts back what the reset keeps.
     let _ = files.flush_dir(parent);
-    let done = match finish(files, data, &part) {
+    // 2026-12-11 (A7-4b review): the report names the folder without its suffix even when the
+    // finish failed: the next start's `finish_resets` gives it that name, so the name on the done
+    // screen is the one that will exist (before, `reset-<stamp>.keep`, which never stays). The
+    // files are listed where they are now. Until that start the data folder may lack a kept name
+    // (`settings.json`, `apikeys.ks`, `logs/`); the warning below is the only word of it.
+    let listed = match finish(files, data, &part) {
         Ok(done) => done,
         Err(error) => {
             logging::warn(
@@ -188,7 +193,7 @@ pub fn move_wallet_files<F: Files>(
     };
     let moved = sorted(
         files
-            .list_dir(&done)
+            .list_dir(&listed)
             .unwrap_or_default()
             .iter()
             .filter_map(|name| name.to_str())
@@ -200,7 +205,7 @@ pub fn move_wallet_files<F: Files>(
         .iter()
         .any(|name| SETTINGS_BASES.iter().any(|base| in_family(name, base)));
     Ok(ResetReport {
-        folder: done.file_name().map(PathBuf::from),
+        folder: Some(PathBuf::from(name)),
         moved,
         settings_moved,
     })
@@ -258,7 +263,11 @@ pub fn finish<F: Files>(files: &F, data: &Path, part: &Path) -> Result<PathBuf, 
     files.flush_dir(part)?;
     let done = parent.join(base);
     files.rename_no_replace(part, &done)?;
-    files.flush_dir(parent)?;
+    // 2026-12-11 (A7-4b review): the folder has its name now, so a failed flush is not the
+    // finish's failure (before, it returned the error and the reset reported the suffixed folder,
+    // which no longer existed: no file listed). A power loss before the flush can bring the
+    // suffix back; the next start finishes the folder again, which only drops it.
+    let _ = files.flush_dir(parent);
     Ok(done)
 }
 

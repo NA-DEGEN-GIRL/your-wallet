@@ -208,6 +208,19 @@ pub trait KeyPlatform: Send {
         true
     }
 
+    /// Whether the data folder `dir` holds a kept sealed file that the device key cannot open,
+    /// so that the next wallet's first sealed write could make no device key (2026-12-11 A7-4b
+    /// review, spec/15 §5.2, §18 124 (3)): Android's `apikeys.ks` while the key answers "missing"
+    /// or "failed". The key worker counts it as a leftover of a former wallet (spec/04 §2.2), so
+    /// S01 offers S22, which then moves the settings by default (`Wallet::open_reset`). Before,
+    /// S01 showed no way to S22 then and no wallet could be made or restored (a reset that kept the
+    /// settings after a lost key led there). The default (Windows: `apikeys.dpapi` never blocks a
+    /// write) is `false`: Windows behaviour is unchanged.
+    fn kept_keys_block_a_new_key(&self, dir: &Path) -> bool {
+        let _ = dir;
+        false
+    }
+
     /// The fingerprint parts (`bio.ywb`, `yw.bio.v1`, the prompt; spec/15 §6, 2026-12-04 A5-4).
     /// The default (Windows, every test platform but the fingerprint tests') has none: the
     /// fingerprint jobs answer "unavailable" and nothing else changes.

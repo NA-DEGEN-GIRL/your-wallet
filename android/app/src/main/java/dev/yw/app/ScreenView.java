@@ -482,9 +482,13 @@ final class ScreenView {
                     holdArea = area;
                     area.setOnTouchListener((view, event) -> {
                         if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN && !hold.held()) {
-                            view.getParent().requestDisallowInterceptTouchEvent(true);
-                            holdPlace = placeOf(view);
-                            sink.hold(hold.down(rev));
+                            // 2026-12-11 (A7-4b review): only a clean touch starts it (ResetHold.startsOn).
+                            byte[] input = hold.down(rev, event.getFlags(), event.getSource(), event.getToolType(0));
+                            if (input != null) {
+                                view.getParent().requestDisallowInterceptTouchEvent(true);
+                                holdPlace = placeOf(view);
+                                sink.hold(input);
+                            }
                         }
                         return true;
                     });

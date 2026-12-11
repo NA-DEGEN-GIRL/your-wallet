@@ -267,8 +267,17 @@ impl Wallet {
         } else {
             Some(self.screen.clone())
         };
+        // 2026-12-11 (A7-4b review, spec/15 §18 124 (3)): S01's leftover with no file a reset
+        // would move but the settings' (Android's kept `apikeys.ks` that the device key cannot
+        // open, `KeyPlatform::kept_keys_block_a_new_key`) starts with the settings box on, so the
+        // default reset clears what blocks a new wallet. Before, the box always started off. On
+        // Windows a leftover is a meta or journal file, which the list always holds: unchanged.
+        let include_settings = self.mode == AppMode::NoVault
+            && self.leftover
+            && self.store.reset_candidates(false).is_empty();
         self.replace_reset(ResetUi {
             back,
+            include_settings,
             ..ResetUi::default()
         });
         self.reset_list_files();

@@ -1374,8 +1374,11 @@ impl KeyWorker {
                 return KeyOutcome::Status(Err(VaultError::Storage(error)));
             }
         };
-        let leftover =
-            storage.any_present(FileKind::Meta) || storage.any_present(FileKind::Journal);
+        // 2026-12-11 (A7-4b review): or a kept sealed file the device key cannot open (Android's
+        // `apikeys.ks`; `KeyPlatform::kept_keys_block_a_new_key`, `false` on Windows).
+        let leftover = storage.any_present(FileKind::Meta)
+            || storage.any_present(FileKind::Journal)
+            || self.platform.kept_keys_block_a_new_key(&self.dir);
         match Vault::load(storage) {
             Ok(vault) => {
                 let status = vault.status();
@@ -2602,6 +2605,67 @@ pub(crate) mod tests {
         };
         assert!(!accept_result(&stale, 2));
         assert!(accept_result(&results[1], 7));
+    }
+
+    /// 2026-12-11 (A7-4b review, spec/15 §18 124 (3)): a kept sealed file the device key cannot
+    /// open counts as a leftover while there is no wallet (S01 then offers S22); the default
+    /// (Windows) never has one.
+    #[test]
+    fn kept_keys_that_block_a_new_key_are_a_leftover() {
+        use yw_core::vault::VaultStatus;
+
+        use super::platform::{KeyDeps, KeyPlatform, WalletStore};
+
+        struct Blocking(testing::MemPlatform, bool);
+
+        impl KeyPlatform for Blocking {
+            fn open_storage(
+                &self,
+                dir: &std::path::Path,
+            ) -> Result<Box<dyn WalletStore>, yw_core::error::StorageError> {
+                self.0.open_storage(dir)
+            }
+
+            fn new_slot(
+                &self,
+            ) -> Result<Box<dyn yw_core::vault::LockedSlot>, yw_core::error::VaultError>
+            {
+                self.0.new_slot()
+            }
+
+            fn move_wallet_files(
+                &self,
+                dir: &std::path::Path,
+                stamp: &str,
+                include_settings: bool,
+                lang: yw_core::lang::Lang,
+            ) -> Result<crate::wallet_files::ResetReport, crate::wallet_files::ResetError>
+            {
+                self.0.move_wallet_files(dir, stamp, include_settings, lang)
+            }
+
+            fn kept_keys_block_a_new_key(&self, _dir: &std::path::Path) -> bool {
+                self.1
+            }
+        }
+
+        let loaded = |blocking: bool| {
+            let deps = KeyDeps {
+                platform: Box::new(Blocking(testing::MemPlatform::default(), blocking)),
+                clock: Box::new(testing::FixedClock),
+                cards: Box::new(crate::yubikey::NoReaders),
+            };
+            let mut worker = KeyWorker::new(&testing::temp_name("kept"), deps);
+            match worker.handle(KeyJob::Load).pop() {
+                Some(KeyOutcome::Loaded { status, leftover }) => (status, leftover),
+                _ => unreachable!("loaded"),
+            }
+        };
+        assert_eq!(loaded(true), (VaultStatus::NoVault, true));
+        assert_eq!(loaded(false), (VaultStatus::NoVault, false));
+        assert!(
+            !testing::MemPlatform::default().kept_keys_block_a_new_key(std::path::Path::new("x"))
+        );
     }
 
     /// The password of [`unlocked_worker`]'s vault.
