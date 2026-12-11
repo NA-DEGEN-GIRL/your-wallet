@@ -1331,7 +1331,12 @@ impl Wallet {
             TickPart::Idle => self.idle_tick(now),
             TickPart::Wait => self.wait_tick(now),
             TickPart::ResetHold => self.reset_hold_tick(now),
-            TickPart::Copied => self.copied_tick(now),
+            // 2026-12-11 (A7-3 review, spec/15 §12.2): the main screen's short marks — the copy
+            // mark and a held pairing link's arm (none held on Windows).
+            TickPart::Copied => {
+                self.copied_tick(now);
+                self.wc_arm_tick(now);
+            }
             TickPart::Evm => self.evm_tick(now),
             TickPart::HyperCore => self.hc_tick(now),
             TickPart::Sol => self.sol_tick(now),
@@ -3552,6 +3557,11 @@ impl Wallet {
                 // 2026-12-11 (A7-2, spec/15 §12.1): the relay follows the app-level front
                 // (Android only; Windows' main window does not move the relay).
                 self.wc_lifetime_sync();
+                // 2026-12-11 (A7-3 review, spec/15 §12.2): a held pairing link's `연결` waits
+                // its arm delay again after the screen came to the front (none held on Windows).
+                if !hidden {
+                    self.wc_front_again();
+                }
             }
             // The shell's named steps (2026-11-24, spec/15 §11.4 S5-9; before, the shell called
             // these wallet fns itself, each listed in `SHELL_WALLET_CALLS`).

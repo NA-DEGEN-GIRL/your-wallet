@@ -244,11 +244,11 @@ public final class WalletService extends Service {
         /** When the last pairing link was taken (uptime ms, -1: none; 2026-12-11 A7-3). Binder threads. */
         private final AtomicLong lastPairing = new AtomicLong(-1);
 
-        /** Whether a pairing-link frame arriving now is taken ({@link PairLink#browserDue}); a Binder thread's call. */
+        /** Whether a pairing-link frame arriving now is taken ({@link PairLink#linkDue}); a Binder thread's call. */
         boolean takePairing() {
             long now = SystemClock.uptimeMillis();
             long last = lastPairing.get();
-            return PairLink.browserDue(last, now) && lastPairing.compareAndSet(last, now);
+            return PairLink.linkDue(last, now) && lastPairing.compareAndSet(last, now);
         }
 
         /** Whether a bookmark frame arriving now is taken ({@link RelayFrame#bookmarkDue}); a Binder thread's call. */

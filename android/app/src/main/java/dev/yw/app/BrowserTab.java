@@ -446,8 +446,12 @@ final class BrowserTab implements BrowserLink.Tab {
                 String scheme = request.getUrl().getScheme();
                 return !"https".equals(scheme) && !"http".equals(scheme) && !"about".equals(scheme);
             }
-            // 2026-12-11 A7-3 (spec/15 §12.2 ③): a top-frame wc: link the person tapped goes to the wallet as a
-            // prefill; never opened, and one without a tap (a page's own navigation) is refused as before.
+            // 2026-12-11 A7-3 (spec/15 §12.2 ③): a top-frame wc: navigation with the page's user activation goes to
+            // the wallet as a prefill; never opened, and one with no activation is refused as before. 2026-12-11 A7-3
+            // review: hasGesture() is Chromium's transient activation, not a tap on a wc: link — a script of the page
+            // (a click handler, a timer within the activation's few seconds) or a cross-origin frame navigating the top
+            // after a tap passes too, and WebResourceRequest names no initiator to tell them apart. So the wallet only
+            // holds it, never over a link already held, and arms 연결 only after its delay (spec/15 §2.4).
             if ("wc".equals(request.getUrl().getScheme()) && request.hasGesture()) {
                 host.pairing(BrowserTab.this, request.getUrl().toString());
                 return true;

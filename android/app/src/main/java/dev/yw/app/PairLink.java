@@ -19,8 +19,11 @@ final class PairLink {
     static final int UNITS_MAX = 2_048;
     /** How long a held link waits for Rust's {@code wc_read} before it is wiped (ms, an uptime clock). */
     static final long HOLD_MS = 10_000;
-    /** The shortest time between two links {@code :browser} relays that the main process takes (ms). */
-    static final long BROWSER_GAP_MS = 1_000;
+    /**
+     * The shortest time between two links of one source that the main process takes (ms): {@code :browser}'s relay and,
+     * since the 2026-12-11 A7-3 review, {@link LinkActivity}'s hand-overs (before, other apps had no limit).
+     */
+    static final long LINK_GAP_MS = 1_000;
     /** The {@code from} words of {@code wc_offer}. */
     static final String FROM_APP = "app";
     static final String FROM_BROWSER = "browser";
@@ -62,9 +65,9 @@ final class PairLink {
         }
     }
 
-    /** Whether a link {@code :browser} relays at {@code nowMs} is taken when the last was taken at {@code lastMs}. */
-    static boolean browserDue(long lastMs, long nowMs) {
-        return lastMs < 0 || (nowMs >= lastMs && nowMs - lastMs >= BROWSER_GAP_MS);
+    /** Whether a link of one source arriving at {@code nowMs} is taken when its source's last was taken at {@code lastMs}. */
+    static boolean linkDue(long lastMs, long nowMs) {
+        return lastMs < 0 || (nowMs >= lastMs && nowMs - lastMs >= LINK_GAP_MS);
     }
 
     /** The one held link. */

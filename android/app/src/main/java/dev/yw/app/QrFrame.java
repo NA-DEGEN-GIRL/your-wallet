@@ -22,6 +22,51 @@ final class QrFrame {
     private QrFrame() {}
 
     /**
+     * One camera open's life (2026-12-11 A7-3 review), pure so the JVM tests reach it: {@code CameraManager.openCamera}
+     * answers later, on the open's own thread, so the scanner may end the open before its device exists. The open is
+     * then cancelled: a device that opens after it is closed at once, and the open's thread ends only when no answer is
+     * still to come (else the late {@code onOpened} would reach a dead thread and the device would stay open — the
+     * camera busy and its indicator on — until the garbage collector). Before, the scanner kept only the device, so an
+     * end while the open was in flight quit the thread and lost it. The open's thread only.
+     */
+    static final class OpenState {
+        private boolean pending = true;
+        private boolean cancelled;
+        private boolean holding;
+
+        /** The device opened: true to keep it (start the session), false to close it at once (cancelled). */
+        boolean opened() {
+            pending = false;
+            holding = !cancelled;
+            return holding;
+        }
+
+        /** The open failed or its device went (error, disconnected; the caller closes it). */
+        void failed() {
+            pending = false;
+            holding = false;
+        }
+
+        /** The scanner ends this open: true when a held device is to be closed now. */
+        boolean cancel() {
+            cancelled = true;
+            boolean close = holding;
+            holding = false;
+            return close;
+        }
+
+        /** Whether the open's thread may end now: cancelled and no answer still to come. */
+        boolean threadDone() {
+            return cancelled && !pending;
+        }
+
+        /** Whether the scanner still wants this open (its callbacks act only then). */
+        boolean live() {
+            return !cancelled;
+        }
+    }
+
+    /**
      * The index of the size to ask for among {@code widths}/{@code heights} (the camera's {@code YUV_420_888} sizes):
      * the largest within {@link #PREFERRED_MAX} pixels and both sides in bounds; with none of at least {@link #GOOD_MIN}
      * pixels there, the smallest in bounds above it; -1 when no size is in bounds.

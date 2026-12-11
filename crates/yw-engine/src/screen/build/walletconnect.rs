@@ -196,8 +196,12 @@ impl Screen<'_> {
             },
         );
         items.push(Item::Field(pairing_text::HELD.get(lang).to_owned(), line));
-        let pair = if held.is_some() {
+        // 2026-12-11 (A7-3 review): `연결` is on only once armed (`pairing::PAIR_ARM_MS` after the
+        // held link changed or the screen came to the front); before, as soon as one was held.
+        let pair = if held.is_some() && self.wc.held_wait.is_none() {
             Ctl::primary(WcPress::Pair, text::PAIR.get(lang))
+        } else if held.is_some() {
+            Ctl::primary(WcPress::Pair, text::PAIR.get(lang)).enabled(false)
         } else {
             Ctl::button(WcPress::Pair, text::PAIR.get(lang)).enabled(false)
         };

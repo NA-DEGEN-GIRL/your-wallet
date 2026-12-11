@@ -198,8 +198,8 @@ final class RelayTests {
         inbox.offer(link, 100);
         inbox.wipe();
         check(!inbox.holds() && inbox.take(100) == null, "wiped");
-        check(PairLink.browserDue(-1, 0) && !PairLink.browserDue(0, 999) && PairLink.browserDue(0, 1_000)
-                && !PairLink.browserDue(5, 4), "one browser link a second");
+        check(PairLink.linkDue(-1, 0) && !PairLink.linkDue(0, 999) && PairLink.linkDue(0, 1_000)
+                && !PairLink.linkDue(5, 4), "one link a second per source");
         char[] units = PairLink.units(ascii("wc:a"));
         check(new String(units).equals("wc:a"), "units");
         PairLink.wipe(units);
@@ -272,6 +272,21 @@ final class RelayTests {
         check("{\"t\":\"q_end\",\"serial\":5,\"win\":0,\"why\":\"denied\"}".equals(
                 new String(UiWire.scanEnd(5, 0, "denied"), StandardCharsets.UTF_8)) && UiWire.scanEnd(5, 0, "x") == null,
                 "q_end");
+        // 2026-12-11 A7-3 review: a camera open the scanner ended before its device came (취소, Back or a lock within
+        // the open's flight) closes that device when it comes and only then ends its thread.
+        QrFrame.OpenState early = new QrFrame.OpenState();
+        check(!early.cancel() && !early.live() && !early.threadDone(), "ended in flight: the thread waits");
+        check(!early.opened() && early.threadDone(), "the late device is closed at once, then the thread ends");
+        QrFrame.OpenState running = new QrFrame.OpenState();
+        check(running.opened() && running.live() && !running.threadDone(), "opened and kept");
+        check(running.cancel() && running.threadDone() && !running.live(), "ended: the device closes, the thread ends");
+        QrFrame.OpenState failed = new QrFrame.OpenState();
+        failed.failed();
+        check(!failed.threadDone() && !failed.cancel() && failed.threadDone(), "a failed open ends with the scanner");
+        QrFrame.OpenState erred = new QrFrame.OpenState();
+        check(!erred.cancel(), "ended in flight");
+        erred.failed();
+        check(erred.threadDone(), "an error after the end: the thread ends");
     }
 
     /** One form per size: up to INLINE_MAX inline, above it shared, and each limit exactly. */

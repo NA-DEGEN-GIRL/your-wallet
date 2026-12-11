@@ -144,6 +144,11 @@ pub struct WcUi {
     /// spec/15 §12.2): it only prefills; wiped by a lock, a pair, `지우기` and the reset, and
     /// never drawn (its line shows its length and source only).
     pub held: Option<crate::walletconnect::pairing::HeldLink>,
+    /// While `연결` waits before it takes the held link (2026-12-11 A7-3 review, spec/15 §12.2):
+    /// the wallet clock's ms from which the main timer turns it on (`Wallet::wc_arm_tick`),
+    /// `pairing::PAIR_ARM_MS` after each change of [`Self::held`] and each front of the main
+    /// screen; `None` once on. The panel draws `연결` off and its press does nothing meanwhile.
+    pub held_wait: Option<u64>,
     /// The other-app link switch as the shell read it last (2026-12-11 A7-3; `None`: not read
     /// yet, or no such switch).
     pub links: Option<bool>,
@@ -375,7 +380,7 @@ impl Wallet {
     /// The relay's lifetime follows the app (2026-12-11 A7-2, spec/15 §12.1): Android's
     /// (`WcPlatform::front_only`) only. Windows keeps spec/13 §8. 2026-12-11 (A7-3, spec/15 §12.2):
     /// and so do the phone's pairing inputs (Windows never has them).
-    fn wc_front_only(&self) -> bool {
+    pub(crate) fn wc_front_only(&self) -> bool {
         self.services
             .walletconnect
             .as_ref()
@@ -832,6 +837,11 @@ impl Wallet {
         match press {
             // 2026-12-11 (A7-3, spec/15 §12.2): on Android the link an input handed in, taken
             // by this press (the person's own); Windows has none held and reads its edit.
+            // 2026-12-11 (A7-3 review): only once armed (`PAIR_ARM_MS` after the link changed or
+            // the screen came to the front); before, at once.
+            WcPress::Pair if self.wc.held.is_some() && self.wc.held_wait.is_some() => {
+                logging::info("walletconnect", "pair.unarmed", &[]);
+            }
             WcPress::Pair if self.wc.held.is_some() => {
                 if let Some(held) = self.wc.held.take() {
                     logging::info(
@@ -970,10 +980,31 @@ impl Wallet {
     }
 
     /// A link an Android input handed in (spec/15 §12.2): checked as a pairing link, then held
-    /// for `연결` — it never pairs here. A link from another app or a page says so (②, ③). A
-    /// newer link replaces a held one. Unlocked, S13 shows it at once; locked, it waits for the
-    /// unlock (the next lock wipes it).
+    /// for `연결` — it never pairs here. A link from another app or a page says so (②, ③).
+    /// Unlocked, S13 shows it at once; locked, it waits for the unlock (the next lock wipes it).
+    ///
+    /// 2026-12-11 (A7-3 review): a link from another app or a page never replaces a held one
+    /// (the person presses `지우기` first; the person's own paste, typing or scan still does),
+    /// every new held link turns `연결` off for `PAIR_ARM_MS`, and another app's or a page's link
+    /// moves the screen to S13 only from S10 or S13 with no secret or approval window open (a
+    /// form or a flow is left as it is; the notice waits on S13). Before, any newer link
+    /// replaced the held one, `연결` was on at once and every link moved an unlocked wallet to
+    /// S13.
     fn wc_prefill(&mut self, from: PairFrom, link: Zeroizing<String>) {
+        let outside = matches!(from, PairFrom::OtherApp | PairFrom::Browser);
+        if outside && self.wc.held.is_some() {
+            logging::info(
+                "walletconnect",
+                "input.kept_held",
+                &[("from", Field::Word(from.word()))],
+            );
+            self.wc.notice = Some(
+                pairing_text::HELD_KEPT
+                    .get(self.settings.language)
+                    .to_owned(),
+            );
+            return;
+        }
         if let Err(error) = yw_core::walletconnect::parse_pairing_uri(&link) {
             logging::info(
                 "walletconnect",
@@ -989,6 +1020,7 @@ impl Wallet {
             &[("from", Field::Word(from.word()))],
         );
         self.wc.held = Some(HeldLink { link, from });
+        self.wc_disarm();
         let notice = match from {
             PairFrom::OtherApp => pairing_text::RECEIVED_OTHER_APP,
             PairFrom::Browser => pairing_text::RECEIVED_BROWSER,
@@ -1004,10 +1036,48 @@ impl Wallet {
             notice.get(self.settings.language).to_owned()
         };
         self.wc.notice = Some(notice);
+        let resting = !outside
+            || (matches!(self.screen, crate::wallet::Screen::Main)
+                && !self.secret_open()
+                && self.evm.approval.is_none()
+                && self.evm.queue.shown().is_none());
         if self.vault_view() == VaultView::Unlocked
+            && resting
             && !matches!(self.screen, crate::wallet::Screen::Sites)
         {
             self.set_screen(crate::wallet::Screen::Sites);
+        }
+    }
+
+    /// Turns `연결` off for `PAIR_ARM_MS` (2026-12-11 A7-3 review, spec/15 §12.2): a new held
+    /// link, or the main screen back in front with one held.
+    fn wc_disarm(&mut self) {
+        self.wc.held_wait = Some(
+            self.clock
+                .now_ms()
+                .saturating_add(crate::walletconnect::pairing::PAIR_ARM_MS),
+        );
+    }
+
+    /// The main screen came to the front (`Cmd::MainHidden(false)`; 2026-12-11 A7-3 review):
+    /// a held link waits `PAIR_ARM_MS` again, so a tap that brought or followed the wallet up
+    /// never pairs. Nothing without a held link (always on Windows).
+    pub(crate) fn wc_front_again(&mut self) {
+        if self.wc.held.is_some() {
+            let armed = self.wc.held_wait.is_none();
+            self.wc_disarm();
+            if armed {
+                self.refresh();
+            }
+        }
+    }
+
+    /// The main timer's arm of `연결` (2026-12-11 A7-3 review): on once `PAIR_ARM_MS` passed
+    /// with a link held. Nothing without one (always on Windows).
+    pub(crate) fn wc_arm_tick(&mut self, now: u64) {
+        if self.wc.held.is_some() && self.wc.held_wait.is_some_and(|from| now >= from) {
+            self.wc.held_wait = None;
+            self.refresh();
         }
     }
 

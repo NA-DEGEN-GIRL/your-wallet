@@ -208,11 +208,14 @@ fn round_small(value: f64) -> Option<usize> {
 
 // ----- binarisation ------------------------------------------------------------------------
 
-/// A black/white image (`true` = dark).
+/// A black/white image (`true` = dark). 2026-12-11 (A7-3 review, spec/13 §6): wiped on drop, as are
+/// the decoder's other images and buffers below (the sampled grid, the codewords, the blocks, the
+/// segments): the Android scanner runs the decoder on camera frames about 16 times a second, and a
+/// pairing code's modules and codewords are its link and `symKey`. Before, plain buffers.
 struct Bits {
     width: usize,
     height: usize,
-    dark: Vec<bool>,
+    dark: Zeroizing<Vec<bool>>,
 }
 
 impl Bits {
@@ -230,7 +233,7 @@ impl Bits {
         Self {
             width: self.width,
             height: self.height,
-            dark: self.dark.iter().map(|dark| !dark).collect(),
+            dark: Zeroizing::new(self.dark.iter().map(|dark| !dark).collect()),
         }
     }
 }
@@ -278,7 +281,7 @@ fn binarize_global(gray: &Gray) -> Bits {
     Bits {
         width: gray.width,
         height: gray.height,
-        dark: gray.data.iter().map(|value| *value <= threshold).collect(),
+        dark: Zeroizing::new(gray.data.iter().map(|value| *value <= threshold).collect()),
     }
 }
 
@@ -289,9 +292,9 @@ fn binarize_local(gray: &Gray) -> Bits {
     let global = otsu(gray);
     let blocks_x = gray.width.div_ceil(BLOCK);
     let blocks_y = gray.height.div_ceil(BLOCK);
-    let mut means = vec![0_u32; blocks_x * blocks_y];
-    let mut mins = vec![255_u8; blocks_x * blocks_y];
-    let mut maxs = vec![0_u8; blocks_x * blocks_y];
+    let mut means = Zeroizing::new(vec![0_u32; blocks_x * blocks_y]);
+    let mut mins = Zeroizing::new(vec![255_u8; blocks_x * blocks_y]);
+    let mut maxs = Zeroizing::new(vec![0_u8; blocks_x * blocks_y]);
     for by in 0..blocks_y {
         for bx in 0..blocks_x {
             let (mut sum, mut count, mut low, mut high) = (0_u32, 0_u32, 255_u8, 0_u8);
@@ -316,7 +319,7 @@ fn binarize_local(gray: &Gray) -> Bits {
             }
         }
     }
-    let mut thresholds = vec![global; blocks_x * blocks_y];
+    let mut thresholds = Zeroizing::new(vec![global; blocks_x * blocks_y]);
     for by in 0..blocks_y {
         for bx in 0..blocks_x {
             let (mut sum, mut count, mut low, mut high) = (0_u32, 0_u32, 255_u8, 0_u8);
@@ -336,7 +339,7 @@ fn binarize_local(gray: &Gray) -> Bits {
             }
         }
     }
-    let mut dark = Vec::with_capacity(gray.data.len());
+    let mut dark = Zeroizing::new(Vec::with_capacity(gray.data.len()));
     for y in 0..gray.height {
         for x in 0..gray.width {
             let threshold = thresholds
@@ -669,8 +672,8 @@ impl Transform {
 }
 
 /// Samples a `size × size` module grid through `transform` (module coordinates → image).
-fn sample(bits: &Bits, transform: &Transform, size: usize) -> Option<Vec<bool>> {
-    let mut grid = Vec::with_capacity(size * size);
+fn sample(bits: &Bits, transform: &Transform, size: usize) -> Option<Zeroizing<Vec<bool>>> {
+    let mut grid = Zeroizing::new(Vec::with_capacity(size * size));
     for y in 0..size {
         for x in 0..size {
             let point = transform.apply(fl(x) + 0.5, fl(y) + 0.5);
@@ -825,10 +828,10 @@ fn version_code(version: u32) -> u32 {
     (version << 12) | rem
 }
 
-/// The module grid of one QR candidate.
+/// The module grid of one QR candidate (wiped on drop, 2026-12-11 A7-3 review, [`Bits`]).
 struct Grid {
     size: usize,
-    dark: Vec<bool>,
+    dark: Zeroizing<Vec<bool>>,
 }
 
 impl Grid {
@@ -976,11 +979,11 @@ fn mask_bit(mask: u32, x: usize, y: usize) -> bool {
     }
 }
 
-fn read_codewords(grid: &Grid, version: usize, mask: u32) -> Vec<u8> {
+fn read_codewords(grid: &Grid, version: usize, mask: u32) -> Zeroizing<Vec<u8>> {
     let size = grid.size;
     let function = function_modules(version);
     let total = raw_data_modules(version) / 8;
-    let mut out = vec![0_u8; total];
+    let mut out = Zeroizing::new(vec![0_u8; total]);
     let mut bit = 0_usize;
     let mut right = size - 1;
     loop {
@@ -1178,7 +1181,7 @@ fn rs_correct(field: &Field, block: &mut [u8], ecc_len: usize) -> bool {
 }
 
 /// De-interleaves and corrects the codewords; returns the data codewords in order.
-fn correct(codewords: &[u8], version: usize, ecl: usize) -> Option<Vec<u8>> {
+fn correct(codewords: &[u8], version: usize, ecl: usize) -> Option<Zeroizing<Vec<u8>>> {
     let num_blocks = usize::from(*NUM_ERROR_CORRECTION_BLOCKS.get(ecl)?.get(version)?);
     let ecc_len = usize::from(*ECC_CODEWORDS_PER_BLOCK.get(ecl)?.get(version)?);
     let raw = raw_data_modules(version) / 8;
@@ -1187,7 +1190,9 @@ fn correct(codewords: &[u8], version: usize, ecl: usize) -> Option<Vec<u8>> {
     }
     let short_blocks = num_blocks - raw % num_blocks;
     let short_len = raw / num_blocks;
-    let mut blocks = vec![vec![0_u8; short_len + 1]; num_blocks];
+    let mut blocks: Vec<Zeroizing<Vec<u8>>> = (0..num_blocks)
+        .map(|_| Zeroizing::new(vec![0_u8; short_len + 1]))
+        .collect();
     let mut source = codewords.iter();
     for i in 0..=short_len {
         for (j, block) in blocks.iter_mut().enumerate() {
@@ -1197,7 +1202,8 @@ fn correct(codewords: &[u8], version: usize, ecl: usize) -> Option<Vec<u8>> {
         }
     }
     let field = Field::new();
-    let mut data = Vec::new();
+    // Reserved once at full size, so it never moves (a move would leave the old buffer unwiped).
+    let mut data = Zeroizing::new(Vec::with_capacity(raw));
     for (j, mut block) in blocks.into_iter().enumerate() {
         let data_len = short_len - ecc_len + usize::from(j >= short_blocks);
         if j < short_blocks {
@@ -1237,8 +1243,17 @@ impl BitReader<'_> {
 
 const ALPHANUMERIC: &[u8; 45] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
 
+/// Appends `value` as `digits` decimal digits (leading zeros), in place (2026-12-11 A7-3 review:
+/// no temporary `String`; before, `format!`). `value` is below `10^digits` (checked by the caller).
+fn push_digits(out: &mut Vec<u8>, value: u32, digits: u32) {
+    for place in (0..digits).rev() {
+        let digit = (value / 10_u32.pow(place)) % 10;
+        out.push(b'0' + u8::try_from(digit).unwrap_or(0));
+    }
+}
+
 /// Parses the segments of the data codewords into bytes.
-fn parse_segments(data: &[u8], version: usize) -> Option<Vec<u8>> {
+fn parse_segments(data: &[u8], version: usize) -> Option<Zeroizing<Vec<u8>>> {
     // Character-count widths (numeric, alphanumeric, byte) of the version group.
     let (numeric_bits, alnum_bits, byte_bits) = if version <= 9 {
         (10, 9, 8)
@@ -1251,7 +1266,8 @@ fn parse_segments(data: &[u8], version: usize) -> Option<Vec<u8>> {
         bytes: data,
         position: 0,
     };
-    let mut out = Vec::new();
+    // At most 3 bytes for every 10 bits (numeric), so this never grows (nor leaves a moved copy).
+    let mut out = Zeroizing::new(Vec::with_capacity(data.len().saturating_mul(3)));
     while reader.remaining() >= 4 {
         let mode = reader.read(4)?;
         match mode {
@@ -1271,7 +1287,7 @@ fn parse_segments(data: &[u8], version: usize) -> Option<Vec<u8>> {
                     if value > 999 {
                         return None;
                     }
-                    out.extend_from_slice(format!("{value:03}").as_bytes());
+                    push_digits(&mut out, value, 3);
                     left -= 3;
                 }
                 if left == 2 {
@@ -1279,13 +1295,13 @@ fn parse_segments(data: &[u8], version: usize) -> Option<Vec<u8>> {
                     if value > 99 {
                         return None;
                     }
-                    out.extend_from_slice(format!("{value:02}").as_bytes());
+                    push_digits(&mut out, value, 2);
                 } else if left == 1 {
                     let value = reader.read(4)?;
                     if value > 9 {
                         return None;
                     }
-                    out.extend_from_slice(format!("{value}").as_bytes());
+                    push_digits(&mut out, value, 1);
                 }
             }
             2 => {
@@ -1315,7 +1331,7 @@ fn parse_segments(data: &[u8], version: usize) -> Option<Vec<u8>> {
 }
 
 /// Decodes a sampled grid.
-fn decode_grid(grid: &Grid) -> Option<Vec<u8>> {
+fn decode_grid(grid: &Grid) -> Option<Zeroizing<Vec<u8>>> {
     let version = grid.version()?;
     let (ecl_bits, mask) = grid.format()?;
     let codewords = read_codewords(grid, version, mask);
@@ -1323,7 +1339,7 @@ fn decode_grid(grid: &Grid) -> Option<Vec<u8>> {
     parse_segments(&data, version)
 }
 
-fn try_bits(bits: &Bits) -> Option<Vec<u8>> {
+fn try_bits(bits: &Bits) -> Option<Zeroizing<Vec<u8>>> {
     let candidates = find_candidates(bits);
     if candidates.len() < 3 {
         return None;
@@ -1407,9 +1423,10 @@ fn try_bits(bits: &Bits) -> Option<Vec<u8>> {
     None
 }
 
-/// Decodes the first readable QR code in `gray`: the payload bytes.
+/// Decodes the first readable QR code in `gray`: the payload bytes (wiped on drop; 2026-12-11 A7-3
+/// review, before a plain `Vec`).
 #[must_use]
-pub fn decode(gray: &Gray) -> Option<Vec<u8>> {
+pub fn decode(gray: &Gray) -> Option<Zeroizing<Vec<u8>>> {
     let global = binarize_global(gray);
     if let Some(bytes) = try_bits(&global) {
         return Some(bytes);
@@ -1427,7 +1444,8 @@ pub fn decode(gray: &Gray) -> Option<Vec<u8>> {
 /// 2026-11-21 (S4 F15, spec/13 §6): the decoded bytes are wiped on drop, also when they are not
 /// UTF-8, and the text is a wiped copy (reserved once at full size). Before, a plain `String`
 /// made with `String::from_utf8`, whose error dropped the bytes unwiped. The decoder's inner
-/// buffers (binarised images, sampled grid, codewords, segments) are still plain (spec/13 §6).
+/// buffers (binarised images, sampled grid, codewords, blocks, segments) are wiped too since
+/// 2026-12-11 (A7-3 review, [`Bits`]); before, plain (spec/13 §6).
 #[must_use]
 pub fn decode_bgra_text(width: usize, height: usize, pixels: &[u8]) -> Option<Zeroizing<String>> {
     let gray = Gray::from_bgra(width, height, pixels)?;
@@ -1450,7 +1468,7 @@ pub fn decode_luma_text(
 
 /// The decoded payload of `gray` as wiped UTF-8 text.
 fn text_of(gray: &Gray) -> Option<Zeroizing<String>> {
-    let bytes = Zeroizing::new(decode(gray)?);
+    let bytes = decode(gray)?;
     let text = core::str::from_utf8(&bytes).ok()?;
     let mut owned = Zeroizing::new(String::with_capacity(text.len()));
     owned.push_str(text);

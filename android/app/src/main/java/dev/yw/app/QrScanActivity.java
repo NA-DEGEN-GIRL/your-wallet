@@ -65,15 +65,13 @@ public final class QrScanActivity extends Activity {
     private long serial = -1;
     private int win;
     private boolean readySent;
-    private boolean ended;
-    private boolean closedByRust;
+    // Read by the camera thread's frames too (2026-12-11 A7-3 review: volatile).
+    private volatile boolean ended;
+    private volatile boolean closedByRust;
     private SurfaceView preview;
     private boolean surfaceReady;
-    private HandlerThread cameraThread;
-    private Handler camera;
-    private CameraDevice device;
-    private CameraCaptureSession session;
-    private ImageReader reader;
+    /** The camera open in flight or running, or null (main thread; 2026-12-11 A7-3 review, {@link Open}). */
+    private Open open;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -247,11 +245,12 @@ public final class QrScanActivity extends Activity {
     }
 
     private void openCamera() {
-        if (!surfaceReady || device != null || ended || closedByRust || serial < 0
+        if (!surfaceReady || open != null || ended || closedByRust || serial < 0
                 || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             return;
         }
         CameraManager manager = getSystemService(CameraManager.class);
+        Open made = null;
         try {
             String id = backCamera(manager);
             if (id == null) {
@@ -277,32 +276,46 @@ public final class QrScanActivity extends Activity {
                 return;
             }
             Size size = sizes[pick];
-            cameraThread = new HandlerThread("yw-scan");
-            cameraThread.start();
-            camera = new Handler(cameraThread.getLooper());
-            reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 2);
-            reader.setOnImageAvailableListener(this::frame, camera);
+            HandlerThread thread = new HandlerThread("yw-scan");
+            thread.start();
+            Handler handler = new Handler(thread.getLooper());
+            ImageReader reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 2);
+            reader.setOnImageAvailableListener(this::frame, handler);
+            made = new Open(thread, handler, reader);
+            open = made;
             preview.getHolder().setFixedSize(size.getWidth(), size.getHeight());
+            Open mine = made;
             manager.openCamera(id, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(CameraDevice opened) {
-                    device = opened;
-                    startSession();
+                    if (mine.opened(opened)) {
+                        startSession(mine, opened);
+                    }
                 }
 
                 @Override
                 public void onDisconnected(CameraDevice gone) {
-                    gone.close();
-                    main.post(() -> end("failed"));
+                    if (mine.lost(gone)) {
+                        main.post(() -> end("failed"));
+                    }
                 }
 
                 @Override
                 public void onError(CameraDevice failed, int error) {
-                    failed.close();
-                    main.post(() -> end("failed"));
+                    if (mine.lost(failed)) {
+                        main.post(() -> end("failed"));
+                    }
                 }
-            }, camera);
+            }, handler);
         } catch (CameraAccessException | RuntimeException failed) {
+            if (made != null) {
+                // No answer comes for an open that threw: it is ended here, its thread with it.
+                made.lost(null);
+                if (open == made) {
+                    open = null;
+                }
+                made.cancel();
+            }
             end("failed");
         }
     }
@@ -323,18 +336,16 @@ public final class QrScanActivity extends Activity {
     }
 
     @SuppressWarnings("deprecation")
-    private void startSession() {
-        CameraDevice opened = device;
-        ImageReader target = reader;
-        if (opened == null || target == null) {
-            return;
-        }
+    private void startSession(Open mine, CameraDevice opened) {
         try {
-            List<android.view.Surface> surfaces = Arrays.asList(preview.getHolder().getSurface(), target.getSurface());
+            List<android.view.Surface> surfaces = Arrays.asList(preview.getHolder().getSurface(),
+                    mine.reader.getSurface());
             opened.createCaptureSession(surfaces, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession configured) {
-                    session = configured;
+                    if (!mine.session(configured)) {
+                        return;
+                    }
                     try {
                         CaptureRequest.Builder request = opened.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                         for (android.view.Surface surface : surfaces) {
@@ -342,19 +353,25 @@ public final class QrScanActivity extends Activity {
                         }
                         request.set(CaptureRequest.CONTROL_AF_MODE,
                                 CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-                        configured.setRepeatingRequest(request.build(), null, camera);
+                        configured.setRepeatingRequest(request.build(), null, mine.handler);
                     } catch (CameraAccessException | RuntimeException failed) {
-                        main.post(() -> end("failed"));
+                        if (mine.live()) {
+                            main.post(() -> end("failed"));
+                        }
                     }
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession failed) {
-                    main.post(() -> end("failed"));
+                    if (mine.live()) {
+                        main.post(() -> end("failed"));
+                    }
                 }
-            }, camera);
+            }, mine.handler);
         } catch (CameraAccessException | RuntimeException failed) {
-            end("failed");
+            if (mine.live()) {
+                main.post(() -> end("failed"));
+            }
         }
     }
 
@@ -394,31 +411,99 @@ public final class QrScanActivity extends Activity {
         }
     }
 
+    /** Ends the camera open, if any (main thread): what it holds is closed now, a device still to open when it opens. */
     private void closeCamera() {
-        CameraCaptureSession closing = session;
-        session = null;
+        Open closing = open;
+        open = null;
         if (closing != null) {
-            try {
-                closing.close();
-            } catch (RuntimeException ignored) {
-                // Closing anyway.
+            closing.cancel();
+        }
+    }
+
+    /**
+     * One camera open (2026-12-11 A7-3 review, {@link QrFrame.OpenState}): its thread, reader, device and session, under
+     * its own lock (the main thread ends it, the camera thread's callbacks answer it). Before, the scanner's fields held
+     * only the device, which an end during the open's flight lost.
+     */
+    private static final class Open {
+        final QrFrame.OpenState state = new QrFrame.OpenState();
+        final HandlerThread thread;
+        final Handler handler;
+        final ImageReader reader;
+        private CameraDevice device;
+        private CameraCaptureSession session;
+
+        Open(HandlerThread thread, Handler handler, ImageReader reader) {
+            this.thread = thread;
+            this.handler = handler;
+            this.reader = reader;
+        }
+
+        /** The device opened: true to start the session; false when the open was ended first (the device closed). */
+        synchronized boolean opened(CameraDevice opened) {
+            if (!state.opened()) {
+                opened.close();
+                endThread();
+                return false;
             }
+            device = opened;
+            return true;
         }
-        CameraDevice opened = device;
-        device = null;
-        if (opened != null) {
-            opened.close();
+
+        /** The device failed or went (closed here): true when the scanner still wants it (the scan ends). */
+        synchronized boolean lost(CameraDevice gone) {
+            boolean live = state.live();
+            state.failed();
+            if (gone != null) {
+                gone.close();
+            }
+            if (device == gone) {
+                device = null;
+            }
+            endThread();
+            return live;
         }
-        ImageReader target = reader;
-        reader = null;
-        if (target != null) {
-            target.close();
+
+        /** The session is configured: kept, or closed when the open was ended first. */
+        synchronized boolean session(CameraCaptureSession configured) {
+            if (!state.live()) {
+                configured.close();
+                return false;
+            }
+            session = configured;
+            return true;
         }
-        HandlerThread thread = cameraThread;
-        cameraThread = null;
-        camera = null;
-        if (thread != null) {
-            thread.quitSafely();
+
+        synchronized boolean live() {
+            return state.live();
+        }
+
+        /** The scanner ends this open: the session, the device and the reader close now. */
+        synchronized void cancel() {
+            boolean closeDevice = state.cancel();
+            CameraCaptureSession closing = session;
+            session = null;
+            if (closing != null) {
+                try {
+                    closing.close();
+                } catch (RuntimeException ignored) {
+                    // Closing anyway.
+                }
+            }
+            CameraDevice opened = device;
+            device = null;
+            if (closeDevice && opened != null) {
+                opened.close();
+            }
+            reader.close();
+            endThread();
+        }
+
+        /** The thread ends once the open is ended and no answer is still to come. */
+        private void endThread() {
+            if (state.threadDone()) {
+                thread.quitSafely();
+            }
         }
     }
 

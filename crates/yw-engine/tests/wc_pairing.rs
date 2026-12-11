@@ -15,7 +15,7 @@ use yw_core::secret::Zeroizing;
 use yw_core::vault::FileKind;
 use yw_engine::apikeys::ApiKeys;
 use yw_engine::app_store::{AppStore, SealedRead};
-use yw_engine::cmd::{Cmd, Press, WcNote, WcPress};
+use yw_engine::cmd::{Cmd, Press, TickPart, WcNote, WcPress};
 use yw_engine::form::PressInput;
 use yw_engine::screen::facts::{PipeStatus, PlatformFlags, ScreenFacts, Wording};
 use yw_engine::screen::model::Item;
@@ -166,6 +166,7 @@ struct Run {
     wallet: Wallet,
     shell: RecordingShell,
     worker: Receiver<Input>,
+    clock: Arc<TestClock>,
 }
 
 impl Run {
@@ -173,7 +174,7 @@ impl Run {
     /// (`front_only`: Android's platform).
     fn new(front_only: bool, schedule: Schedule) -> Self {
         let clock = Arc::new(TestClock(AtomicU64::new(T0)));
-        let shared: Arc<dyn yw_platform::clock::Clock> = clock;
+        let shared: Arc<dyn yw_platform::clock::Clock> = clock.clone();
         let settings = Settings {
             walletconnect_project: PROJECT.to_owned(),
             ..Settings::default()
@@ -208,7 +209,17 @@ impl Run {
             wallet,
             shell: RecordingShell::new(schedule),
             worker,
+            clock,
         }
+    }
+
+    /// `ms` later, one main-timer tick (its `Copied` part arms `연결`).
+    fn after(&mut self, ms: u64) {
+        let now = self.clock.0.fetch_add(ms, Ordering::SeqCst) + ms;
+        self.cmd(Cmd::Tick {
+            now_ms: now,
+            part: TickPart::Copied,
+        });
     }
 
     fn cmd(&mut self, cmd: Cmd) {
@@ -267,11 +278,13 @@ fn every_input_only_prefills_and_the_press_pairs() {
             PairFrom::OtherApp,
             PairFrom::Camera,
         ] {
+            run.wallet.screen = Screen::Main;
             run.prefill(from, LINK);
             assert!(run.paired().is_empty(), "{from:?}: a prefill never pairs");
             let held = run.wallet.wc.held.as_ref().unwrap();
             assert_eq!((held.from, held.link.as_str()), (from, LINK));
             assert!(matches!(run.wallet.screen, Screen::Sites), "S13 shows it");
+            run.press(WcPress::Forget);
         }
         // ② says another app opened it; ③ that a page sent it.
         run.prefill(PairFrom::OtherApp, LINK);
@@ -279,12 +292,15 @@ fn every_input_only_prefills_and_the_press_pairs() {
             run.notice().as_deref(),
             Some(text::RECEIVED_OTHER_APP.get(Lang::Ko))
         );
+        run.press(WcPress::Forget);
         run.prefill(PairFrom::Browser, LINK);
         assert_eq!(
             run.notice().as_deref(),
             Some(text::RECEIVED_BROWSER.get(Lang::Ko))
         );
-        // The person's press pairs with the held link, once; nothing is kept.
+        // The person's press pairs with the held link, once (after its arm delay); nothing is
+        // kept.
+        run.after(yw_engine::walletconnect::pairing::PAIR_ARM_MS);
         run.press(WcPress::Pair);
         assert_eq!(run.paired(), [LINK]);
         assert!(run.wallet.wc.held.is_none());
@@ -293,6 +309,111 @@ fn every_input_only_prefills_and_the_press_pairs() {
     }
 }
 
+/// 2026-12-11 A7-3 review (spec/15 §12.2): `연결` is off for `PAIR_ARM_MS` after a link was
+/// held, replaced or the screen came to the front: a press within it does nothing, and the panel
+/// draws it off; another app's or a page's link never replaces a held one.
+#[test]
+fn the_press_waits_its_arm_delay_and_a_held_link_is_never_swapped_from_outside() {
+    const OTHER: &str = "wc:1111111111111111111111111111111111111111111111111111111111111111@2?relay-protocol=irn&symKey=2222222222222222222222222222222222222222222222222222222222222222";
+    use yw_engine::screen::model::{Act, Ctl};
+    use yw_engine::walletconnect::pairing::PAIR_ARM_MS;
+    let pair_enabled = |run: &Run| {
+        run.wallet
+            .screen(&Facts(PHONE))
+            .iter()
+            .any(|item| match item {
+                Item::Row(ctls) => ctls.iter().any(|ctl: &Ctl| {
+                    ctl.act == Act::Press(Press::Wc(WcPress::Pair)) && ctl.enabled
+                }),
+                _ => false,
+            })
+    };
+    for schedule in SCHEDULES {
+        let mut run = Run::new(true, schedule);
+        run.prefill(PairFrom::Paste, LINK);
+        assert!(!pair_enabled(&run), "drawn off at once");
+        run.press(WcPress::Pair);
+        run.after(PAIR_ARM_MS - 1);
+        run.press(WcPress::Pair);
+        assert!(
+            run.paired().is_empty(),
+            "a press within the delay pairs nothing"
+        );
+        assert!(run.wallet.wc.held.is_some());
+        // Another app's link while one is held: refused, the held one stays, the arm too.
+        run.prefill(PairFrom::OtherApp, OTHER);
+        run.prefill(PairFrom::Browser, OTHER);
+        assert_eq!(run.wallet.wc.held.as_ref().unwrap().link.as_str(), LINK);
+        assert_eq!(run.notice().as_deref(), Some(text::HELD_KEPT.get(Lang::Ko)));
+        run.after(1);
+        assert!(pair_enabled(&run), "armed after the delay");
+        // The screen back in front: the delay again.
+        run.cmd(Cmd::MainHidden(true));
+        run.cmd(Cmd::MainHidden(false));
+        assert!(!pair_enabled(&run));
+        run.press(WcPress::Pair);
+        assert!(
+            run.paired().is_empty(),
+            "a tap that brought the wallet up pairs nothing"
+        );
+        run.after(PAIR_ARM_MS);
+        // The person's own paste replaces it, and the delay starts over.
+        run.prefill(PairFrom::Paste, OTHER);
+        run.press(WcPress::Pair);
+        assert!(run.paired().is_empty(), "a swap disarms");
+        run.after(PAIR_ARM_MS);
+        run.press(WcPress::Pair);
+        assert_eq!(run.paired(), [OTHER], "the link drawn when armed");
+    }
+}
+
+/// 2026-12-11 A7-3 review: another app's or a page's link moves the wallet to S13 only from S10
+/// with no secret or approval window open; a form is left as it is (the notice waits on S13).
+#[test]
+fn an_outside_link_leaves_a_form_as_it_is() {
+    for schedule in SCHEDULES {
+        let mut run = Run::new(true, schedule);
+        run.wallet.screen = Screen::Send;
+        run.prefill(PairFrom::OtherApp, LINK);
+        assert!(run.wallet.wc.held.is_some());
+        assert_eq!(run.wallet.screen, Screen::Send, "not moved");
+        run.press(WcPress::Forget);
+        run.wallet.screen = Screen::Send;
+        run.prefill(PairFrom::Paste, LINK);
+        assert_eq!(
+            run.wallet.screen,
+            Screen::Sites,
+            "the person's own input shows it"
+        );
+    }
+}
+
+/// 2026-12-11 A7-3 review (spec/15 §12.2 ②): the reset turns the other-app switch off on the
+/// phone whatever the last report said; Windows has no switch.
+#[test]
+fn the_reset_turns_the_link_switch_off_whatever_was_read() {
+    use yw_engine::testkit::WalletTestExt as _;
+    for (front_only, links, asked) in [
+        (true, Some(true), true),
+        (true, None, true),
+        (true, Some(false), true),
+        (false, None, false),
+    ] {
+        let mut run = Run::new(front_only, Schedule::Immediate);
+        run.wallet.wc.links = links;
+        run.shell.entry(&mut run.wallet, |wallet| {
+            wallet.open_reset();
+            wallet.reset_phrase_changed("초기화");
+        });
+        run.asks();
+        run.shell.entry(
+            &mut run.wallet,
+            yw_engine::testkit::WalletTestExt::reset_execute,
+        );
+        let off = run.asks().iter().any(|line| line == "wc-ask:Links(false)");
+        assert_eq!(off, asked, "{front_only} {links:?}");
+    }
+}
 #[test]
 fn a_lock_and_clear_wipe_the_held_link_and_a_bad_one_is_never_held() {
     for schedule in SCHEDULES {

@@ -996,21 +996,111 @@ fn the_link_activity_only_hands_a_link_over() {
         ]
     );
     let code = link_activity.join("\n");
-    for banned in [
-        "Native.",
-        "Screen.send",
-        "getExtras",
-        "getStringExtra",
-        "getClipData",
-        "EXTRA_",
-        "getParcelable",
-        "ContentResolver",
-        "openInputStream",
-    ] {
-        assert!(!code.contains(banned), "LinkActivity names {banned}");
-    }
+    assert_eq!(link_activity_problems(&code), Vec::<String>::new());
     assert_eq!(code.matches("Screen.offerPairing(").count(), 1);
     assert_eq!(code.matches("finish();").count(), 1);
     assert!(code.contains("Intent.ACTION_VIEW.equals(intent.getAction())"));
     assert!(code.contains("\"wc\".equals(intent.getData().getScheme())"));
+}
+
+/// What `LinkActivity`'s code reads of the intent that it may not (2026-12-11 A7-3 review: an
+/// allowlist; before, a list of banned names, which `getCharSequenceExtra`, `getBundleExtra`,
+/// `getSelector` or a forwarded `Intent` passed). The intent is the one local `intent`, taken once
+/// from `getIntent()`; each use of it is `.getAction()`, `.getData()`, `.getDataString()` or a null
+/// check, and each `.getData()` is followed only by `.getScheme()` or a null check; no
+/// `Extra`/`EXTRA` name, selector, clip, stream, `Native`, `Screen.send` or other `new Intent(`
+/// than the main screen's.
+fn link_activity_problems(code: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    for banned in [
+        "Extra",
+        "EXTRA",
+        "getSelector",
+        "getClipData",
+        "getParcelable",
+        "getSerializable",
+        "ContentResolver",
+        "openInputStream",
+        "setIntent",
+        "onNewIntent",
+        "Native.",
+        "Screen.send",
+        "getIntent().",
+    ] {
+        if code.contains(banned) {
+            problems.push(format!("names {banned}"));
+        }
+    }
+    if code.matches("getIntent()").count() != 1 || !code.contains("Intent intent = getIntent();") {
+        problems.push("takes the intent other than once as `intent`".to_owned());
+    }
+    for (at, _) in code.match_indices("new Intent(") {
+        if !code[at..].starts_with("new Intent(this, MainActivity.class)") {
+            problems.push("makes another intent".to_owned());
+        }
+    }
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    for (at, _) in code.match_indices("intent") {
+        let before = code[..at].chars().next_back();
+        let after = &code[at + "intent".len()..];
+        if before.is_some_and(is_word) || after.chars().next().is_some_and(is_word) {
+            continue;
+        }
+        let allowed = [
+            ".getAction()",
+            ".getData()",
+            ".getDataString()",
+            " != null",
+            " = getIntent();",
+        ];
+        if !allowed.iter().any(|use_| after.starts_with(use_)) {
+            problems.push(format!(
+                "uses the intent as `intent{}`",
+                after.chars().take(24).collect::<String>()
+            ));
+        }
+    }
+    for (at, _) in code.match_indices(".getData()") {
+        let after = &code[at + ".getData()".len()..];
+        if !(after.starts_with(".getScheme()") || after.starts_with(" != null")) {
+            problems.push(format!(
+                "uses the data as `.getData(){}`",
+                after.chars().take(24).collect::<String>()
+            ));
+        }
+    }
+    problems
+}
+
+/// The allowlist above refuses what the old denylist let through (2026-12-11 A7-3 review).
+#[test]
+fn the_link_activity_check_refuses_other_reads() {
+    let shipped = java_sources()
+        .into_iter()
+        .find(|(name, _)| name == "LinkActivity.java")
+        .map(|(_, lines)| lines.join("\n"))
+        .unwrap();
+    assert!(link_activity_problems(&shipped).is_empty());
+    for (from, to) in [
+        (
+            "intent.getDataString()",
+            "String.valueOf(intent.getCharSequenceExtra(\"dev.x.link\"))",
+        ),
+        ("intent.getDataString()", "intent.getBundleExtra(\"x\")"),
+        ("intent.getDataString()", "intent.getSelector().toUri(0)"),
+        ("intent.getDataString()", "intent.toUri(0)"),
+        ("intent.getDataString()", "intent.getData().getQuery()"),
+        (
+            "new Intent(this, MainActivity.class)",
+            "new Intent(intent).setClass(this, MainActivity.class)",
+        ),
+        (
+            "Intent intent = getIntent();",
+            "Intent intent = getIntent(); Intent other = getIntent();",
+        ),
+    ] {
+        assert!(shipped.contains(from), "{from}");
+        let changed = shipped.replacen(from, to, 1);
+        assert!(!link_activity_problems(&changed).is_empty(), "{to}");
+    }
 }

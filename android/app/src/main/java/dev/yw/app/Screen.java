@@ -133,6 +133,8 @@ final class Screen {
     /** The scan Rust asked for and no window of it started yet (-1: none), with its texts. */
     private static long scanAsked = -1;
     private static Object scanTexts;
+    /** When another app's pairing link was last taken (uptime ms, -1: never; 2026-12-11 A7-3 review). */
+    private static long lastAppLink = -1;
 
     private Screen() {}
 
@@ -755,14 +757,30 @@ final class Screen {
      * A pairing link another app ({@link LinkActivity}) or {@code :browser} ({@link WalletService}) handed over
      * (2026-12-11 A7-3, spec/15 §12.2): held once in {@link #PAIRS}, and Rust told only that one is there; any thread.
      * A text of no link's shape is dropped.
+     *
+     * <p>2026-12-11 A7-3 review: another app's link is taken at most once a second ({@link PairLink#linkDue}, as
+     * {@code :browser}'s; before, no limit), and the answer says whether {@link LinkActivity} may bring the main screen
+     * up — only for a link taken while no secret, approval or scanner window is live or starting (it would cover the
+     * person's flow; Rust shows the link on S13 when they come back). Main thread for another app's link.
+     *
+     * @return whether the caller may raise the main screen (another app's link only)
      */
-    static void offerPairing(CharSequence text, String from) {
-        if (!PAIRS.offer(text, SystemClock.uptimeMillis())) {
-            return;
+    static boolean offerPairing(CharSequence text, String from) {
+        long now = SystemClock.uptimeMillis();
+        boolean app = PairLink.FROM_APP.equals(from);
+        if (app && !PairLink.linkDue(lastAppLink, now)) {
+            return false;
+        }
+        if (!PAIRS.offer(text, now)) {
+            return false;
+        }
+        if (app) {
+            lastAppLink = now;
         }
         MAIN.removeCallbacks(PAIRS_WIPE);
         MAIN.postDelayed(PAIRS_WIPE, PairLink.HOLD_MS);
         send(UiWire.wcOffer(from));
+        return app && !windowsBusy() && scanner == null && scanStarting < 0 && scanAsked < 0;
     }
 
     /**

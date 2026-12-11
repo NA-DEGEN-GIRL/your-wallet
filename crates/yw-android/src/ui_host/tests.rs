@@ -1494,7 +1494,7 @@ fn the_pairing_inputs_only_prefill_through_the_hand_over() {
             .unwrap()
     };
     let broker: &'static IoBroker = Box::leak(Box::new(IoBroker::new()));
-    let (host, _clock) = unlocked_host();
+    let (host, clock) = unlocked_host();
     let mut host = host.with_clip(broker);
     let wallet = host.wallet_mut();
     wallet.meta = Some(yw_engine::meta::Meta::new_in(yw_core::lang::Lang::Ko));
@@ -1534,6 +1534,8 @@ fn the_pairing_inputs_only_prefill_through_the_hand_over() {
     assert_eq!((held.from, held.link.as_str()), (PairFrom::Paste, LINK));
     assert_eq!(paired(&rx), 0, "a paste only prefills");
     assert!(frames.iter().all(|frame| !frame.contains("symKey")));
+    // 2026-12-11 A7-3 review: another app's link never replaces a held one (`지우기` first).
+    let _ = press(&mut host, WcPress::Forget);
     // Another app's link: `wc_read`, then its answer; a repeated `wc_got` is nothing.
     let frames = send(&mut host, r#"{"t":"wc_offer","from":"app"}"#);
     let id = id_in(&frames[0]);
@@ -1546,7 +1548,15 @@ fn the_pairing_inputs_only_prefill_through_the_hand_over() {
     );
     let _ = send(&mut host, &format!(r#"{{"t":"wc_got","id":{id}}}"#));
     assert_eq!(paired(&rx), 0);
-    // `연결` pairs with it.
+    // `연결` is off for its arm delay (2026-12-11 A7-3 review): a press then is refused.
+    let slot = slot_of(&host, Press::Wc(WcPress::Pair));
+    let early = format!(r#"{{"t":"press","rev":{},"slot":{slot}}}"#, rev(&host));
+    let _ = host.on_wire_input(early.as_bytes()).unwrap();
+    assert_eq!(paired(&rx), 0, "no pair within the arm delay");
+    // After it, the main timer arms `연결`, which pairs with it.
+    let now = clock.0.load(std::sync::atomic::Ordering::SeqCst);
+    at(&clock, now + yw_engine::walletconnect::pairing::PAIR_ARM_MS);
+    let _ = host.on_wire_input(br#"{"t":"tick"}"#).unwrap();
     let _ = press(&mut host, WcPress::Pair);
     assert_eq!(paired(&rx), 1);
     assert!(host.wallet().wc.held.is_none());
@@ -1647,4 +1657,29 @@ fn the_pairing_inputs_only_prefill_through_the_hand_over() {
     assert!(host.wallet().wc.held.is_none());
     assert!(!host.scan().busy());
     assert_eq!(paired(&rx), 0);
+}
+
+/// 2026-12-11 A7-3 review (spec/15 §12.2 ②): the reset (S22) sends the frame that turns the
+/// other-app link Activity off, also when the wallet never read the switch's state (the package
+/// manager is the truth).
+#[test]
+fn the_reset_turns_the_link_activity_off() {
+    use yw_engine::testkit::WalletTestExt as _;
+    let (mut host, _clock) = unlocked_host();
+    {
+        let wallet = host.wallet_mut();
+        wallet.services_mut().walletconnect = Some(Box::new(FrontOnly));
+        assert_eq!(wallet.wc.links, None);
+        wallet.open_reset();
+        wallet.reset_phrase_changed(" 초기화 ");
+        wallet.reset_execute();
+    }
+    host.drain();
+    let frames = texts(&host.take_frames());
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame == r#"{"t":"wc_links","on":false}"#),
+        "{frames:?}"
+    );
 }

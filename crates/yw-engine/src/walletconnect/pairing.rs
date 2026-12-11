@@ -5,7 +5,10 @@
 //! Every input only **prefills** the panel: the link waits in the wallet (`Wallet::wc_prefill`,
 //! wiped by a lock, a pair, `지우기` and the reset) until the person presses `연결`. Nothing pairs
 //! on its own, and the relay worker's 15 s cooldown and 8-proposal bound (spec/13 §5) stay as
-//! they are. The link carries the pairing `symKey`, so it never goes on the screen wire, in the
+//! they are. 2026-12-11 (A7-3 review): `연결` is off for [`PAIR_ARM_MS`] after the held link
+//! changed or the main screen came to the front, and a link from another app or a page never
+//! replaces a held one (`지우기` first); before, a newer link of any input replaced the held one
+//! and `연결` was on at once, so a tap made for another app could pair a link it just sent. The link carries the pairing `symKey`, so it never goes on the screen wire, in the
 //! screen model, a log line or a `Debug` (lengths only).
 //!
 //! Platform-neutral; Windows has none of these inputs (its panel keeps `클립보드에서 연결`, the
@@ -20,6 +23,12 @@ use crate::wallet::app_walletconnect::units_look_like_pairing_link;
 /// The most UTF-16 units a pairing link may have (the Windows link edit's limit,
 /// `EditField::WcUri`).
 pub const LINK_UNITS_MAX: usize = 2_048;
+
+/// How long `연결` stays off after the held link changed or the main screen came to the front
+/// (ms; 2026-12-11 A7-3 review, spec/15 §12.2): the approval window's arm delay
+/// (`approval::interaction::APPROVE_ARM_DELAY_MS`), so that a tap meant for another app or made
+/// before the new link was drawn never pairs it. Armed by the main timer (`Wallet::wc_arm_tick`).
+pub const PAIR_ARM_MS: u64 = 1_000;
 
 /// Where a pairing link came from (spec/15 §12.2: ①–④ and the app keyboard).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +184,10 @@ pub mod text {
         RECEIVED_BROWSER = "앱 내 브라우저의 페이지가 연결 주소를 보냈습니다. 이 연결을 직접 시작한 것이 맞을 때만 '연결'을 누르세요."
             / "A page of the in-app browser sent a link. Press 'Connect' only if you started this connection yourself.";
         FORGOTTEN = "받은 연결 주소를 지웠습니다." / "The received link was cleared.";
+        /// A link from another app or a page while one is held (2026-12-11 A7-3 review): never
+        /// replaces it.
+        HELD_KEPT = "다른 앱이나 페이지가 새 연결 주소를 보냈지만, 이미 받은 주소가 있어 받지 않았습니다. 새 주소를 받으려면 먼저 '지우기'를 누르세요."
+            / "Another app or a page sent a new link, but one is already held, so it was not taken. To take a new one, press 'Clear' first.";
         PASTE_EMPTY = "클립보드에 텍스트가 없습니다. dApp에서 '링크 복사'를 누른 뒤 다시 누르세요."
             / "There is no text on the clipboard. Press 'Copy link' in the dApp, then press again.";
         PASTE_NOT_LINK = "클립보드의 텍스트가 WalletConnect 연결 주소(wc:)가 아닙니다. 클립보드는 비웠습니다."

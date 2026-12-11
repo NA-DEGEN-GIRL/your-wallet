@@ -4234,6 +4234,7 @@
 | RECEIVED_OTHER_APP | 다른 앱이 열었습니다. 이 연결을 직접 시작한 것이 맞을 때만 '연결'을 누르세요. 받기만 해서는 연결되지 않습니다. | Another app opened it. Press 'Connect' only if you started this connection yourself. Receiving it alone connects nothing. |
 | RECEIVED_BROWSER | 앱 내 브라우저의 페이지가 연결 주소를 보냈습니다. 이 연결을 직접 시작한 것이 맞을 때만 '연결'을 누르세요. | A page of the in-app browser sent a link. Press 'Connect' only if you started this connection yourself. |
 | FORGOTTEN | 받은 연결 주소를 지웠습니다. | The received link was cleared. |
+| HELD_KEPT | 다른 앱이나 페이지가 새 연결 주소를 보냈지만, 이미 받은 주소가 있어 받지 않았습니다. 새 주소를 받으려면 먼저 '지우기'를 누르세요. | Another app or a page sent a new link, but one is already held, so it was not taken. To take a new one, press 'Clear' first. |
 | PASTE_EMPTY | 클립보드에 텍스트가 없습니다. dApp에서 '링크 복사'를 누른 뒤 다시 누르세요. | There is no text on the clipboard. Press 'Copy link' in the dApp, then press again. |
 | PASTE_NOT_LINK | 클립보드의 텍스트가 WalletConnect 연결 주소(wc:)가 아닙니다. 클립보드는 비웠습니다. | The text on the clipboard is not a WalletConnect link (wc:). The clipboard was emptied. |
 | PASTE_CLEARED | 클립보드는 읽은 뒤 비웠습니다. | The clipboard was emptied after reading. |
