@@ -134,6 +134,7 @@ impl Run {
                 in_app_browser: false,
                 card_tap: false,
                 card_nfc: None,
+                loopback_ai: true,
             },
             true,
             Settings::default(),

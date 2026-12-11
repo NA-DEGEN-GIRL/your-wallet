@@ -30,6 +30,9 @@ use yw_platform::clock::Clock;
 use crate::approval_input::{Frame, Hit, HitMap, Rect};
 use crate::ui_host::UiHost;
 
+// 2026-12-12 A7-5: the AI explanation's panel (spec/06 D21, spec/15 §8.5).
+mod ai;
+
 const ACCOUNT_A: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
 const ACCOUNT_B: &str = "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0";
 
@@ -92,6 +95,7 @@ fn wallet_on(clock: &Arc<ManualClock>) -> Wallet {
             in_app_browser: false,
             card_tap: false,
             card_nfc: None,
+            loopback_ai: false,
         },
         false,
         Settings::default(),

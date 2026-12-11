@@ -109,6 +109,7 @@ fn wallet_on(clock: &Arc<TestClock>, seen_all: bool) -> Wallet {
             in_app_browser: false,
             card_tap: false,
             card_nfc: None,
+            loopback_ai: true,
         },
         true,
         Settings::default(),

@@ -31,6 +31,7 @@ fn the_one_shot_llm_factory_calls_the_services_factory_only_when_run() {
         in_app_browser: false,
         card_tap: false,
         card_nfc: None,
+        loopback_ai: true,
     };
     let url = endpoint().unwrap();
     let factory = services.llm_factory();
@@ -55,6 +56,7 @@ fn services_debug_names_parts_and_the_platform_word_only() {
         in_app_browser: false,
         card_tap: false,
         card_nfc: None,
+        loopback_ai: true,
     };
     assert_eq!(
         format!("{services:?}"),

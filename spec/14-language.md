@@ -3843,6 +3843,7 @@
 | KEY_SAVED | API 키를 저장했습니다. | API key saved. |
 | TEST_FAILED | 연결 테스트 실패: {0} | Connection test failed: {0} |
 | TEST_OK | 연결 테스트 성공: 표본 요청에 대한 AI 설명을 받았고 형식 검사를 통과했습니다. | Connection test passed: an AI explanation of the sample request arrived and passed the format checks. |
+| HTTPS_ONLY | 이 기기에서는 https://…/chat/completions 형식의 엔드포인트만 씁니다(사용자 이름·?·# 없이). 이 기기의 로컬 주소(http://127.0.0.1 · localhost · [::1])는 다른 앱도 열 수 있어 받지 않습니다. | This device uses only endpoints of the form https://…/chat/completions (without a user name, ? or #). A local address on this device (http://127.0.0.1 · localhost · [::1]) is not accepted, because other apps can open it too. |
 
 <!-- catalogue: yw_engine::wallet::app_mnemonics::text -->
 

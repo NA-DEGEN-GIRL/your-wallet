@@ -111,6 +111,14 @@ pub struct Services {
     /// `android_card_nfc` while unlocked and clears it at every lock (`Wallet::card_nfc_sync`);
     /// with `None` nothing of NFC signing is drawn. Off by default. Not in `Debug`.
     pub card_nfc: Option<crate::yubikey::NfcSwitch>,
+    /// The AI explanation may use a loopback `http://` endpoint (2026-12-12 A7-5, spec/15 §1 13,
+    /// §12, §18 57, D8; Windows `true`, Android `false`: any app on a phone can listen on a
+    /// loopback port). With `false` the S15 `저장` refuses a loopback endpoint (and every other
+    /// invalid one) with the fixed text `app_llm::text::HTTPS_ONLY`, and one already saved (a
+    /// `settings.json` written outside the app) is not used: no worker starts, the connection
+    /// test sends nothing, turning the feature on is refused and the status says it is not used.
+    /// Only narrows; not in `Debug`.
+    pub loopback_ai: bool,
 }
 
 impl Services {

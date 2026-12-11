@@ -396,6 +396,7 @@ fn the_zcash_tab_without_an_rpc_address_does_not_redraw_on_every_tick() {
             in_app_browser: false,
             card_tap: false,
             card_nfc: None,
+            loopback_ai: true,
         },
         true,
         settings,

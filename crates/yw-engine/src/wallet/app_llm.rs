@@ -68,6 +68,10 @@ pub mod text {
         TEST_FAILED(1) = "연결 테스트 실패: {0}" / "Connection test failed: {0}";
         TEST_OK = "연결 테스트 성공: 표본 요청에 대한 AI 설명을 받았고 형식 검사를 통과했습니다."
             / "Connection test passed: an AI explanation of the sample request arrived and passed the format checks.";
+        /// 2026-12-12 A7-5 (spec/15 §1 13, §12, §18 57, D8): a shell without loopback AI
+        /// (`Services::loopback_ai`, Android) refuses every endpoint but `https://` with this.
+        HTTPS_ONLY = "이 기기에서는 https://…/chat/completions 형식의 엔드포인트만 씁니다(사용자 이름·?·# 없이). 이 기기의 로컬 주소(http://127.0.0.1 · localhost · [::1])는 다른 앱도 열 수 있어 받지 않습니다."
+            / "This device uses only endpoints of the form https://…/chat/completions (without a user name, ? or #). A local address on this device (http://127.0.0.1 · localhost · [::1]) is not accepted, because other apps can open it too.";
     }
 }
 
@@ -252,6 +256,12 @@ impl Wallet {
         if !effectively_enabled(settings) {
             return;
         }
+        // 2026-12-12 A7-5 (spec/15 §12, §18 57, D8): a saved loopback endpoint is not used where
+        // the shell takes `https://` only (Android); no worker, nothing sent.
+        if self.llm_loopback_refused() {
+            logging::warn("llm", "llm.loopback_refused", &[]);
+            return;
+        }
         // Review M1: `settings.json` is plain text. Until the settings were checked against the
         // vault-encrypted snapshot after an unlock (`Wallet::reconcile_settings`), an `enabled`
         // flag in it is not a consent: no worker, nothing sent. Approvals (the only requests)
@@ -430,6 +440,11 @@ impl Wallet {
                 self.llm_message(text::SAVE_FIRST, false);
                 return;
             }
+            // 2026-12-12 A7-5 (spec/15 §12, §18 57, D8).
+            if self.llm_loopback_refused() {
+                self.llm_message(text::HTTPS_ONLY, false);
+                return;
+            }
             if self.llm_key_withheld() {
                 self.llm_message(KEY_REENTER_TEXT, false);
                 return;
@@ -445,6 +460,16 @@ impl Wallet {
         } else {
             self.refresh();
         }
+    }
+
+    /// Whether the saved endpoint is a loopback `http://` one on a shell that takes `https://`
+    /// only (2026-12-12 A7-5, spec/15 §1 13, §12, §18 57, D8; `Services::loopback_ai`, Android
+    /// `false`). Windows: never.
+    #[must_use]
+    pub(crate) fn llm_loopback_refused(&self) -> bool {
+        !self.services.loopback_ai
+            && parse_endpoint(&self.settings.llm_explain.endpoint)
+                .is_some_and(|endpoint| endpoint.loopback)
     }
 
     /// Whether a stored LLM key exists but is bound to another endpoint host than the saved one
@@ -468,6 +493,14 @@ impl Wallet {
             self.llm_message(KEY_REENTER_TEXT, false);
             return;
         }
+        // 2026-12-12 A7-5 (spec/15 §12, §18 57, D8): never a consent for an endpoint this shell
+        // does not connect to.
+        if self.llm_loopback_refused() {
+            self.llm_ui.notice_checked = false;
+            self.screen = Screen::Settings(SettingsSection::Ai);
+            self.llm_message(text::HTTPS_ONLY, false);
+            return;
+        }
         let mut settings = self.settings.clone();
         settings.llm_explain.enabled = true;
         settings.llm_explain.privacy_notice_version = u64::from(PRIVACY_NOTICE_VERSION);
@@ -487,8 +520,19 @@ impl Wallet {
     pub(crate) fn llm_save(&mut self) {
         let endpoint = self.llm_ui.endpoint_text.trim().to_owned();
         let model = self.llm_ui.model_text.trim().to_owned();
-        if !endpoint.is_empty() && parse_endpoint(&endpoint).is_none() {
-            self.llm_message(text::BAD_ENDPOINT, false);
+        // 2026-12-12 A7-5 (spec/15 §1 13, §12, §18 57, D8): a shell without loopback AI
+        // (Android) takes `https://` only, and says so for every endpoint it refuses (the
+        // Windows text names the loopback form as allowed).
+        let refused = |parsed: Option<crate::explain::config::Endpoint>| {
+            parsed.is_none_or(|endpoint| endpoint.loopback && !self.services.loopback_ai)
+        };
+        if !endpoint.is_empty() && refused(parse_endpoint(&endpoint)) {
+            let message = if self.services.loopback_ai {
+                text::BAD_ENDPOINT
+            } else {
+                text::HTTPS_ONLY
+            };
+            self.llm_message(message, false);
             return;
         }
         if !model.is_empty() && !valid_model(&model) {
@@ -594,6 +638,21 @@ impl Wallet {
             self.refresh();
             return;
         };
+        // 2026-12-12 A7-5 (spec/15 §12, §18 57, D8): nothing is sent to a loopback endpoint where
+        // the shell takes `https://` only.
+        if self.llm_loopback_refused() {
+            self.llm_ui.test_result = Some((
+                text::TEST_FAILED.fill(lang, [text::HTTPS_ONLY.get(lang)]),
+                false,
+            ));
+            logging::info(
+                "llm",
+                "llm.test_done",
+                &[("result", Field::Word("LoopbackRefused"))],
+            );
+            self.refresh();
+            return;
+        }
         if config.key_withheld() {
             // spec/06 §2.1: nothing is sent; the key must be entered again for this endpoint.
             self.llm_ui.test_result = Some((

@@ -135,6 +135,7 @@ pub fn first_run_wallet() -> Wallet {
             in_app_browser: false,
             card_tap: false,
             card_nfc: None,
+            loopback_ai: true,
         },
         false,
         Settings::default(),

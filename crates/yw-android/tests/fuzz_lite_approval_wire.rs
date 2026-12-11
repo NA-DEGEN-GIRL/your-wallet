@@ -241,6 +241,7 @@ fn host(clock: &Arc<ManualClock>) -> UiHost {
             in_app_browser: false,
             card_tap: false,
             card_nfc: None,
+            loopback_ai: false,
         },
         false,
         Settings::default(),

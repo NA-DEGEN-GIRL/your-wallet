@@ -371,7 +371,8 @@ impl Transport for HttpIo<'_> {
 
 /// The AI explanation's transport seam (spec/06 §4.1): HTTPS only — a loopback `http://` endpoint
 /// is refused on Android (spec/15 §12, §18 57, D8: any app on the phone can listen on a loopback
-/// port). Not wired yet: `Services::llm` stays empty until A7-5.
+/// port). 2026-12-12 A7-5: wired, `crate::llm_io::factory` is the shell's `Services::llm` (before,
+/// "not wired yet: `Services::llm` stays empty until A7-5").
 impl yw_engine::explain::request::LlmTransport for HttpIo<'_> {
     fn post(
         &self,

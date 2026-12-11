@@ -144,6 +144,7 @@ fn wallet(session: bool) -> (Harness, Wallet) {
             in_app_browser: session,
             card_tap: false,
             card_nfc: None,
+            loopback_ai: true,
         },
         true,
         file,

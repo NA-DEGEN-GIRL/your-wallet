@@ -133,6 +133,7 @@ fn a_journal_answer_that_changed_nothing_keeps_the_rounds_interval() -> TestResu
             in_app_browser: false,
             card_tap: false,
             card_nfc: None,
+            loopback_ai: true,
         },
         true,
         Settings::default(),

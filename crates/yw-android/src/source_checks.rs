@@ -1104,3 +1104,127 @@ fn the_link_activity_check_refuses_other_reads() {
         assert!(!link_activity_problems(&changed).is_empty(), "{to}");
     }
 }
+
+/// 2026-12-12 A7-5 (spec/06 D21, spec/15 §8.5, §18 125): the Android twin of yw-app's
+/// `ai_never_touches_the_gate`, the source half (the behaviour half is
+/// `approval_host::tests::ai`). The AI explanation's panel is drawn by `layout::ai_panel`, which
+/// adds its box, its lines and the one zone `Hit::AiBody` and never a critical region; `AiLines`
+/// holds its lines and whether `다시 요청` is offered, nothing else; the bar's AI row adds only
+/// `Hit::AiRetry`; the touch map turns those two zones into `ApprovalSignal::AiExpand` and
+/// `AiRetry` only and builds `AiPaint` only in `ai_paint`; and the host's AI lines (its paint
+/// plan and the panel's lines) name no arm, region seen, session, gate or `can_approve`. The
+/// engine's flow keeps the rest (`hold_ai_for_ack` writes the panel only, `can_approve` takes the
+/// gate and the time).
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the layout, the touch map and the host, read in turn"
+)]
+fn the_android_ai_panel_never_touches_the_gate() {
+    const GATE: [&str; 7] = [
+        "armed",
+        "seen",
+        "session",
+        "gate",
+        "can_approve",
+        "Approve",
+        "regions",
+    ];
+    let files = sources();
+    let text_of = |name: &str| {
+        files
+            .iter()
+            .find(|(file, _)| file == name)
+            .map(|(_, text)| text.clone())
+            .unwrap()
+    };
+    // The body of a column-0 item starting with `head`, up to its closing `}` at column 0.
+    let item = |text: &str, head: &str| -> String {
+        let start = text.find(&format!("\n{head}")).unwrap();
+        let rest = &text[start + 1..];
+        let end = rest.find("\n}\n").unwrap();
+        code_lines(&rest[..end]).collect::<Vec<_>>().join("\n")
+    };
+    let layout = text_of("approval_host/layout.rs");
+    let panel = item(&layout, "fn ai_panel(");
+    assert!(
+        panel.contains("builder.zone(rect, Hit::AiBody);"),
+        "{panel}"
+    );
+    assert_eq!(
+        panel.matches("builder.zone(").count(),
+        1,
+        "one zone: {panel}"
+    );
+    for banned in GATE {
+        assert!(!panel.contains(banned), "{banned} in ai_panel");
+    }
+    let lines = item(&layout, "pub struct AiLines {");
+    assert_eq!(
+        lines
+            .lines()
+            .filter(|line| line.starts_with("pub "))
+            .collect::<Vec<_>>(),
+        [
+            "pub struct AiLines {",
+            "pub lines: Vec<PanelLine>,",
+            "pub retry: bool,"
+        ],
+        "{lines}"
+    );
+    // The bar's AI row: only its retry zone.
+    let ai_rows: Vec<&str> = code_lines(&layout)
+        .filter(|line| line.contains("ai_retry") || line.contains("Hit::Ai"))
+        .collect();
+    assert_eq!(
+        ai_rows,
+        [
+            "builder.zone(rect, Hit::AiBody);",
+            "let ai_retry = input.ai.is_some_and(|ai| ai.retry);",
+            "if retry || ai_retry {",
+            "(ai_retry, RETRY_LABEL.get(lang), Hit::AiRetry),",
+        ],
+        "the AI zones of the layout"
+    );
+    // The touch map: the two zones' signals, and `AiPaint` only in `ai_paint`.
+    let input = text_of("approval_input.rs");
+    let ai_signals: Vec<&str> = code_lines(&input)
+        .filter(|line| {
+            line.contains("Hit::Ai")
+                || line.contains("ApprovalSignal::Ai")
+                || line.contains("fn ai_")
+        })
+        .collect();
+    assert_eq!(
+        ai_signals,
+        [
+            "Hit::AiRetry => self.signal(out, ApprovalSignal::AiRetry),",
+            "Hit::AiBody => self.signal(out, ApprovalSignal::AiExpand),",
+            "pub const fn ai_paint(&self) -> ApprovalInput {",
+            "self.input(false, ApprovalSignal::AiPaint)",
+        ],
+        "the AI inputs the map builds"
+    );
+    // The host: every line that names the AI names nothing of the gate.
+    let host = text_of("approval_host.rs");
+    let ai_lines: Vec<&str> = code_lines(&host)
+        .filter(|line| {
+            line.contains("ai_painted")
+                || line.contains("AiPaint")
+                || line.contains("paint.ai")
+                || line.contains("AiLines")
+                || line.contains("ai_paint")
+                || line.contains("body_lines")
+                || line.contains("retry_offered")
+        })
+        .collect();
+    assert!(ai_lines.len() >= 8, "{ai_lines:?}");
+    for line in ai_lines {
+        for banned in GATE {
+            assert!(
+                !line.contains(banned),
+                "{banned} in the host's AI line {line}"
+            );
+        }
+    }
+}

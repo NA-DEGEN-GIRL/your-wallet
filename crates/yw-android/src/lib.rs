@@ -85,6 +85,10 @@
 //! 2026-12-11 A7-4b (spec/04 §2.20, spec/15 §18 124): [`reset_move`], the wallet reset's moves (the
 //! data folder renamed whole, the kept names put back, a reset a kill interrupted finished at the
 //! next start).
+//!
+//! 2026-12-12 A7-5 (spec/06 §9, spec/15 §12, §18 57): [`llm_io`], the AI explanation's transport
+//! (`Services::llm`: [`http_io`] for an `https://` endpoint, none for a loopback one), handed to
+//! the wallet by the shell with `Services::loopback_ai` off.
 
 pub mod approval_host;
 pub mod approval_input;
@@ -107,6 +111,7 @@ pub mod interim;
 pub mod io_request;
 pub mod jni_table;
 pub mod kdf_gate;
+pub mod llm_io;
 pub mod log_file;
 pub mod pairing;
 pub mod presentation;

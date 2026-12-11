@@ -110,7 +110,9 @@ impl Screen<'_> {
         let saved_endpoint = parse_endpoint(&settings.endpoint);
         items.push(Item::CardStart(Some(t(text::CARD))));
         items.push(Item::Help(t(text::INTRO)));
-        let status = if effectively_enabled(settings) {
+        // 2026-12-12 A7-5 (spec/15 §12, §18 57, D8): a saved loopback endpoint on a shell that
+        // takes `https://` only is not used (`Wallet::llm_loopback_refused`).
+        let status = if effectively_enabled(settings) && !self.llm_loopback_refused() {
             text::STATUS_ON.fill(
                 lang,
                 [&saved_endpoint

@@ -99,6 +99,7 @@ fn host_with(
             in_app_browser: false,
             card_tap: false,
             card_nfc: None,
+            loopback_ai: false,
         },
         false,
         settings,

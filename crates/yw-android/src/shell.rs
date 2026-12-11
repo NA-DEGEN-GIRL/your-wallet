@@ -301,7 +301,11 @@ fn start_screen(folder: &Path) {
     let wallet = Wallet::new(
         Box::new(store),
         Services {
-            llm: Arc::new(|_endpoint| None),
+            // 2026-12-12 A7-5 (spec/06 §9, spec/15 §12, §18 57, D8): the AI explanation over the
+            // HTTPS lane, never a loopback endpoint (before, `None` for every endpoint: no
+            // transport). The wallet calls it only for a worker start (the feature effectively
+            // on) or a connection-test press.
+            llm: crate::llm_io::factory(&BROKER),
             // 2026-12-11 A7-1 (spec/15 §12, spec/13 §4): the relay socket, the Verify client and
             // Java's P-256 check; the wallet starts the relay worker only unlocked with a project
             // id (before, `None`: no worker).
@@ -319,6 +323,8 @@ fn start_screen(folder: &Path) {
             // 2026-12-08 A6-3 (§18 114 (8)): the card source's own value, not a second fact.
             card_tap: crate::card_io::ONE_TAP,
             card_nfc: Some(nfc.clone()),
+            // 2026-12-12 A7-5 (D8): `https://` AI endpoints only.
+            loopback_ai: false,
         },
         false,
         loaded.settings,
