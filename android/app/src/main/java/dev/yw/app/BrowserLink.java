@@ -201,6 +201,11 @@ final class BrowserLink implements LinkCore.Wire {
         return core.bookmark(url);
     }
 
+    /** Sends a WalletConnect pairing link to the wallet (2026-12-11 A7-3); false when it did not go. */
+    boolean pairing(byte[] link) {
+        return core.pairing(link);
+    }
+
     /** The last CONFIG says the first-run notice was acknowledged (2026-12-07 A4-11, spec/15 §7.4). */
     boolean noticed() {
         return noticed;

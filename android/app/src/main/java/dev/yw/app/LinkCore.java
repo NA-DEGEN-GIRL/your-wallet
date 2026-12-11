@@ -174,6 +174,19 @@ final class LinkCore {
         return false;
     }
 
+    /** Sends a WalletConnect pairing link (2026-12-11 A7-3, spec/15 §12.2 ③); false when it did not go. */
+    boolean pairing(byte[] link) {
+        if (!linked || !RelayFrame.wcLinkShape(link)) {
+            return false;
+        }
+        if (wire.send(RelayFrame.wcLink(link))) {
+            sent++;
+            return true;
+        }
+        failed++;
+        return false;
+    }
+
     /** An Activity of {@code :browser} started (the user): the count, and a link try at once if there is none. */
     void activityStarted() {
         started++;

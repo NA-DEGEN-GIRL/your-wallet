@@ -978,6 +978,14 @@ async function readBody(request) {
 }
 /** The lab's empty page (`GET /lab/page`, any of our names). */
 export const LAB_PAGE = "<!doctype html><html><head><meta charset=\"utf-8\"><title>lab</title></head><body><p>lab page</p></body></html>";
+/** The lab's page with the newest pairing link to tap (`GET /lab/wc`; 2026-12-11 A7-3). */
+export function labWcPage(link) {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>lab wc</title></head><body><a id="wc" href="${link}" style="display:block;padding:48px;font-size:32px">WalletConnect</a></body></html>`;
+}
+/** The lab's page that goes to the newest pairing link by itself, with no tap (`GET /lab/wcauto`; 2026-12-11 A7-3). */
+export function labWcAutoPage(link) {
+  return `<!doctype html><html><head><meta charset="utf-8"><title>lab wc auto</title></head><body><p>auto</p><script>location.href = ${JSON.stringify(link)};</script></body></html>`;
+}
 /** The lab's attachment (`GET /lab/file`, any of our names; 2026-12-06 A4-8 review). */
 export const LAB_FILE = "lab file\n";
 /**
@@ -1040,6 +1048,12 @@ export function createMock(options = {}) {
           const body = Buffer.from(LAB_FILE, "utf8");
           response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment; filename=\"lab.bin\"", "content-length": body.length, "x-mock": "1" });
           response.end(body);
+        } else if (request.method === "GET" && parts.length === 2 && (parts[1] === "wc" || parts[1] === "wcauto")) {
+          // 2026-12-11 A7-3 (spec/15 §12.2 ③): the newest mock dApp's pairing link on a page — a link to tap (`/lab/wc`)
+          // or a navigation the page makes by itself on load, with no tap (`/lab/wcauto`); 404 before any pairing.
+          const link = wcLink(state);
+          if (link === null) send(404, "text/plain", "no pairing");
+          else send(200, "text/html; charset=utf-8", parts[1] === "wc" ? labWcPage(link) : labWcAutoPage(link));
         } else send(404, "text/plain", "not found");
         return;
       }
@@ -1263,7 +1277,7 @@ function wcPair(state) {
   if (state.wc.dapps.length >= WC_DAPPS_MAX) state.wc.dapps.shift();
   const pair = x25519Pair();
   const n = (state.wc.dapps.at(-1)?.n ?? 0) + 1;
-  const dapp = { n, symKey: randomKey(), pairingTopic: hex(randomKey()), ...pair, sessionKey: null, sessionTopic: null, accounts: [] };
+  const dapp = { n, symKey: randomKey(), pairingTopic: hex(randomKey()), ...pair, sessionKey: null, sessionTopic: null, accounts: [], expiry: 0 };
   state.wc.dapps.push(dapp);
   const now = Math.floor(Date.now() / 1_000);
   const chains = ["eip155:1", "eip155:11155111"];
@@ -1278,7 +1292,14 @@ function wcPair(state) {
     },
   }, 1100);
   wcNote(state, { dapp: n, event: "paired" });
-  return { n, uri: `wc:${dapp.pairingTopic}@2?relay-protocol=irn&symKey=${hex(dapp.symKey)}&expiryTimestamp=${now + 3_600}` };
+  dapp.expiry = now + 3_600;
+  return { n, uri: wcLink(state) };
+}
+
+/** The newest mock dApp's pairing link, or null (2026-12-11 A7-3: also the lab pages' link). */
+function wcLink(state) {
+  const dapp = state.wc.dapps.at(-1);
+  return dapp === undefined ? null : `wc:${dapp.pairingTopic}@2?relay-protocol=irn&symKey=${hex(dapp.symKey)}&expiryTimestamp=${dapp.expiry}`;
 }
 
 /** A session request on the newest approved session (on `chain`, a CAIP-2 name, when given): its id, or null. */

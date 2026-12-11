@@ -1593,6 +1593,9 @@ impl Wallet {
         // what it can within 2 s and closes, and the short foreground service ends.
         self.wc_lifetime_sync();
         self.wc_service_end();
+        // 2026-12-11 (A7-3, spec/15 §12.2): a pairing link an Android input handed in goes with
+        // the lock (wiped on drop); one that comes while locked waits for the unlock.
+        self.wc.held = None;
         self.book = crate::wallet::app_book::BookUi::default();
         self.sol_lock();
         self.btc_lock();
@@ -3558,6 +3561,8 @@ impl Wallet {
             Cmd::RpcJsonDeleted(deleted) => self.on_rpc_json_deleted(deleted),
             // 2026-12-07 (A4-11, spec/15 §7.1, §7.4): the in-app browser's shell steps.
             Cmd::Browser(step) => self.on_browser_step(step),
+            // 2026-12-11 (A7-3, spec/15 §12.2): the Android pairing inputs' results.
+            Cmd::Wc(note) => self.on_wc_note(note),
         }
     }
 

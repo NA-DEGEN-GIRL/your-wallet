@@ -1024,6 +1024,24 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         changed(tab);
     }
 
+    /**
+     * A page's tapped {@code wc:} link (2026-12-11 A7-3, spec/15 §12.2 ③): sent to the wallet over the relay link
+     * ({@link RelayFrame#WC_LINK}), which only prefills its WalletConnect panel; the note says to check it on the wallet's
+     * screen and press {@code 연결} there. The browser stays in front (2026-12-11 A7-3 lab: a start of the main screen from
+     * here only brought the browser's own task back). Only the shown tab's.
+     */
+    @Override
+    public void pairing(BrowserTab tab, String link) {
+        if (tab != tabs.current() || !PairLink.shape(link)) {
+            showNote("REFUSED");
+            return;
+        }
+        byte[] ascii = link.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        boolean sent = this.link.pairing(ascii);
+        ClipText.wipe(ascii);
+        showNote(sent ? "WC_SENT" : "WC_FAILED");
+    }
+
     @Override
     public BrowserTab window(BrowserTab opener) {
         if (opener != tabs.current()) {

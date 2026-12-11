@@ -144,6 +144,11 @@ pub enum Effect {
         /// Start (`true`) or end.
         on: bool,
     },
+    /// One of the Android pairing inputs the panel asked for (2026-12-11 A7-3, spec/15 §12.2;
+    /// Android only, drawn only with `PlatformFlags::wc_phone_pairing`). The shell answers with
+    /// `Cmd::Wc` (a paste, the typed link) or with nothing (the switch reports its state with
+    /// `Cmd::Wc(WcNote::Links)`). Carries no text.
+    WcAsk(WcAsk),
     /// Open one of the app's folders in the file manager (S4 P3; Windows only, spec/04 §2.14).
     /// The shell resolves the path; [`Folder::Extension`] not found is answered with
     /// `Cmd::FolderMissing`, the other folders with nothing.
@@ -212,6 +217,20 @@ pub enum Effect {
 
 /// A control of the main screen [`Effect::Reveal`] names (S4 P4): a button by its press, a
 /// masked credential edit by its field. Never a control id.
+/// What [`Effect::WcAsk`] asks of the shell (2026-12-11 A7-3, spec/15 §12.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WcAsk {
+    /// Read the clipboard once, empty it, and hand its text in (`붙여넣기`).
+    Paste,
+    /// Open the app keyboard's window for the link (`직접 입력`, spec/15 §9.2).
+    Type,
+    /// Open the camera's QR scanner (`QR 스캔`, spec/15 §12.2 ④); its link comes back as
+    /// `Cmd::Wc`.
+    Scan,
+    /// Turn the other-app link Activity on (`true`) or off (spec/15 §12.2 ②, §18 68).
+    Links(bool),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RevealTarget {
     /// The control that sends this press.
@@ -263,6 +282,7 @@ impl fmt::Debug for Effect {
                 .field("len", &url.as_ref().map(String::len))
                 .finish(),
             Self::WcService { on } => formatter.debug_struct("WcService").field("on", on).finish(),
+            Self::WcAsk(ask) => formatter.debug_tuple("WcAsk").field(ask).finish(),
             Self::OpenFolder(folder) => formatter.debug_tuple("OpenFolder").field(folder).finish(),
             Self::Reveal(target) => formatter.debug_tuple("Reveal").field(target).finish(),
             Self::RaiseMain => formatter.write_str("RaiseMain"),

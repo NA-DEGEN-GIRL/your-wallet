@@ -59,6 +59,17 @@
 //! dropped and wiped like any other.
 
 //!
+//! 2026-12-11 A7-3 (spec/15 §12.2, §3.2): a lane like the paste's, the hand-over: the
+//! `WalletConnect` panel's pairing inputs (a paste on the main screen, a link another app or a
+//! page of the in-app browser handed to Java) make one waiting id
+//! ([`IoBroker::submit_hand`], no frame; at most one per [`Hand`] — a newer one forgets the
+//! older; the camera scanner's frames have a slot of their own, so a link offered while the
+//! scanner runs does not end its frame and the other way round), the
+//! screen host names it in a UI frame, Java answers it with `ioComplete` and then sends an input
+//! naming the id, and the host takes the answer with [`IoBroker::take_hand`]. The link (it holds
+//! the pairing `symKey`) so never goes through `call`'s JSON. Its own lane, so a secret
+//! window's paste never forgets it (and the other way round).
+//!
 //! 2026-12-05 A4-7 (spec/15 §7.4, §7.5): a fifth lane, the in-app browser's page texts. The
 //! document host (`crate::doc_host`) hands each text for a page to [`IoBroker::post_page`]; `next`
 //! gives it out as `0x03` ‖ link (4) ‖ tab (4) ‖ generation (4) ‖ text ([`FRAME_PAGE`]), after
@@ -287,10 +298,21 @@ enum Lane {
     Prompt,
     /// 2026-12-04 A5-6: a paste's answer (no frame; module doc).
     Clip,
+    /// 2026-12-11 A7-3: a pairing input's hand-over (no frame; module doc), by slot.
+    Hand(Hand),
     /// 2026-12-08 A6-1: the `YubiKey` card (module doc).
     Card,
     /// 2026-12-11 A7-1: the relay socket (module doc).
     Ws,
+}
+
+/// The slots of the hand-over lane (2026-12-11 A7-3, module doc): at most one id waits in each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hand {
+    /// A pairing link (a paste, another app's or the in-app browser's).
+    Link,
+    /// A camera frame of the QR scanner.
+    Frame,
 }
 
 /// The answer statuses Java sends (fixed numbers, never an exception text, spec/15 §3.3).
@@ -827,6 +849,65 @@ impl IoBroker {
         }
     }
 
+    /// A new hand-over id of `hand` (2026-12-11 A7-3, module doc) whose answer is read up to
+    /// `limit` bytes: no frame is queued (the screen host names it in its UI frame). An id of the
+    /// same slot still waiting is forgotten first (its late answer is dropped and wiped): at most
+    /// one per slot.
+    ///
+    /// # Errors
+    ///
+    /// [`IoError::Busy`] when the id counter is spent, [`IoError::Poisoned`].
+    pub fn submit_hand(&self, hand: Hand, limit: usize) -> Result<u64, IoError> {
+        let mut state = self.lock()?;
+        state
+            .waiting
+            .retain(|_, entry| entry.lane != Lane::Hand(hand));
+        let id = state.last_id.checked_add(1).ok_or(IoError::Busy)?;
+        state.last_id = id;
+        state.waiting.insert(
+            id,
+            Entry {
+                answer: Answer::Waiting,
+                lane: Lane::Hand(hand),
+                limit,
+            },
+        );
+        Ok(id)
+    }
+
+    /// The answer of the hand-over id `id` of `hand`, taken at once and never waited for (2026-12-11 A7-3):
+    /// the id is forgotten whatever it holds, so a later answer is dropped.
+    ///
+    /// # Errors
+    ///
+    /// [`IoError::Status`] for a non-OK answer, [`IoError::Timeout`] when Java has not answered
+    /// (or `id` is no hand-over id), [`IoError::Poisoned`].
+    pub fn take_hand(&self, hand: Hand, id: u64) -> Result<Zeroizing<Vec<u8>>, IoError> {
+        let mut state = self.lock()?;
+        if !state
+            .waiting
+            .get(&id)
+            .is_some_and(|entry| entry.lane == Lane::Hand(hand))
+        {
+            return Err(IoError::Timeout);
+        }
+        match state.waiting.remove(&id).map(|entry| entry.answer) {
+            Some(Answer::Done(status::OK, body)) => Ok(body),
+            Some(Answer::Done(code, _body)) => Err(IoError::Status(code)),
+            _ => Err(IoError::Timeout),
+        }
+    }
+
+    /// Forgets the hand-over id of `hand` (2026-12-11 A7-3: the wallet locked, the wait ran out,
+    /// the scanner closed); a later answer is dropped and wiped.
+    pub fn forget_hand(&self, hand: Hand) {
+        if let Ok(mut state) = self.lock() {
+            state
+                .waiting
+                .retain(|_, entry| entry.lane != Lane::Hand(hand));
+        }
+    }
+
     /// Queues a request of `lane` and returns its id (the caller holds the lock).
     fn submit(
         &self,
@@ -841,7 +922,7 @@ impl IoBroker {
             Lane::Keystore => QUEUE_MAX,
             Lane::Http => HTTP_QUEUE_MAX,
             Lane::PageHttp => HTTP_PAGE_QUEUE_MAX,
-            Lane::Prompt | Lane::Clip => PROMPT_MAX,
+            Lane::Prompt | Lane::Clip | Lane::Hand(_) => PROMPT_MAX,
             Lane::Card => CARD_QUEUE_MAX,
             Lane::Ws => WS_QUEUE_MAX,
         };
@@ -861,8 +942,9 @@ impl IoBroker {
             Lane::Prompt => state.prompt_queue.push_back(queued),
             Lane::Card => state.card_queue.push_back(queued),
             Lane::Ws => state.ws_queue.push_back(queued),
-            // Never submitted here (`submit_clip` makes its id without a frame).
-            Lane::Clip => return Err(IoError::Busy),
+            // Never submitted here (`submit_clip` and `submit_hand` make their ids without a
+            // frame).
+            Lane::Clip | Lane::Hand(_) => return Err(IoError::Busy),
         }
         state.waiting.insert(
             id,

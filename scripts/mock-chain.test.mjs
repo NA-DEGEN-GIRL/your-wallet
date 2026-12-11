@@ -685,6 +685,9 @@ test("the lab page and file: GET /lab/page and /lab/file only (2026-12-05 A4-6, 
       [200, "application/octet-stream", "attachment; filename=\"lab.bin\"", LAB_FILE]);
     assert.equal((await ask(port, { method: "POST", target: "/lab/file", body: {} })).status, 404);
     assert.equal((await ask(port, { method: "GET", target: "/lab/page/x" })).status, 404);
+    // 2026-12-11 A7-3: the pairing-link pages answer only after a pairing.
+    assert.equal((await ask(port, { method: "GET", target: "/lab/wc" })).status, 404);
+    assert.equal((await ask(port, { method: "GET", target: "/lab/wcauto" })).status, 404);
     assert.equal(state.sends.length, 0);
   });
 });
@@ -890,7 +893,14 @@ test("the mock dApp: a pairing, its proposal kept until acknowledged, the sessio
     assert.deepEqual(state.wc.log.map((line) => line.event), ["paired", "acked", "approved", "settled", "acked", "request", "answer"]);
     assert.deepEqual(state.wc.log.at(-1), { dapp: 1, event: "answer", id: asked.id, ok: false, code: 4100 });
     // Without an approved session there is no request; the record never holds a key, topic or account.
-    assert.equal((await ask(port, { target: "/control/wcpair", body: {} })).status, 200);
+    const second = JSON.parse((await ask(port, { target: "/control/wcpair", body: {} })).text);
+    // 2026-12-11 A7-3 (spec/15 §12.2 ③): the lab pages carry the newest pairing link, to tap or followed on load.
+    const page = await ask(port, { method: "GET", target: "/lab/wc" });
+    assert.equal(page.status, 200);
+    assert.ok(page.text.includes(`href="${second.uri}"`), page.text);
+    const auto = await ask(port, { method: "GET", target: "/lab/wcauto" });
+    assert.ok(auto.text.includes(`location.href = ${JSON.stringify(second.uri)}`), auto.text);
+    assert.equal((await ask(port, { method: "POST", target: "/lab/wc", body: {} })).status, 404);
     const record = JSON.stringify(state.wc.log);
     for (const secret of [symHex, pairingTopic, sessionTopic, account.slice(2), hex(sessionKey)]) assert.ok(!record.includes(secret), secret);
     relay.socket.destroy();

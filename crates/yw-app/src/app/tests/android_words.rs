@@ -27,6 +27,7 @@ const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     seen_all: true,
     loopback_ai: false,
     key_shortcuts: false,
+    wc_phone_pairing: true,
     wording: Wording::Android,
 };
 

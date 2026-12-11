@@ -121,6 +121,8 @@ public final class MainActivity extends Activity {
         Screen.send(TimeZones.input());
         Screen.started(this);
         Screen.attach(this);
+        // 2026-12-11 A7-3 (spec/15 §12.2): the other-app link switch as the package manager has it.
+        Screen.reportLinks();
         main.postDelayed(tick, UiWire.TICK_MS);
     }
 

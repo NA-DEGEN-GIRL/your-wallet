@@ -24,7 +24,9 @@ param(
     [string[]]$Command = @(),
     [string]$Record = "",
     [string]$ToolRoot = "",
-    [switch]$KeepData
+    [switch]$KeepData,
+    # 2026-12-11 A7-3(spec/15 §16 P0-16, spec/09 §2.6): 뒤 카메라를 가상 장면으로 하고 그 벽·탁자 포스터를 이 PNG로(QR 스캐너의 에뮬레이터 행). 비우면 AVD의 카메라 그대로.
+    [string]$Poster = ""
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Continue"
@@ -501,6 +503,10 @@ function Start-Lab([string]$Name) {
     Start-Mock
     $arguments = @("-avd", $Name, "-port", "$EmulatorPort", "-memory", "4096", "-no-snapshot", "-no-window", "-no-audio", "-no-boot-anim", "-no-metrics", "-dns-server", "127.0.0.1")
     if (-not $KeepData) { $arguments += "-wipe-data" }
+    if ($Poster) {
+        if (-not (Test-Path -LiteralPath $Poster -PathType Leaf)) { Stop-Lab "no poster file" }
+        $arguments += @("-camera-back", "virtualscene", "-virtualscene-poster", "wall=$Poster", "-virtualscene-poster", "table=$Poster")
+    }
     $process = Start-Process -FilePath $EmulatorExe -ArgumentList $arguments -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $LabDir "emulator.out") -RedirectStandardError (Join-Path $LabDir "emulator.err")
     Save-Process "emulator" $process

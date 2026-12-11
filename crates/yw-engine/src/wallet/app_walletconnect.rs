@@ -11,11 +11,13 @@ use yw_core::policy::{BrowserOrigin, ProviderError};
 
 use crate::browser::{SiteRequest, VaultView};
 use crate::cmd::Row;
-use crate::cmd::WcPress;
+use crate::cmd::{WcNote, WcPress};
+use crate::effect::{Effect, WcAsk};
 use crate::form::EditField;
 use crate::logging::{self, Field};
 use crate::wallet::Wallet;
 use crate::walletconnect::engine::ProposalView;
+use crate::walletconnect::pairing::{HeldLink, PairFail, PairFrom, text as pairing_text};
 use crate::walletconnect::store::WcStore;
 use crate::walletconnect::worker::{
     ProposalEnd, RelayStatus, SessionView, WcCommand, WcEvent, WcHandle,
@@ -138,6 +140,13 @@ pub struct WcUi {
     /// The holds sent to the worker (2026-12-11 A7-2, `WcCommand::Hold`'s `seq`): a
     /// `WcEvent::Sending` that took an older one never ends the service.
     pub hold_seq: u64,
+    /// The pairing link an Android input handed in, waiting for `연결` (2026-12-11 A7-3,
+    /// spec/15 §12.2): it only prefills; wiped by a lock, a pair, `지우기` and the reset, and
+    /// never drawn (its line shows its length and source only).
+    pub held: Option<crate::walletconnect::pairing::HeldLink>,
+    /// The other-app link switch as the shell read it last (2026-12-11 A7-3; `None`: not read
+    /// yet, or no such switch).
+    pub links: Option<bool>,
 }
 
 impl Wallet {
@@ -364,7 +373,8 @@ impl Wallet {
     }
 
     /// The relay's lifetime follows the app (2026-12-11 A7-2, spec/15 §12.1): Android's
-    /// (`WcPlatform::front_only`) only. Windows keeps spec/13 §8.
+    /// (`WcPlatform::front_only`) only. Windows keeps spec/13 §8. 2026-12-11 (A7-3, spec/15 §12.2):
+    /// and so do the phone's pairing inputs (Windows never has them).
     fn wc_front_only(&self) -> bool {
         self.services
             .walletconnect
@@ -568,6 +578,9 @@ impl Wallet {
     fn wc_proposal_end_text(&self, end: &ProposalEnd) -> String {
         let lang = self.settings.language;
         let fixed = match end {
+            // 2026-12-11 (A7-3, spec/15 §12.2): on the phone the dApp is another app; the wallet
+            // never opens it (`redirect.native` is not read) and says to go back to it.
+            ProposalEnd::Connected if self.wc_front_only() => pairing_text::CONNECTED_GO_BACK,
             ProposalEnd::Connected => text::END_CONNECTED,
             ProposalEnd::TooLate => text::END_TOO_LATE,
             ProposalEnd::Locked => text::END_LOCKED,
@@ -817,6 +830,20 @@ impl Wallet {
     /// state; before, the control id and reads of the edits here).
     pub(crate) fn on_wc(&mut self, press: WcPress) {
         match press {
+            // 2026-12-11 (A7-3, spec/15 §12.2): on Android the link an input handed in, taken
+            // by this press (the person's own); Windows has none held and reads its edit.
+            WcPress::Pair if self.wc.held.is_some() => {
+                if let Some(held) = self.wc.held.take() {
+                    logging::info(
+                        "walletconnect",
+                        "pair.held",
+                        &[("from", Field::Word(held.from.word()))],
+                    );
+                    self.wc_pair(&held.link);
+                    // A refused pair (no Project ID, locked, a bad link) keeps nothing: the
+                    // notice says why, and the person gets the link again.
+                }
+            }
             WcPress::Pair => {
                 // 2026-11-20 (S4 P5, critique B-12(c)): a wiped string (the link holds the
                 // pairing `symKey`); before, a plain `String` from `form_text`.
@@ -886,8 +913,102 @@ impl Wallet {
                     self.wc_disconnect(topic);
                 }
             }
+            // 2026-12-11 (A7-3, spec/15 §12.2): the Android pairing inputs; each only asks the
+            // shell, whose answer (`Cmd::Wc`) only prefills.
+            WcPress::Paste
+            | WcPress::Scan
+            | WcPress::Type
+            | WcPress::LinksOn
+            | WcPress::LinksOff
+                if !self.wc_front_only() => {}
+            WcPress::Paste => self.emit(Effect::WcAsk(WcAsk::Paste)),
+            WcPress::Scan => self.emit(Effect::WcAsk(WcAsk::Scan)),
+            WcPress::Type => self.emit(Effect::WcAsk(WcAsk::Type)),
+            WcPress::Forget => {
+                if self.wc.held.take().is_some() {
+                    self.wc_notice(pairing_text::FORGOTTEN);
+                }
+            }
+            WcPress::LinksOn => self.emit(Effect::WcAsk(WcAsk::Links(true))),
+            WcPress::LinksOff => self.emit(Effect::WcAsk(WcAsk::Links(false))),
         }
         self.refresh();
+    }
+
+    /// `Cmd::Wc` (2026-12-11 A7-3, spec/15 §12.2): an Android pairing input's result. Nothing
+    /// on a platform without them.
+    pub(crate) fn on_wc_note(&mut self, note: WcNote) {
+        if !self.wc_front_only() {
+            return;
+        }
+        match note {
+            WcNote::Prefill { from, link } => self.wc_prefill(from, link),
+            WcNote::Failed { from, why } => {
+                logging::info(
+                    "walletconnect",
+                    "input.none",
+                    &[
+                        ("from", Field::Word(from.word())),
+                        ("why", Field::Word(why.word())),
+                    ],
+                );
+                self.wc_notice(match (from, why) {
+                    (PairFrom::Paste, PairFail::Empty) => pairing_text::PASTE_EMPTY,
+                    (PairFrom::Paste, PairFail::NotLink) => pairing_text::PASTE_NOT_LINK,
+                    (_, PairFail::NotLink | PairFail::Empty) => pairing_text::NOT_LINK,
+                    (_, PairFail::TooLong) => pairing_text::TOO_LONG,
+                    (_, PairFail::CameraDenied) => pairing_text::CAMERA_DENIED,
+                    (_, PairFail::NoCamera) => pairing_text::NO_CAMERA,
+                    (_, PairFail::NotFound) => pairing_text::SCAN_NOT_FOUND,
+                    (PairFrom::Camera, PairFail::Refused) => pairing_text::SCAN_FAILED,
+                    (_, PairFail::Refused) => pairing_text::REFUSED,
+                });
+            }
+            WcNote::Links(on) => self.wc.links = Some(on),
+        }
+        self.refresh();
+    }
+
+    /// A link an Android input handed in (spec/15 §12.2): checked as a pairing link, then held
+    /// for `연결` — it never pairs here. A link from another app or a page says so (②, ③). A
+    /// newer link replaces a held one. Unlocked, S13 shows it at once; locked, it waits for the
+    /// unlock (the next lock wipes it).
+    fn wc_prefill(&mut self, from: PairFrom, link: Zeroizing<String>) {
+        if let Err(error) = yw_core::walletconnect::parse_pairing_uri(&link) {
+            logging::info(
+                "walletconnect",
+                "input.refused",
+                &[("from", Field::Word(from.word()))],
+            );
+            self.wc.notice = Some(error.message(self.settings.language).to_owned());
+            return;
+        }
+        logging::info(
+            "walletconnect",
+            "input.held",
+            &[("from", Field::Word(from.word()))],
+        );
+        self.wc.held = Some(HeldLink { link, from });
+        let notice = match from {
+            PairFrom::OtherApp => pairing_text::RECEIVED_OTHER_APP,
+            PairFrom::Browser => pairing_text::RECEIVED_BROWSER,
+            PairFrom::Paste | PairFrom::Typed | PairFrom::Camera => pairing_text::RECEIVED,
+        };
+        let notice = if from == PairFrom::Paste {
+            format!(
+                "{} {}",
+                notice.get(self.settings.language),
+                pairing_text::PASTE_CLEARED.get(self.settings.language)
+            )
+        } else {
+            notice.get(self.settings.language).to_owned()
+        };
+        self.wc.notice = Some(notice);
+        if self.vault_view() == VaultView::Unlocked
+            && !matches!(self.screen, crate::wallet::Screen::Sites)
+        {
+            self.set_screen(crate::wallet::Screen::Sites);
+        }
     }
 
     /// Edit changes of the panel: `text` is the field's text now (2026-11-18, S3 C2: from

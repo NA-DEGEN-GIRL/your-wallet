@@ -70,6 +70,12 @@ final class BrowserTab implements BrowserLink.Tab {
         /** A navigation was refused ({@link BrowserUrl#verdict}). */
         void refused(BrowserTab tab, int verdict);
 
+        /**
+         * The page followed a {@code wc:} link after a tap (2026-12-11 A7-3, spec/15 §12.2 ③): the navigation was
+         * cancelled; the link goes to the wallet, which only prefills its WalletConnect panel.
+         */
+        void pairing(BrowserTab tab, String link);
+
         /** A new window: a new tab with its WebView made, or null (8 tabs). */
         BrowserTab window(BrowserTab opener);
 
@@ -439,6 +445,12 @@ final class BrowserTab implements BrowserLink.Tab {
                 // A frame's navigation: WebView opens only web schemes in a frame (an app link or intent never).
                 String scheme = request.getUrl().getScheme();
                 return !"https".equals(scheme) && !"http".equals(scheme) && !"about".equals(scheme);
+            }
+            // 2026-12-11 A7-3 (spec/15 §12.2 ③): a top-frame wc: link the person tapped goes to the wallet as a
+            // prefill; never opened, and one without a tap (a page's own navigation) is refused as before.
+            if ("wc".equals(request.getUrl().getScheme()) && request.hasGesture()) {
+                host.pairing(BrowserTab.this, request.getUrl().toString());
+                return true;
             }
             return refuse(request.getUrl().toString());
         }

@@ -18,13 +18,16 @@
 //   node scripts/check-android-deps.mjs manifest <aapt2 dump xmltree 출력> <release|debug>
 //     권한 요청이 정확히 PERMISSIONS(2026-11-26 A3-2: INTERNET 하나; 전에는 하나도 없었다, §12, §18 42 N16; 2026-11-28 A5-1:
 //     HIDE_OVERLAY_WINDOWS를 더해 둘, §8.2; 2026-12-04 A5-4: USE_BIOMETRIC, §6.1; 2026-12-04 A5-6: DETECT_SCREEN_CAPTURE·
-//     DETECT_SCREEN_RECORDING, §9.1; 2026-12-08 A6-3: NFC, §10; 2026-12-11 A7-2: FOREGROUND_SERVICE, §12.1)이고 각각 한 번; <queries>는 접근성 서비스 동작 하나의 intent만(2026-11-28 A5-1, §8.3:
+//     DETECT_SCREEN_RECORDING, §9.1; 2026-12-08 A6-3: NFC, §10; 2026-12-11 A7-2: FOREGROUND_SERVICE, §12.1; 2026-12-11 A7-3: CAMERA, §12.2 ④)이고 각각 한 번; <queries>는 접근성 서비스 동작 하나의 intent만(2026-11-28 A5-1, §8.3:
 //     띠에 앱 이름을 쓰려고; package·provider·다른 동작은 실패) — QUERY_ALL_PACKAGES는 권한 목록이 막는다;
 //     networkSecurityConfig가 있다; 백업·기기 이전 끔(§5.1); 모든 구성 요소는 exported="false"이고 런처 Activity 하나만
 //     true(§13); release는 debuggable이 아니다. 창 Activity(비밀·승인, 2026-11-28 A3-10, §8.4·§9.1)는 하나씩 있고
 //     최근 앱에서 빠지며 앱과 다른 작업 친화성을 가진다. (2026-12-05 A4-2) appComponentFactory는 없거나 androidx.core의
 //     CoreComponentFactory뿐이다. (2026-12-11 A7-2, §12.1) foregroundServiceType은 WcSendService에만 있고 정확히
 //     shortService(0x800)다 — 다른 유형(위치·카메라·데이터 동기화 등)이나 다른 구성 요소의 전경 서비스는 실패.
+//     (2026-12-11 A7-3, §12.2 ②, §18 68) 내보낸 구성 요소가 하나 더 있다: LinkActivity — enabled="false"로 배포하고,
+//     최근 앱에서 빠지며, 작업 친화성이 없고(""), noHistory이며, 필터는 정확히 하나(VIEW, DEFAULT·BROWSABLE, data는
+//     scheme "wc" 하나뿐 — 호스트·경로·MIME 없음)다. 다른 필터·속성·켜진 채 배포는 실패.
 //   node scripts/check-android-deps.mjs nscfiles <aapt2 dump resources 출력> <매니페스트 xmltree>  (2026-11-26 A3-2)
 //     매니페스트의 networkSecurityConfig가 가리키는 xml/network_security_config의 파일 둘(기본, v36)을 찍는다 — release는
 //     리소스 경로를 줄이므로(res/8G.xml 꼴) 이름이 아니라 리소스 표로 찾는다. raw 리소스 형식이 있으면 실패.
@@ -347,15 +350,16 @@ const PERMISSION_ELEMENTS = new Set(["uses-permission", "uses-permission-sdk-23"
  * A5-4 USE_BIOMETRIC — added 2026-12-04 —, A5-6 DETECT_SCREEN_CAPTURE and DETECT_SCREEN_RECORDING — added 2026-12-04, the
  * normal permissions of the screenshot (API 34) and recording (API 35) callbacks, spec/15 §9.1 —, A6-3 NFC — added
  * 2026-12-08, the YubiKey's reader mode, spec/15 §10 —, A7-2 FOREGROUND_SERVICE — added 2026-12-11, the short foreground
- * service of a WalletConnect answer, spec/15 §12.1 —, A7-3 CAMERA; spec/15 §12, §18 56).
+ * service of a WalletConnect answer, spec/15 §12.1 —, A7-3 CAMERA — added 2026-12-11, asked at run time only by the
+ * QR scanner, spec/15 §12.2 ④; spec/15 §12, §18 56).
  */
-export const PERMISSIONS = ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING", "android.permission.NFC", "android.permission.FOREGROUND_SERVICE"];
+export const PERMISSIONS = ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING", "android.permission.NFC", "android.permission.FOREGROUND_SERVICE", "android.permission.CAMERA"];
 /**
  * The exact hardware features the manifest names (2026-12-08 A6-3, spec/15 §10): NFC and the USB host, each once and
  * never required (a phone without them installs the wallet; it then says it cannot reach the YubiKey). No other
- * uses-feature element.
+ * uses-feature element. 2026-12-11 A7-3: and any camera (the QR scanner; without one the wallet says so and pastes).
  */
-export const FEATURES = ["android.hardware.nfc", "android.hardware.usb.host"];
+export const FEATURES = ["android.hardware.nfc", "android.hardware.usb.host", "android.hardware.camera.any"];
 /** The one intent action a <queries> element may name (2026-11-28 A5-1, spec/15 §8.3: the accessibility services' labels). */
 export const QUERIES_ACTIONS = ["android.accessibilityservice.AccessibilityService"];
 /**
@@ -363,7 +367,7 @@ export const QUERIES_ACTIONS = ["android.accessibilityservice.AccessibilityServi
  * excluded from the recent apps and with a task affinity of its own (never the app's), so no other app's task can take
  * it in and it leaves no task of its own in the recent apps.
  */
-export const WINDOW_ACTIVITIES = ["dev.yw.app.SecretActivity", "dev.yw.app.ApprovalActivity"];
+export const WINDOW_ACTIVITIES = ["dev.yw.app.SecretActivity", "dev.yw.app.ApprovalActivity", "dev.yw.app.QrScanActivity"];
 /**
  * The exact component list (2026-12-05 A4-6, spec/15 §7.4): each one once, in this process (null: the main process, no
  * android:process attribute), and no other component — none may come with a library. The in-app browser BrowserActivity
@@ -372,8 +376,10 @@ export const WINDOW_ACTIVITIES = ["dev.yw.app.SecretActivity", "dev.yw.app.Appro
  */
 export const COMPONENT_LIST = [
   ["activity", "dev.yw.app.MainActivity", null],
+  ["activity", "dev.yw.app.LinkActivity", null],
   ["activity", "dev.yw.app.SecretActivity", null],
   ["activity", "dev.yw.app.ApprovalActivity", null],
+  ["activity", "dev.yw.app.QrScanActivity", null],
   ["activity", "dev.yw.app.BrowserActivity", ":browser"],
   ["service", "dev.yw.app.WalletService", null],
   ["service", "dev.yw.app.WcSendService", null],
@@ -383,6 +389,43 @@ export const COMPONENT_LIST = [
  * API 34+, no type permission). No other component declares a foreground service type, and this one no other type.
  */
 export const FOREGROUND_SERVICES = new Map([["dev.yw.app.WcSendService", 0x800]]);
+
+/**
+ * The other-app `wc:` link Activity (2026-12-11 A7-3, spec/15 §12.2 ②, §18 68): the one exported component besides the
+ * launcher. It ships off (`enabled="false"`; only the app's own switch turns it on), is excluded from the recent apps,
+ * has no task affinity (`""`) and no history, and has exactly one intent filter — the VIEW action, the DEFAULT and
+ * BROWSABLE categories, and one data element naming only the scheme `wc`.
+ */
+export const LINK_ACTIVITY = "dev.yw.app.LinkActivity";
+
+/** The problems of the link Activity's attributes and its one intent filter (empty: as {@link LINK_ACTIVITY} says). */
+function linkActivityProblems(element) {
+  const problems = [];
+  const expect = { exported: "true", enabled: "false", excludeFromRecents: "true", noHistory: "true", taskAffinity: "" };
+  for (const [key, value] of Object.entries(expect)) {
+    if (element.attributes.get(key) !== value) problems.push(`${LINK_ACTIVITY} ${key} is not "${value}"`);
+  }
+  const filters = element.children.filter((child) => child.name === "intent-filter");
+  const others = element.children.filter((child) => child.name !== "intent-filter");
+  if (others.length !== 0 || filters.length !== 1) {
+    problems.push(`${LINK_ACTIVITY} has ${filters.length} intent filters and ${others.length} other children, expected one filter`);
+    return problems;
+  }
+  const names = (kind) => filters[0].children.filter((child) => child.name === kind).map((child) => child.attributes.get("name"));
+  const actions = names("action");
+  const categories = names("category").sort();
+  const data = filters[0].children.filter((child) => child.name === "data");
+  const rest = filters[0].children.filter((child) => !["action", "category", "data"].includes(child.name));
+  if (actions.length !== 1 || actions[0] !== "android.intent.action.VIEW") problems.push(`${LINK_ACTIVITY} filter actions ${actions}`);
+  if (categories.join(",") !== "android.intent.category.BROWSABLE,android.intent.category.DEFAULT") {
+    problems.push(`${LINK_ACTIVITY} filter categories ${categories}`);
+  }
+  if (data.length !== 1 || data[0].attributes.size !== 1 || data[0].attributes.get("scheme") !== "wc" || data[0].children.length !== 0) {
+    problems.push(`${LINK_ACTIVITY} filter data is not only the scheme wc`);
+  }
+  if (rest.length !== 0 || filters[0].attributes.size !== 0) problems.push(`${LINK_ACTIVITY} filter has other parts`);
+  return problems;
+}
 
 /** A flags attribute as `aapt2 dump xmltree` prints it (`(type 0x11)0x800`, `0x800`, `2048`), or NaN. */
 function flagsValue(text) {
@@ -475,7 +518,8 @@ export function checkManifest(text, variant) {
     } else if ((element.attributes.get("process") ?? null) !== listed[2]) {
       problems.push(`${element.name} ${name} runs in process ${element.attributes.get("process") ?? "(main)"}, expected ${listed[2] ?? "(main)"}`);
     }
-    if (name !== "dev.yw.app.MainActivity" && element.children.some((child) => child.name === "intent-filter")) {
+    if (element.name === "activity" && name === LINK_ACTIVITY) problems.push(...linkActivityProblems(element));
+    else if (name !== "dev.yw.app.MainActivity" && element.children.some((child) => child.name === "intent-filter")) {
       problems.push(`${element.name} ${name} has an intent filter`);
     }
     const serviceType = element.attributes.get("foregroundServiceType");
@@ -493,14 +537,15 @@ export function checkManifest(text, variant) {
     const value = element.attributes.get("exported");
     if (value === "true") {
       exported += 1;
-      if (element.name !== "activity" || name !== "dev.yw.app.MainActivity" || !isLauncher(element)) {
+      const launcher = element.name === "activity" && name === "dev.yw.app.MainActivity" && isLauncher(element);
+      if (!launcher && !(element.name === "activity" && name === LINK_ACTIVITY)) {
         problems.push(`exported component other than the launcher: ${element.name} ${name}`);
       }
     } else if (value !== "false") {
       problems.push(`${element.name} ${name} does not set exported="false"`);
     }
   });
-  if (exported !== 1) problems.push(`${exported} exported components, expected only the launcher`);
+  if (exported !== 2) problems.push(`${exported} exported components, expected only the launcher and the wc: link Activity`);
   for (const name of WINDOW_ACTIVITIES) {
     const count = windows.filter((seen) => seen === name).length;
     if (count !== 1) problems.push(`${name} is in the manifest ${count} times, expected once`);

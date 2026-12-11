@@ -4,10 +4,13 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -118,6 +121,18 @@ final class Screen {
     private static final StartFrom<Activity> TOP = new StartFrom<>();
     /** The main screen in front for a YubiKey wait asked from the in-app browser (2026-12-09 android-a6 phase review). */
     private static final CardRaise CARD = new CardRaise();
+    /**
+     * The pairing link another app or {@code :browser} handed over, until Rust reads it (2026-12-11 A7-3, spec/15
+     * §12.2; {@link PairLink}).
+     */
+    private static final PairLink.Inbox PAIRS = new PairLink.Inbox();
+    /** Wipes a link Rust has not read in time. */
+    private static final Runnable PAIRS_WIPE = PAIRS::wipe;
+    /** The QR scanner that is open (2026-12-11 A7-3, spec/15 §12.2 ④), or null; main thread. */
+    private static QrScanActivity scanner;
+    /** The scan Rust asked for and no window of it started yet (-1: none), with its texts. */
+    private static long scanAsked = -1;
+    private static Object scanTexts;
 
     private Screen() {}
 
@@ -156,6 +171,8 @@ final class Screen {
         if (approval >= 0) {
             launchApproval(approval);
         }
+        // 2026-12-11 A7-3: a QR scanner Rust asked for while no Activity was in front.
+        launchScan();
         browserTick();
     }
 
@@ -577,6 +594,51 @@ final class Screen {
                 }
                 break;
             }
+            // 2026-12-11 A7-3 (spec/15 §12.2): the WalletConnect pairing inputs (yw-android pairing). Each answers a
+            // hand-over id with Native.ioComplete and then names the id in wc_got: the link never goes through call.
+            case "wc_paste":
+                pastePairing(Json.number(frame, "id", -1));
+                break;
+            case "wc_read":
+                readPairing(Json.number(frame, "id", -1));
+                break;
+            case "wc_links": {
+                Boolean on = Json.bool(frame, "on");
+                if (on != null) {
+                    setLinks(on);
+                }
+                break;
+            }
+            // 2026-12-11 A7-3 (spec/15 §12.2 ④): the QR scanner (yw-android qr_scan): open, a frame asked, closed.
+            case "q_open":
+                scanAsked = Json.number(frame, "serial", -1);
+                scanTexts = frame;
+                launchScan();
+                break;
+            case "q_next": {
+                QrScanActivity open = scanner;
+                if (open != null && open.win() == Json.number(frame, "win", -1)) {
+                    open.ask(Json.number(frame, "id", -1));
+                } else {
+                    long id = Json.number(frame, "id", -1);
+                    if (id >= 0) {
+                        Native.ioComplete(id, IoFrame.OTHER, null);
+                    }
+                }
+                break;
+            }
+            case "q_close": {
+                long closed = Json.number(frame, "serial", -1);
+                if (scanAsked == closed) {
+                    scanAsked = -1;
+                    scanTexts = null;
+                }
+                QrScanActivity open = scanner;
+                if (open != null && open.serial() == closed) {
+                    open.closeFromRust();
+                }
+                break;
+            }
             // 2026-11-28 A3-10 (spec/15 §8.4): the approval windows' frames (yw-android approval_wire).
             case "a_open": {
                 // 2026-11-28 A3-10 review: authoritative, also for a ShownId closed after a held ready (§18 76).
@@ -644,6 +706,157 @@ final class Screen {
         if (fire != null) {
             MAIN.removeCallbacks(fire);
         }
+    }
+
+    /**
+     * Starts the QR scanner Rust asked for (2026-12-11 A7-3) from the app's Activity in front; with none in front, as
+     * soon as one starts. Its texts are Rust's fixed words.
+     */
+    private static void launchScan() {
+        Context start = starter();
+        Object texts = scanTexts;
+        if (scanAsked < 0 || start == null || texts == null) {
+            return;
+        }
+        long serial = scanAsked;
+        scanAsked = -1;
+        scanTexts = null;
+        start.startActivity(intent(start, QrScanActivity.class)
+                .putExtra(QrScanActivity.EXTRA_SERIAL, serial)
+                .putExtra(QrScanActivity.EXTRA_TITLE, Json.string(texts, "title"))
+                .putExtra(QrScanActivity.EXTRA_HELP, Json.string(texts, "help"))
+                .putExtra(QrScanActivity.EXTRA_CANCEL, Json.string(texts, "cancel")));
+        scanStarting = serial;
+    }
+
+    /** The serial of the scanner window started and not yet created (-1: none). */
+    private static long scanStarting = -1;
+
+    /** Whether a scanner window of {@code serial} may show: the one just started, and only one at a time. */
+    static boolean scanAdmits(QrScanActivity window, long serial) {
+        if (serial < 0 || serial != scanStarting || scanner != null) {
+            return false;
+        }
+        scanStarting = -1;
+        return true;
+    }
+
+    static void scanCreated(QrScanActivity window) {
+        scanner = window;
+    }
+
+    static void scanDestroyed(QrScanActivity window) {
+        if (scanner == window) {
+            scanner = null;
+        }
+    }
+
+    /**
+     * A pairing link another app ({@link LinkActivity}) or {@code :browser} ({@link WalletService}) handed over
+     * (2026-12-11 A7-3, spec/15 §12.2): held once in {@link #PAIRS}, and Rust told only that one is there; any thread.
+     * A text of no link's shape is dropped.
+     */
+    static void offerPairing(CharSequence text, String from) {
+        if (!PAIRS.offer(text, SystemClock.uptimeMillis())) {
+            return;
+        }
+        MAIN.removeCallbacks(PAIRS_WIPE);
+        MAIN.postDelayed(PAIRS_WIPE, PairLink.HOLD_MS);
+        send(UiWire.wcOffer(from));
+    }
+
+    /**
+     * {@code wc_read}: the held link answers the hand-over id {@code id} (UTF-16LE, its bytes zeroed after), or an empty
+     * answer when none is held any more.
+     */
+    private static void readPairing(long id) {
+        if (id < 0) {
+            return;
+        }
+        byte[] body = PAIRS.take(SystemClock.uptimeMillis());
+        try {
+            Native.ioComplete(id, body == null ? IoFrame.CLIP_EMPTY : IoFrame.OK, body);
+        } finally {
+            ClipText.wipe(body);
+        }
+        send(UiWire.wcGot(id));
+    }
+
+    /**
+     * {@code wc_paste} (2026-12-11 A7-3, spec/15 §12.2 ①): the main screen's {@code 붙여넣기} — read the clipboard once,
+     * only while the main screen is in front with the focus, empty it whatever it held, and answer the hand-over id
+     * {@code id} with the text (UTF-16LE, at most {@link ClipText#UNITS_MAX} units, zeroed after). Rust keeps only a
+     * {@code wc:} link, as a prefill.
+     */
+    private static void pastePairing(long id) {
+        if (id < 0) {
+            return;
+        }
+        ClipboardManager clipboard = app == null ? null : app.getSystemService(ClipboardManager.class);
+        if (shown == null || !shown.hasWindowFocus() || clipboard == null) {
+            Native.ioComplete(id, IoFrame.CLIP_REFUSED, null);
+            send(UiWire.wcGot(id));
+            return;
+        }
+        int status;
+        byte[] body = null;
+        try {
+            ClipData clip = clipboard.getPrimaryClip();
+            CharSequence text = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;
+            status = ClipText.status(text);
+            if (status == IoFrame.OK) {
+                body = ClipText.utf16le(text);
+            }
+            if (text != null && text.length() > 0) {
+                clipboard.clearPrimaryClip();
+            }
+        } catch (RuntimeException refused) {
+            status = IoFrame.CLIP_REFUSED;
+            ClipText.wipe(body);
+            body = null;
+        }
+        try {
+            Native.ioComplete(id, status, status == IoFrame.OK ? body : null);
+        } finally {
+            ClipText.wipe(body);
+        }
+        send(UiWire.wcGot(id));
+    }
+
+    /**
+     * {@code wc_links} (2026-12-11 A7-3, spec/15 §12.2 ②, §18 68): turns {@link LinkActivity} on or off (shipped off,
+     * {@code android:enabled="false"}), then reports its state.
+     */
+    private static void setLinks(boolean on) {
+        if (app == null) {
+            return;
+        }
+        try {
+            app.getPackageManager().setComponentEnabledSetting(new ComponentName(app, LinkActivity.class),
+                    on ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP);
+        } catch (RuntimeException refused) {
+            // The state reported below says what it is.
+        }
+        reportLinks();
+    }
+
+    /**
+     * Sends {@link LinkActivity}'s state as the package manager reports it ({@code wc_links}); the manifest's default is
+     * off. Each start of the main screen and each switch.
+     */
+    static void reportLinks() {
+        if (app == null) {
+            return;
+        }
+        boolean on;
+        try {
+            on = app.getPackageManager().getComponentEnabledSetting(new ComponentName(app, LinkActivity.class))
+                    == PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+        } catch (RuntimeException unknown) {
+            return;
+        }
+        send(UiWire.wcLinks(on));
     }
 
     /** Non-secret text only (an address, a hash: Rust's CopyText); the label is empty (Java holds no text). */

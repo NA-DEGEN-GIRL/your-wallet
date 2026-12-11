@@ -1431,7 +1431,26 @@ pub fn decode(gray: &Gray) -> Option<Vec<u8>> {
 #[must_use]
 pub fn decode_bgra_text(width: usize, height: usize, pixels: &[u8]) -> Option<Zeroizing<String>> {
     let gray = Gray::from_bgra(width, height, pixels)?;
-    let bytes = Zeroizing::new(decode(&gray)?);
+    text_of(&gray)
+}
+
+/// [`decode`] of a camera frame's luma (the Y plane, `width × height`, top row first), as UTF-8
+/// text (2026-12-11 A7-3, spec/15 §12.2 ④: the Android QR scanner hands Rust the Y plane of
+/// Camera2's `YUV_420_888`). The luma is taken without a copy and wiped on drop, also when its
+/// size is refused; the text is wiped as [`decode_bgra_text`]'s.
+#[must_use]
+pub fn decode_luma_text(
+    width: usize,
+    height: usize,
+    luma: Zeroizing<Vec<u8>>,
+) -> Option<Zeroizing<String>> {
+    let gray = Gray::from_wiped(width, height, luma)?;
+    text_of(&gray)
+}
+
+/// The decoded payload of `gray` as wiped UTF-8 text.
+fn text_of(gray: &Gray) -> Option<Zeroizing<String>> {
+    let bytes = Zeroizing::new(decode(gray)?);
     let text = core::str::from_utf8(&bytes).ok()?;
     let mut owned = Zeroizing::new(String::with_capacity(text.len()));
     owned.push_str(text);

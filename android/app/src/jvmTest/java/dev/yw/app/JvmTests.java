@@ -102,6 +102,9 @@ public final class JvmTests {
         run("site-data wipe: kept until delivered, marked until :browser wiped", BrowserTests::wipe);
         // 2026-12-07 A4-11 (spec/15 §7.1, §7.4): the bookmark frame and input, and the notice's CONFIG flag.
         run("bookmarks: https only, printable ASCII, at most 2048 bytes; the notice flag", BrowserTests::bookmarks);
+        // 2026-12-11 A7-3 (spec/15 §12.2): the WalletConnect pairing inputs' Java half.
+        run("pairing links: wc: only, held once, wiped, no link in any input", RelayTests::pairing);
+        run("QR frames: the camera size, the Y plane by its strides, the scanner inputs", RelayTests::qrFrames);
         // 2026-12-08 A6-1 (spec/15 §10): the YubiKey card lane's Java half.
         run("card ops and statuses are Rust's", CardTests::constants);
         run("card frames are taken only in their exact shapes", CardTests::frames);

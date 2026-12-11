@@ -357,8 +357,16 @@ impl Wallet {
         }
         // WalletConnect: the old wallet's sessions, relay key and connection end with it (the
         // worker is restarted for the next wallet at its first unlock; spec/13 §8).
+        // 2026-12-11 (A7-3, spec/15 §12.2 ②): and the other-app link switch goes back off as
+        // shipped (Android only; `wc.links` is never read on Windows).
+        let links_on = self.wc.links == Some(true);
         self.wc_shutdown();
         self.wc = crate::wallet::app_walletconnect::WcUi::default();
+        if links_on {
+            self.emit(crate::effect::Effect::WcAsk(crate::effect::WcAsk::Links(
+                false,
+            )));
+        }
         // The lock above ended the hold (`hold_cancel`), so this emits nothing (F19).
         self.replace_reset(ResetUi {
             include_settings,

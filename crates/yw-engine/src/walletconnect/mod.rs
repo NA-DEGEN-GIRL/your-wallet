@@ -11,12 +11,15 @@
 //! a wallet-authored badge and warning (spec/13 §7).
 
 pub mod engine;
+pub mod pairing;
 pub mod qr_decode;
 pub mod store;
 pub mod verify;
 pub mod worker;
 pub mod ws_frame;
 
+#[cfg(test)]
+mod qr_camera;
 #[cfg(test)]
 mod qr_round_trip;
 #[cfg(test)]

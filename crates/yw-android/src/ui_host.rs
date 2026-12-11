@@ -115,8 +115,8 @@ use std::collections::BTreeMap;
 use yw_core::lang::Lang;
 use yw_core::secret::Zeroizing;
 use yw_engine::browser::router::CoreLink;
-use yw_engine::cmd::{BrowserStep, Cmd, CopyMark, TickPart};
-use yw_engine::effect::{Effect, Folder, RevealTarget, TimerId};
+use yw_engine::cmd::{BrowserStep, Cmd, CopyMark, TickPart, WcNote};
+use yw_engine::effect::{Effect, Folder, RevealTarget, TimerId, WcAsk};
 use yw_engine::form::CredField;
 use yw_engine::logging::{self, Field};
 use yw_engine::protection::Surface;
@@ -134,11 +134,13 @@ use crate::away::{Away, BACKGROUND_LOCK_MS};
 use crate::cred::CredHost;
 use crate::doc_host::{DocHost, PageReply};
 use crate::io_request::{IoBroker, IoError, UiKind};
+use crate::pairing::{PairInput, PairingHost};
+use crate::qr_scan::ScanHost;
 use crate::secret_host::{Reply, SecretHost, Shape};
 use crate::secret_wire::SecretInput;
 use crate::tz::TzTable;
 
-use crate::{approval_wire, device, secret_keys, secret_wire, tz};
+use crate::{approval_wire, device, pairing, qr_scan, secret_keys, secret_wire, tz};
 
 /// What the Android build offers (spec/15 §11.3, §9.3–§9.4, §8.5): no secret copy, no word paste,
 /// no `rpc.json`, no Chrome extension, no folders; the narrow-screen `seen_all` rule on; and
@@ -154,6 +156,7 @@ pub const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     seen_all: true,
     loopback_ai: false,
     key_shortcuts: false,
+    wc_phone_pairing: true,
     wording: Wording::Android,
 };
 
@@ -259,6 +262,10 @@ pub struct UiHost {
     secret: SecretHost,
     /// The credential windows and buffers (2026-11-27 A3-3).
     cred: CredHost,
+    /// The `WalletConnect` pairing inputs' hand-over (2026-12-11 A7-3, `crate::pairing`).
+    pairing: PairingHost,
+    /// The camera QR scanner (2026-12-11 A7-3, `crate::qr_scan`).
+    scan: ScanHost,
     /// The approval window (2026-11-28 A3-8).
     approval: ApprovalHost,
     /// The handling uptime of an approval fact (2026-11-28 A3-8, spec/15 §8.6 (i)):
@@ -313,6 +320,8 @@ impl UiHost {
             wallet,
             secret: SecretHost::new(),
             cred: CredHost::new(),
+            pairing: PairingHost::new(),
+            scan: ScanHost::new(),
             approval: ApprovalHost::new(),
             uptime: None,
             facts: AndroidFacts::NEW,
@@ -625,6 +634,29 @@ impl UiHost {
             self.approval_fact(Step::Fact(fact));
             return Ok((InputOutcome::Done, self.take_frames()));
         }
+        // 2026-12-11 A7-3 (spec/15 §12.2): the `WalletConnect` pairing inputs (`wc_…`): an offer
+        // of a link Java holds (another app's, the in-app browser's), a hand-over's answer (taken
+        // from the broker, never from the input) and the link switch's state. None is the user's
+        // input in the wallet's window (the paste's press already was).
+        if pairing::is_pairing_input(bytes) {
+            let input = pairing::decode(bytes).ok_or(WireError::Shape)?;
+            self.pairing_input(input);
+            return Ok((InputOutcome::Done, self.take_frames()));
+        }
+        // 2026-12-11 A7-3 (spec/15 §12.2 ④): the camera scanner's window (`q_…`): its ready, a
+        // frame's answer (taken from the broker and decoded here) and its end.
+        if qr_scan::is_scan_input(bytes) {
+            let input = qr_scan::decode(bytes).ok_or(WireError::Shape)?;
+            let now_ms = self.wallet.clock.now_ms();
+            let mut frames = Vec::new();
+            let note = self.scan.input(input, self.clip, now_ms, &mut frames);
+            self.frames.extend(frames);
+            if let Some(note) = note {
+                self.wallet.on_cmd(Cmd::Wc(note));
+                self.drain();
+            }
+            return Ok((InputOutcome::Done, self.take_frames()));
+        }
         // 2026-11-27 A3-3b: Java's offset table (`crate::tz`); not the user's input.
         if tz::is_tz_input(bytes) {
             self.time_zone(bytes);
@@ -653,6 +685,7 @@ impl UiHost {
                 if changed {
                     self.cred_dots();
                 }
+                self.typed_link();
                 return Ok((InputOutcome::Done, self.take_frames()));
             }
             // 2026-12-04 A5-6 (spec/15 §9.4): a paste's answer, taken from the broker here (never
@@ -710,6 +743,9 @@ impl UiHost {
                     .tick(&mut self.wallet, now_ms, &mut frames, &mut reply);
                 // 2026-11-27 A3-3: and a credential window's wait.
                 self.cred.tick(now_ms, &mut frames);
+                // 2026-12-11 A7-3: and a pairing input's hand-over and the camera scanner.
+                let pairing = self.pairing.tick(self.clip, now_ms);
+                let scan = self.scan.tick(self.clip, now_ms, &mut frames);
                 // 2026-11-28 A3-8: and an asked approval window's (E-APP-009 after 10 s).
                 let opened = self.approval.tick(now_ms, &mut frames);
                 self.frames.extend(frames);
@@ -717,6 +753,10 @@ impl UiHost {
                 for cmd in opened {
                     self.answered = true;
                     self.wallet.on_cmd(cmd);
+                    self.drain();
+                }
+                for note in [pairing, scan].into_iter().flatten() {
+                    self.wallet.on_cmd(Cmd::Wc(note));
                     self.drain();
                 }
                 if now_ms.saturating_sub(self.last_flush_ms) >= LOG_FLUSH_MS {
@@ -769,6 +809,7 @@ impl UiHost {
             if changed {
                 self.cred_dots();
             }
+            self.typed_link();
             return self.take_frames();
         }
         let mut reply = Reply::default();
@@ -794,6 +835,12 @@ impl UiHost {
     #[must_use]
     pub const fn cred(&self) -> &CredHost {
         &self.cred
+    }
+
+    /// The camera scanner (tests; 2026-12-11 A7-3).
+    #[must_use]
+    pub const fn scan(&self) -> &ScanHost {
+        &self.scan
     }
 
     /// Whether a secret-window input is a credential window's (2026-11-27 A3-3): a ready or an
@@ -827,6 +874,53 @@ impl UiHost {
         let mut frames = Vec::new();
         self.cred.ask(field, limit, lang, now_ms, &mut frames);
         self.frames.extend(frames);
+    }
+
+    /// `직접 입력` (2026-12-11 A7-3, spec/15 §12.2): the app keyboard's window for the pairing link,
+    /// on the credential windows' rules (nothing opens over a secret window).
+    fn open_pairing_keys(&mut self, frames: &mut Vec<Vec<u8>>) {
+        if self.secret.asked_serial().is_some() || self.secret.open_window().is_some() {
+            logging::info("ui", "cred.open_refused", &[]);
+            return;
+        }
+        let now_ms = self.wallet.clock.now_ms();
+        let lang = self.wallet.settings.language;
+        self.cred.ask_pairing(lang, now_ms, frames);
+    }
+
+    /// The pairing link the app keyboard's `확인` handed over (2026-12-11 A7-3): checked as a
+    /// link, then to the wallet, which only prefills.
+    fn typed_link(&mut self) {
+        let Some(units) = self.cred.take_typed() else {
+            return;
+        };
+        let from = yw_engine::walletconnect::pairing::PairFrom::Typed;
+        let note = match yw_engine::walletconnect::pairing::link_of_units(&units) {
+            Ok(link) => WcNote::Prefill { from, link },
+            Err(why) => WcNote::Failed { from, why },
+        };
+        drop(units);
+        self.wallet.on_cmd(Cmd::Wc(note));
+        self.drain();
+    }
+
+    /// One pairing input (2026-12-11 A7-3, `crate::pairing`).
+    fn pairing_input(&mut self, input: PairInput) {
+        let note = match input {
+            PairInput::Offer(from) => {
+                let now_ms = self.wallet.clock.now_ms();
+                let mut frames = Vec::new();
+                let note = self.pairing.ask(self.clip, from, now_ms, &mut frames);
+                self.frames.extend(frames);
+                note
+            }
+            PairInput::Got(id) => self.pairing.got(self.clip, id),
+            PairInput::Links(on) => Some(WcNote::Links(on)),
+        };
+        if let Some(note) = note {
+            self.wallet.on_cmd(Cmd::Wc(note));
+            self.drain();
+        }
     }
 
     /// The dot counts of the drawn credential edits (2026-11-27 A3-3), after a field's text
@@ -910,6 +1004,10 @@ impl UiHost {
         let mut frames = Vec::new();
         self.cred.clear_all(&mut frames);
         self.frames.extend(frames);
+        // 2026-12-11 A7-3: and a pairing input's waiting hand-over (its late answer is dropped),
+        // and the camera scanner.
+        self.pairing.clear(self.clip);
+        self.scan.close(self.clip, &mut self.frames);
         let vault_present = self.wallet.lock_steps(reason);
         self.wallet.lock_after_wait(vault_present);
         self.drain();
@@ -943,6 +1041,8 @@ impl UiHost {
                 // 2026-11-27 A3-3: the credential buffers and window are wiped in the background.
                 let mut frames = Vec::new();
                 self.cred.clear_all(&mut frames);
+                // 2026-12-11 A7-3: and the camera scanner ends.
+                self.scan.close(self.clip, &mut frames);
                 self.frames.extend(frames);
                 let wait = self.away.back(now, self.background_ms);
                 self.frames.push(wake_frame(wait));
@@ -1213,6 +1313,31 @@ impl UiHost {
             Effect::WcService { on } => {
                 frames.push(wc_service_frame(on, self.wallet.settings.language));
             }
+            // 2026-12-11 A7-3 (spec/15 §12.2): the pairing inputs the panel asked for. A paste
+            // asks Java to read the clipboard (answered by the hand-over, `crate::pairing`); the
+            // app keyboard's window opens like a credential edit's; the switch is Java's.
+            Effect::WcAsk(WcAsk::Paste) => {
+                let now_ms = self.wallet.clock.now_ms();
+                if let Some(note) = self.pairing.ask(
+                    self.clip,
+                    yw_engine::walletconnect::pairing::PairFrom::Paste,
+                    now_ms,
+                    frames,
+                ) {
+                    answers.push(Answer::Cmd(Cmd::Wc(note)));
+                }
+            }
+            Effect::WcAsk(WcAsk::Type) => self.open_pairing_keys(frames),
+            Effect::WcAsk(WcAsk::Scan) => {
+                if self.secret.asked_serial().is_some() || self.secret.open_window().is_some() {
+                    logging::info("ui", "scan.open_refused", &[]);
+                } else {
+                    let now_ms = self.wallet.clock.now_ms();
+                    let lang = self.wallet.settings.language;
+                    self.scan.ask(self.clip, lang, now_ms, frames);
+                }
+            }
+            Effect::WcAsk(WcAsk::Links(on)) => frames.push(pairing::links_frame(on)),
             Effect::OpenFolder(Folder::Extension) => answers.push(Answer::Cmd(Cmd::FolderMissing)),
             // 2026-11-28 A3-8: the approval window (`crate::approval_host`); an open is answered
             // when Java's window is ready (or fails after 10 s). Before, every open was answered

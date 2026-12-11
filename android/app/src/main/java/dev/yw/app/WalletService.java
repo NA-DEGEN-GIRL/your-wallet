@@ -128,6 +128,10 @@ public final class WalletService extends Service {
             if (code == RelayFrame.BOOKMARK && !RELAY.takeBookmark()) {
                 return true;
             }
+            // 2026-12-11 A7-3 (spec/15 §12.2 ③): at most one pairing link a second, the same way.
+            if (code == RelayFrame.WC_LINK && !RELAY.takePairing()) {
+                return true;
+            }
             if (code != RelayFrame.MESSAGE) {
                 RelayFrame frame = RelayParcel.read(code, data);
                 MAIN.post(() -> RELAY.frame(this, code, frame));
@@ -172,7 +176,7 @@ public final class WalletService extends Service {
         private IBinder browser;
         private IBinder.DeathRecipient death;
         private final Map<Integer, Integer> tabs = new HashMap<>();
-        private final int[] frames = new int[RelayFrame.BOOKMARK + 1];
+        private final int[] frames = new int[RelayFrame.WC_LINK + 1];
         private final int[] refused = new int[3];
         private int dropped;
         private int links;
@@ -235,6 +239,16 @@ public final class WalletService extends Service {
 
         void refused(int why) {
             refused[why]++;
+        }
+
+        /** When the last pairing link was taken (uptime ms, -1: none; 2026-12-11 A7-3). Binder threads. */
+        private final AtomicLong lastPairing = new AtomicLong(-1);
+
+        /** Whether a pairing-link frame arriving now is taken ({@link PairLink#browserDue}); a Binder thread's call. */
+        boolean takePairing() {
+            long now = SystemClock.uptimeMillis();
+            long last = lastPairing.get();
+            return PairLink.browserDue(last, now) && lastPairing.compareAndSet(last, now);
         }
 
         /** Whether a bookmark frame arriving now is taken ({@link RelayFrame#bookmarkDue}); a Binder thread's call. */
@@ -306,6 +320,18 @@ public final class WalletService extends Service {
                 case RelayFrame.BOOKMARK:
                     Screen.send(UiWire.bookmark(frame.text));
                     break;
+                // 2026-12-11 A7-3 (spec/15 §12.2 ③): a pairing link a page followed after a tap. Held for Rust's read
+                // (PairLink), never sent through call; the frame's copy is wiped. Rust only prefills.
+                case RelayFrame.WC_LINK: {
+                    char[] units = PairLink.units(frame.text);
+                    try {
+                        Screen.offerPairing(java.nio.CharBuffer.wrap(units), PairLink.FROM_BROWSER);
+                    } finally {
+                        PairLink.wipe(units);
+                        ClipText.wipe(frame.text);
+                    }
+                    break;
+                }
                 default:
                     break;
             }

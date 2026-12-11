@@ -1459,3 +1459,192 @@ fn the_card_wait_frame_is_sent_on_a_change_and_on_a_resync() {
         "{frames:?}"
     );
 }
+
+/// 2026-12-11 A7-3 (spec/15 §12.2): the pairing inputs reach the wallet only as hand-over answers
+/// (never `call`'s JSON) and only prefill: `붙여넣기` asks Java with `wc_paste`, the answer of its
+/// id is a held link and no pair; another app's link is read with `wc_read`; `직접 입력` opens the
+/// app keyboard's window, whose `확인` hands the typed link over; the switch is a frame and its
+/// state an input; a lock forgets a waiting hand-over. No frame carries the link.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one walk through every pairing input"
+)]
+fn the_pairing_inputs_only_prefill_through_the_hand_over() {
+    use yw_engine::cmd::WcPress;
+    use yw_engine::walletconnect::pairing::PairFrom;
+    use yw_engine::walletconnect::worker::{Input, WcCommand, WcHandle};
+
+    use crate::io_request::{IoBroker, status};
+    use crate::secret_keys::field_token;
+
+    const LINK: &str = "wc:7f6e504bfad60b485450578e05678ed3e8e8c4751d3c6160be17160d63ec90f9@2?relay-protocol=irn&symKey=587d5484ce2a2a6ee3ba1962fdd7e8588e06200c46823bd18fbd67def96ad303";
+    let utf16le = |text: &str| -> yw_core::secret::Zeroizing<Vec<u8>> {
+        yw_core::secret::Zeroizing::new(text.encode_utf16().flat_map(u16::to_le_bytes).collect())
+    };
+    let id_in = |frame: &str| -> u64 {
+        let value = yw_json::parse(frame.as_bytes(), &yw_json::Limits::REQUEST).unwrap();
+        let object = value.as_object().unwrap();
+        object
+            .get("id")
+            .unwrap()
+            .as_number()
+            .unwrap()
+            .as_u64()
+            .unwrap()
+    };
+    let broker: &'static IoBroker = Box::leak(Box::new(IoBroker::new()));
+    let (host, _clock) = unlocked_host();
+    let mut host = host.with_clip(broker);
+    let wallet = host.wallet_mut();
+    wallet.meta = Some(yw_engine::meta::Meta::new_in(yw_core::lang::Lang::Ko));
+    wallet.settings.walletconnect_project = "0123456789abcdef0123456789abcdef".to_owned();
+    {
+        use yw_engine::testkit::WalletTestExt as _;
+        wallet.services_mut().walletconnect = Some(Box::new(FrontOnly));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    wallet.wc.handle = Some(WcHandle { tx, thread: None });
+    wallet.screen = Screen::Sites;
+    let _ = host.resync();
+    let paired = |rx: &std::sync::mpsc::Receiver<Input>| {
+        rx.try_iter()
+            .filter(|input| matches!(input, Input::Command(WcCommand::Pair(_))))
+            .count()
+    };
+    let rev = |host: &UiHost| host.wallet().drawn().unwrap().rev();
+    let press = |host: &mut UiHost, press: WcPress| -> Vec<String> {
+        let slot = slot_of(host, Press::Wc(press));
+        send(
+            host,
+            &format!(r#"{{"t":"press","rev":{},"slot":{slot}}}"#, rev(host)),
+        )
+    };
+    // The paste: a frame naming an id, the answer through `ioComplete`, then `wc_got`.
+    let frames = press(&mut host, WcPress::Paste);
+    let ask = frames
+        .iter()
+        .find(|frame| frame.starts_with(r#"{"t":"wc_paste","#))
+        .unwrap()
+        .clone();
+    let id = id_in(&ask);
+    assert!(broker.complete(id, status::OK, utf16le(LINK)));
+    let frames = send(&mut host, &format!(r#"{{"t":"wc_got","id":{id}}}"#));
+    let held = host.wallet().wc.held.as_ref().unwrap();
+    assert_eq!((held.from, held.link.as_str()), (PairFrom::Paste, LINK));
+    assert_eq!(paired(&rx), 0, "a paste only prefills");
+    assert!(frames.iter().all(|frame| !frame.contains("symKey")));
+    // Another app's link: `wc_read`, then its answer; a repeated `wc_got` is nothing.
+    let frames = send(&mut host, r#"{"t":"wc_offer","from":"app"}"#);
+    let id = id_in(&frames[0]);
+    assert!(frames[0].starts_with(r#"{"t":"wc_read","#));
+    assert!(broker.complete(id, status::OK, utf16le(LINK)));
+    let _ = send(&mut host, &format!(r#"{{"t":"wc_got","id":{id}}}"#));
+    assert_eq!(
+        host.wallet().wc.held.as_ref().unwrap().from,
+        PairFrom::OtherApp
+    );
+    let _ = send(&mut host, &format!(r#"{{"t":"wc_got","id":{id}}}"#));
+    assert_eq!(paired(&rx), 0);
+    // `연결` pairs with it.
+    let _ = press(&mut host, WcPress::Pair);
+    assert_eq!(paired(&rx), 1);
+    assert!(host.wallet().wc.held.is_none());
+    // The app keyboard: the window, the keys, `확인`.
+    let frames = press(&mut host, WcPress::Type);
+    assert!(host.cred().pairing_window());
+    let open = frames
+        .iter()
+        .find(|frame| frame.starts_with(r#"{"t":"s_open","#))
+        .unwrap();
+    let serial = {
+        let value = yw_json::parse(open.as_bytes(), &yw_json::Limits::REQUEST).unwrap();
+        let object = value.as_object().unwrap();
+        object
+            .get("serial")
+            .unwrap()
+            .as_number()
+            .unwrap()
+            .as_u64()
+            .unwrap()
+    };
+    let _ = send(
+        &mut host,
+        &format!(
+            r#"{{"t":"s_ready","serial":{serial},"win":1,"secure":true,"sdk":"x","patch":"","adb":false,"adbw":false,"a11yn":0,"a11y":[]}}"#
+        ),
+    );
+    for unit in LINK.encode_utf16() {
+        let frames = texts(&host.on_secret_key(field_token(1, 0), i32::from(unit)));
+        assert!(frames.iter().all(|frame| !frame.contains("symKey")));
+    }
+    assert!(
+        host.wallet().wc.held.is_none(),
+        "typing is not handing over"
+    );
+    let _ = send(
+        &mut host,
+        r#"{"t":"s_btn","win":1,"b":"primary","i":0,"e":"up"}"#,
+    );
+    let held = host.wallet().wc.held.as_ref().unwrap();
+    assert_eq!((held.from, held.link.as_str()), (PairFrom::Typed, LINK));
+    assert!(!host.cred().pairing_window());
+    assert_eq!(paired(&rx), 0);
+    // The switch: a frame out, its state in.
+    let frames = press(&mut host, WcPress::LinksOn);
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame == r#"{"t":"wc_links","on":true}"#)
+    );
+    let _ = send(&mut host, r#"{"t":"wc_links","on":true}"#);
+    assert_eq!(host.wallet().wc.links, Some(true));
+    // The camera: `QR 스캔` asks for the scanner, a secure ready asks for a frame, the frame with
+    // the code is the link, which only prefills; the window closes.
+    let _ = press(&mut host, WcPress::Forget);
+    let frames = press(&mut host, WcPress::Scan);
+    let open = frames
+        .iter()
+        .find(|frame| frame.starts_with(r#"{"t":"q_open","#))
+        .unwrap();
+    let serial = {
+        let value = yw_json::parse(open.as_bytes(), &yw_json::Limits::REQUEST).unwrap();
+        let object = value.as_object().unwrap();
+        object
+            .get("serial")
+            .unwrap()
+            .as_number()
+            .unwrap()
+            .as_u64()
+            .unwrap()
+    };
+    let frames = send(
+        &mut host,
+        &format!(r#"{{"t":"q_ready","serial":{serial},"win":1,"secure":true}}"#),
+    );
+    let id = id_in(&frames[0]);
+    assert!(frames[0].starts_with(r#"{"t":"q_next","win":1,"#));
+    assert!(broker.complete(
+        id,
+        status::OK,
+        crate::qr_scan::tests::frame(LINK, 640, 480, 4)
+    ));
+    let frames = send(&mut host, &format!(r#"{{"t":"q_got","win":1,"id":{id}}}"#));
+    assert!(frames.contains(&format!(r#"{{"t":"q_close","serial":{serial}}}"#)));
+    assert!(frames.iter().all(|frame| !frame.contains("symKey")));
+    let held = host.wallet().wc.held.as_ref().unwrap();
+    assert_eq!((held.from, held.link.as_str()), (PairFrom::Camera, LINK));
+    assert!(!host.scan().busy());
+    assert_eq!(paired(&rx), 0, "a scan only prefills");
+    // A lock ends a scan.
+    let _ = press(&mut host, WcPress::Scan);
+    assert!(host.scan().busy());
+    // A lock forgets a waiting hand-over: its late answer is dropped.
+    let frames = send(&mut host, r#"{"t":"wc_offer","from":"browser"}"#);
+    let id = id_in(&frames[0]);
+    host.lock(yw_engine::wallet::lock::LockReason::ScreenOff);
+    assert!(!broker.complete(id, status::OK, utf16le(LINK)));
+    assert!(host.wallet().wc.held.is_none());
+    assert!(!host.scan().busy());
+    assert_eq!(paired(&rx), 0);
+}

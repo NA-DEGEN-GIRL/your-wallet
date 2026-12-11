@@ -154,6 +154,52 @@ final class UiWire {
         return utf8("{\"t\":\"b_mark\",\"url\":" + Json.quote(new String(url, StandardCharsets.US_ASCII)) + "}");
     }
 
+    /**
+     * {@code {"t":"wc_offer","from":"app"|"browser"}} (2026-12-11 A7-3, yw-android pairing): Java holds a pairing link
+     * ({@link PairLink}); the link itself is never in it. Null for any other {@code from}.
+     */
+    static byte[] wcOffer(String from) {
+        if (!PairLink.FROM_APP.equals(from) && !PairLink.FROM_BROWSER.equals(from)) {
+            return null;
+        }
+        return utf8("{\"t\":\"wc_offer\",\"from\":\"" + from + "\"}");
+    }
+
+    /** {@code {"t":"wc_got","id":N}} (2026-12-11 A7-3): the hand-over id {@code id} was answered with ioComplete. */
+    static byte[] wcGot(long id) {
+        return utf8("{\"t\":\"wc_got\",\"id\":" + id + "}");
+    }
+
+    /** {@code {"t":"wc_links","on":B}} (2026-12-11 A7-3): the other-app link Activity's state. */
+    static byte[] wcLinks(boolean on) {
+        return utf8("{\"t\":\"wc_links\",\"on\":" + on + "}");
+    }
+
+    /**
+     * {@code {"t":"q_ready","serial":S,"win":W,"secure":B}} (2026-12-11 A7-3, yw-android qr_scan): the QR scanner of
+     * scan {@code serial} (instance {@code win}) is attached and read its FLAG_SECURE back.
+     */
+    static byte[] scanReady(long serial, int win, boolean secure) {
+        return utf8("{\"t\":\"q_ready\",\"serial\":" + serial + ",\"win\":" + win + ",\"secure\":" + secure + "}");
+    }
+
+    /** {@code {"t":"q_got","win":W,"id":N}} (2026-12-11 A7-3): the frame id was answered with ioComplete. */
+    static byte[] scanGot(int win, long id) {
+        return utf8("{\"t\":\"q_got\",\"win\":" + win + ",\"id\":" + id + "}");
+    }
+
+    /**
+     * {@code {"t":"q_end","serial":S,"win":W,"why":"…"}} (2026-12-11 A7-3): the scan ended here ({@code cancel},
+     * {@code denied}, {@code no_camera}, {@code failed}, {@code gone}); null for another word.
+     */
+    static byte[] scanEnd(long serial, int win, String why) {
+        if (!"cancel".equals(why) && !"denied".equals(why) && !"no_camera".equals(why) && !"failed".equals(why)
+                && !"gone".equals(why)) {
+            return null;
+        }
+        return utf8("{\"t\":\"q_end\",\"serial\":" + serial + ",\"win\":" + win + ",\"why\":\"" + why + "\"}");
+    }
+
     /** {@code {"t":"events"}}: the answer to the workers' doorbell frame (2026-11-25 A2-8; yw-android ui_host). */
     static byte[] events() {
         return utf8("{\"t\":\"events\"}");

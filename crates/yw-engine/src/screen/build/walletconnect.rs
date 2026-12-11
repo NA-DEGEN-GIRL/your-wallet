@@ -7,14 +7,22 @@
 //! 2026-11-24 (spec/15 §11.2, §11.4 S5-5): moved here from yw-app `ui/screens_walletconnect.rs`
 //! with the bodies unchanged (`impl App` builders became `impl Screen<'_>`, yw-app paths engine
 //! paths); its control ids stay there (`ui::screens_walletconnect::ids`).
+//!
+//! 2026-12-11 (A7-3, spec/15 §12.2): with `PlatformFlags::wc_phone_pairing` (Android) the pairing
+//! inputs are the phone's — `붙여넣기`, `QR 스캔` and `직접 입력`, the received link's line (its length and
+//! where it came from, never the link) with `연결` and `지우기`, and the other-app link switch's
+//! card — instead of `클립보드에서 연결` (which pairs at once), the link edit and the image file.
+//! Windows draws what it drew before.
 
 use super::Screen;
 use crate::cmd::WcPress;
 use crate::form::EditField;
 use crate::screen::Tone;
+use crate::screen::facts::ScreenFacts as _;
 use crate::screen::model::{Ctl, Item};
 use crate::screen::rows as screen_rows;
 use crate::walletconnect::VerifyStatus;
+use crate::walletconnect::pairing::{PairFrom, text as pairing_text};
 
 /// The panel's texts (spec/13 §6; English spec/14).
 pub mod text {
@@ -88,6 +96,45 @@ impl Screen<'_> {
             text::CARD_CONNECT.get(lang).to_owned(),
         )));
         items.push(Item::Help(text::WC_INTRO.get(lang).to_owned()));
+        if self.facts().flags().wc_phone_pairing {
+            self.wc_phone_inputs(items);
+        } else {
+            self.wc_windows_inputs(items);
+        }
+        if let Some(notice) = &self.wc.notice {
+            items.push(Item::Banner(notice.clone(), Tone::Info));
+        }
+        items.push(Item::Field(
+            text::RELAY.get(lang).to_owned(),
+            self.wc.status.text(lang),
+        ));
+        let editing = self.wc.project_open || self.wc.project_text.is_some();
+        items.push(Item::Field(
+            "Reown Project ID".to_owned(),
+            self.settings.walletconnect_project.clone(),
+        ));
+        items.push(Item::Row(vec![Ctl::link(
+            WcPress::ProjectToggle,
+            if editing {
+                text::PROJECT_FOLD.get(lang)
+            } else {
+                text::PROJECT_OPEN.get(lang)
+            },
+        )]));
+        if editing {
+            self.wc_project_row(items, false);
+        }
+        items.push(Item::CardEnd);
+        if self.facts().flags().wc_phone_pairing {
+            self.wc_links_card(items);
+        }
+        self.wc_session_cards(items);
+    }
+
+    /// Windows' pairing inputs (unchanged; before 2026-12-11 the body of [`Self::wc_panel`]):
+    /// the two steps, `클립보드에서 연결`, the link edit with `연결` and the image file.
+    fn wc_windows_inputs(&self, items: &mut Vec<Item>) {
+        let lang = self.settings.language;
         for step in [text::WC_STEP_1, text::WC_STEP_2] {
             items.push(Item::Text(step.get(lang).to_owned()));
         }
@@ -119,31 +166,70 @@ impl Screen<'_> {
                 ],
             ));
         }
-        if let Some(notice) = &self.wc.notice {
-            items.push(Item::Banner(notice.clone(), Tone::Info));
+    }
+
+    /// The phone's pairing inputs (2026-12-11 A7-3, spec/15 §12.2): each only fills the received
+    /// link's line; `연결` pairs with it. The line names the link's length and source, never
+    /// its text (it holds the pairing `symKey`).
+    fn wc_phone_inputs(&self, items: &mut Vec<Item>) {
+        let lang = self.settings.language;
+        for step in [pairing_text::STEP_1, pairing_text::STEP_2] {
+            items.push(Item::Text(step.get(lang).to_owned()));
         }
-        items.push(Item::Field(
-            text::RELAY.get(lang).to_owned(),
-            self.wc.status.text(lang),
-        ));
-        let editing = self.wc.project_open || self.wc.project_text.is_some();
-        items.push(Item::Field(
-            "Reown Project ID".to_owned(),
-            self.settings.walletconnect_project.clone(),
-        ));
-        items.push(Item::Row(vec![Ctl::link(
-            WcPress::ProjectToggle,
-            if editing {
-                text::PROJECT_FOLD.get(lang)
-            } else {
-                text::PROJECT_OPEN.get(lang)
+        items.push(Item::Row(vec![
+            Ctl::primary(WcPress::Paste, pairing_text::PASTE.get(lang)),
+            Ctl::button(WcPress::Scan, pairing_text::SCAN.get(lang)),
+            Ctl::button(WcPress::Type, pairing_text::TYPE.get(lang)),
+        ]));
+        let held = self.wc.held.as_ref();
+        let line = held.map_or_else(
+            || pairing_text::HELD_NONE.get(lang).to_owned(),
+            |held| {
+                let from = match held.from {
+                    PairFrom::Paste => pairing_text::FROM_PASTE,
+                    PairFrom::Typed => pairing_text::FROM_TYPED,
+                    PairFrom::Browser => pairing_text::FROM_BROWSER,
+                    PairFrom::OtherApp => pairing_text::FROM_OTHER_APP,
+                    PairFrom::Camera => pairing_text::FROM_CAMERA,
+                };
+                pairing_text::HELD_LINE.fill(lang, [&held.link.len().to_string(), from.get(lang)])
             },
-        )]));
-        if editing {
-            self.wc_project_row(items, false);
-        }
+        );
+        items.push(Item::Field(pairing_text::HELD.get(lang).to_owned(), line));
+        let pair = if held.is_some() {
+            Ctl::primary(WcPress::Pair, text::PAIR.get(lang))
+        } else {
+            Ctl::button(WcPress::Pair, text::PAIR.get(lang)).enabled(false)
+        };
+        items.push(Item::Row(vec![
+            pair,
+            Ctl::button(WcPress::Forget, pairing_text::FORGET.get(lang)).enabled(held.is_some()),
+        ]));
+    }
+
+    /// The other-app link switch's card (2026-12-11 A7-3, spec/15 §12.2 ②, §18 68): shipped
+    /// off; on, another app's `wc:` link opens the app and only prefills.
+    fn wc_links_card(&self, items: &mut Vec<Item>) {
+        let lang = self.settings.language;
+        items.push(Item::CardStart(Some(
+            pairing_text::LINKS_TITLE.get(lang).to_owned(),
+        )));
+        items.push(Item::Help(pairing_text::LINKS_HELP.get(lang).to_owned()));
+        let state = match self.wc.links {
+            Some(true) => pairing_text::LINKS_ON,
+            Some(false) => pairing_text::LINKS_OFF,
+            None => pairing_text::LINKS_UNKNOWN,
+        };
+        items.push(Item::Field(
+            pairing_text::LINKS_TITLE.get(lang).to_owned(),
+            state.get(lang).to_owned(),
+        ));
+        items.push(Item::Row(vec![if self.wc.links == Some(true) {
+            Ctl::button(WcPress::LinksOff, pairing_text::TURN_OFF.get(lang))
+        } else {
+            Ctl::button(WcPress::LinksOn, pairing_text::TURN_ON.get(lang))
+        }]));
         items.push(Item::CardEnd);
-        self.wc_session_cards(items);
     }
 
     /// The setup card shown while no Project ID is saved — the default, and the lasting state of

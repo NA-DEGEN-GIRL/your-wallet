@@ -25,7 +25,13 @@
      2026-12-11 A7-2 (spec/15 §12.1): FOREGROUND_SERVICE, a normal permission, and the short foreground service
      WcSendService (type shortService on API 34+, so no type permission; untyped below): started only from the app in
      front at the press that approved a WalletConnect request, for that one answer and at most three minutes; not
-     exported, no intent filter. No POST_NOTIFICATIONS: its fixed-words notification may not show on API 33+. -->
+     exported, no intent filter. No POST_NOTIFICATIONS: its fixed-words notification may not show on API 33+.
+     2026-12-11 A7-3 (spec/15 §12.2 ②, §18 68): LinkActivity, the one exported component besides the launcher: a VIEW of a
+     wc: link from another app (exactly that filter), shipped enabled="false" and turned on only by the WalletConnect
+     panel's switch; it draws nothing, takes only the intent's data, hands it over once (prefill only) and finishes.
+     The same step: CAMERA, a runtime permission asked only by the QR scanner QrScanActivity when the person presses
+     the scan button (the camera feature is used but not required), and that window (not exported, FLAG_SECURE, out of the
+     recent apps, an affinity of its own). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
@@ -34,8 +40,10 @@
     <uses-permission android:name="android.permission.DETECT_SCREEN_RECORDING" />
     <uses-permission android:name="android.permission.NFC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <queries>
         <intent>
             <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -63,6 +71,31 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- The other-app wc: link (spec/15 §12.2 ②, §18 68; 2026-12-11 A7-3): off until the panel's switch turns it on;
+             no history, not in the recent apps, no task affinity (it never joins the wallet's task), nothing drawn. -->
+        <activity
+            android:name=".LinkActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="wc" />
+            </intent-filter>
+        </activity>
+        <!-- The WalletConnect QR scanner (spec/15 §12.2 ④, §9.1; 2026-12-11 A7-3): FLAG_SECURE, not exported, not in the
+             recent apps, an affinity of its own, never recreated on a configuration change. -->
+        <activity
+            android:name=".QrScanActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="dev.yw.app.scan"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|touchscreen|mcc|mnc|fontWeightAdjustment|grammaticalGender" />
         <!-- The secret windows W01-W12 (spec/15 §9.1, §8.4; 2026-11-25 A2-7): not exported, not in the recent apps, an
              affinity of their own, the system keyboard kept hidden (the app keyboard types, §9.2), and every
              configuration change handled by the Activity so that it is never recreated (§18 42 N23). -->

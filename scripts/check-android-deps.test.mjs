@@ -421,7 +421,8 @@ const windowActivity = (name, { recents = "true", affinity = `${name.toLowerCase
   ...(recents === null ? [] : [`            A: ${NS}:excludeFromRecents(0x01010017)=${recents}`]),
   ...(affinity === null ? [] : [`            A: ${NS}:taskAffinity(0x01010012)="${affinity}" (Raw: "${affinity}")`]),
 ];
-const WINDOWS = [...windowActivity("dev.yw.app.SecretActivity"), ...windowActivity("dev.yw.app.ApprovalActivity")];
+const WINDOWS = [...windowActivity("dev.yw.app.SecretActivity"), ...windowActivity("dev.yw.app.ApprovalActivity"),
+  ...windowActivity("dev.yw.app.QrScanActivity")];
 const browserActivity = (process = ":browser") => [
   "          E: activity (line=60)",
   `            A: ${NS}:name(0x01010003)="dev.yw.app.BrowserActivity" (Raw: "dev.yw.app.BrowserActivity")`,
@@ -442,7 +443,28 @@ const wcSendService = ({ type = "(type 0x11)0x800", exported = "false" } = {}) =
   `            A: ${NS}:exported(0x01010010)=${exported}`,
   ...(type === null ? [] : [`            A: ${NS}:foregroundServiceType(0x01010599)=${type}`]),
 ];
-const OTHERS = [...browserActivity(), ...walletService(), ...wcSendService()];
+/** The other-app wc: link Activity (2026-12-11 A7-3, spec/15 §12.2 ②): exported, shipped off, one exact filter. */
+const linkActivity = ({ enabled = "false", affinity = "", recents = "true", history = "true", filter = null } = {}) => [
+  "          E: activity (line=78)",
+  `            A: ${NS}:name(0x01010003)="dev.yw.app.LinkActivity" (Raw: "dev.yw.app.LinkActivity")`,
+  `            A: ${NS}:exported(0x01010010)=true`,
+  ...(enabled === null ? [] : [`            A: ${NS}:enabled(0x0101000e)=${enabled}`]),
+  ...(recents === null ? [] : [`            A: ${NS}:excludeFromRecents(0x01010017)=${recents}`]),
+  ...(history === null ? [] : [`            A: ${NS}:noHistory(0x0101022d)=${history}`]),
+  ...(affinity === null ? [] : [`            A: ${NS}:taskAffinity(0x01010012)="${affinity}" (Raw: "${affinity}")`]),
+  ...(filter ?? [
+    "              E: intent-filter (line=84)",
+    "                  E: action (line=85)",
+    `                    A: ${NS}:name(0x01010003)="android.intent.action.VIEW" (Raw: "android.intent.action.VIEW")`,
+    "                  E: category (line=86)",
+    `                    A: ${NS}:name(0x01010003)="android.intent.category.DEFAULT" (Raw: "android.intent.category.DEFAULT")`,
+    "                  E: category (line=87)",
+    `                    A: ${NS}:name(0x01010003)="android.intent.category.BROWSABLE" (Raw: "android.intent.category.BROWSABLE")`,
+    "                  E: data (line=88)",
+    `                    A: ${NS}:scheme(0x01010027)="wc" (Raw: "wc")`,
+  ]),
+];
+const OTHERS = [...browserActivity(), ...walletService(), ...wcSendService(), ...linkActivity()];
 const QUERIES = [
   "      E: queries (line=8)",
   "          E: intent (line=9)",
@@ -504,8 +526,8 @@ test("the manifest passes: INTERNET only, no backup, only the launcher exported"
   assert.deepEqual(checkManifest(manifest({ debuggable: "true" }), "release"), ["release build is debuggable"]);
 });
 
-test("the permission list is exact: INTERNET, HIDE_OVERLAY_WINDOWS, USE_BIOMETRIC, DETECT_SCREEN_CAPTURE, DETECT_SCREEN_RECORDING, NFC and FOREGROUND_SERVICE once and nothing else (2026-11-26 A3-2, 2026-11-28 A5-1, 2026-12-04 A5-4, A5-6, 2026-12-08 A6-3, 2026-12-11 A7-2)", () => {
-  assert.deepEqual(PERMISSIONS, ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING", "android.permission.NFC", "android.permission.FOREGROUND_SERVICE"]);
+test("the permission list is exact: INTERNET, HIDE_OVERLAY_WINDOWS, USE_BIOMETRIC, DETECT_SCREEN_CAPTURE, DETECT_SCREEN_RECORDING, NFC, FOREGROUND_SERVICE and CAMERA once and nothing else (2026-11-26 A3-2, 2026-11-28 A5-1, 2026-12-04 A5-4, A5-6, 2026-12-08 A6-3, 2026-12-11 A7-2, A7-3)", () => {
+  assert.deepEqual(PERMISSIONS, ["android.permission.INTERNET", "android.permission.HIDE_OVERLAY_WINDOWS", "android.permission.USE_BIOMETRIC", "android.permission.DETECT_SCREEN_CAPTURE", "android.permission.DETECT_SCREEN_RECORDING", "android.permission.NFC", "android.permission.FOREGROUND_SERVICE", "android.permission.CAMERA"]);
   for (const missing of PERMISSIONS) {
     assert.deepEqual(checkManifest(manifest({ permissions: PERMISSIONS.filter((name) => name !== missing) }), "release"),
       [`permission ${missing} is not requested`]);
@@ -513,7 +535,7 @@ test("the permission list is exact: INTERNET, HIDE_OVERLAY_WINDOWS, USE_BIOMETRI
   assert.deepEqual(checkManifest(manifest({ permissions: [...PERMISSIONS, "android.permission.INTERNET"] }), "release"),
     ["uses-permission android.permission.INTERNET"]);
   for (const name of ["android.permission.ACCESS_NETWORK_STATE", "android.permission.POST_NOTIFICATIONS", "android.permission.SYSTEM_ALERT_WINDOW",
-    "android.permission.QUERY_ALL_PACKAGES", "android.permission.WAKE_LOCK", "android.permission.CAMERA", "android.permission.USE_FINGERPRINT",
+    "android.permission.QUERY_ALL_PACKAGES", "android.permission.WAKE_LOCK", "android.permission.RECORD_AUDIO", "android.permission.USE_FINGERPRINT",
     "android.permission.READ_CLIPBOARD_IN_BACKGROUND", "android.permission.CAPTURE_VIDEO_OUTPUT"]) {
     assert.deepEqual(checkManifest(manifest({ extra: usesPermission(name) }), "release"), [`uses-permission ${name}`]);
   }
@@ -522,14 +544,17 @@ test("the permission list is exact: INTERNET, HIDE_OVERLAY_WINDOWS, USE_BIOMETRI
     ["uses-permission-sdk-23 android.permission.INTERNET", "permission android.permission.INTERNET is not requested"]);
 });
 
-test("the features are exactly nfc and usb.host, each once and not required (2026-12-08 A6-3, spec/15 §10)", () => {
-  assert.deepEqual(FEATURES, ["android.hardware.nfc", "android.hardware.usb.host"]);
+test("the features are exactly nfc, usb.host and camera.any, each once and not required (2026-12-08 A6-3, spec/15 §10; 2026-12-11 A7-3, §12.2)", () => {
+  assert.deepEqual(FEATURES, ["android.hardware.nfc", "android.hardware.usb.host", "android.hardware.camera.any"]);
   assert.deepEqual(checkManifest(manifest({ features: usesFeature("android.hardware.nfc") }), "release"),
-    ["uses-feature android.hardware.usb.host is missing"]);
-  assert.deepEqual(checkManifest(manifest({ features: [...usesFeature("android.hardware.nfc", "true"), ...usesFeature("android.hardware.usb.host")] }), "release"),
+    ["uses-feature android.hardware.usb.host is missing", "uses-feature android.hardware.camera.any is missing"]);
+  const camera = usesFeature("android.hardware.camera.any");
+  assert.deepEqual(checkManifest(manifest({ features: [...usesFeature("android.hardware.nfc", "true"), ...usesFeature("android.hardware.usb.host"), ...camera] }), "release"),
     ["uses-feature android.hardware.nfc is required"]);
-  assert.deepEqual(checkManifest(manifest({ features: [...usesFeature("android.hardware.nfc", null), ...usesFeature("android.hardware.usb.host")] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ features: [...usesFeature("android.hardware.nfc", null), ...usesFeature("android.hardware.usb.host"), ...camera] }), "release"),
     ["uses-feature android.hardware.nfc is required"]);
+  assert.deepEqual(checkManifest(manifest({ features: [...usesFeature("android.hardware.nfc"), ...usesFeature("android.hardware.usb.host"), ...usesFeature("android.hardware.camera.any", "true")] }), "release"),
+    ["uses-feature android.hardware.camera.any is required"]);
   assert.deepEqual(checkManifest(manifest({ features: [...FEATURES.flatMap((name) => usesFeature(name)), ...usesFeature("android.hardware.camera")] }), "release"),
     ["uses-feature android.hardware.camera"]);
   assert.deepEqual(checkManifest(manifest({ features: [...FEATURES.flatMap((name) => usesFeature(name)), ...usesFeature("android.hardware.nfc")] }), "release"),
@@ -565,14 +590,14 @@ test("a second exported component, or one without exported=\"false\", fails", ()
   const base = manifest({ components: [], others: [] }).split("\n");
   const build = (others) => [...base, ...others, ...launcher].join("\n");
   assert.deepEqual(checkManifest(build(OTHERS), "release"), []);
-  assert.deepEqual(checkManifest(build([...browserActivity(), ...walletService({ exported: "true" }), ...wcSendService()]), "release"), [
+  assert.deepEqual(checkManifest(build([...browserActivity(), ...walletService({ exported: "true" }), ...wcSendService(), ...linkActivity()]), "release"), [
     "exported component other than the launcher: service dev.yw.app.WalletService",
-    "2 exported components, expected only the launcher",
+    "3 exported components, expected only the launcher and the wc: link Activity",
   ]);
-  assert.deepEqual(checkManifest(build([...browserActivity(), ...walletService({ exported: null }), ...wcSendService()]), "release"),
+  assert.deepEqual(checkManifest(build([...browserActivity(), ...walletService({ exported: null }), ...wcSendService(), ...linkActivity()]), "release"),
     ["service dev.yw.app.WalletService does not set exported=\"false\""]);
   assert.deepEqual(checkManifest(manifest({ components: [] }), "release"), [
-    "0 exported components, expected only the launcher",
+    "1 exported components, expected only the launcher and the wc: link Activity",
     "activity dev.yw.app.MainActivity is in the manifest 0 times, expected once",
   ]);
 });
@@ -580,9 +605,9 @@ test("a second exported component, or one without exported=\"false\", fails", ()
 test("the one foreground service is WcSendService, shortService only, not exported (2026-12-11 A7-2, spec/15 §12.1)", () => {
   assert.deepEqual([...FOREGROUND_SERVICES], [["dev.yw.app.WcSendService", 0x800]]);
   for (const type of ["(type 0x11)0x800", "0x800", "2048"]) {
-    assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService(), ...wcSendService({ type })] }), "release"), []);
+    assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService(), ...wcSendService({ type }), ...linkActivity()] }), "release"), []);
   }
-  const others = (type) => [...browserActivity(), ...walletService(), ...wcSendService({ type })];
+  const others = (type) => [...browserActivity(), ...walletService(), ...wcSendService({ type }), ...linkActivity()];
   assert.deepEqual(checkManifest(manifest({ others: others(null) }), "release"),
     ["service dev.yw.app.WcSendService foreground service type is missing, expected shortService"]);
   for (const type of ["(type 0x11)0x1", "(type 0x11)0x801", "(type 0x11)0x40000000"]) {
@@ -590,20 +615,21 @@ test("the one foreground service is WcSendService, shortService only, not export
       [`service dev.yw.app.WcSendService foreground service type is ${type}, expected shortService`]);
   }
   const typed = [...walletService(), `            A: ${NS}:foregroundServiceType(0x01010599)=(type 0x11)0x800`];
-  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...typed, ...wcSendService()] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...typed, ...wcSendService(), ...linkActivity()] }), "release"),
     ["service dev.yw.app.WalletService declares a foreground service type"]);
-  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService(), ...wcSendService({ exported: "true" })] }), "release"), [
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService(), ...wcSendService({ exported: "true" }), ...linkActivity()] }), "release"), [
     "exported component other than the launcher: service dev.yw.app.WcSendService",
-    "2 exported components, expected only the launcher",
+    "3 exported components, expected only the launcher and the wc: link Activity",
   ]);
-  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService()] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService(), ...linkActivity()] }), "release"),
     ["service dev.yw.app.WcSendService is in the manifest 0 times, expected once"]);
 });
 test("the component list is exact, each in its process, and only the launcher has an intent filter (2026-12-05 A4-6, spec/15 §7.4)", () => {
   assert.deepEqual(COMPONENT_LIST.map(([kind, name, process]) => `${kind} ${name} ${process ?? "main"}`), [
     "activity dev.yw.app.MainActivity main", "activity dev.yw.app.SecretActivity main", "activity dev.yw.app.ApprovalActivity main",
+    "activity dev.yw.app.QrScanActivity main",
     "activity dev.yw.app.BrowserActivity :browser", "service dev.yw.app.WalletService main", "service dev.yw.app.WcSendService main",
-  ]);
+  ].toSpliced(1, 0, "activity dev.yw.app.LinkActivity main"));
   const relay = [
     "          E: service (line=50)",
     `            A: ${NS}:name(0x01010003)="dev.yw.app.Relay" (Raw: "dev.yw.app.Relay")`,
@@ -613,25 +639,56 @@ test("the component list is exact, each in its process, and only the launcher ha
   const provider = relay.map((line) => line.replace("E: service", "E: provider").replaceAll("dev.yw.app.Relay", "androidx.startup.InitializationProvider"));
   assert.deepEqual(checkManifest(manifest({ others: [...OTHERS, ...provider] }), "release"),
     ["provider androidx.startup.InitializationProvider is not in the component list"]);
-  assert.deepEqual(checkManifest(manifest({ others: [...walletService(), ...wcSendService()] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ others: [...walletService(), ...wcSendService(), ...linkActivity()] }), "release"),
     ["activity dev.yw.app.BrowserActivity is in the manifest 0 times, expected once"]);
   assert.deepEqual(checkManifest(manifest({ others: [...OTHERS, ...walletService()] }), "release"),
     ["service dev.yw.app.WalletService is in the manifest 2 times, expected once"]);
-  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(null), ...walletService(), ...wcSendService()] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(null), ...walletService(), ...wcSendService(), ...linkActivity()] }), "release"),
     ["activity dev.yw.app.BrowserActivity runs in process (main), expected :browser"]);
-  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(":web"), ...walletService(), ...wcSendService()] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(":web"), ...walletService(), ...wcSendService(), ...linkActivity()] }), "release"),
     ["activity dev.yw.app.BrowserActivity runs in process :web, expected :browser"]);
-  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService({ process: ":browser" }), ...wcSendService()] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService({ process: ":browser" }), ...wcSendService(), ...linkActivity()] }), "release"),
     ["service dev.yw.app.WalletService runs in process :browser, expected (main)"]);
-  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService({ filter: true }), ...wcSendService()] }), "release"),
+  assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService({ filter: true }), ...wcSendService(), ...linkActivity()] }), "release"),
     ["service dev.yw.app.WalletService has an intent filter"]);
   const inProcess = manifest().replace("A: " + NS + ":name(0x01010003)=\"dev.yw.app.App\" (Raw: \"dev.yw.app.App\")",
     "A: " + NS + ":name(0x01010003)=\"dev.yw.app.App\" (Raw: \"dev.yw.app.App\")\n        A: " + NS + ":process(0x01010011)=\":x\" (Raw: \":x\")");
   assert.deepEqual(checkManifest(inProcess, "release"), ["application sets a process"]);
 });
 
+test("the wc: link Activity is exported but shipped off, with exactly its one filter (2026-12-11 A7-3, spec/15 §12.2)", () => {
+  const others = (options) => [...browserActivity(), ...walletService(), ...wcSendService(), ...linkActivity(options)];
+  assert.deepEqual(checkManifest(manifest({ others: others() }), "release"), []);
+  assert.deepEqual(checkManifest(manifest({ others: others({ enabled: "true" }) }), "release"),
+    ['dev.yw.app.LinkActivity enabled is not "false"']);
+  assert.deepEqual(checkManifest(manifest({ others: others({ enabled: null }) }), "release"),
+    ['dev.yw.app.LinkActivity enabled is not "false"']);
+  assert.deepEqual(checkManifest(manifest({ others: others({ affinity: "dev.yw.app" }) }), "release"),
+    ['dev.yw.app.LinkActivity taskAffinity is not ""']);
+  assert.deepEqual(checkManifest(manifest({ others: others({ recents: null, history: "false" }) }), "release"),
+    ['dev.yw.app.LinkActivity excludeFromRecents is not "true"', 'dev.yw.app.LinkActivity noHistory is not "true"']);
+  const filter = linkActivity().slice(7);
+  const host = [...filter, `                    A: ${NS}:host(0x01010028)="x" (Raw: "x")`];
+  assert.deepEqual(checkManifest(manifest({ others: others({ filter: host }) }), "release"),
+    ["dev.yw.app.LinkActivity filter data is not only the scheme wc"]);
+  const https = filter.map((line) => line.replace('"wc" (Raw: "wc")', '"https" (Raw: "https")'));
+  assert.deepEqual(checkManifest(manifest({ others: others({ filter: https }) }), "release"),
+    ["dev.yw.app.LinkActivity filter data is not only the scheme wc"]);
+  const send = filter.map((line) => line.replaceAll("android.intent.action.VIEW", "android.intent.action.SEND"));
+  assert.deepEqual(checkManifest(manifest({ others: others({ filter: send }) }), "release"),
+    ["dev.yw.app.LinkActivity filter actions android.intent.action.SEND"]);
+  const notBrowsable = filter.filter((line, index) => index !== 5 && index !== 6);
+  assert.deepEqual(checkManifest(manifest({ others: others({ filter: notBrowsable }) }), "release"),
+    ["dev.yw.app.LinkActivity filter categories android.intent.category.DEFAULT"]);
+  assert.deepEqual(checkManifest(manifest({ others: others({ filter: [...filter, ...filter] }) }), "release"),
+    ["dev.yw.app.LinkActivity has 2 intent filters and 0 other children, expected one filter"]);
+  const mime = [...filter.slice(0, 7), "                  E: data (line=89)", `                    A: ${NS}:mimeType(0x01010026)="text/plain" (Raw: "text/plain")`, ...filter.slice(7)];
+  assert.deepEqual(checkManifest(manifest({ others: others({ filter: mime }) }), "release"),
+    ["dev.yw.app.LinkActivity filter data is not only the scheme wc"]);
+});
+
 test("the window Activities are there once, out of the recent apps, with an affinity of their own (2026-11-28 A3-10, spec/15 §8.4)", () => {
-  const secret = windowActivity("dev.yw.app.SecretActivity");
+  const secret = [...windowActivity("dev.yw.app.SecretActivity"), ...windowActivity("dev.yw.app.QrScanActivity")];
   const approval = (options) => windowActivity("dev.yw.app.ApprovalActivity", options);
   assert.deepEqual(checkManifest(manifest({ windows: [...secret, ...approval()] }), "release"), []);
   assert.deepEqual(checkManifest(manifest({ windows: secret }), "release"),
@@ -646,7 +703,16 @@ test("the window Activities are there once, out of the recent apps, with an affi
     ["dev.yw.app.ApprovalActivity has no task affinity of its own"]);
   assert.deepEqual(checkManifest(manifest({ windows: [...secret, ...approval({ affinity: "dev.yw.app" })] }), "release"),
     ["dev.yw.app.ApprovalActivity has no task affinity of its own"]);
-  assert.deepEqual(WINDOW_ACTIVITIES, ["dev.yw.app.SecretActivity", "dev.yw.app.ApprovalActivity"]);
+  assert.deepEqual(WINDOW_ACTIVITIES, ["dev.yw.app.SecretActivity", "dev.yw.app.ApprovalActivity", "dev.yw.app.QrScanActivity"]);
+  // 2026-12-11 A7-3 (spec/15 §12.2 ④): the QR scanner is a window Activity too.
+  const scanner = (options) => windowActivity("dev.yw.app.QrScanActivity", options);
+  const others = [...windowActivity("dev.yw.app.SecretActivity"), ...approval()];
+  assert.deepEqual(checkManifest(manifest({ windows: others }), "release"),
+    ["dev.yw.app.QrScanActivity is in the manifest 0 times, expected once"]);
+  assert.deepEqual(checkManifest(manifest({ windows: [...others, ...scanner({ recents: "false" })] }), "release"),
+    ["dev.yw.app.QrScanActivity is not excluded from the recent apps"]);
+  assert.deepEqual(checkManifest(manifest({ windows: [...others, ...scanner({ affinity: "dev.yw.app" })] }), "release"),
+    ["dev.yw.app.QrScanActivity has no task affinity of its own"]);
 });
 
 test("extractNativeLibs, the WebView metrics opt-out and testOnly are checked (D28, spec/15 §13 5)", () => {

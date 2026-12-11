@@ -97,6 +97,12 @@ pub struct PlatformFlags {
     /// card's shortcut list (2026-11-28 A3-5b review, spec/15 §18 49: Android has none; the
     /// tooltips that name a key are swapped for key-free words, `crate::wording`).
     pub key_shortcuts: bool,
+    /// The `WalletConnect` panel's phone pairing inputs (2026-12-11 A7-3, spec/15 §12.2; Android
+    /// `true`, Windows `false`): `붙여넣기` (prefills only, never pairs at once), `QR 스캔` (the
+    /// camera), `직접 입력` (the app keyboard), the received link's line with `지우기`, and the other-app link switch,
+    /// instead of Windows' `클립보드에서 연결` (which pairs at once), the link edit and the image
+    /// file (spec/13 §6).
+    pub wc_phone_pairing: bool,
     /// The platform's words (2026-11-28 A3-5b): no flag, it narrows and widens nothing
     /// ([`Wording`]).
     pub wording: Wording,
@@ -114,6 +120,7 @@ impl PlatformFlags {
         seen_all: false,
         loopback_ai: true,
         key_shortcuts: true,
+        wc_phone_pairing: false,
         wording: Wording::Windows,
     };
 }
@@ -158,6 +165,7 @@ mod tests {
             seen_all,
             loopback_ai,
             key_shortcuts,
+            wc_phone_pairing,
             wording,
         } = PlatformFlags::WINDOWS;
         assert!(
@@ -176,6 +184,10 @@ mod tests {
         assert!(
             !seen_all,
             "spec/15 §18 4 is open: Windows does not apply it"
+        );
+        assert!(
+            !wc_phone_pairing,
+            "Windows keeps its clipboard, link edit and image file (spec/13 §6)"
         );
         assert_eq!(wording, Wording::Windows, "Windows keeps its words");
         assert_eq!(

@@ -262,6 +262,10 @@ const CATALOGUES: &[(&str, &[Entry])] = &[
     ),
     ("yw_engine::wallet::text", crate::wallet::text::ALL),
     (
+        "yw_engine::walletconnect::pairing::text",
+        crate::walletconnect::pairing::text::ALL,
+    ),
+    (
         "yw_engine::walletconnect::text",
         crate::walletconnect::text::ALL,
     ),

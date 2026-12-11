@@ -42,6 +42,12 @@ final class RelayFrame {
      * {@link #BOOKMARK_MAX} bytes, for the wallet's sealed bookmarks (Rust checks it again by the address bar's rules).
      */
     static final int BOOKMARK = 8;
+    /**
+     * A WalletConnect pairing link a page of the tab followed after a tap (2026-12-11 A7-3, spec/15 §12.2 ③): a
+     * {@code wc:} link of printable ASCII of at most {@link PairLink#UNITS_MAX} bytes. The main process holds it for Rust
+     * ({@link PairLink}), which only prefills the panel with it.
+     */
+    static final int WC_LINK = 9;
     /** {@code :browser}'s binder's frames from the main process. */
     static final int CONFIG = 21;
     static final int REPLY = 22;
@@ -181,6 +187,22 @@ final class RelayFrame {
         return url != null && url.length >= 1 && url.length <= BOOKMARK_MAX && printableAscii(url);
     }
 
+    /** A pairing link: {@code link} in {@link #text} (2026-12-11 A7-3). */
+    static RelayFrame wcLink(byte[] link) {
+        return new RelayFrame(WC_LINK, 0, 0, 0, 0, null, link, null, null);
+    }
+
+    /** Whether {@code link} can go in a {@link #WC_LINK}: a {@code wc:} link of {@link PairLink#shape}'s form. */
+    static boolean wcLinkShape(byte[] link) {
+        if (link == null || link.length > PairLink.UNITS_MAX || !printableAscii(link)) {
+            return false;
+        }
+        char[] units = PairLink.units(link);
+        boolean shape = PairLink.shape(java.nio.CharBuffer.wrap(units));
+        PairLink.wipe(units);
+        return shape;
+    }
+
     static RelayFrame config(int flags, byte[] modes, byte[] texts) {
         return new RelayFrame(CONFIG, 0, 0, 0, flags, null, null, modes, texts);
     }
@@ -211,7 +233,7 @@ final class RelayFrame {
 
     /** Whether {@code kind} is a frame {@code :browser} sends to the main process (HELLO is the service's own). */
     static boolean toMain(int kind) {
-        return kind >= COUNT && kind <= BOOKMARK;
+        return kind >= COUNT && kind <= WC_LINK;
     }
 
     /** Whether {@code kind} is a frame the main process sends to {@code :browser}. */
@@ -279,6 +301,18 @@ final class RelayFrame {
                 byte[] url = in.inline(length);
                 return bookmarkShape(url) ? bookmark(url) : null;
             }
+            case WC_LINK: {
+                int length = in.i32();
+                if (length < 4 || length > PairLink.UNITS_MAX) {
+                    return null;
+                }
+                byte[] link = in.inline(length);
+                if (wcLinkShape(link)) {
+                    return wcLink(link);
+                }
+                ClipText.wipe(link);
+                return null;
+            }
             case CONFIG: {
                 int flags = in.i32();
                 if ((flags & ~CONFIG_FLAGS) != 0) {
@@ -345,6 +379,7 @@ final class RelayFrame {
                 out.i32(gen);
                 return writeText(out, text);
             case BOOKMARK:
+            case WC_LINK:
                 out.i32(text.length);
                 out.inline(text);
                 return true;

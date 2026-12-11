@@ -493,6 +493,19 @@ mod tests {
             assert!(!ids.contains(&id), "{press:?} has a Windows control id");
             assert_eq!(press_of(id, &controls), None, "{press:?}");
         }
+        // 2026-12-11 (A7-3, spec/15 §12.2): and the phone's `WalletConnect` pairing inputs.
+        for press in [
+            yw_engine::cmd::WcPress::Paste,
+            yw_engine::cmd::WcPress::Scan,
+            yw_engine::cmd::WcPress::Type,
+            yw_engine::cmd::WcPress::Forget,
+            yw_engine::cmd::WcPress::LinksOn,
+            yw_engine::cmd::WcPress::LinksOff,
+        ] {
+            let id = id_of(Press::Wc(press));
+            assert!(!ids.contains(&id), "{press:?} has a Windows control id");
+            assert_eq!(press_of(id, &controls), None, "{press:?}");
+        }
         for id in ids {
             assert!(
                 !matches!(

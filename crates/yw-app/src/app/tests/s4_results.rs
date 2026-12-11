@@ -4887,7 +4887,7 @@ fn wallet_chains_on_made_up_code() {
 /// §11.4 S5-10): `timer_tail`, the window timer's tail after its `Tick` (`ApprovalSignal::TimerTail`;
 /// was the shell's `Step::TimerTail` arm); `toggle_ai_panel` and `hold_shown_ai_for_ack` above
 /// are reached through `ApprovalSignal::AiExpand`/`AiPaint` since, no longer from the shell.
-static WALLET_FNS: [(&str, &str); 1057] = [
+static WALLET_FNS: [(&str, &str); 1059] = [
     ("W3", "key"),
     ("W3", "set_mode"),
     ("W3", "passphrase_unverified"),
@@ -5983,6 +5983,9 @@ static WALLET_FNS: [(&str, &str); 1057] = [
     ("A7-2", "wc_hold"),
     ("A7-2", "wc_service_end"),
     ("A7-2", "wc_sending"),
+    // 2026-12-11 A7-3 (spec/15 §12.2): the Android pairing inputs' results (prefill only).
+    ("A7-3", "on_wc_note"),
+    ("A7-3", "wc_prefill"),
 ];
 
 /// The `self.` field names `body` reads or writes: the first segment of each `self.` chain that

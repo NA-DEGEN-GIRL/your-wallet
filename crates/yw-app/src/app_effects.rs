@@ -475,7 +475,9 @@ impl App {
             // it only with `Services::in_app_browser`, which Windows leaves off. Nothing to do.
             // 2026-12-11 (A7-2, spec/15 §12.1): the short foreground service is Android's too; the
             // wallet emits it only with `WcPlatform::front_only`, which Windows leaves off.
-            Effect::OpenBrowser { .. } | Effect::WcService { .. } => None,
+            // 2026-12-11 (A7-3, spec/15 §12.2): the phone's pairing inputs are Android's; the
+            // wallet emits them only for `WcPlatform::front_only` too.
+            Effect::OpenBrowser { .. } | Effect::WcService { .. } | Effect::WcAsk(_) => None,
             // S4 P4: the main window's own work (module doc).
             Effect::Reveal(target) => {
                 self.reveal_id(match target {

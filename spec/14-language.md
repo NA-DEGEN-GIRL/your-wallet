@@ -1493,6 +1493,8 @@
 | BOOKMARK_SENT | 지갑으로 보냈습니다. 넣었는지는 지갑 화면에 나옵니다. | Sent to the wallet. The wallet's screen says whether it was added. |
 | BOOKMARK_NONE | https 주소의 페이지만 북마크에 넣을 수 있습니다. | Only a page with an https address can be bookmarked. |
 | BOOKMARK_FAILED | 지갑에 보내지 못했습니다. 잠시 뒤 다시 하세요. | Could not send it to the wallet. Try again in a moment. |
+| WC_SENT | WalletConnect 연결 주소를 지갑에 보냈습니다. 지갑 화면에서 확인하고 '연결'을 눌러야 연결됩니다. | Sent the WalletConnect link to the wallet. Check it on the wallet's screen; nothing connects until you press 'Connect'. |
+| WC_FAILED | WalletConnect 연결 주소를 지갑에 보내지 못했습니다. | Could not send the WalletConnect link to the wallet. |
 
 <!-- catalogue: yw_engine::btc::text -->
 
@@ -4209,6 +4211,51 @@
 | T_ALT_PASS_RECEIVE | 확인되지 않은 passphrase로 연 지갑에서는 받기를 쓸 수 없습니다. 잠그고 passphrase를 다시 입력하세요. | Receiving is not available in a wallet opened with an unverified passphrase. Lock and enter the passphrase again. |
 | T_WER_UNPROTECTED | Windows 오류 보고(WER) 제외 등록에 실패했습니다. 이 앱이 비정상 종료되면 메모리 덤프가 남을 수 있고, 덤프에는 잠금 해제 중인 지갑 키가 들어 있을 수 있습니다. | Excluding this app from Windows Error Reporting (WER) failed. If the app crashes, a memory dump may be left, and the dump may contain wallet keys of the unlocked session. |
 | T_EXT_MISSING | 확장 폴더를 찾지 못했습니다. 설치 프로그램(install.cmd)을 다시 실행하면 앱 폴더 안에 extension 폴더가 만들어집니다. | The extension folder was not found. Running the installer (install.cmd) again creates the extension folder inside the app folder. |
+
+<!-- catalogue: yw_engine::walletconnect::pairing::text -->
+
+| 이름 | 한국어 | English |
+|---|---|---|
+| STEP_1 | 1. dApp의 WalletConnect 창에서 '링크 복사'를 누르거나 QR을 띄웁니다. | 1. Press 'Copy link' in the dApp's WalletConnect window, or show its QR code. |
+| STEP_2 | 2. 아래 방법 하나로 연결 주소를 받은 뒤, 확인하고 '연결'을 누릅니다. 받기만 해서는 연결되지 않습니다. | 2. Get the link with one of the ways below, check it, then press 'Connect'. Getting it alone connects nothing. |
+| PASTE | 붙여넣기 | Paste |
+| SCAN | QR 스캔 | Scan QR |
+| TYPE | 직접 입력 | Type it |
+| FORGET | 지우기 | Clear |
+| HELD | 받은 연결 주소 | Link received |
+| HELD_NONE | 없음 | None |
+| HELD_LINE | {0}자 · {1} | {0} characters · {1} |
+| FROM_PASTE | 붙여넣기 | pasted |
+| FROM_TYPED | 직접 입력 | typed |
+| FROM_BROWSER | 앱 내 브라우저의 페이지 | a page of the in-app browser |
+| FROM_OTHER_APP | 다른 앱이 열었습니다 | Another app opened it |
+| FROM_CAMERA | QR 스캔 | QR scan |
+| RECEIVED | 연결 주소를 받았습니다. 연결하려면 '연결'을 누르세요. 받기만 해서는 연결되지 않습니다. | Link received. Press 'Connect' to connect. Receiving it alone connects nothing. |
+| RECEIVED_OTHER_APP | 다른 앱이 열었습니다. 이 연결을 직접 시작한 것이 맞을 때만 '연결'을 누르세요. 받기만 해서는 연결되지 않습니다. | Another app opened it. Press 'Connect' only if you started this connection yourself. Receiving it alone connects nothing. |
+| RECEIVED_BROWSER | 앱 내 브라우저의 페이지가 연결 주소를 보냈습니다. 이 연결을 직접 시작한 것이 맞을 때만 '연결'을 누르세요. | A page of the in-app browser sent a link. Press 'Connect' only if you started this connection yourself. |
+| FORGOTTEN | 받은 연결 주소를 지웠습니다. | The received link was cleared. |
+| PASTE_EMPTY | 클립보드에 텍스트가 없습니다. dApp에서 '링크 복사'를 누른 뒤 다시 누르세요. | There is no text on the clipboard. Press 'Copy link' in the dApp, then press again. |
+| PASTE_NOT_LINK | 클립보드의 텍스트가 WalletConnect 연결 주소(wc:)가 아닙니다. 클립보드는 비웠습니다. | The text on the clipboard is not a WalletConnect link (wc:). The clipboard was emptied. |
+| PASTE_CLEARED | 클립보드는 읽은 뒤 비웠습니다. | The clipboard was emptied after reading. |
+| NOT_LINK | 받은 텍스트가 WalletConnect 연결 주소(wc:)가 아닙니다. | The text received is not a WalletConnect link (wc:). |
+| TOO_LONG | 연결 주소가 너무 깁니다(2,048자 넘음). | The link is too long (over 2,048 characters). |
+| REFUSED | 연결 주소를 받지 못했습니다. 이 화면이 앞에 있을 때 다시 누르세요. | The link could not be received. Press again while this screen is in front. |
+| LINKS_TITLE | 다른 앱의 wc: 링크 | wc: links from other apps |
+| LINKS_HELP | 켜면 다른 앱(브라우저 등)이 wc: 링크로 이 앱을 열 수 있습니다. 어느 앱이든 그런 링크를 보낼 수 있으므로, 받은 주소는 미리 채워지기만 하고 '연결'을 눌러야 연결됩니다. 쓰지 않으면 꺼 두세요. | When on, other apps (a browser, for example) can open this app with a wc: link. Any app can send such a link, so the link is only filled in, and nothing connects until you press 'Connect'. Leave it off when you do not use it. |
+| LINKS_ON | 켜짐 | On |
+| LINKS_OFF | 꺼짐 | Off |
+| LINKS_UNKNOWN | 알 수 없음 | Unknown |
+| TURN_ON | 켜기 | Turn on |
+| TURN_OFF | 끄기 | Turn off |
+| CONNECTED_GO_BACK | 연결을 승인했습니다. dApp으로 돌아가세요. 아래 WalletConnect 세션 카드에서 확인할 수 있습니다. | Connection approved. Go back to the dApp. See the WalletConnect session card below. |
+| SCAN_TITLE | WalletConnect QR 스캔 | Scan a WalletConnect QR code |
+| SCAN_HELP | dApp의 WalletConnect QR을 비추세요. 폰을 QR과 나란히, QR이 화면을 거의 채울 만큼 가까이 드세요. 이 화면은 캡처되지 않고 카메라 영상은 저장하지 않습니다. 읽은 주소는 미리 채워지기만 합니다. | Point the camera at the dApp's WalletConnect QR code. Hold the phone square to the code and close enough that it nearly fills the screen. This screen cannot be captured and no camera image is kept. The link read is only filled in. |
+| SCAN_CANCEL | 취소 | Cancel |
+| CAMERA_DENIED | 카메라 권한이 없어 QR을 읽을 수 없습니다. 권한은 'QR 스캔'을 누를 때만 묻습니다. 대신 붙여넣기를 쓸 수 있습니다. | Without the camera permission the QR code cannot be read. It is asked only when you press 'Scan QR'. You can paste instead. |
+| NO_CAMERA | 카메라를 열 수 없습니다. 대신 붙여넣기를 쓰세요. | The camera cannot be opened. Paste instead. |
+| SCAN_FAILED | QR 스캔 창을 열지 못했습니다. 다시 누르세요. | The QR scanner could not be opened. Press again. |
+| SCAN_NOT_FOUND | 2분 동안 WalletConnect QR을 읽지 못해 스캔을 끝냈습니다. 폰을 QR과 나란히 들고 다시 하거나 붙여넣기를 쓰세요. | No WalletConnect QR code was read in 2 minutes, so the scan ended. Hold the phone square to the code and try again, or paste. |
+| TYPE_TITLE | 연결 주소 (wc:…) | Link (wc:…) |
 
 <!-- catalogue: yw_engine::walletconnect::text -->
 

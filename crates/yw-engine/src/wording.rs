@@ -1045,6 +1045,7 @@ mod tests {
         seen_all: true,
         loopback_ai: false,
         key_shortcuts: false,
+        wc_phone_pairing: true,
         wording: Wording::Android,
     };
 

@@ -169,6 +169,111 @@ final class RelayTests {
                 && !RelayFrame.toBrowser(RelayFrame.MESSAGE), "to the browser");
     }
 
+    /**
+     * 2026-12-11 A7-3 (spec/15 §12.2): a pairing link's shape, the held link (once, wiped, newest only, gone after
+     * HOLD_MS), the browser's rate, the inputs Rust decodes (no link in any) and the WC_LINK frame.
+     */
+    static void pairing() {
+        String link = "wc:7f6e504bfad60b485450578e05678ed3e8e8c4751d3c6160be17160d63ec90f9@2?relay-protocol=irn"
+                + "&symKey=587d5484ce2a2a6ee3ba1962fdd7e8588e06200c46823bd18fbd67def96ad303";
+        check(PairLink.UNITS_MAX == 2_048, "yw-engine walletconnect::pairing::LINK_UNITS_MAX");
+        check(PairLink.shape(link) && PairLink.shape("WC:a") && PairLink.shape("wc:" + "a".repeat(2_045)), "links");
+        String[] refused = {
+            null, "", "wc:", "wc", "https://example.com/", "wc:a b", "wc:é", "wc:a\u0000", " wc:a",
+            "wc:" + "a".repeat(2_046), "wcx:a", "intent://x",
+        };
+        for (String text : refused) {
+            check(!PairLink.shape(text), "refused: " + (text == null ? "null" : text.length()));
+        }
+        PairLink.Inbox inbox = new PairLink.Inbox();
+        check(!inbox.offer("https://x", 0) && !inbox.holds(), "no shape, nothing held");
+        check(inbox.offer("wc:old", 0) && inbox.offer(link, 10) && inbox.holds(), "the newer one replaces it");
+        byte[] taken = inbox.take(10 + PairLink.HOLD_MS - 1);
+        check(Arrays.equals(taken, ClipText.utf16le(link)), "taken as UTF-16LE");
+        check(inbox.take(20) == null && !inbox.holds(), "taken once");
+        inbox.offer(link, 100);
+        check(inbox.take(100 + PairLink.HOLD_MS) == null, "gone after HOLD_MS");
+        inbox.offer(link, 100);
+        check(inbox.take(99) == null, "a clock that went back takes nothing");
+        inbox.offer(link, 100);
+        inbox.wipe();
+        check(!inbox.holds() && inbox.take(100) == null, "wiped");
+        check(PairLink.browserDue(-1, 0) && !PairLink.browserDue(0, 999) && PairLink.browserDue(0, 1_000)
+                && !PairLink.browserDue(5, 4), "one browser link a second");
+        char[] units = PairLink.units(ascii("wc:a"));
+        check(new String(units).equals("wc:a"), "units");
+        PairLink.wipe(units);
+        check(Arrays.equals(units, new char[4]), "units wiped");
+        check("{\"t\":\"wc_offer\",\"from\":\"app\"}".equals(new String(UiWire.wcOffer("app"), StandardCharsets.UTF_8))
+                && "{\"t\":\"wc_offer\",\"from\":\"browser\"}".equals(new String(UiWire.wcOffer("browser"),
+                        StandardCharsets.UTF_8))
+                && UiWire.wcOffer("paste") == null && UiWire.wcOffer(null) == null, "wc_offer");
+        check("{\"t\":\"wc_got\",\"id\":7}".equals(new String(UiWire.wcGot(7), StandardCharsets.UTF_8)), "wc_got");
+        check("{\"t\":\"wc_links\",\"on\":true}".equals(new String(UiWire.wcLinks(true), StandardCharsets.UTF_8)),
+                "wc_links");
+        RelayFrame sent = roundTrip(RelayFrame.wcLink(ascii(link)));
+        check(sent != null && sent.kind == RelayFrame.WC_LINK && link.equals(new String(sent.text,
+                StandardCharsets.US_ASCII)), "WC_LINK round trip");
+        check(RelayFrame.toMain(RelayFrame.WC_LINK) && !RelayFrame.toBrowser(RelayFrame.WC_LINK), ":browser to main");
+        byte[] https = ascii("https://example.com/");
+        check(RelayFrame.read(RelayFrame.WC_LINK, tape(https.length, https)) == null, "WC_LINK: no link");
+        byte[] longer = ascii("wc:" + "a".repeat(2_046));
+        check(RelayFrame.read(RelayFrame.WC_LINK, tape(longer.length, longer)) == null, "WC_LINK: too long");
+        byte[] spaced = ascii("wc:a b");
+        check(RelayFrame.read(RelayFrame.WC_LINK, tape(spaced.length, spaced)) == null, "WC_LINK: a space");
+        check(!RelayFrame.wcLinkShape(null) && RelayFrame.wcLinkShape(ascii("wc:a")), "WC_LINK shape");
+    }
+
+    /**
+     * 2026-12-11 A7-3 (spec/15 §12.2 ④): the scanner's frame size choice, the Y plane copied by rowStride and
+     * pixelStride after its little-endian size, the bounds, and the scanner inputs Rust decodes (no pixel in any).
+     */
+    static void qrFrames() {
+        check(QrFrame.pick(new int[] {1920, 1280, 640, 320}, new int[] {1080, 720, 480, 240}) == 1, "1280 x 720");
+        check(QrFrame.pick(new int[] {1920, 800, 320}, new int[] {1080, 600, 240}) == 1, "the largest within 1280 x 720");
+        check(QrFrame.pick(new int[] {1920, 1600, 320}, new int[] {1080, 1200, 240}) == 1,
+                "nothing good within: the smallest above");
+        check(QrFrame.pick(new int[] {320}, new int[] {240}) == 0, "only a small one");
+        check(QrFrame.pick(new int[] {4000, 32}, new int[] {3000, 32}) == -1, "none in bounds");
+        // A 64 x 64 plane with 160-byte rows and a 2-byte pixel stride.
+        byte[] plane = new byte[160 * 63 + 2 * 63 + 1];
+        for (int row = 0; row < 64; row++) {
+            for (int x = 0; x < 64; x++) {
+                int at = row * 160 + x * 2;
+                if (at < plane.length) {
+                    plane[at] = (byte) (row + x);
+                }
+            }
+        }
+        byte[] frame = QrFrame.copy(java.nio.ByteBuffer.wrap(plane), 64, 64, 160, 2);
+        check(frame != null && frame.length == 4 + 64 * 64 && frame[0] == 64 && frame[1] == 0 && frame[2] == 64
+                && frame[3] == 0, "size first, little-endian");
+        boolean same = true;
+        for (int row = 0; row < 64 && frame != null; row++) {
+            for (int x = 0; x < 64; x++) {
+                same &= frame[4 + row * 64 + x] == (byte) (row + x);
+            }
+        }
+        check(same, "every luma byte by its strides");
+        byte[] packed = new byte[64 * 64];
+        Arrays.fill(packed, (byte) 7);
+        java.nio.ByteBuffer moved = java.nio.ByteBuffer.wrap(packed);
+        moved.position(100);
+        byte[] dense = QrFrame.copy(moved, 64, 64, 64, 1);
+        check(dense != null && dense[4] == 7 && dense[4 + 64 * 64 - 1] == 7 && moved.position() == 100,
+                "pixel stride 1, the plane's position kept");
+        check(QrFrame.copy(java.nio.ByteBuffer.wrap(new byte[64 * 64 - 1]), 64, 64, 64, 1) == null, "a short plane");
+        check(QrFrame.copy(java.nio.ByteBuffer.wrap(new byte[63 * 64]), 63, 64, 63, 1) == null, "a side below 64");
+        check(QrFrame.copy(java.nio.ByteBuffer.wrap(new byte[64 * 64]), 64, 64, 32, 1) == null, "a row stride too small");
+        check("{\"t\":\"q_ready\",\"serial\":2199023255553,\"win\":1,\"secure\":true}".equals(
+                new String(UiWire.scanReady(2199023255553L, 1, true), StandardCharsets.UTF_8)), "q_ready");
+        check("{\"t\":\"q_got\",\"win\":1,\"id\":9}".equals(new String(UiWire.scanGot(1, 9), StandardCharsets.UTF_8)),
+                "q_got");
+        check("{\"t\":\"q_end\",\"serial\":5,\"win\":0,\"why\":\"denied\"}".equals(
+                new String(UiWire.scanEnd(5, 0, "denied"), StandardCharsets.UTF_8)) && UiWire.scanEnd(5, 0, "x") == null,
+                "q_end");
+    }
+
     /** One form per size: up to INLINE_MAX inline, above it shared, and each limit exactly. */
     static void codecForms() {
         byte[] origin = ascii("https://example.com");

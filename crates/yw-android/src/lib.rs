@@ -77,6 +77,10 @@
 //! socket over the broker's socket lane, yw-engine's RFC 6455 framing over Java's TLS bytes, and
 //! the `WcPlatform` with the Verify client and Java's P-256 check), handed to the wallet by the
 //! shell.
+//!
+//! 2026-12-11 A7-3 (spec/15 §12.2): [`pairing`], the `WalletConnect` pairing inputs' shell half
+//! (the main screen's paste, a link another app or the in-app browser handed to Java, each the
+//! answer of a hand-over id, never `call`'s JSON); they only prefill.
 
 pub mod approval_host;
 pub mod approval_input;
@@ -100,7 +104,9 @@ pub mod io_request;
 pub mod jni_table;
 pub mod kdf_gate;
 pub mod log_file;
+pub mod pairing;
 pub mod presentation;
+pub mod qr_scan;
 pub mod sealed_files;
 pub mod secret_host;
 pub mod secret_keys;

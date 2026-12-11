@@ -708,16 +708,20 @@ fn only_reject_acts_by_accessibility() {
 
 /// 2026-12-04 A5-6 (spec/15 §9.4): the clipboard is read and emptied only in
 /// `SecretActivity.paste`, which answers by `Native.ioComplete` (never `Native.call`); the main
-/// screen's copy only writes non-secret text. No other file reads or clears it.
+/// screen's copy only writes non-secret text. No other file reads or clears it. 2026-12-11 A7-3
+/// (spec/15 §12.2 ①): and in `Screen.pastePairing`, the `WalletConnect` panel's `붙여넣기`, which
+/// answers its hand-over id the same way.
 #[test]
 fn the_clipboard_is_read_only_by_the_paste() {
     let mut reads = Vec::new();
     for (name, lines) in java_sources() {
         let mut in_paste = false;
         for line in &lines {
-            if line.starts_with("void paste(long id) {") {
+            if line.starts_with("void paste(long id) {")
+                || line.starts_with("private static void pastePairing(long id) {")
+            {
                 in_paste = true;
-            } else if in_paste && line.starts_with("private void ") {
+            } else if in_paste && (line.starts_with("private ") || line.starts_with("static ")) {
                 in_paste = false;
             }
             for word in [
@@ -739,6 +743,9 @@ fn the_clipboard_is_read_only_by_the_paste() {
     assert_eq!(
         reads,
         [
+            "Screen.java: true: ClipData clip = clipboard.getPrimaryClip();",
+            "Screen.java: true: CharSequence text = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;",
+            "Screen.java: true: clipboard.clearPrimaryClip();",
             "SecretActivity.java: true: ClipData clip = clipboard.getPrimaryClip();",
             "SecretActivity.java: true: CharSequence text = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;",
             "SecretActivity.java: true: clipboard.clearPrimaryClip();",
@@ -959,4 +966,51 @@ fn the_relay_socket_checks_the_host_name() {
             }
         }
     }
+}
+
+/// 2026-12-11 A7-3 (spec/15 §12.2 ②, §18 68): the other-app `wc:` link Activity is turned on or
+/// off only by `Screen.setLinks` (Rust's `wc_links` frame, the panel's switch), for that one
+/// component; it reads only the intent's action and data (no extra, clip or stream), hands the link
+/// only to `Screen.offerPairing` (never `Native` or `Screen.send`, so never `call`'s JSON) and
+/// finishes; and no Java code sends a pairing link through `call`: `UiWire`'s pairing inputs carry
+/// only a word, an id or a state.
+#[test]
+fn the_link_activity_only_hands_a_link_over() {
+    let mut switches = Vec::new();
+    let mut link_activity = Vec::new();
+    for (name, lines) in java_sources() {
+        for line in &lines {
+            if line.contains("ComponentEnabledSetting") {
+                switches.push(format!("{name}: {line}"));
+            }
+            if name == "LinkActivity.java" {
+                link_activity.push(line.clone());
+            }
+        }
+    }
+    assert_eq!(
+        switches,
+        [
+            "Screen.java: app.getPackageManager().setComponentEnabledSetting(new ComponentName(app, LinkActivity.class),",
+            "Screen.java: on = app.getPackageManager().getComponentEnabledSetting(new ComponentName(app, LinkActivity.class))",
+        ]
+    );
+    let code = link_activity.join("\n");
+    for banned in [
+        "Native.",
+        "Screen.send",
+        "getExtras",
+        "getStringExtra",
+        "getClipData",
+        "EXTRA_",
+        "getParcelable",
+        "ContentResolver",
+        "openInputStream",
+    ] {
+        assert!(!code.contains(banned), "LinkActivity names {banned}");
+    }
+    assert_eq!(code.matches("Screen.offerPairing(").count(), 1);
+    assert_eq!(code.matches("finish();").count(), 1);
+    assert!(code.contains("Intent.ACTION_VIEW.equals(intent.getAction())"));
+    assert!(code.contains("\"wc\".equals(intent.getData().getScheme())"));
 }

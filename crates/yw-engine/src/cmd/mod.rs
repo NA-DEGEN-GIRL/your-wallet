@@ -157,7 +157,7 @@ pub use shell::{ClipNote, MainStep, PlatformNote};
 pub use sidecar::SidecarPress;
 pub use sites::SitesPress;
 pub use sol::{SolPress, SolScanAction};
-pub use wc::WcPress;
+pub use wc::{WcNote, WcPress};
 pub use yubikey::{YkConnectPress, YkManagePress, YkPress};
 pub use zec::ZecPress;
 
@@ -298,6 +298,10 @@ pub enum Cmd {
     /// Windows shell sends one, and the wallet does nothing with one unless
     /// `Services::in_app_browser`).
     Browser(BrowserStep),
+    /// The Android pairing inputs' results (2026-12-11 A7-3, spec/15 §12.2; Android only: no
+    /// Windows shell sends one). A link only prefills the `WalletConnect` panel; it is wiped on
+    /// drop and its `Debug` is its length.
+    Wc(WcNote),
 }
 
 /// An in-app browser step of the shell (2026-12-07 A4-11). `Debug` prints the URL's length only.
@@ -418,6 +422,7 @@ impl fmt::Debug for Cmd {
                 .field(deleted)
                 .finish(),
             Self::Browser(step) => formatter.debug_tuple("Browser").field(step).finish(),
+            Self::Wc(note) => formatter.debug_tuple("Wc").field(note).finish(),
         }
     }
 }

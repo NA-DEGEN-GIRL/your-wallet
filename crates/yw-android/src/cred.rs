@@ -41,6 +41,12 @@
 //!   opens, and a secret window's open closes the credential window first (spec/15 D27's rule for
 //!   the approval window: nothing opens over a typing finger).
 //!
+//! - **The pairing link** (2026-12-11 A7-3, spec/15 §12.2): the `WalletConnect` panel's
+//!   `직접 입력` opens the same window for the pairing link ([`CredHost::ask_pairing`], the URL
+//!   keyboard, at most 2 048 units). Its text is no credential edit's: `확인` (or Enter) hands it to
+//!   the shell ([`CredHost::take_typed`]), which passes it to the wallet as a prefill, and any
+//!   other close wipes it; it is kept only while the panel draws `직접 입력`.
+//!
 //! No frame, log line or `Debug` here carries a field's text (the `Debug` of [`CredHost`] counts
 //! units). Platform-neutral (no `unsafe`): the gate's Windows build tests it.
 #![forbid(unsafe_code)]
@@ -49,6 +55,7 @@ use core::fmt;
 
 use yw_core::lang::Lang;
 use yw_core::secret::Zeroizing;
+use yw_engine::cmd::{Press, WcPress};
 use yw_engine::form::{CredField, CredSource};
 use yw_engine::logging;
 use yw_engine::protection::{Band, DeviceFacts, with_cover};
@@ -56,6 +63,7 @@ use yw_engine::screen::model::{Act, CtlKind};
 use yw_engine::secret::input::SecretButton;
 use yw_engine::secret::text;
 use yw_engine::secure_field::{Charset, SecretField};
+use yw_engine::walletconnect::pairing::{LINK_UNITS_MAX, text as pairing_text};
 use yw_engine::wire::Drawn;
 use yw_json::{Number, Object, Value};
 
@@ -80,11 +88,37 @@ const DOT: u16 = 0x25CF;
 const BACKSPACE: u16 = 0x08;
 const ENTER: u16 = 0x0D;
 
+/// What a credential window types into (2026-12-11 A7-3): one of the credential edits, or the
+/// `WalletConnect` pairing link (module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Key {
+    Field(CredField),
+    Pairing,
+}
+
+impl Key {
+    /// The most units the window takes.
+    const fn cap(self) -> usize {
+        match self {
+            Self::Field(field) => field.cap(),
+            Self::Pairing => LINK_UNITS_MAX,
+        }
+    }
+
+    /// The window's title.
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Field(field) => field.label(lang),
+            Self::Pairing => pairing_text::TYPE_TITLE.get(lang),
+        }
+    }
+}
+
 /// The window asked of Java, waiting for its ready answer.
 #[derive(Clone, Copy, Debug)]
 struct Asked {
     serial: u64,
-    field: CredField,
+    field: Key,
     lang: Lang,
     at_ms: u64,
 }
@@ -92,7 +126,7 @@ struct Asked {
 /// The open window.
 struct OpenWin {
     serial: u64,
-    field: CredField,
+    field: Key,
     win: u32,
     lang: Lang,
     bands: Vec<Band>,
@@ -118,7 +152,7 @@ impl OpenWin {
 
 /// One field's text.
 struct Buffer {
-    field: CredField,
+    field: Key,
     text: SecretField,
 }
 
@@ -131,6 +165,8 @@ pub struct CredHost {
     last_win: u32,
     /// The control list of the last model drawn ([`same_controls`]; `None` before the first).
     controls: Option<Vec<(Act, CtlKind)>>,
+    /// The pairing link `확인` handed over, until the shell takes it (2026-12-11 A7-3).
+    typed: Option<Zeroizing<Vec<u16>>>,
 }
 
 /// Fields and unit counts, the windows' serials: never a text.
@@ -154,6 +190,7 @@ impl fmt::Debug for CredHost {
             .field("last_serial", &self.last_serial)
             .field("last_win", &self.last_win)
             .field("controls", &self.controls.as_ref().map(Vec::len))
+            .field("typed", &self.typed.as_ref().map(|units| units.len()))
             .finish()
     }
 }
@@ -167,7 +204,7 @@ impl Default for CredHost {
 /// The text of a field for a press: a wiped copy, empty when the field holds nothing.
 impl CredSource for CredHost {
     fn units(&self, field: CredField) -> Zeroizing<Vec<u16>> {
-        self.buffer(field).map_or_else(
+        self.buffer(Key::Field(field)).map_or_else(
             || Zeroizing::new(Vec::new()),
             |text| text.render_utf16(false),
         )
@@ -185,6 +222,7 @@ impl CredHost {
             last_serial: SERIAL_BASE,
             last_win: 0,
             controls: None,
+            typed: None,
         }
     }
 
@@ -203,6 +241,19 @@ impl CredHost {
     /// The field whose window is asked or open (tests).
     #[must_use]
     pub fn window_field(&self) -> Option<CredField> {
+        match self.window_key()? {
+            Key::Field(field) => Some(field),
+            Key::Pairing => None,
+        }
+    }
+
+    /// Whether the pairing link's window is asked or open (2026-12-11 A7-3; tests).
+    #[must_use]
+    pub fn pairing_window(&self) -> bool {
+        self.window_key() == Some(Key::Pairing)
+    }
+
+    fn window_key(&self) -> Option<Key> {
         self.open
             .as_ref()
             .map(|open| open.field)
@@ -212,17 +263,22 @@ impl CredHost {
     /// How many units `field` holds (0: none).
     #[must_use]
     pub fn len(&self, field: CredField) -> usize {
-        self.buffer(field).map_or(0, SecretField::len)
+        self.buffer(Key::Field(field)).map_or(0, SecretField::len)
     }
 
-    fn buffer(&self, field: CredField) -> Option<&SecretField> {
+    /// The pairing link `확인` handed over (2026-12-11 A7-3, module doc), taken once.
+    pub fn take_typed(&mut self) -> Option<Zeroizing<Vec<u16>>> {
+        self.typed.take()
+    }
+
+    fn buffer(&self, field: Key) -> Option<&SecretField> {
         self.buffers
             .iter()
             .find(|buffer| buffer.field == field)
             .map(|buffer| &buffer.text)
     }
 
-    fn buffer_mut(&mut self, field: CredField) -> Option<&mut SecretField> {
+    fn buffer_mut(&mut self, field: Key) -> Option<&mut SecretField> {
         self.buffers
             .iter_mut()
             .find(|buffer| buffer.field == field)
@@ -234,6 +290,22 @@ impl CredHost {
     pub fn ask(
         &mut self,
         field: CredField,
+        limit: usize,
+        lang: Lang,
+        now_ms: u64,
+        frames: &mut Vec<Vec<u8>>,
+    ) {
+        self.ask_key(Key::Field(field), limit, lang, now_ms, frames);
+    }
+
+    /// Asks Java for the pairing link's window (2026-12-11 A7-3, module doc), as [`Self::ask`].
+    pub fn ask_pairing(&mut self, lang: Lang, now_ms: u64, frames: &mut Vec<Vec<u8>>) {
+        self.ask_key(Key::Pairing, LINK_UNITS_MAX, lang, now_ms, frames);
+    }
+
+    fn ask_key(
+        &mut self,
+        field: Key,
         limit: usize,
         lang: Lang,
         now_ms: u64,
@@ -257,7 +329,8 @@ impl CredHost {
         frames.push(secret_wire::open_frame(serial));
     }
 
-    /// Closes the asked or open window (its text stays in the buffer).
+    /// Closes the asked or open window (its text stays in the buffer; 2026-12-11 A7-3: but the
+    /// pairing link's, which is wiped unless `확인` handed it over first).
     pub fn close(&mut self, frames: &mut Vec<Vec<u8>>) {
         if let Some(asked) = self.asked.take() {
             frames.push(secret_wire::close_frame(asked.serial));
@@ -265,6 +338,13 @@ impl CredHost {
         if let Some(open) = self.open.take() {
             frames.push(secret_wire::close_frame(open.serial));
         }
+        self.buffers.retain_mut(|buffer| {
+            let keep = buffer.field != Key::Pairing;
+            if !keep {
+                buffer.text.clear();
+            }
+            keep
+        });
     }
 
     /// Wipes every buffer and closes the window (the lock, the background).
@@ -274,15 +354,20 @@ impl CredHost {
             buffer.text.clear();
         }
         self.buffers.clear();
+        self.typed = None;
     }
 
     /// `Effect::ClearCred`: wipes `field`'s buffer; its open window shows the empty field, and
     /// the drawn edits of `drawn` show no dot.
     pub fn clear(&mut self, field: CredField, drawn: Option<&Drawn>, frames: &mut Vec<Vec<u8>>) {
-        if let Some(text) = self.buffer_mut(field) {
+        if let Some(text) = self.buffer_mut(Key::Field(field)) {
             text.clear();
         }
-        if self.open.as_ref().is_some_and(|open| open.field == field) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.field == Key::Field(field))
+        {
             self.push_model(frames);
         }
         if let Some(drawn) = drawn {
@@ -303,9 +388,18 @@ impl CredHost {
             .as_ref()
             .is_some_and(|last| !same_controls(last, &controls));
         self.controls = Some(controls);
-        let shown =
-            |field: CredField| !rebuilt && drawn.slots_of(Act::Cred(field)).next().is_some();
-        if self.window_field().is_some_and(|field| !shown(field)) {
+        // 2026-12-11 A7-3: the pairing link's window stays while the panel draws `직접 입력`.
+        let shown = |field: Key| {
+            !rebuilt
+                && match field {
+                    Key::Field(field) => drawn.slots_of(Act::Cred(field)).next().is_some(),
+                    Key::Pairing => drawn
+                        .slots_of(Act::Press(Press::Wc(WcPress::Type)))
+                        .next()
+                        .is_some(),
+                }
+        };
+        if self.window_key().is_some_and(|field| !shown(field)) {
             self.close(frames);
         }
         self.buffers.retain_mut(|buffer| {
@@ -505,12 +599,18 @@ impl CredHost {
             (Control::Button(SecretButton::Reveal(_)), Edge::Up | Edge::Out) => {
                 open.revealing = false;
             }
+            // 2026-12-11 A7-3: the pairing link's `확인` hands it over first (module doc).
+            (Control::Button(SecretButton::Primary), Edge::Up) if field == Key::Pairing => {
+                self.hand_typed();
+                self.close(frames);
+                return false;
+            }
             (Control::Button(SecretButton::Primary | SecretButton::Cancel), Edge::Up) => {
                 self.close(frames);
                 return false;
             }
             (Control::Button(SecretButton::ClearAll), Edge::Up) => {
-                let changed = self.len(field) > 0;
+                let changed = self.buffer(field).is_some_and(|text| !text.is_empty());
                 if let Some(text) = self.buffer_mut(field) {
                     text.clear();
                 }
@@ -535,6 +635,9 @@ impl CredHost {
         let field = open.field;
         let changed = match event.unit {
             ENTER => {
+                if field == Key::Pairing {
+                    self.hand_typed();
+                }
                 self.close(frames);
                 return false;
             }
@@ -549,6 +652,18 @@ impl CredHost {
         };
         self.push_model(frames);
         changed
+    }
+
+    /// The pairing link's text, handed over for the shell to take (2026-12-11 A7-3); an empty
+    /// field hands nothing.
+    fn hand_typed(&mut self) {
+        let units = self
+            .buffer(Key::Pairing)
+            .map(|text| text.render_utf16(false))
+            .filter(|units| !units.is_empty());
+        if units.is_some() {
+            self.typed = units;
+        }
     }
 
     /// The main timer's tick: an asked window that never got ready closes.

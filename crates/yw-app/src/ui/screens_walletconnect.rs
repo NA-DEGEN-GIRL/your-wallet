@@ -38,6 +38,22 @@ pub mod ids {
     pub const ROW_BASE: u16 = 16_020;
     /// Row span (the engine keeps at most 64 sessions).
     pub const ROW_SPAN: u16 = 64;
+    /// The phone's pairing inputs (2026-12-11 A7-3, spec/15 §12.2): Android only. The panel draws
+    /// them only with `PlatformFlags::wc_phone_pairing`, which Windows leaves off, so no Windows
+    /// control has these ids: they are in no `FIXED` list or range (the census is unchanged) and
+    /// [`press_of`] never returns their presses (`ui::cmd_table` test
+    /// `the_fingerprint_presses_have_no_windows_control`).
+    pub const PASTE: u16 = 16_090;
+    /// `직접 입력` (Android only, above).
+    pub const TYPE: u16 = 16_091;
+    /// `QR 스캔` (Android only, above).
+    pub const SCAN: u16 = 16_095;
+    /// `지우기` of the received link (Android only, above).
+    pub const FORGET: u16 = 16_092;
+    /// The other-app link switch's `켜기` (Android only, above).
+    pub const LINKS_ON: u16 = 16_093;
+    /// The other-app link switch's `끄기` (Android only, above).
+    pub const LINKS_OFF: u16 = 16_094;
     /// Every fixed id of this module.
     pub const FIXED: &[u16] = &[
         URI_EDIT,
@@ -90,6 +106,12 @@ pub mod ids {
             WcPress::ProjectToggle => PROJECT_TOGGLE,
             WcPress::ReownCopy => REOWN_COPY,
             WcPress::Disconnect(Row(row)) => ROW_BASE.wrapping_add(row),
+            WcPress::Paste => PASTE,
+            WcPress::Type => TYPE,
+            WcPress::Scan => SCAN,
+            WcPress::Forget => FORGET,
+            WcPress::LinksOn => LINKS_ON,
+            WcPress::LinksOff => LINKS_OFF,
         }
     }
 }
