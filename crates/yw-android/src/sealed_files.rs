@@ -281,13 +281,30 @@ pub(crate) mod testing {
             Ok(())
         }
 
+        /// A file, or (2026-12-11 A7-4b, the reset's folder move) a folder: every file under
+        /// `from` moves under `to`, as `rename(2)` moves a folder.
         fn rename_no_replace(&self, from: &Path, to: &Path) -> Result<(), FsError> {
             let mut files = self.0.lock().unwrap();
-            if files.contains_key(to) {
+            if files.keys().any(|path| path.starts_with(to)) {
                 return Err(FsError::Os(183));
             }
-            let bytes = files.remove(from).ok_or(FsError::NotFound)?;
-            files.insert(to.to_path_buf(), bytes);
+            if let Some(bytes) = files.remove(from) {
+                files.insert(to.to_path_buf(), bytes);
+                return Ok(());
+            }
+            let under: Vec<PathBuf> = files
+                .keys()
+                .filter(|path| path.starts_with(from))
+                .cloned()
+                .collect();
+            if under.is_empty() {
+                return Err(FsError::NotFound);
+            }
+            for path in under {
+                let bytes = files.remove(&path).unwrap();
+                let rest = path.strip_prefix(from).unwrap();
+                files.insert(to.join(rest), bytes);
+            }
             Ok(())
         }
 
@@ -304,23 +321,35 @@ pub(crate) mod testing {
                 .ok_or(FsError::NotFound)
         }
 
+        /// A file, or a folder that holds one (2026-12-11 A7-4b; folders are implied).
         fn exists(&self, path: &Path) -> bool {
-            self.0.lock().unwrap().contains_key(path)
-        }
-
-        fn is_file(&self, path: &Path) -> bool {
-            self.exists(path)
-        }
-
-        fn list_dir(&self, dir: &Path) -> Result<Vec<OsString>, FsError> {
-            Ok(self
-                .0
+            self.0
                 .lock()
                 .unwrap()
                 .keys()
-                .filter(|path| path.parent() == Some(dir))
-                .filter_map(|path| path.file_name().map(OsString::from))
-                .collect())
+                .any(|key| key.starts_with(path))
+        }
+
+        fn is_file(&self, path: &Path) -> bool {
+            self.0.lock().unwrap().contains_key(path)
+        }
+
+        /// The files and (2026-12-11 A7-4b) the implied folders directly in `dir`, each once.
+        fn list_dir(&self, dir: &Path) -> Result<Vec<OsString>, FsError> {
+            let files = self.0.lock().unwrap();
+            let mut names: Vec<OsString> = Vec::new();
+            for path in files.keys() {
+                let Ok(rest) = path.strip_prefix(dir) else {
+                    continue;
+                };
+                if let Some(first) = rest.components().next() {
+                    let name = OsString::from(first.as_os_str());
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+            Ok(names)
         }
     }
 

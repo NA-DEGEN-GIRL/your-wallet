@@ -225,6 +225,16 @@ pub enum Input {
         /// The edit's slot.
         slot: u32,
     },
+    /// `{"t":"hold","rev":R,"down":B}` (2026-12-11 A7-4b, spec/04 §2.20, spec/15 §18 124): a
+    /// finger went down on S22's enabled hold area of model `rev` (`down`), or the hold ended (up,
+    /// cancelled, left the area, a second finger, the window lost its focus). Before, the Android
+    /// shell drew the area as text and no hold could start: the reset never ran there.
+    Hold {
+        /// The model's revision.
+        rev: u64,
+        /// Pressed (`true`) or ended (`false`).
+        down: bool,
+    },
 }
 
 /// Kinds, numbers and lengths only (D28): never an edit's text.
@@ -260,6 +270,11 @@ impl fmt::Debug for Input {
                 .field("rev", rev)
                 .field("slot", slot)
                 .finish(),
+            Self::Hold { rev, down } => formatter
+                .debug_struct("Hold")
+                .field("rev", rev)
+                .field("down", down)
+                .finish(),
         }
     }
 }
@@ -293,6 +308,10 @@ impl std::error::Error for WireError {}
 /// # Errors
 ///
 /// [`WireError`] for anything else.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one strict decoder per input kind (2026-12-11 A7-4b added S22's hold)"
+)]
 pub fn decode_input(bytes: &[u8]) -> Result<Input, WireError> {
     if bytes.len() > INPUT_MAX {
         return Err(WireError::TooLarge);
@@ -390,6 +409,18 @@ pub fn decode_input(bytes: &[u8]) -> Result<Input, WireError> {
             Ok(Input::Copied {
                 id: number("id", u64::MAX)?,
                 ok,
+            })
+        }
+        // 2026-12-11 A7-4b: S22's hold area.
+        "hold" => {
+            members(&["rev", "down"])?;
+            let down = object
+                .get("down")
+                .and_then(Value::as_bool)
+                .ok_or(WireError::Shape)?;
+            Ok(Input::Hold {
+                rev: number("rev", u64::MAX)?,
+                down,
             })
         }
         _ => Err(WireError::Shape),

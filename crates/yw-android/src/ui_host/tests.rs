@@ -1953,3 +1953,110 @@ fn the_android_settings_are_drawn() {
         yw_engine::screen::build_version_line(lang, "0.3.0", None)
     );
 }
+
+/// 2026-12-11 A7-4b (spec/04 §2.20, spec/15 §18 124): S22 on the phone names the moved folder by
+/// its name alone (before, `\reset-…` from the empty data-folder fact), the Android file names
+/// and no Windows word; the done text names the folder inside the app's data and offers no undo.
+#[test]
+fn the_reset_screen_and_its_end_speak_of_the_phone() {
+    use yw_engine::screen::facts::Wording;
+    use yw_engine::screen::model::Item;
+    use yw_engine::wallet_files::ResetReport;
+    use yw_engine::wording;
+    let (mut host, _clock) = browser_host_at();
+    host.wallet_mut().screen = Screen::Reset;
+    let items = host.wallet().screen(host.facts());
+    assert!(wording::windows_texts(&items).is_empty());
+    let shown = format!("{items:?}");
+    assert!(
+        items
+            .iter()
+            .any(|item| matches!(item, Item::Field(_, value) if value == "reset-<날짜시각(UTC)>")),
+        "{shown}"
+    );
+    assert!(!shown.contains("\\\\reset-"), "{shown}");
+    assert!(shown.contains("apikeys.ks") && !shown.contains("apikeys.dpapi"));
+    assert!(!shown.contains("README-reset.txt"));
+    for lang in [yw_core::lang::Lang::Ko, yw_core::lang::Lang::En] {
+        let done = wording::worded(
+            Wording::Android,
+            yw_engine::wallet::app_reset::reset_done_text(
+                lang,
+                &ResetReport {
+                    folder: Some("reset-20261211T091530Z".into()),
+                    moved: vec!["vault.ywv".to_owned(), "meta.ywm".to_owned()],
+                    settings_moved: false,
+                },
+            ),
+        );
+        assert!(done.contains("reset-20261211T091530Z"), "{done}");
+        assert_eq!(wording::windows_word(&done), None, "{done}");
+        assert!(
+            !done.contains("복구 안내") && !done.contains("recovery guide"),
+            "{done}"
+        );
+    }
+}
+
+/// 2026-12-11 A7-4b (spec/04 §2.20, spec/15 §18 124): S22's hold area takes a finger on the
+/// phone — a start only on the model drawn last while the area is enabled (the phrase typed),
+/// an end always, and leaving the screen ends it; only 2 s held unbroken runs the reset.
+/// Before, the area was drawn as text and nothing reached the wallet.
+#[test]
+fn the_reset_hold_takes_a_finger_and_needs_two_seconds() {
+    use yw_engine::cmd::{Cmd, ResetPress};
+    let (mut host, clock) = browser_host_at();
+    host.wallet_mut().on_cmd(Cmd::Press {
+        press: Press::Reset(ResetPress::Open),
+        input: yw_engine::form::PressInput::default(),
+    });
+    host.drain();
+    let _ = host.take_frames();
+    assert_eq!(host.wallet().screen, Screen::Reset);
+    let rev = |host: &UiHost| host.wallet().drawn().unwrap().rev();
+    let hold = |host: &mut UiHost, rev: u64, down: bool| {
+        host.on_wire_input(format!(r#"{{"t":"hold","rev":{rev},"down":{down}}}"#).as_bytes())
+            .unwrap()
+            .0
+    };
+    let tick = |host: &mut UiHost, clock: &ManualClock, ms: u64| {
+        at(clock, ms);
+        let _ = host.on_wire_input(br#"{"t":"tick"}"#).unwrap();
+    };
+    // Before the phrase: refused.
+    let now = rev(&host);
+    assert_eq!(hold(&mut host, now, true), InputOutcome::Refused);
+    let phrase = field_slot(&host, EditField::ResetPhrase);
+    let _ = send(
+        &mut host,
+        &format!(r#"{{"t":"edit","rev":{now},"slot":{phrase},"text":"초기화"}}"#),
+    );
+    let now = rev(&host);
+    assert_eq!(hold(&mut host, now - 1, true), InputOutcome::Stale);
+    // Let go after 1 s: nothing.
+    at(&clock, 10_000);
+    assert_eq!(hold(&mut host, now, true), InputOutcome::Done);
+    tick(&mut host, &clock, 11_000);
+    let now = rev(&host);
+    assert_eq!(hold(&mut host, now, false), InputOutcome::Done);
+    tick(&mut host, &clock, 13_500);
+    assert_eq!(host.wallet().screen, Screen::Reset);
+    // Leaving the screen ends a hold too.
+    let now = rev(&host);
+    assert_eq!(hold(&mut host, now, true), InputOutcome::Done);
+    let _ = host.on_wire_input(br#"{"t":"life","e":"back"}"#).unwrap();
+    let _ = host.on_wire_input(br#"{"t":"life","e":"front"}"#).unwrap();
+    tick(&mut host, &clock, 16_000);
+    assert_eq!(host.wallet().screen, Screen::Reset);
+    // 2 s unbroken: the reset runs (S03 while the key worker moves the files).
+    let now = rev(&host);
+    assert_eq!(hold(&mut host, now, true), InputOutcome::Done);
+    tick(&mut host, &clock, 17_000);
+    assert_eq!(host.wallet().screen, Screen::Reset);
+    tick(&mut host, &clock, 18_100);
+    assert!(
+        matches!(host.wallet().screen, Screen::Processing(_)),
+        "{:?}",
+        host.wallet().screen
+    );
+}

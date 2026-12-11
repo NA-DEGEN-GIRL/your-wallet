@@ -286,13 +286,17 @@ impl Screen<'_> {
         )));
         items.push(Item::Text(T_RESET_NOUNLOCK.get(lang).to_owned()));
         items.push(Item::Text(T_RESET_MOVE.get(lang).to_owned()));
+        // 2026-12-11 (A7-4b, spec/15 §18 124): a shell that names no data folder (Android, whose
+        // folder is the app's own) gets the folder's name alone; before, `\reset-…` was drawn there.
+        let data_dir = self.facts().data_dir();
+        let placeholder = text::STAMP_PLACEHOLDER.get(lang);
         items.push(Item::Field(
             text::MOVE_TO.get(lang).to_owned(),
-            format!(
-                "{}\\{FOLDER_PREFIX}{}",
-                self.facts().data_dir(),
-                text::STAMP_PLACEHOLDER.get(lang)
-            ),
+            if data_dir.is_empty() {
+                format!("{FOLDER_PREFIX}{placeholder}")
+            } else {
+                format!("{data_dir}\\{FOLDER_PREFIX}{placeholder}")
+            },
         ));
         let files = if self.reset.files.is_empty() {
             text::NO_FILES.get(lang).to_owned()

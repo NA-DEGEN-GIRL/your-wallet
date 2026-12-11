@@ -201,9 +201,9 @@ pub trait KeyPlatform: Send {
     ) -> Result<ResetReport, ResetError>;
 
     /// Whether [`Self::move_wallet_files`] may move anything (2026-12-04 A5-4 review): `false`
-    /// on a platform whose reset is refused as a whole (Android until A7-4), so the reset deletes
-    /// nothing either — no fingerprint file or key goes for a reset that will not happen. The
-    /// default (Windows) is `true`.
+    /// on a platform whose reset is refused as a whole, so the reset deletes nothing either — no
+    /// fingerprint file or key goes for a reset that will not happen. The default (Windows, and
+    /// Android since 2026-12-11 A7-4b; before, Android answered `false`) is `true`.
     fn resets_wallet(&self) -> bool {
         true
     }

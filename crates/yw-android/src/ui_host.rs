@@ -872,9 +872,13 @@ impl UiHost {
                 }
                 // 2026-11-25 A2-8: a press or a typed text is the user's input (the idle clock).
                 // 2026-11-27 A3-3: and a tap on a credential edit.
+                // 2026-12-11 A7-4b: and a finger on S22's hold area.
                 if matches!(
                     other,
-                    Input::Press { .. } | Input::Edit { .. } | Input::Cred { .. }
+                    Input::Press { .. }
+                        | Input::Edit { .. }
+                        | Input::Cred { .. }
+                        | Input::Hold { down: true, .. }
                 ) {
                     self.user_input();
                 }
@@ -1176,6 +1180,12 @@ impl UiHost {
         }
         if life == Life::ScreenOff {
             self.lock(LockReason::ScreenOff);
+        }
+        // 2026-12-11 A7-4b (spec/04 §2.20): leaving the screen ends S22's hold, whatever Java's
+        // own end said (nothing when none runs).
+        if life != Life::Front {
+            self.wallet.on_cmd(Cmd::HoldEnd);
+            self.drain();
         }
         let outcome = self.wallet.on_input(Input::Life(life), &self.facts);
         self.drain();

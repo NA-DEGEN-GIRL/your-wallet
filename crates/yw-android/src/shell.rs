@@ -175,6 +175,9 @@ pub(crate) fn start(no_backup: &Path) -> bool {
     if let Some(started) = DATA.get() {
         return *started == folder;
     }
+    // 2026-12-11 A7-4b (spec/04 §2.20, spec/15 §18 124): a reset a kill interrupted is finished
+    // before the data folder is opened (its kept names back in `v3`; never a wallet file).
+    let (finished, unfinished) = crate::reset_move::finish_resets(&AndroidFiles, no_backup);
     if AndroidFiles.ensure_dir(&folder).is_err() {
         return false;
     }
@@ -192,6 +195,16 @@ pub(crate) fn start(no_backup: &Path) -> bool {
         fields.push(("commit", Field::Commit(commit)));
     }
     logging::info("app", "app.start", &fields);
+    if finished > 0 || unfinished > 0 {
+        logging::warn(
+            "storage",
+            "reset.finished_at_start",
+            &[
+                ("finished", Field::Num(u64::from(finished))),
+                ("failed", Field::Num(u64::from(unfinished))),
+            ],
+        );
+    }
     start_screen(&folder);
     true
 }

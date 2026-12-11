@@ -5,8 +5,9 @@
 //!   `FileStorage` over [`SealedFiles`] (the commit sequence of spec/02 §6.2 unchanged, every file a
 //!   `YWK2` envelope), [`KeyPlatform::new_slot`] the platform's locked slot (Android:
 //!   `slot::AndroidSlot`, `mmap` + `mlock` + `madvise(MADV_DONTDUMP)`, fail closed).
-//!   `move_wallet_files` (the wallet reset, spec/04 §2.20) is not on Android before its settings
-//!   screen: it refuses and moves nothing. 2026-11-25 A2-8 (spec/15 §5.3): its
+//!   `move_wallet_files` (the wallet reset, spec/04 §2.20) is [`crate::reset_move`] since
+//!   2026-12-11 A7-4b (the data folder renamed whole, the kept names put back; before, it refused
+//!   and moved nothing, and `resets_wallet` was `false`). 2026-11-25 A2-8 (spec/15 §5.3): its
 //!   [`KeyPlatform::kdf_begin`] asks [`KdfHooks::gate`] before every Argon2-bound vault call and
 //!   the leave it gives runs [`KdfHooks::done`] right after it (Android: the memory check and
 //!   `mallopt(M_PURGE)`, `crate::shell`); 2026-11-27 A3-4: a two-run leave also runs
@@ -14,7 +15,8 @@
 //! - [`DataStore`] is the engine's [`AppStore`]: `settings.json` plain and atomic (temp → sync →
 //!   rename → folder sync), `apikeys.ks` sealed ([`SealKind::ApiKeys`]; a damaged file is
 //!   "unreadable", never its raw bytes), the `vault.ywv` facts (the generation needs the device key:
-//!   the inner header is inside the envelope), `.prev` checks; no reset candidates (as above).
+//!   the inner header is inside the envelope), `.prev` checks; the reset candidates of
+//!   [`crate::reset_move::candidates`] (2026-12-11 A7-4b; before, none).
 //!   Its names (`settings.json`, `apikeys.ks` and their `.tmp`) never start with `vault.ywv`,
 //!   `meta.ywm` or `journal.ywj`, so they never meet a quarantine or set-aside name of the key
 //!   worker's `rename_no_replace` (spec/15 §5.1; test `the_app_store_names_are_not_the_vault_files`).
@@ -60,8 +62,6 @@ pub const APIKEYS_NAME: &str = "apikeys.ks";
 const APIKEYS_MAX_BYTES: u64 = 1_048_576;
 /// Largest `vault.ywv` read for its facts (inner bytes), as Windows.
 const VAULT_PEEK_BYTES: u64 = 65_536;
-/// The storage error of the refused reset.
-pub const RESET_REFUSED: u32 = crate::device_key::DeviceCode::BASE + 0x120;
 
 /// Makes the platform's locked slot.
 pub type SlotMaker = fn() -> Result<Box<dyn LockedSlot>, VaultError>;
@@ -164,20 +164,20 @@ where
         })
     }
 
+    /// 2026-12-11 A7-4b (spec/04 §2.20, spec/15 §18 124): [`crate::reset_move`] on the plain
+    /// files (the moves read no file; nothing is written but folders). Before, refused with
+    /// `RESET_REFUSED` (`0x7977_0120`). No `README-reset.txt` on a phone, so `lang` is unused.
+    /// `resets_wallet` is the default `true` since: the key worker deletes `bio.ywb`,
+    /// `yw.bio.v1` and `yw.confirm.v1` first and refuses the reset when it cannot (before, it
+    /// was `false` and nothing was deleted, A5-4 review).
     fn move_wallet_files(
         &self,
-        _dir: &Path,
-        _stamp: &str,
-        _include_settings: bool,
+        dir: &Path,
+        stamp: &str,
+        include_settings: bool,
         _lang: Lang,
     ) -> Result<ResetReport, ResetError> {
-        Err(ResetError::Folder(StorageError::Io(RESET_REFUSED)))
-    }
-
-    /// The reset is refused as a whole (above), so it deletes no fingerprint file or key first
-    /// (2026-12-04 A5-4 review; A7-4 turns this on with the reset).
-    fn resets_wallet(&self) -> bool {
-        false
+        crate::reset_move::move_wallet_files(&self.files, dir, stamp, include_settings)
     }
 
     fn bio(&self) -> Option<&dyn BioPlatform> {
@@ -280,8 +280,8 @@ impl<F: Files, D: MakeKey + Send> AppStore for DataStore<F, D> {
             .is_file(&with_suffix(&self.data, kind, ".prev"))
     }
 
-    fn reset_candidates(&self, _include_settings: bool) -> Vec<String> {
-        Vec::new()
+    fn reset_candidates(&self, include_settings: bool) -> Vec<String> {
+        crate::reset_move::candidates(self.sealed.plain(), &self.data, include_settings)
     }
 }
 
@@ -291,6 +291,7 @@ mod tests {
 
     use yw_core::bip32::path::AccountIndex;
     use yw_core::error::{StorageError, VaultError};
+    use yw_core::lang::Lang;
     use yw_core::password::VaultPassword;
     use yw_core::vault::envelope::{MAGIC, SealKind};
     use yw_core::vault::{
@@ -300,6 +301,7 @@ mod tests {
     use yw_engine::app_store::{AppStore, SealedRead};
     use yw_engine::file_storage::FileStorage;
     use yw_engine::workers::key::platform::KeyPlatform;
+    use yw_platform::files::Files;
 
     use super::{DataPlatform, DataStore};
     use crate::device_key::{DeviceCode, MakeKey};
@@ -808,6 +810,34 @@ mod tests {
             let meta = vault.open_sidecar(FileKind::Meta).unwrap().unwrap();
             assert_eq!(meta.1.expose(), b"meta plain");
         }
+        // 2026-12-11 A7-4b (spec/04 §2.20, spec/15 §18 124): the reset moves the whole set aside
+        // (the next open is a new data folder) and the moved set, put back, still opens with the
+        // old password and the same device key (no alias is ever deleted, D22).
+        assert!(platform.resets_wallet());
+        let report = platform
+            .move_wallet_files(Path::new(DIR), "20261211T000000Z", false, Lang::Ko)
+            .unwrap();
+        assert_eq!(report.moved, ["vault.ywv", "meta.ywm"]);
+        let moved = Path::new("data").join(report.folder.unwrap());
+        assert_eq!(moved, Path::new("data/reset-20261211T000000Z"));
+        {
+            let storage = platform.open_storage(Path::new(DIR)).unwrap();
+            let vault = Vault::load(storage).unwrap();
+            assert_eq!(vault.status(), VaultStatus::NoVault);
+        }
+        files.rename_no_replace(&moved, Path::new(DIR)).unwrap();
+        {
+            let storage = platform.open_storage(Path::new(DIR)).unwrap();
+            let mut vault = Vault::load(storage).unwrap();
+            vault
+                .unlock(&password, platform.new_slot().unwrap())
+                .unwrap();
+            let address = vault
+                .evm_address(EvmKeySource::Derived(AccountIndex::ZERO))
+                .unwrap();
+            assert_eq!(address.to_checksum(), ACCOUNT_0);
+        }
+        assert_eq!(key.made(), 0, "the reset made no device key");
         // A damaged meta envelope: spec/02's damaged-sidecar error.
         let meta_path = Path::new(DIR).join("meta.ywm");
         let mut raw = files.raw(&meta_path).unwrap();
@@ -833,12 +863,6 @@ mod tests {
             Err(VaultError::Storage(StorageError::Io(0x7977_0001)))
         ));
         assert_eq!(files.names(), before);
-        // The reset is refused and moves nothing.
-        assert!(
-            platform
-                .move_wallet_files(Path::new(DIR), "x", true, yw_core::lang::Lang::Ko)
-                .is_err()
-        );
     }
 
     /// 2026-11-25 A2-8 (spec/15 §5.3): the platform asks its gate before every Argon2-bound call
@@ -945,6 +969,11 @@ mod tests {
         assert!(!store.write_sealed_keys(b"x"));
         assert!(store.vault_file_info().is_none());
         assert!(!store.prev_exists(FileKind::Vault));
-        assert!(store.reset_candidates(true).is_empty());
+        // 2026-12-11 A7-4b: what a reset would move (before, always nothing).
+        assert!(store.reset_candidates(false).is_empty());
+        assert_eq!(
+            store.reset_candidates(true),
+            ["apikeys.ks", "settings.json"]
+        );
     }
 }

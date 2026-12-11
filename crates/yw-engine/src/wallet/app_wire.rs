@@ -108,6 +108,10 @@ impl Wallet {
     /// `crate::wire` module doc): a press carries, from `creds`, the fields its handler reads
     /// (`form::creds_for`) that the model drew, and a tap on a credential edit comes back as
     /// [`InputOutcome::Cred`].
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one match over the wire's input kinds (2026-12-11 A7-4b added S22's hold)"
+    )]
     pub fn on_input_with(
         &mut self,
         input: Input,
@@ -220,6 +224,28 @@ impl Wallet {
             Input::Life(life) => {
                 self.on_cmd(Cmd::MainHidden(life != wire::Life::Front));
                 InputOutcome::Life(life)
+            }
+            // 2026-12-11 A7-4b (spec/04 §2.20, spec/15 §18 124): S22's hold area. A start only on
+            // the model drawn last, while S22 draws the area enabled (the phrase typed, no reset
+            // running), at the wallet's own clock (`Cmd::HoldBegin` on Windows carries the
+            // shell's reading at the message); an end always (ending a hold is never unsafe).
+            Input::Hold { down: false, .. } => {
+                self.on_cmd(Cmd::HoldEnd);
+                InputOutcome::Done
+            }
+            Input::Hold { rev, down: true } => {
+                if self.current_slot(rev).is_none() {
+                    return InputOutcome::Stale;
+                }
+                if self.screen != crate::wallet::Screen::Reset
+                    || !self.reset.phrase_ok
+                    || self.reset.running
+                {
+                    return InputOutcome::Refused;
+                }
+                let now_ms = self.clock.now_ms();
+                self.on_cmd(Cmd::HoldBegin { now_ms });
+                InputOutcome::Done
             }
             Input::Timer(timer) => {
                 self.on_cmd(Cmd::Timer(timer));

@@ -15,7 +15,13 @@
 //!   store `storage::DataStore` on the wallet thread: `settings.json`, `apikeys.ks` and their
 //!   `.tmp`; the log file under `logs/`) use only names disjoint from every such target, so
 //!   nothing races the check. (2026-11-25 A2-4b review: before, this said the key worker was the
-//!   folder's one writer, which is not so.) The atomic ways are not open to the app: `renameat2(RENAME_NOREPLACE)` has no bionic
+//!   folder's one writer, which is not so.) 2026-12-11 A7-4b (spec/15 §18 124): the wallet reset
+//!   (`crate::reset_move`) uses it too, on the key worker (the data folder to a new
+//!   `no_backup/reset-<stamp>.keep`, a name nothing else makes, then that folder's kept names back
+//!   into `v3` and its suffix dropped) and at the start before any other thread runs. Putting a kept
+//!   name back can race the wallet thread's write of the same name (`settings.json`, `apikeys.ks`):
+//!   then the older copy may win — the settings' last change or a re-entered API key is lost, no
+//!   wallet file is ever involved. The atomic ways are not open to the app: `renameat2(RENAME_NOREPLACE)` has no bionic
 //!   wrapper before API 30 (the app's seccomp filter on API 29 is not known to allow the raw
 //!   call), and `link(2)` + `unlink(2)` was refused on the test device with `EPERM`/`EACCES`
 //!   (2026-11-25, spec/09 §2.6; most likely the platform policy against app hard links), so it

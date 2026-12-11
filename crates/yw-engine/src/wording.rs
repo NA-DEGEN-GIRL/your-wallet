@@ -124,8 +124,17 @@ pub mod text {
             / "The meta file (meta.ywm), which holds account names, the address book, connected sites and the security settings record, could not be loaded. The file was left as it is, and nothing is written to it until a load succeeds. Press 'Reload', or press 'Lock' and unlock again. If it keeps failing, check the device's free storage. If that does not help, do not uninstall the app or clear its data (that deletes the wallet files too); follow the recovery guide (recovery-guide).";
         RESET_INTRO = "이 기기의 지갑 파일을 옮겨 두고 처음 화면으로 돌아갑니다. 자산은 블록체인에 그대로 있지만, 이 지갑을 다시 쓰려면 복구 단어(니모닉) — 여러 개면 각각 — 또는 원래 개인키가 있어야 합니다. YubiKey의 키는 카드에 남아 'YubiKey 연결하기 (복구 단어 없이)'로 다시 연결할 수 있습니다."
             / "Moves this device's wallet files aside and returns to the first screen. Your assets stay on the blockchain, but to use this wallet again you need its recovery words (mnemonic) — each of them if there are several — or the original private keys. YubiKey keys stay on the card and can be connected again with 'Connect a YubiKey (no recovery words)'.";
-        RESET_MOVE = "지갑 파일(vault.ywv와 이전 사본 .prev, meta.ywm, journal.ywj, 격리된 손상 파일)을 지우지 않고 앱 데이터 안에 따로 옮겨 둡니다. 옮긴 파일은 예전 비밀번호로 계속 열리며, 되돌리는 방법은 복구 안내(recovery-guide)에 있습니다. 앱을 지우면 옮긴 파일도 함께 지워집니다."
-            / "The wallet files (vault.ywv and its earlier copy .prev, meta.ywm, journal.ywj, quarantined damaged files) are moved aside inside the app's data, not deleted. The moved files still open with the old password; how to undo is in the recovery guide (recovery-guide). Uninstalling the app deletes the moved files too.";
+        /// 2026-12-11 (A7-4b, spec/15 §18 124 (4)): no undo is offered on the phone (the app's
+        /// data cannot be opened there); before, the text pointed to the recovery guide's undo,
+        /// which is the Windows folder's.
+        RESET_MOVE = "지문 잠금 해제 파일을 먼저 지우고, 지갑 파일(vault.ywv와 이전 사본 .prev, meta.ywm, journal.ywj, 격리된 손상 파일)은 지우지 않고 앱 데이터 안에 따로 옮겨 둡니다. 이 휴대폰에는 옮긴 파일을 되돌리는 화면이 없으므로, 이 지갑을 다시 쓰려면 위의 복구 단어·개인키 또는 YubiKey가 있어야 합니다. 앱을 지우면 옮긴 파일도 함께 지워집니다."
+            / "Fingerprint unlock's file is deleted, then the wallet files (vault.ywv and its earlier copy .prev, meta.ywm, journal.ywj, quarantined damaged files) are moved aside inside the app's data, not deleted. This phone has no screen that puts the moved files back, so to use this wallet again you need the recovery words, private keys or YubiKey above. Uninstalling the app deletes the moved files too.";
+        /// 2026-12-11 (A7-4b, spec/15 §18 124 (5)): the Android file names (an Android fact,
+        /// [`super::ANDROID_FACTS`]: the Windows text names `apikeys.dpapi`), and that a lost
+        /// device key needs the settings moved too (the A3-1b rule makes no key beside a sealed
+        /// `apikeys.ks`).
+        RESET_SETTINGS = "설정(settings.json)과 저장한 API 키·RPC 주소(apikeys.ks)는 기본으로 그대로 둡니다. 새 지갑에서도 같은 RPC 설정을 씁니다. 기기 키를 잃어 초기화한다면 아래 칸을 켜세요 — 남겨 둔 apikeys.ks가 있으면 새 지갑의 기기 키를 만들지 않습니다."
+            / "The settings (settings.json) and the saved API keys and RPC addresses (apikeys.ks) stay by default. A new wallet uses the same RPC settings. If you reset because the device key was lost, tick the box below — while a kept apikeys.ks is there, no device key is made for the new wallet.";
 
         YK_LIST = "YubiKey 계정은 복구 단어에서 만든 키를 YubiKey에 넣어 두고, 서명할 때마다 YubiKey에서 PIN과 터치로 서명합니다. 이 기기에는 공개키·주소·슬롯 표만 있습니다. 같은 키를 여러 YubiKey에 넣어 서로의 백업으로 쓸 수 있습니다(최대 8개)."
             / "YubiKey accounts keep keys made from recovery words on the YubiKey, and every signature is made on the YubiKey with the PIN and a touch. This device holds only public keys, addresses and the slot table. The same keys can go on several YubiKeys as backups of each other (up to 8).";
@@ -168,8 +177,10 @@ pub mod text {
             / "The result of sending through the Bitcoin node (RPC) could not be confirmed. The same signed transaction is sent to the configured Esplora server. The transaction becomes public on the network anyway, but that server can learn that this device's IP sent it. Send?";
         WALLET_REMOVE_UNCONFIRMED = "백업하지 않은 복구 단어입니다. 지우면 이 기기 어디에도 단어가 남지 않아, 이 단어의 계정으로 받은 자산은 단어를 적어 두지 않았다면 영구히 잃습니다. 먼저 '단어 보기'로 단어를 끝까지 보고 적어 둔 뒤, 아래에 확인 문구를 입력해야 지울 수 있습니다."
             / "This recovery phrase has not been backed up. Once deleted, the words are nowhere on this device, so assets received by its accounts are lost forever unless you wrote the words down. First use 'Show words' to see the words to the end and write them down, then type the confirmation phrase below to delete it.";
-        WALLET_RESET_DONE(2) = "지갑을 초기화했습니다. 지갑 파일 {0}개를 지우지 않고 앱 데이터 안의 {1}(으)로 옮겼습니다. 그 지갑을 다시 쓰려면 복구 단어·원래 개인키, 또는 YubiKey(“YubiKey 연결하기 (복구 단어 없이)”)가 필요합니다. 옮긴 파일은 예전 비밀번호로 열립니다(되돌리는 방법: 복구 안내). 앱을 지우면 옮긴 파일도 함께 지워집니다."
-            / "The wallet was reset. {0} wallet files were moved, not deleted, to {1} inside the app's data. To use that wallet again you need its recovery words or original private keys, or a YubiKey (“Connect a YubiKey (no recovery words)”). The moved files open with the old password (how to undo: recovery guide). Uninstalling the app deletes the moved files too.";
+        /// 2026-12-11 (A7-4b, spec/15 §18 124 (4)): no undo on the phone (before, "how to undo:
+        /// recovery guide").
+        WALLET_RESET_DONE(2) = "지갑을 초기화했습니다. 지갑 파일 {0}개를 지우지 않고 앱 데이터 안의 {1}(으)로 옮겼습니다. 이 휴대폰에는 옮긴 파일을 되돌리는 화면이 없습니다: 그 지갑을 다시 쓰려면 복구 단어·원래 개인키, 또는 YubiKey(“YubiKey 연결하기 (복구 단어 없이)”)가 필요합니다. 앱을 지우면 옮긴 파일도 함께 지워집니다."
+            / "The wallet was reset. {0} wallet files were moved, not deleted, to {1} inside the app's data. This phone has no screen that puts the moved files back: to use that wallet again you need its recovery words or original private keys, or a YubiKey (“Connect a YubiKey (no recovery words)”). Uninstalling the app deletes the moved files too.";
         WALLET_RESET_FOLDER_FAILED = "지갑 파일을 옮겨 둘 곳을 만들지 못했습니다. 아무 파일도 옮기지 않았습니다. 앱을 다시 실행한 뒤 다시 시도하세요(복구 안내)."
             / "The place for the wallet files could not be created. No file was moved. Restart the app and try again (recovery guide).";
         WALLET_RESET_MOVE_FAILED(3) = "{0} 파일을 옮기지 못했습니다. 먼저 옮긴 {1}개는 앱 데이터 안의 {2}에 있습니다. 앱을 다시 실행한 뒤 다시 시도하세요."
@@ -444,6 +455,12 @@ pub const VARIANTS: &[Variant] = &[
         crate::screen::build::reset::text::T_RESET_MOVE,
         text::RESET_MOVE,
     ),
+    // 2026-12-11 A7-4b: an Android fact (`ANDROID_FACTS`).
+    variant(
+        "yw_engine::screen::build::reset::text::T_RESET_SETTINGS",
+        crate::screen::build::reset::text::T_RESET_SETTINGS,
+        text::RESET_SETTINGS,
+    ),
     variant(
         "yw_engine::screen::build::yubikey::text::YK_LIST",
         crate::screen::build::yubikey::text::YK_LIST,
@@ -634,6 +651,9 @@ pub const ANDROID_FACTS: &[&str] = &[
     "yw_engine::secret::text::CARD_PIN_STEPS",
     "yw_core::yubikey::text::ERR_BUSY",
     "yw_engine::wallet::app_card::text::PRESENCE_BUSY",
+    // 2026-12-11 A7-4b (spec/15 §18 124 (5)): S22's file names (`apikeys.ks`, not
+    // `apikeys.dpapi`) and the lost-device-key case.
+    "yw_engine::screen::build::reset::text::T_RESET_SETTINGS",
 ];
 
 /// The catalogue entries that use a Windows word and that Android never shows, with why

@@ -1663,6 +1663,21 @@ public final class JvmTests {
         check(Arrays.equals(UiWire.events(), utf8("{\"t\":\"events\"}")), "events");
         check(Arrays.equals(UiWire.wake(), utf8("{\"t\":\"wake\"}")), "wake");
         check(Arrays.equals(UiWire.life("screen_off"), utf8("{\"t\":\"life\",\"e\":\"screen_off\"}")), "screen off");
+        // 2026-12-11 A7-4b: S22's hold area (yw-engine wire::tests decodes the same strings).
+        check(Arrays.equals(UiWire.hold(4, true), utf8("{\"t\":\"hold\",\"rev\":4,\"down\":true}")), "hold down");
+        check(Arrays.equals(UiWire.hold(4, false), utf8("{\"t\":\"hold\",\"rev\":4,\"down\":false}")), "hold up");
+        ResetHold hold = new ResetHold();
+        check(hold.event(4, ResetHold.UP, true) == null && hold.end(4) == null, "nothing ends with no hold");
+        check(Arrays.equals(hold.down(4), UiWire.hold(4, true)) && hold.held(), "down starts");
+        check(hold.event(4, ResetHold.MOVE, true) == null && hold.held(), "a move inside keeps it");
+        check(Arrays.equals(hold.event(5, ResetHold.MOVE, false), UiWire.hold(5, false)) && !hold.held(), "out ends");
+        for (int ends : new int[] {ResetHold.UP, ResetHold.CANCEL, ResetHold.POINTER_DOWN}) {
+            hold.down(6);
+            check(Arrays.equals(hold.event(6, ends, true), UiWire.hold(6, false)) && !hold.held(), "ends " + ends);
+            check(hold.event(6, ends, true) == null, "once " + ends);
+        }
+        hold.down(7);
+        check(Arrays.equals(hold.end(7), UiWire.hold(7, false)) && hold.end(7) == null, "focus loss ends once");
     }
 
     private static void qrModules() {

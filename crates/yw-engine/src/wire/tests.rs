@@ -52,6 +52,18 @@ fn every_input_decodes_strictly() {
         decoded(r#"{"t":"copied","id":5,"ok":true}"#),
         Ok(Input::Copied { id: 5, ok: true })
     ));
+    // 2026-12-11 A7-4b: S22's hold area.
+    assert!(matches!(
+        decoded(r#"{"t":"hold","rev":4,"down":true}"#),
+        Ok(Input::Hold { rev: 4, down: true })
+    ));
+    assert!(matches!(
+        decoded(r#"{"t":"hold","rev":4,"down":false}"#),
+        Ok(Input::Hold {
+            rev: 4,
+            down: false
+        })
+    ));
 }
 
 #[test]
@@ -77,6 +89,9 @@ fn other_inputs_are_refused() {
         r#"{"t":"tick","x":0}"#,
         r#"{"t":"timer","id":"other"}"#,
         r#"{"t":"copied","id":5}"#,
+        r#"{"t":"hold","rev":4}"#,
+        r#"{"t":"hold","rev":4,"down":1}"#,
+        r#"{"t":"hold","down":true}"#,
         r#"{"t":"approval","shown":1}"#,
         r#"{"t":"status"}"#,
         r#"{"t":"press","rev":3,"slot":{"a":1}}"#,

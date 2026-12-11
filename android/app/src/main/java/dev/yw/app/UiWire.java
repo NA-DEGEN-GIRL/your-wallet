@@ -75,6 +75,11 @@ final class UiWire {
         return utf8("{\"t\":\"rendered\",\"rev\":" + rev + ",\"focus\":" + named + "}");
     }
 
+    /** {@code {"t":"hold","rev":R,"down":B}}: S22's hold area pressed or ended (2026-12-11 A7-4b, {@link ResetHold}). */
+    static byte[] hold(long rev, boolean down) {
+        return utf8("{\"t\":\"hold\",\"rev\":" + rev + ",\"down\":" + down + "}");
+    }
+
     /**
      * The shape of a drawn plain edit (2026-11-29 A3-11, ScreenView class doc): its limit and whether it is a password
      * edit; the focus moves to the edit drawn at the same slot on a redraw only when the shapes are equal.

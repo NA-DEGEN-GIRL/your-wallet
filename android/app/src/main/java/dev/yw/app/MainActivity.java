@@ -114,6 +114,12 @@ public final class MainActivity extends Activity {
                 // 2026-11-27 A3-3: Rust opens the field's secure window (spec/15 §9.2).
                 Screen.send(UiWire.cred(rev, slot));
             }
+
+            @Override
+            public void hold(byte[] input) {
+                // 2026-12-11 A7-4b: S22's hold area (ResetHold).
+                Screen.send(input);
+            }
         });
         setContentView(root);
     }
@@ -139,8 +145,26 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        // 2026-12-11 A7-4b: a running S22 hold ends (ResetHold).
+        screen.endHold();
         CardFront.paused(this);
         super.onPause();
+    }
+
+    /** 2026-12-11 A7-4b (ResetHold): the window's touch stream ends a running S22 hold before the views see it. */
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        screen.touch(event);
+        return super.dispatchTouchEvent(event);
+    }
+
+    /** 2026-12-11 A7-4b (ResetHold): a lost focus ends a running S22 hold. */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) {
+            screen.endHold();
+        }
     }
 
     @Override

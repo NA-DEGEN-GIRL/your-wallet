@@ -81,6 +81,10 @@
 //! 2026-12-11 A7-3 (spec/15 §12.2): [`pairing`], the `WalletConnect` pairing inputs' shell half
 //! (the main screen's paste, a link another app or the in-app browser handed to Java, each the
 //! answer of a hand-over id, never `call`'s JSON); they only prefill.
+//!
+//! 2026-12-11 A7-4b (spec/04 §2.20, spec/15 §18 124): [`reset_move`], the wallet reset's moves (the
+//! data folder renamed whole, the kept names put back, a reset a kill interrupted finished at the
+//! next start).
 
 pub mod approval_host;
 pub mod approval_input;
@@ -107,6 +111,7 @@ pub mod log_file;
 pub mod pairing;
 pub mod presentation;
 pub mod qr_scan;
+pub mod reset_move;
 pub mod sealed_files;
 pub mod secret_host;
 pub mod secret_keys;

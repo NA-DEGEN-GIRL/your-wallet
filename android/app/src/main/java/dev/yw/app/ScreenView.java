@@ -79,6 +79,9 @@ final class ScreenView {
 
         /** A credential edit was tapped (2026-11-27 A3-3). */
         void cred(long rev, long slot);
+
+        /** S22's hold area pressed or ended (2026-12-11 A7-4b, {@link ResetHold}): the input to send. */
+        void hold(byte[] input);
     }
 
     private static final int INK = 0xff1f2328;
@@ -108,6 +111,15 @@ final class ScreenView {
     private final Map<Long, View> controls = new HashMap<>();
     /** Each drawn credential edit by slot (2026-11-27 A3-3: its dots). */
     private final Map<Long, TextView> creds = new HashMap<>();
+    /** S22's hold (2026-12-11 A7-4b) and the area drawn now (null: none, or drawn disabled). */
+    private final ResetHold hold = new ResetHold();
+    private View holdArea;
+    /**
+     * The held area's place on the screen (left, top, right, bottom) as last laid out: a redraw replaces the area every
+     * tick, and the new one has no place until its layout pass, so a move is judged against the last known place (the
+     * first emulator run ended every hold at the first move after a redraw).
+     */
+    private int[] holdPlace;
     private boolean writing;
 
     ScreenView(Context context, LinearLayout root, Sink sink) {
@@ -145,6 +157,7 @@ final class ScreenView {
         shownTexts.clear();
         controls.clear();
         creds.clear();
+        holdArea = null;
         root.removeAllViews();
         Deque<LinearLayout> cards = new ArrayDeque<>();
         cards.push(root);
@@ -237,6 +250,48 @@ final class ScreenView {
                     }
                 });
             }
+        }
+    }
+
+    /**
+     * One event of the window's touch stream, before the views see it (2026-12-11 A7-4b, {@link ResetHold}): ends a hold
+     * when the finger lifts, a second one comes, the stream is cancelled or the finger leaves the area drawn now.
+     */
+    void touch(android.view.MotionEvent event) {
+        if (!hold.held()) {
+            return;
+        }
+        int[] now = placeOf(holdArea);
+        if (now != null) {
+            holdPlace = now;
+        }
+        int[] place = holdPlace;
+        float x = event.getRawX();
+        float y = event.getRawY();
+        boolean inside = place == null || (x >= place[0] && x < place[2] && y >= place[1] && y < place[3]);
+        byte[] input = hold.event(rev, event.getActionMasked(), inside);
+        if (input != null) {
+            holdPlace = null;
+            sink.hold(input);
+        }
+    }
+
+    /** A laid-out view's place on the screen (left, top, right, bottom); null when it has none yet. */
+    private static int[] placeOf(View view) {
+        if (view == null || !view.isAttachedToWindow() || view.getWidth() <= 0 || view.getHeight() <= 0) {
+            return null;
+        }
+        int[] at = new int[2];
+        view.getLocationOnScreen(at);
+        return new int[] {at[0], at[1], at[0] + view.getWidth(), at[1] + view.getHeight()};
+    }
+
+    /** The window lost its focus, paused or stopped: a running hold ends (2026-12-11 A7-4b). */
+    void endHold() {
+        byte[] input = hold.end(rev);
+        holdPlace = null;
+        if (input != null) {
+            sink.hold(input);
         }
     }
 
@@ -400,9 +455,41 @@ final class ScreenView {
                 return line;
             }
             case "hold": {
-                TextView view = text(Json.string(item, "label"), 15, false, MUTED);
-                view.setEnabled(false);
-                return view;
+                // 2026-12-11 A7-4b (spec/04 §2.20, ResetHold): the area takes a finger while it is on; its label and a
+                // bar of the hold's progress (0–1000). Before, the label only, disabled: no hold could start. Only a touch
+                // starts it (no click or accessibility action does).
+                boolean on = Boolean.TRUE.equals(Json.bool(item, "on"));
+                LinearLayout area = column();
+                area.setPadding(dp(12), dp(10), dp(12), dp(10));
+                area.setBackground(rounded(on ? 0xffcf222e : RULE));
+                TextView label = text(Json.string(item, "label"), 15, true, on ? Color.WHITE : MUTED);
+                label.setGravity(Gravity.CENTER);
+                area.addView(label);
+                long progress = Math.max(0, Math.min(1000, Json.number(item, "progress", 0)));
+                View bar = new View(context);
+                bar.setBackgroundColor(on ? Color.WHITE : MUTED);
+                LinearLayout.LayoutParams barPlace = new LinearLayout.LayoutParams(0, dp(4));
+                barPlace.weight = progress;
+                LinearLayout track = new LinearLayout(context);
+                track.setOrientation(LinearLayout.HORIZONTAL);
+                track.addView(bar, barPlace);
+                Space rest = new Space(context);
+                LinearLayout.LayoutParams restPlace = new LinearLayout.LayoutParams(0, dp(4));
+                restPlace.weight = 1000 - progress;
+                track.addView(rest, restPlace);
+                area.addView(track, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4)));
+                if (on) {
+                    holdArea = area;
+                    area.setOnTouchListener((view, event) -> {
+                        if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN && !hold.held()) {
+                            view.getParent().requestDisallowInterceptTouchEvent(true);
+                            holdPlace = placeOf(view);
+                            sink.hold(hold.down(rev));
+                        }
+                        return true;
+                    });
+                }
+                return area;
             }
             default:
                 return null;

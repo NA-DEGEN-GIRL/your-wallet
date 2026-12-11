@@ -2351,7 +2351,7 @@ impl KeyWorker {
                 // 2026-12-04 (A5-4 review): a delete that fails refuses the reset before anything
                 // moves (as for a password change), so no fingerprint file of the old DEK is left
                 // next to the moved vault; a platform that refuses every reset (Android until
-                // A7-4) deletes nothing first. Before, the delete's result was not read and ran
+                // A7-4b, 2026-12-11) deletes nothing first. Before, the delete's result was not read and ran
                 // for a refused reset too. 2026-12-04 (A5-5 review): fingerprint approval's key
                 // goes too (`bio_before_reset`; before, it stayed and blocked the new wallet's
                 // first approval as "unknown").

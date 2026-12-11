@@ -110,6 +110,8 @@ fn seeds() -> Vec<Vec<u8>> {
         r#"{"t":"copied","id":3,"ok":false}"#,
         r#"{"t":"cred","rev":1,"slot":5}"#,
         r#"{"t":"cred","rev":2,"slot":0}"#,
+        r#"{"t":"hold","rev":1,"down":true}"#,
+        r#"{"t":"hold","rev":2,"down":false}"#,
     ]
     .into_iter()
     .map(|seed| seed.as_bytes().to_vec())
