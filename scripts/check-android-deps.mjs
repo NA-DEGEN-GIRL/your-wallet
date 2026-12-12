@@ -35,6 +35,12 @@
 //     평문 금지·시스템 CA만인 base-config와 정확히 localhost·127.0.0.1의 평문 예외 하나; debug-overrides·핀·시스템이 아닌
 //     신뢰 앵커(사용자·시험 CA)는 어느 변형에도 없다; v36은 인증서 투명성을 켠다. apk 검사는 raw 리소스 폴더·인증서·
 //     키 파일이 없음을 본다.
+//   node scripts/check-android-deps.mjs unsigned <APK>  (2026-12-12 A7-8, [15] §13·§14.2)
+//     서명 전이어야 한다: APK Signing Block이 없고 META-INF의 v1 서명 파일(MANIFEST.MF, *.SF·*.RSA·*.DSA·*.EC)이 없다.
+//   node scripts/check-android-deps.mjs signed <서명 전 APK> <서명한 APK>  (2026-12-12 A7-8, [15] §13 '돈 파일과 넘기는 파일')
+//     입력은 서명 전, 출력은 APK Signing Block이 있고 v1 서명 파일이 없으며, zip 항목이 같은 순서로 이름·압축 방식·CRC·크기·
+//     저장된 바이트까지 같다 — 둘은 서명 블록과 바이트 둘레의 zip 기록(정렬 덧붙임, 오프셋)만 다르다. build-android.ps1의
+//     -SignKey(시험 키)와 sign-android.ps1(주인의 키)이 서명 뒤에 부르고, 다르면 결과를 지우고 멈춘다.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
@@ -129,7 +135,11 @@ export function zipEntries(bytes) {
     if (buffer.readUInt32LE(local) !== 0x0403_4b50) throw new Error(`broken local header: ${name}`);
     const dataOffset = local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
     const compressedSize = buffer.readUInt32LE(at + 20);
-    entries.push({ name, method, dataOffset, compressedSize });
+    // 2026-12-12 A7-8: the CRC and the uncompressed size too, for the signing comparison (checkSignedSame).
+    const crc = buffer.readUInt32LE(at + 16);
+    const size = buffer.readUInt32LE(at + 24);
+    if (dataOffset + compressedSize > buffer.length) throw new Error(`entry past the end: ${name}`);
+    entries.push({ name, method, dataOffset, compressedSize, crc, size });
     at += 46 + nameLength + extraLength + commentLength;
   }
   return entries;
@@ -147,6 +157,74 @@ function entryBytes(buffer, entry) {
   if (entry.method === 0) return data;
   if (entry.method === 8) return inflateRawSync(data);
   throw new Error(`${entry.name}: unknown compression method ${entry.method}`);
+}
+
+/** The magic at the end of an APK Signing Block, right before the central directory (v2/v3 signatures). */
+export const SIGNING_BLOCK_MAGIC = "APK Sig Block 42";
+
+/** A v1 (JAR) signature file: the manifest or a signature or signature block file under META-INF/. */
+export const V1_SIGNATURE_FILE = /^META-INF\/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$/iu;
+
+/** Whether the zip holds an APK Signing Block (the 16 bytes before the central directory are its magic). */
+export function hasSigningBlock(bytes) {
+  const buffer = Buffer.from(bytes);
+  let end = -1;
+  for (let at = buffer.length - 22; at >= Math.max(0, buffer.length - 65_557); at -= 1) {
+    if (buffer.readUInt32LE(at) === 0x0605_4b50) {
+      end = at;
+      break;
+    }
+  }
+  if (end === -1) throw new Error("not a zip file (no end of central directory)");
+  const directory = buffer.readUInt32LE(end + 16);
+  return directory >= 16 && buffer.toString("latin1", directory - 16, directory) === SIGNING_BLOCK_MAGIC;
+}
+
+/**
+ * Problems of an APK that must be unsigned (2026-12-12 A7-8, spec/15 §13, §14.2): no APK Signing Block and no v1
+ * signature file — what build-android.ps1 aligns and records, and what sign-android.ps1 accepts.
+ */
+export function checkUnsigned(bytes) {
+  const problems = [];
+  if (hasSigningBlock(bytes)) problems.push("has an APK Signing Block (already signed)");
+  for (const { name } of zipEntries(bytes)) {
+    if (V1_SIGNATURE_FILE.test(name)) problems.push(`has a v1 signature file: ${name}`);
+  }
+  return problems;
+}
+
+/**
+ * Problems of a signed APK against the unsigned one it was made from (2026-12-12 A7-8, spec/15 §13 "돈 파일과 넘기는
+ * 파일은 서명이 다르다", §14.2): the input is unsigned; the output has an APK Signing Block, no v1 signature file, and
+ * the same entries in the same order with the same name, compression method, CRC, sizes and stored bytes — so the two
+ * files differ only in the signing block and the zip records around the bytes (alignment padding, offsets).
+ */
+export function checkSignedSame(unsignedBytes, signedBytes) {
+  const problems = checkUnsigned(unsignedBytes).map((problem) => `input: ${problem}`);
+  if (!hasSigningBlock(signedBytes)) problems.push("output: no APK Signing Block");
+  const before = zipEntries(unsignedBytes);
+  const after = zipEntries(signedBytes);
+  for (const { name } of after) {
+    if (V1_SIGNATURE_FILE.test(name)) problems.push(`output: has a v1 signature file: ${name}`);
+  }
+  if (before.length !== after.length) problems.push(`entry count ${before.length} before, ${after.length} after`);
+  const unsigned = Buffer.from(unsignedBytes);
+  const signed = Buffer.from(signedBytes);
+  for (let index = 0; index < Math.min(before.length, after.length); index += 1) {
+    const a = before[index];
+    const b = after[index];
+    if (a.name !== b.name) {
+      problems.push(`entry ${index}: ${a.name} before, ${b.name} after`);
+      continue;
+    }
+    for (const field of ["method", "crc", "compressedSize", "size"]) {
+      if (a[field] !== b[field]) problems.push(`${a.name}: ${field} changed`);
+    }
+    const bytesBefore = unsigned.subarray(a.dataOffset, a.dataOffset + a.compressedSize);
+    const bytesAfter = signed.subarray(b.dataOffset, b.dataOffset + b.compressedSize);
+    if (!bytesBefore.equals(bytesAfter)) problems.push(`${a.name}: stored bytes changed`);
+  }
+  return problems;
 }
 
 /**
@@ -685,8 +763,12 @@ function main(argv) {
     }
   } else if (mode === "manifest" && rest.length === 2 && ["release", "debug"].includes(rest[1])) {
     problems = checkManifest(readFileSync(rest[0], "utf8"), rest[1]);
+  } else if (mode === "unsigned" && rest.length === 1) {
+    problems = checkUnsigned(readFileSync(rest[0]));
+  } else if (mode === "signed" && rest.length === 2) {
+    problems = checkSignedSame(readFileSync(rest[0]), readFileSync(rest[1]));
   } else {
-    process.stderr.write("usage: check-android-deps.mjs runtime <report> <list> | apk <apk> <abis> | dex <apk> <release|debug> | manifest <tree> <release|debug> | nscfiles <resources> <manifest tree> | nsc <tree> <tree-v36>\n");
+    process.stderr.write("usage: check-android-deps.mjs runtime <report> <list> | apk <apk> <abis> | dex <apk> <release|debug> | manifest <tree> <release|debug> | nscfiles <resources> <manifest tree> | nsc <tree> <tree-v36> | unsigned <apk> | signed <unsigned apk> <signed apk>\n");
     return 2;
   }
   if (problems.length > 0) {

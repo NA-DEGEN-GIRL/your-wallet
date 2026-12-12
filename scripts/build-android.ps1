@@ -18,6 +18,12 @@
 # §4.2)를 더한다. -Check는 서명하지 않는다. 없는 것이 있으면 "android: skipped (<이유>)"를 출력하고 0으로 끝난다. -Require면 건너뛰기가 실패(1)다.
 # 이 스크립트는 경로 리터럴을 두지 않는다: 도구 폴더는 -ToolRoot, 없으면 YW_ANDROID_TOOLS, 없으면 %LOCALAPPDATA%\build-cache\droid
 # (지갑을 드러내지 않는 이름, §4.4 N5). 찾을 빌드 PC 경로 문자열도 실행할 때 환경에서 만든다(§13 3).
+# -Release(2026-12-12 A7-8, [15] §13·§14.2, §18 128): 넘길 APK의 서명 전 판 — release, arm64-v8a, 바뀐 파일 없는 git 체크아웃만
+# (빌드 커밋이 있어야 한다), 서명하지 않는다(-SignKey·-DeviceTest·-Check와 함께 쓰면 멈춘다). 정렬과 검사(위 5) 뒤에 서명 전인지
+# (check-android-deps.mjs unsigned) 보고 yw-<versionName>-<versionCode>-<커밋 12자>-unsigned.apk와 같은 이름의 .record.txt(날짜,
+# 커밋, 판, SDK, ABI, 크기, SHA-256, libyw.so의 SHA-256, 도구 판, 주인이 돌 서명 명령)를 출력 폴더에 쓴다. 주인은 그 SHA-256으로
+# scripts/sign-android.ps1을 돈다. -SignKey(시험 키)로 서명한 파일도 서명 뒤 zip 항목이 서명 전과 같은지 본다(check-android-deps.mjs
+# signed, §13 '돈 파일과 넘기는 파일'; 2026-12-12 전에는 apksigner verify와 정렬만 보았다).
 [CmdletBinding()]
 param(
     [ValidateSet("release", "debug")]
@@ -30,7 +36,8 @@ param(
     [switch]$Offline,
     [switch]$Check,
     [switch]$Require,
-    [switch]$DeviceTest
+    [switch]$DeviceTest,
+    [switch]$Release
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Continue"
@@ -61,6 +68,9 @@ foreach ($name in "RUSTC", "RUSTC_WRAPPER", "CARGO_BUILD_TARGET") { [Environment
 # -Check는 두 변형을 모두 만들고 검사한다(§13); 아니면 -Variant 하나.
 $Variants = if ($Check) { @("debug", "release") } else { @($Variant) }
 if ($DeviceTest -and ($Check -or $Variant -ne "debug")) { Stop-Build "-DeviceTest is for -Variant debug only, never with -Check" }
+if ($Release -and ($Check -or $DeviceTest -or $SignKey -or $Variant -ne "release" -or $Abi -ne "arm64-v8a")) {
+    Stop-Build "-Release is the unsigned arm64-v8a release only: not with -Check, -DeviceTest, -SignKey, another -Variant or -Abi"
+}
 $Tools = if ($ToolRoot) { $ToolRoot } elseif ($env:YW_ANDROID_TOOLS) { $env:YW_ANDROID_TOOLS } elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "build-cache\droid" } else { "" }
 if (-not $Tools) { Skip-Build "no tool folder (LOCALAPPDATA is not set)" }
 $Tools = [IO.Path]::GetFullPath($Tools)
@@ -160,6 +170,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
     }
 }
 Write-Host "android: build commit $(if ($env:YW_BUILD_COMMIT) { $env:YW_BUILD_COMMIT.Substring(0, 12) } else { 'none (development build)' })"
+if ($Release -and -not $env:YW_BUILD_COMMIT) { Stop-Build "-Release needs a git checkout with no changed file (the APK must name its commit)" }
 $env:CARGO_TARGET_DIR = $TargetDir
 [void](New-Item -ItemType Directory -Force -Path $CargoTmp)
 
@@ -382,11 +393,60 @@ if ($SignKey) {
     $signed = Join-Path $outDir "yw-$Variant.apk"
     $apksigner = Join-Path $BuildTools "apksigner.bat"
     # PKCS12는 --ks-pass 하나만 준다(P0-8 F8-1). 암호는 파일로만 넘기고 출력하지 않는다.
+    # 2026-12-12 A7-8: v4(.idsig 옆 파일)는 끈다고 적는다(전에는 apksigner의 기본값).
     Invoke-Native "apksigner sign" $apksigner @("sign", "--v1-signing-enabled", "false", "--v2-signing-enabled", "true",
-        "--v3-signing-enabled", "true", "--ks", $SignKey, "--ks-pass", "file:$SignPassFile", "--out", $signed, $aligned)
+        "--v3-signing-enabled", "true", "--v4-signing-enabled", "false", "--ks", $SignKey, "--ks-pass", "file:$SignPassFile", "--out", $signed, $aligned)
     Invoke-Native "apksigner verify" $apksigner @("verify", "--min-sdk-version", "29", $signed)
     Invoke-Native "zipalign check (signed)" $zipalign @("-c", "-P", "16", "4", $signed)
+    # 2026-12-12 A7-8 (§13 '돈 파일과 넘기는 파일'): 서명 뒤 zip 항목이 서명 전과 같다 — 다르면 서명한 파일을 지우고 멈춘다.
+    & node (Join-Path $RepoRoot "scripts\check-android-deps.mjs") signed $aligned $signed
+    if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $signed -Force -ErrorAction SilentlyContinue; Stop-Build "the signed APK's entries differ from the aligned one" }
     $results = @($signed)
+}
+# --- 7. -Release: 서명 전 파일과 기록(2026-12-12 A7-8, §13·§14.2) ----------------------------------------------------
+if ($Release) {
+    Invoke-Native "check-android-deps unsigned" "node" @((Join-Path $RepoRoot "scripts\check-android-deps.mjs"), "unsigned", $aligned)
+    $badging = @(& (Join-Path $BuildTools "aapt2.exe") dump badging $aligned)
+    if ($LASTEXITCODE -ne 0) { Stop-Build "aapt2 dump badging (exit $LASTEXITCODE)" }
+    $package = @($badging | Where-Object { $_ -match "^package: name='dev\.yw\.app' versionCode='(\d+)' versionName='([0-9A-Za-z.+-]+)'" })
+    if ($package.Count -ne 1) { Stop-Build "aapt2 dump badging: no dev.yw.app package line" }
+    [void]($package[0] -match "versionCode='(\d+)' versionName='([0-9A-Za-z.+-]+)'")
+    $versionCode = $Matches[1]; $versionName = $Matches[2]
+    $minSdk = (@($badging | ForEach-Object { if ($_ -match "^(?:minSdkVersion|sdkVersion):'(\d+)'") { $Matches[1] } }) + @("?"))[0]
+    $targetSdk = (@($badging | ForEach-Object { if ($_ -match "^targetSdkVersion:'(\d+)'") { $Matches[1] } }) + @("?"))[0]
+    $short = $env:YW_BUILD_COMMIT.Substring(0, 12)
+    $name = "yw-$versionName-$versionCode-$short-unsigned"
+    $releaseApk = Join-Path $outDir "$name.apk"
+    Copy-Item -LiteralPath $aligned -Destination $releaseApk -Force
+    function Get-Sha([string]$File) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $stream = [IO.File]::OpenRead($File); try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace("-", "").ToLowerInvariant() } finally { $stream.Dispose() } } finally { $sha.Dispose() }
+    }
+    $apkSha = Get-Sha $releaseApk
+    $soSha = Get-Sha (Join-Path $JniDir "arm64-v8a\libyw.so")
+    $toolLine = (@("jdk", "ndk", "gradle", "build-tools", "platform", "platform-tools") | ForEach-Object { "$_ $($Versions[$_] -join ' ')" }) -join "; "
+    $record = @(
+        "Your Wallet Android release record (spec/15 §13, §14.2; scripts/build-android.ps1 -Release)",
+        "date-utc: $([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))",
+        "commit: $($env:YW_BUILD_COMMIT)",
+        "package: dev.yw.app",
+        "versionName: $versionName",
+        "versionCode: $versionCode",
+        "minSdk: $minSdk",
+        "targetSdk: $targetSdk",
+        "abi: arm64-v8a",
+        "apk: $name.apk (aligned, unsigned)",
+        "size: $((Get-Item -LiteralPath $releaseApk).Length)",
+        "sha256: $apkSha",
+        "libyw.so sha256: $soSha",
+        "toolchain: $toolLine",
+        "sign (owner): powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-android.ps1 -Apk android\app\build\outputs\yw\$name.apk -Sha256 $apkSha"
+    )
+    $recordFile = Join-Path $outDir "$name.record.txt"
+    [IO.File]::WriteAllText($recordFile, (($record -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+    Write-Host "android: release record $recordFile"
+    $record | ForEach-Object { Write-Host "  $_" }
+    $results = @($releaseApk)
 }
 # Get-FileHash가 없는 셸(다른 PowerShell이 물려준 PSModulePath)에서도 되게 .NET으로 잰다.
 foreach ($result in $results) {

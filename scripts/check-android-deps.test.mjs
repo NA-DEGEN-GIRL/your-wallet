@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
-  APP_COMPONENT_FACTORY, COMPONENT_LIST, FEATURES, FOREGROUND_SERVICES, KOTLIN_TYPE, PERMISSIONS, QUERIES_ACTIONS, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkDex, checkManifest,
-  checkNetworkConfig, checkRuntime, configFiles, dexTables, readExpected, resolvedRuntime, zipEntries,
+  APP_COMPONENT_FACTORY, COMPONENT_LIST, FEATURES, FOREGROUND_SERVICES, KOTLIN_TYPE, PERMISSIONS, QUERIES_ACTIONS, SIGNING_BLOCK_MAGIC, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkDex, checkManifest,
+  checkNetworkConfig, checkRuntime, checkSignedSame, checkUnsigned, configFiles, dexTables, hasSigningBlock, readExpected, resolvedRuntime, zipEntries,
 } from "./check-android-deps.mjs";
 import { ASSET_ENTRY, assembleBridge } from "./android-bridge.mjs";
 
@@ -753,4 +753,114 @@ test("spec/15 §4.3 lists every trusted fingerprint of the verification metadata
   const rows = [...section.matchAll(/^\| \d+ \| `([0-9A-F]{40})` \|/gmu)].map((match) => match[1]);
   assert.equal(rows.length, new Set(rows).size, "a fingerprint is listed twice");
   assert.deepEqual([...rows].sort(), [...trusted].sort());
+});
+
+/**
+ * A zip for the signing comparison (2026-12-12 A7-8): each entry's name, data, method, CRC and uncompressed size as given;
+ * `pad` bytes of local extra field before every entry's data (what re-alignment changes); `block`, when given, a fake
+ * APK Signing Block (size fields, its bytes, the magic) between the entries and the central directory.
+ */
+function zipSigned(entries, { block = null, pad = 0 } = {}) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const { name, data = Buffer.from("abcd"), method = 0, crc = 0x1234_5678, size = data.length } of entries) {
+    const nameBytes = Buffer.from(name, "utf8");
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x0403_4b50, 0);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(size, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    local.writeUInt16LE(pad, 28);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x0201_4b50, 0);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(size, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, nameBytes, Buffer.alloc(pad), data);
+    centrals.push(central, nameBytes);
+    offset += 30 + nameBytes.length + pad + data.length;
+  }
+  const signing = block === null ? Buffer.alloc(0) : Buffer.concat([Buffer.alloc(8, 1), Buffer.from(block), Buffer.alloc(8, 1), Buffer.from(SIGNING_BLOCK_MAGIC, "latin1")]);
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x0605_4b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset + signing.length, 16);
+  return Buffer.concat([...locals, signing, directory, end]);
+}
+
+const SIGNED_ENTRIES = [
+  { name: "AndroidManifest.xml", data: Buffer.from("manifest"), method: 8, crc: 1, size: 40 },
+  { name: "classes.dex", data: Buffer.from("dex-bytes"), method: 8, crc: 2, size: 90 },
+  { name: "lib/arm64-v8a/libyw.so", data: Buffer.from("elf-bytes"), crc: 3 },
+  { name: "resources.arsc", data: Buffer.from("arsc"), crc: 4 },
+];
+
+test("an unsigned APK has no signing block and no v1 signature file (2026-12-12 A7-8, spec/15 §13, §14.2)", () => {
+  assert.deepEqual(checkUnsigned(zipSigned(SIGNED_ENTRIES)), []);
+  assert.equal(hasSigningBlock(zipSigned(SIGNED_ENTRIES)), false);
+  assert.equal(hasSigningBlock(zipSigned(SIGNED_ENTRIES, { block: "sig" })), true);
+  assert.deepEqual(checkUnsigned(zipSigned(SIGNED_ENTRIES, { block: "sig" })), ["has an APK Signing Block (already signed)"]);
+  for (const name of ["META-INF/MANIFEST.MF", "META-INF/CERT.SF", "META-INF/CERT.RSA", "META-INF/X.DSA", "META-INF/x.ec"]) {
+    assert.deepEqual(checkUnsigned(zipSigned([...SIGNED_ENTRIES, { name }])), [`has a v1 signature file: ${name}`]);
+  }
+  // Other META-INF files (service lists, version files) are not signatures.
+  assert.deepEqual(checkUnsigned(zipSigned([...SIGNED_ENTRIES, { name: "META-INF/services/x" }, { name: "META-INF/a/CERT.RSA" }])), []);
+  assert.throws(() => checkUnsigned(Buffer.from("not a zip")), /not a zip file/u);
+});
+
+test("signing changes only the signing block and the records around the bytes (2026-12-12 A7-8, spec/15 §13)", () => {
+  const unsigned = zipSigned(SIGNED_ENTRIES);
+  assert.deepEqual(checkSignedSame(unsigned, zipSigned(SIGNED_ENTRIES, { block: "sig", pad: 3 })), []);
+  const signed = (entries, options = {}) => zipSigned(entries, { block: "sig", ...options });
+  const change = (index, patch) => SIGNED_ENTRIES.map((entry, at) => (at === index ? { ...entry, ...patch } : entry));
+  assert.deepEqual(checkSignedSame(unsigned, zipSigned(SIGNED_ENTRIES)), ["output: no APK Signing Block"]);
+  assert.deepEqual(checkSignedSame(signed(SIGNED_ENTRIES), signed(SIGNED_ENTRIES)), ["input: has an APK Signing Block (already signed)"]);
+  assert.deepEqual(checkSignedSame(unsigned, signed(change(1, { data: Buffer.from("dex-bytez") }))), ["classes.dex: stored bytes changed"]);
+  assert.deepEqual(checkSignedSame(unsigned, signed(change(1, { crc: 9 }))), ["classes.dex: crc changed"]);
+  assert.deepEqual(checkSignedSame(unsigned, signed(change(0, { method: 0 }))), ["AndroidManifest.xml: method changed"]);
+  assert.deepEqual(checkSignedSame(unsigned, signed(change(0, { size: 41 }))), ["AndroidManifest.xml: size changed"]);
+  assert.deepEqual(checkSignedSame(unsigned, signed(change(3, { data: Buffer.from("arsc!") }))), [
+    "resources.arsc: compressedSize changed", "resources.arsc: size changed", "resources.arsc: stored bytes changed",
+  ]);
+  assert.deepEqual(checkSignedSame(unsigned, signed([SIGNED_ENTRIES[1], SIGNED_ENTRIES[0], SIGNED_ENTRIES[2], SIGNED_ENTRIES[3]])), [
+    "entry 0: AndroidManifest.xml before, classes.dex after", "entry 1: classes.dex before, AndroidManifest.xml after",
+  ]);
+  assert.deepEqual(checkSignedSame(unsigned, signed([...SIGNED_ENTRIES, { name: "META-INF/CERT.RSA" }])), [
+    "output: has a v1 signature file: META-INF/CERT.RSA", "entry count 4 before, 5 after",
+  ]);
+  assert.deepEqual(checkSignedSame(unsigned, signed(SIGNED_ENTRIES.slice(0, 3))), ["entry count 4 before, 3 after"]);
+});
+
+test("the unsigned and signed commands (2026-12-12 A7-8: what build-android.ps1 and sign-android.ps1 run)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yw-sign-check-"));
+  try {
+    const before = join(dir, "u.apk");
+    const after = join(dir, "s.apk");
+    const run = (...args) => spawnSync(process.execPath, [join(root, "scripts", "check-android-deps.mjs"), ...args], { encoding: "utf8" });
+    writeFileSync(before, zipSigned(SIGNED_ENTRIES));
+    writeFileSync(after, zipSigned(SIGNED_ENTRIES, { block: "sig", pad: 2 }));
+    const unsigned = run("unsigned", before);
+    assert.equal(unsigned.status, 0, unsigned.stderr);
+    assert.match(unsigned.stdout, /check-android-deps unsigned: OK/u);
+    assert.equal(run("unsigned", after).status, 1);
+    const same = run("signed", before, after);
+    assert.equal(same.status, 0, same.stderr);
+    assert.match(same.stdout, /check-android-deps signed: OK/u);
+    writeFileSync(after, zipSigned([...SIGNED_ENTRIES.slice(0, 3), { ...SIGNED_ENTRIES[3], data: Buffer.from("ARSC") }], { block: "sig" }));
+    const changed = run("signed", before, after);
+    assert.equal(changed.status, 1);
+    assert.match(changed.stderr, /resources\.arsc: stored bytes changed/u);
+    assert.equal(run("signed", before).status, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
