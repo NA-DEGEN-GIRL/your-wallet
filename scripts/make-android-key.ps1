@@ -2,7 +2,7 @@
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-android-key.ps1 [-KeyDir <폴더>] [-ToolRoot <폴더>]
 #   -KeyDir   키 폴더(없으면 %LOCALAPPDATA%\signing-keys\android). 저장소·지갑 데이터·도구 폴더·동기화 폴더·네트워크 경로·
 #             접합 밖이어야 하고, 비어 있거나 없어야 한다. 스크립트가 만들고 이 사용자만 읽게 한다(상속 끊음, 규칙 하나).
-#   -Throwaway  시험 전용: 임시 폴더를 받고, 돌린 표준 입력의 암호를 받는다(에이전트의 버릴 시험 키; 진짜 release 키에는 쓰지 않는다).
+#   -Throwaway  시험 전용: 임시 폴더(TEMP) 아래의 키 폴더만 받고(2026-12-12 A7-8 검토: 전에는 허락만 했다), 돌린 표준 입력의 암호를 받는다(에이전트의 버릴 시험 키; 진짜 release 키에는 쓰지 않는다).
 # 하는 일: 고정된 JDK의 keytool -genkeypair(PKCS12, RSA 4096, SHA256withRSA, 10 000일, 별칭 release, 이름 "CN=Your Wallet")가
 # 암호를 숨겨 두 번 묻는다(이 스크립트는 암호를 인자·환경 변수·파일로 받지 않고 보지도 않는다). 그다음 keytool -exportcert가 한 번 더
 # 묻고(암호를 기억하는지의 확인), 인증서의 SHA-256을 키 옆의 release.cert-sha256.txt에 적고 찍는다 — 이 값은 sign-android.ps1과

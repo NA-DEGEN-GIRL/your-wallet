@@ -37,6 +37,14 @@ $AndroidJar = Join-Path $Sdk ("platforms\" + $Versions["platform"][0] + "\androi
 foreach ($need in (Join-Path $JavaHome "bin\javac.exe"), (Join-Path $BuildTools "aapt2.exe"), (Join-Path $BuildTools "d8.bat"), $AndroidJar, $SignKey, $SignPassFile) {
     if (-not (Test-Path -LiteralPath $need)) { Stop-Build "missing $need" }
 }
+# 2026-12-12 A7-8 검토(spec/15 §14.2, §18 128 (4)): 주인의 release 키(옆에 고정 인증서 파일, 또는 %LOCALAPPDATA%\signing-keys 아래)는
+# 받지 않는다 — 시험 앱은 시험 키로만 서명한다(build-android.ps1 -SignKey와 같은 규칙).
+$SignKeyFull = [IO.Path]::GetFullPath($SignKey)
+$OwnerKeys = if ($env:LOCALAPPDATA) { [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "signing-keys")).TrimEnd('\') + '\' } else { "" }
+if ((Test-Path -LiteralPath (Join-Path ([IO.Path]::GetDirectoryName($SignKeyFull)) "release.cert-sha256.txt")) -or
+    ($OwnerKeys -and $SignKeyFull.StartsWith($OwnerKeys, [StringComparison]::OrdinalIgnoreCase))) {
+    Stop-Build "-SignKey is for a test key only, never the release key"
+}
 $env:JAVA_HOME = $JavaHome
 $env:PATH = (Join-Path $JavaHome "bin") + ";" + $env:PATH
 if ($env:LOCALAPPDATA) { $env:TEMP = Join-Path $env:LOCALAPPDATA "Temp"; $env:TMP = $env:TEMP }

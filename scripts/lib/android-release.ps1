@@ -2,7 +2,8 @@
 # 점-소싱만 한다: . (Join-Path $PSScriptRoot "lib\android-release.ps1"). 아무것도 실행하지 않고 함수만 정의한다.
 # scripts/make-android-key.ps1, scripts/sign-android.ps1, scripts/install-android.ps1이 쓴다. Windows PowerShell 5.1에서 돈다.
 # 규칙([15] §14.2, §18 53·128, 주인 위임 결정(2026-11-26)):
-#   - 암호는 인자·환경 변수·파일로 받지 않는다. keytool·apksigner가 스스로 숨긴 입력으로 묻는다(-Throwaway의 시험만 넘겨준 표준 입력).
+#   - 암호는 인자·환경 변수·파일로 받지 않는다. keytool·apksigner가 스스로 숨긴 입력으로 묻는다(-Throwaway의 시험만 넘겨준 표준 입력,
+#     그리고 -Throwaway는 임시 폴더(TEMP) 아래의 키 폴더만 받는다 — 2026-12-12 A7-8 검토).
 #   - 키 폴더는 저장소(어느 git 작업 폴더든), 지갑 데이터, 도구 폴더, 동기화 폴더(OneDrive·Dropbox·Google Drive·iCloud 등),
 #     네트워크 경로, 재분석 지점(접합·링크) 밖이어야 하고, 이 사용자만 읽는 ACL(상속 끊음, 규칙 하나)이어야 한다.
 #   - 인증서 SHA-256은 키 옆의 release.cert-sha256.txt에 두고 저장소에 넣지 않는다.
@@ -82,11 +83,36 @@ function ConvertTo-YwSha256([string]$Text, [string]$What) {
     return $clean
 }
 
-# 같은 폴더이거나 그 아래인지(대소문자 무시, '\' 경계).
+# 전체 경로를 긴 이름으로(2026-12-12 A7-8 검토): 있는 조상까지 조각마다 디렉터리 목록이 주는 실제 이름으로 바꾼다 — FindFirstFile은
+# 8.3 짧은 이름(ONEDRI~1)에도 맞고 긴 이름을 돌려준다. 전에는 GetFullPath만 써서, 그것이 짧은 이름을 풀지 않는 셸에서는 짧은
+# 경로가 동기화 이름·폴더 비교를 지나갈 수 있었다. 목록을 읽지 못하면 거기서 멈추고 나머지는 그대로 둔다: 남은 '~숫자' 조각은
+# Get-YwKeyPlaceProblems가 거부한다(닫힌 쪽).
+function Get-YwLongPath([string]$Path) {
+    $full = [IO.Path]::GetFullPath($Path)
+    $root = [IO.Path]::GetPathRoot($full)
+    $at = $root
+    $expand = $true
+    foreach ($segment in $full.Substring($root.Length).Split([char[]]@('\'), [StringSplitOptions]::RemoveEmptyEntries)) {
+        $next = $null
+        if ($expand) {
+            try {
+                if ([IO.Directory]::Exists($at)) {
+                    $found = @([IO.Directory]::GetFileSystemEntries($at, $segment))
+                    if ($found.Count -eq 1) { $next = $found[0] }
+                }
+            } catch { $next = $null }
+        }
+        if (-not $next) { $expand = $false; $next = [IO.Path]::Combine($at, $segment) }
+        $at = $next
+    }
+    return $at
+}
+
+# 같은 폴더이거나 그 아래인지(긴 이름으로, 대소문자 무시, '\' 경계).
 function Test-YwUnder([string]$Path, [string]$Root) {
     if (-not $Root) { return $false }
-    $p = [IO.Path]::GetFullPath($Path).TrimEnd('\') + '\'
-    $r = [IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
+    $p = (Get-YwLongPath $Path).TrimEnd('\') + '\'
+    $r = (Get-YwLongPath $Root).TrimEnd('\') + '\'
     return $p.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)
 }
 
@@ -113,10 +139,28 @@ function Get-YwSyncedRoots {
 }
 
 # 키 폴더의 문제들(빈 목록이면 받는다). 경고는 Write-Host로만 낸다.
+# 2026-12-12 A7-8 검토: 검사 하나가 예외를 내면 그 검사만 건너뛰던 것(ErrorActionPreference Continue: 오류를 찍고 '아래가 아님')을
+# 닫았다 — 이제 어느 예외든 문제다. \\?\·\\.\ 경로는 따로 거부하고, 경로는 긴 이름으로 보며(Get-YwLongPath) 풀리지 않은 짧은
+# 이름은 거부한다. git 작업 폴더는 git 없이도 조상의 .git으로 찾는다(전에는 git이 PATH에 없으면 조용히 건너뛰었다).
+# -Throwaway는 임시 폴더(TEMP) 아래만 받는다(전에는 임시 폴더를 허락할 뿐 요구하지 않아, 돌린 입력의 암호가 주인의 키 폴더에도 쓰일 수 있었다).
 function Get-YwKeyPlaceProblems([string]$Dir, [string]$RepoRoot, [string]$Tools, [bool]$Throwaway) {
     $problems = New-Object System.Collections.Generic.List[string]
-    $full = [IO.Path]::GetFullPath($Dir)
-    if ($full.StartsWith('\\')) { $problems.Add("a network path"); return $problems }
+    if ($Dir -match '^[\\/]{2}[?.][\\/]') { $problems.Add("a device or extended-length path (\\?\ or \\.\)"); return $problems }
+    try {
+        $ErrorActionPreference = "Stop"
+        Add-YwKeyPlaceProblems $problems $Dir $RepoRoot $Tools $Throwaway
+    } catch {
+        $problems.Add("the place could not be checked ($($_.Exception.GetType().Name))")
+    }
+    return $problems
+}
+
+function Add-YwKeyPlaceProblems($problems, [string]$Dir, [string]$RepoRoot, [string]$Tools, [bool]$Throwaway) {
+    $full = Get-YwLongPath $Dir
+    if ($full.StartsWith('\\')) { $problems.Add("a network path"); return }
+    foreach ($segment in $full.Split('\')) {
+        if ($segment -match '~\d') { $problems.Add("a short (8.3) name in the path that could not be read as its long name: give the long path"); break }
+    }
     $qualifier = [IO.Path]::GetPathRoot($full)
     try {
         $drive = New-Object System.IO.DriveInfo($qualifier)
@@ -151,15 +195,26 @@ function Get-YwKeyPlaceProblems([string]$Dir, [string]$RepoRoot, [string]$Tools,
     }
     $existing = $full
     while ($existing -and -not (Test-Path -LiteralPath $existing -PathType Container)) { $existing = [IO.Path]::GetDirectoryName($existing) }
+    $at = $existing
+    while ($at) {
+        if (Test-Path -LiteralPath (Join-Path $at ".git")) { $problems.Add("inside a git working tree"); break }
+        $parent = [IO.Path]::GetDirectoryName($at)
+        if (-not $parent -or $parent -eq $at) { break }
+        $at = $parent
+    }
     if ($existing -and (Get-Command git -ErrorAction SilentlyContinue)) {
-        $top = "$(& git -C $existing rev-parse --show-toplevel 2>$null)".Trim()
-        if ($LASTEXITCODE -eq 0 -and $top) { $problems.Add("inside a git working tree") }
+        # git은 밖에서 stderr에 "not a git repository"를 쓴다: 그 줄이 Stop으로 예외가 되지 않게 이 호출만 Continue로.
+        $top = & { $ErrorActionPreference = "Continue"; "$(& git -C $existing rev-parse --show-toplevel 2>$null)".Trim() }
+        if ($LASTEXITCODE -eq 0 -and $top -and -not $problems.Contains("inside a git working tree")) { $problems.Add("inside a git working tree") }
     }
-    if ($env:TEMP -and (Test-YwUnder $full $env:TEMP)) {
-        if ($Throwaway) { Write-Host "$($script:YwTag): note: a temporary folder (throwaway key only)" }
-        else { $problems.Add("inside the temporary folder (it gets cleaned)") }
+    $inTemp = $env:TEMP -and (Test-YwUnder $full $env:TEMP)
+    if ($Throwaway) {
+        if (-not $inTemp) { $problems.Add("-Throwaway takes only a folder under the temporary folder (TEMP): it is never for the release key") }
+        elseif ($env:LOCALAPPDATA -and (Test-YwUnder $full (Join-Path $env:LOCALAPPDATA "signing-keys"))) { $problems.Add("-Throwaway is never for the signing-keys folder") }
+        else { Write-Host "$($script:YwTag): note: a temporary folder (throwaway key only)" }
+    } elseif ($inTemp) {
+        $problems.Add("inside the temporary folder (it gets cleaned)")
     }
-    return $problems
 }
 
 # ACL은 cmdlet(Get-Acl·Set-Acl) 없이 .NET으로 읽고 쓴다: 다른 PowerShell이 물려준 PSModulePath에서는 보안 모듈이 실리지 않아
@@ -247,7 +302,8 @@ function Get-YwKey([string]$KeyDir, [string]$RepoRoot, [string]$Tools, [bool]$Th
     $cert = Join-Path $KeyDir $script:YwCertFile
     if (-not (Test-Path -LiteralPath $key -PathType Leaf)) { Stop-Yw "no $($script:YwKeyFile) in the key folder (make it with scripts/make-android-key.ps1)" }
     if (-not (Test-Path -LiteralPath $cert -PathType Leaf)) { Stop-Yw "no $($script:YwCertFile) beside the key: the certificate is not pinned" }
-    foreach ($path in $KeyDir, $key) {
+    # 2026-12-12 A7-8 검토: 고정 인증서 파일도(전에는 폴더와 키만 — 다른 계정의 규칙이 붙은 지문 파일도 믿었다).
+    foreach ($path in $KeyDir, $key, $cert) {
         $problem = Get-YwOwnerOnlyProblem $path ($path -eq $KeyDir)
         if ($problem) { Stop-Yw "the key's permissions are not owner-only: $([IO.Path]::GetFileName($path)) $problem" }
     }

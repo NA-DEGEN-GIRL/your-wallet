@@ -71,6 +71,18 @@ if ($DeviceTest -and ($Check -or $Variant -ne "debug")) { Stop-Build "-DeviceTes
 if ($Release -and ($Check -or $DeviceTest -or $SignKey -or $Variant -ne "release" -or $Abi -ne "arm64-v8a")) {
     Stop-Build "-Release is the unsigned arm64-v8a release only: not with -Check, -DeviceTest, -SignKey, another -Variant or -Abi"
 }
+# 2026-12-12 A7-8 검토([15] §14.2, §18 128 (4)): -SignKey -SignPassFile은 시험 키(에뮬레이터·실험실)만의 길이다. 주인의 release 키
+# (옆에 고정 인증서 파일이 있는 폴더, 또는 %LOCALAPPDATA%\signing-keys 아래)는 받지 않는다 — 그 키는 확인한 APK에
+# scripts/sign-android.ps1로만, 숨긴 암호로 서명한다(전에는 이 길이 암호 파일로, 인증서 고정·자리 검사 없이 release 변형에 서명할 수 있었다).
+if ($SignKey) {
+    $signKeyFull = [IO.Path]::GetFullPath($SignKey)
+    $signKeyDir = [IO.Path]::GetDirectoryName($signKeyFull)
+    $ownerKeys = if ($env:LOCALAPPDATA) { [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "signing-keys")).TrimEnd('\') + '\' } else { "" }
+    if ((Test-Path -LiteralPath (Join-Path $signKeyDir "release.cert-sha256.txt")) -or
+        ($ownerKeys -and $signKeyFull.StartsWith($ownerKeys, [StringComparison]::OrdinalIgnoreCase))) {
+        Stop-Build "-SignKey is for a test key only: the release key signs only through scripts/sign-android.ps1"
+    }
+}
 $Tools = if ($ToolRoot) { $ToolRoot } elseif ($env:YW_ANDROID_TOOLS) { $env:YW_ANDROID_TOOLS } elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "build-cache\droid" } else { "" }
 if (-not $Tools) { Skip-Build "no tool folder (LOCALAPPDATA is not set)" }
 $Tools = [IO.Path]::GetFullPath($Tools)

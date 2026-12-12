@@ -83,8 +83,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-android.ps1 -Ap
 - `apksigner` asks for the key's password (hidden). After signing, the script checks the schemes (v2 and v3, no v1), one
   signer, **that the certificate is the one pinned in 3.1**, and that the zip entries are the same as before signing; if
   anything differs it deletes the result.
-- At the end it prints the signed APK's name, size, **SHA-256**, the certificate SHA-256 and the install command. Write
-  the APK's SHA-256 on paper too.
+- At the end it prints the signed APK's name and size, the two values to write down (the APK's **SHA-256** and the
+  certificate SHA-256) and the install command with placeholders where those values go. Write the APK's SHA-256 on paper
+  too, and type both values into the command from the paper (step 4).
 
 ## 4. Install — recommended: adb
 
