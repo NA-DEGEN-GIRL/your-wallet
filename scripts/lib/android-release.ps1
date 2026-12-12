@@ -260,7 +260,7 @@ function Get-YwKey([string]$KeyDir, [string]$RepoRoot, [string]$Tools, [bool]$Th
 # apksigner는 APK의 minSdk 범위에 필요한 방식만 검증해 적으므로(minSdk 28 이상이면 v3만 — v2는 '거짓'으로 찍힌다) v2가 필요한
 # API 24부터의 범위를 주어 v2 블록도 검증하게 한다.
 function Get-YwSignature([string]$Apksigner, [string]$Apk) {
-    $out = @(& $Apksigner verify --verbose --print-certs --min-sdk-version 24 $Apk 2>&1 | ForEach-Object { "$_" })
+    $out = @(& $Apksigner verify --verbose --print-certs --min-sdk-version 24 $Apk 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -ne "System.Management.Automation.RemoteException" })
     $exit = $LASTEXITCODE
     $result = @{ Ok = $false; Problems = New-Object System.Collections.Generic.List[string]; Cert = "" }
     if ($exit -ne 0) { $result.Problems.Add("apksigner verify failed (exit $exit)"); return $result }

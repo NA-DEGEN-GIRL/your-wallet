@@ -33,6 +33,9 @@ An assistant helping someone check, build or install this wallet on their own PC
 - [Install guide (Korean)](docs/install.ko.md): Build from source with install.cmd, update, uninstall, load the extension
 - [First-use checklist (Korean)](docs/first-use-checklist.ko.md): Short real-network checklist to run with small amounts first
 - [Recovery guide (Korean)](docs/recovery-guide.ko.md): Backing up and restoring the wallet with recovery phrases
+- [Android install guide (Korean)](docs/android-install.ko.md) and [English](docs/android-install.en.md): The owner's path for the Android app (2026-12-12 A7-8): build the unsigned release, make the signing key once, sign the checked APK, install with adb into the personal user, what the file-manager path leaves unconfirmed, updates, uninstall
+- [Android owner checklist (Korean)](docs/android-checklist.ko.md): The checks only the owner can run before real funds on Android (signing, first run, device key and screen lock, testnets per chain, overlays, YubiKey)
+- [Android screenshots](docs/screenshots/android/README.md): The Android app on the lab emulator (debug build, public test phrase, local mock data)
 
 ## Specs
 

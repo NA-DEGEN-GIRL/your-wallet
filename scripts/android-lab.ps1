@@ -9,6 +9,8 @@
 #   stop       에뮬레이터·모의 서버·adb 서버를 끝낸다.
 #   selfcheck  -Avds(없으면 전부)를 하나씩 start → 차단을 일부러 풀고 증명이 막는지 → 다시 막아 통과 → stop, 표를 쓴다.
 #   lib        함수만 정의한다(점-소싱: . scripts/android-lab.ps1 lib).
+#   demo       (2026-12-12 A7-8) 시스템 UI의 데모 모드: 상태 줄을 12:00, 배터리 가득, 알림 없음으로 고정한다(스크린숏이 PC·때마다 같게).
+#   shot       (2026-12-12 A7-8) 지금 화면 하나를 -ShotFile <파일>.png로(screencap, 가로세로 절반). docs/screenshots/android의 그림은 이것과 같게 찍는다.
 # 규칙(spec/09 §2.6): 대상은 로컬 에뮬레이터뿐이다. adb는 새 SDK의 것을 USB를 열지 않는 서버(--one-device none), 전용 포트, mDNS 끔으로만
 # 띄우고, 명령마다 자기 서버가 살아 있는지 보고 -s emulator-<포트>를 준다. 다른 장치가 하나라도 보이면 그 장치에 명령을 내지 않고 서버를
 # 끝내고 멈춘다. 인터넷 차단은 안쪽 iptables·ip6tables가 한다: lo와 10.0.2.2의 모의 서버 포트 하나만 나가고(443은 그리로 바뀐다), PC의 다른
@@ -16,7 +18,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("setup", "start", "check", "run", "adb", "stop", "selfcheck", "lib")]
+    [ValidateSet("setup", "start", "check", "run", "adb", "stop", "selfcheck", "demo", "shot", "lib")]
     [string]$Action = "check",
     [string]$Avd = "sp35",
     [string[]]$Avds = @(),
@@ -26,7 +28,9 @@ param(
     [string]$ToolRoot = "",
     [switch]$KeepData,
     # 2026-12-11 A7-3(spec/15 §16 P0-16, spec/09 §2.6): 뒤 카메라를 가상 장면으로 하고 그 벽·탁자 포스터를 이 PNG로(QR 스캐너의 에뮬레이터 행). 비우면 AVD의 카메라 그대로.
-    [string]$Poster = ""
+    [string]$Poster = "",
+    # 2026-12-12 A7-8: shot의 PNG 파일.
+    [string]$ShotFile = ""
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Continue"
@@ -493,6 +497,42 @@ function Invoke-LabAdb([string[]]$AdbArgs) {
     return $out
 }
 
+# --- 스크린숏(2026-12-12 A7-8, spec/09 §2.6, docs/screenshots/android) -------------------------------------------------
+# 데모 모드는 시스템 UI의 것이다(에뮬레이터만; 폰의 설정은 바꾸지 않는다). 명령마다 Invoke-LabAdb의 앞뒤 차단 증명을 지난다.
+function Set-LabDemo {
+    # One shell command: every lab command pays the cut-off proofs before and after it.
+    $steps = @("settings put global sysui_demo_allowed 1") + (@("-e command enter", "-e command clock -e hhmm 1200",
+            "-e command battery -e level 100 -e plugged false", "-e command network -e wifi show -e level 4 -e mobile hide",
+            "-e command notifications -e visible false", "-e command status -e bluetooth hide -e volume hide -e alarm hide") |
+        ForEach-Object { "am broadcast -a com.android.systemui.demo $_ >/dev/null" })
+    [void](Invoke-LabAdb @("shell", ($steps -join "; ")))
+    Write-Lab "status bar demo mode on"
+}
+# Half size (sp37: 1080×2400 → 540×1200, bicubic) so the committed pictures stay small; GDI+ writes no text chunk.
+function Resize-LabShot([string]$File) {
+    Add-Type -AssemblyName System.Drawing
+    $source = [Drawing.Image]::FromFile($File)
+    try {
+        $half = New-Object Drawing.Bitmap ([int]($source.Width / 2)), ([int]($source.Height / 2))
+        $graphics = [Drawing.Graphics]::FromImage($half)
+        $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $graphics.DrawImage($source, 0, 0, $half.Width, $half.Height)
+        $graphics.Dispose()
+    } finally { $source.Dispose() }
+    try { $half.Save($File, [Drawing.Imaging.ImageFormat]::Png) } finally { $half.Dispose() }
+}
+function Save-LabShot([string]$File) {
+    if (-not $File -or -not $File.EndsWith(".png", [StringComparison]::OrdinalIgnoreCase)) { Stop-Lab "shot needs -ShotFile <file>.png" }
+    $guest = "/data/local/tmp/ywlab-shot.png"
+    [void](Invoke-LabAdb @("shell", "screencap -p $guest"))
+    Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
+    [void](Invoke-LabAdb @("pull", $guest, $File))
+    [void](Invoke-LabAdb @("shell", "rm -f $guest"))
+    if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { Stop-Lab "no screenshot was pulled" }
+    Resize-LabShot $File
+    Write-Lab "shot $([IO.Path]::GetFileName($File)) $((Get-Item -LiteralPath $File).Length) bytes"
+}
+
 # --- start / stop ------------------------------------------------------------------------------------------------
 function Start-Lab([string]$Name) {
     Initialize-Lab
@@ -584,6 +624,8 @@ try {
         "run" { Start-LabApp $Component | ForEach-Object { Write-Host $_ } }
         "adb" { Invoke-LabAdb $Command | ForEach-Object { Write-Host $_ }; if ($script:AdbExit -ne 0) { exit 1 } }
         "stop" { Stop-LabAll }
+        "demo" { Set-LabDemo }
+        "shot" { Save-LabShot $ShotFile }
         "selfcheck" {
             Initialize-Lab
             $results = [ordered]@{}

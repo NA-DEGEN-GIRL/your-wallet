@@ -47,7 +47,8 @@ if ($AdbPort -ne 5037 -and $listening.Count -eq 0) {
     Stop-Yw "no adb server listens on port $AdbPort (this script starts one only on the default port)"
 }
 function Invoke-YwAdb([string[]]$AdbArgs) {
-    $out = @(& $tool.Adb -P "$AdbPort" @AdbArgs 2>&1 | ForEach-Object { "$_" })
+    # Windows PowerShell turns an empty stderr line into a RemoteException record: dropped.
+    $out = @(& $tool.Adb -P "$AdbPort" @AdbArgs 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -ne "System.Management.Automation.RemoteException" })
     $script:AdbExit = $LASTEXITCODE
     return $out
 }
