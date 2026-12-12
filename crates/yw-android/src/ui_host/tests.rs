@@ -2099,3 +2099,235 @@ fn the_reset_hold_takes_a_finger_and_needs_two_seconds() {
         host.wallet().screen
     );
 }
+
+/// The key worker's load answered `outcome` (2026-12-12 A7-7).
+fn load_answered(host: &mut UiHost, outcome: yw_engine::events::KeyOutcome) {
+    use yw_engine::events::{KeyResult, UiEvent};
+    use yw_engine::testkit::WalletTestExt as _;
+    let epoch = host.wallet().lock_epoch();
+    host.wallet_mut()
+        .worker_event(UiEvent::Key(Box::new(KeyResult { epoch, outcome })));
+    host.drain();
+}
+
+/// Whether `items` draw a control of `press`.
+fn draws(items: &[yw_engine::screen::model::Item], press: Press) -> bool {
+    use yw_engine::screen::model::Item;
+    items.iter().any(
+        |item| matches!(item, Item::Row(row) if row.iter().any(|ctl| ctl.act == Act::Press(press))),
+    )
+}
+
+/// 2026-12-12 A7-7 (spec/15 §5.2, §18 127): a load the device key refused is the screen that
+/// asks to open the app again (nothing offered, nothing changed) the first time; the key-lost
+/// screen, whose one control is the restore through S22 with the settings, only when the key
+/// worker's platform confirmed it (`crate::key_check`). Both languages, no Windows word; the
+/// restore's cancel comes back to it, and a lock keeps it.
+#[test]
+fn the_key_lost_screen_offers_only_the_restore() {
+    use yw_engine::cmd::{Cmd, ResetPress};
+    use yw_engine::events::KeyOutcome;
+    use yw_engine::testkit::screen::device_key::text;
+    use yw_engine::wording;
+    use yw_engine::workers::key::platform::DeviceKeyCheck;
+    let mut host = host();
+    let _ = host.start();
+    host.wallet_mut().mode = AppMode::Starting;
+    host.wallet_mut().screen = Screen::Starting;
+    load_answered(
+        &mut host,
+        KeyOutcome::DeviceKey(DeviceKeyCheck::Unconfirmed),
+    );
+    assert_eq!(host.wallet().mode, AppMode::Starting);
+    assert_eq!(host.wallet().screen, Screen::KeyLost(false));
+    for lang in [yw_core::lang::Lang::Ko, yw_core::lang::Lang::En] {
+        host.wallet_mut().settings.language = lang;
+        let items = host.wallet().screen(host.facts());
+        let shown = format!("{items:?}");
+        assert!(shown.contains(text::KEY_CHECK_TEXT.get(lang)), "{shown}");
+        assert!(!shown.contains(text::KEY_LOST_TITLE.get(lang)), "{shown}");
+        assert!(!draws(&items, Press::Reset(ResetPress::Open)), "{shown}");
+        assert!(wording::windows_texts(&items).is_empty(), "{shown}");
+    }
+    // S22 is refused before the confirmation.
+    host.wallet_mut().on_cmd(Cmd::Press {
+        press: Press::Reset(ResetPress::Open),
+        input: yw_engine::form::PressInput::default(),
+    });
+    host.drain();
+    assert_eq!(host.wallet().screen, Screen::KeyLost(false));
+    load_answered(&mut host, KeyOutcome::DeviceKey(DeviceKeyCheck::Lost));
+    assert_eq!(host.wallet().mode, AppMode::KeyLost);
+    assert_eq!(host.wallet().screen, Screen::KeyLost(true));
+    for lang in [yw_core::lang::Lang::Ko, yw_core::lang::Lang::En] {
+        host.wallet_mut().settings.language = lang;
+        let items = host.wallet().screen(host.facts());
+        let shown = format!("{items:?}");
+        for line in [
+            text::KEY_LOST_TITLE,
+            text::KEY_LOST_TEXT,
+            text::KEY_LOST_KEPT,
+            text::KEY_LOST_ASSETS,
+            text::KEY_LOST_HOW,
+            text::RESTORE,
+        ] {
+            assert!(shown.contains(line.get(lang)), "{shown}");
+        }
+        assert!(draws(&items, Press::Reset(ResetPress::Open)), "{shown}");
+        assert!(wording::windows_texts(&items).is_empty(), "{shown}");
+    }
+    // A lock leaves the screen where it is (nothing to lock).
+    host.wallet_mut().on_cmd(Cmd::Press {
+        press: Press::Core(CorePress::Lock),
+        input: yw_engine::form::PressInput::default(),
+    });
+    host.drain();
+    assert_eq!(host.wallet().screen, Screen::KeyLost(true));
+    // The restore is S22 with the settings box on; its cancel comes back.
+    host.wallet_mut().on_cmd(Cmd::Press {
+        press: Press::Reset(ResetPress::Open),
+        input: yw_engine::form::PressInput::default(),
+    });
+    host.drain();
+    assert_eq!(host.wallet().screen, Screen::Reset);
+    assert!(host.wallet().reset.include_settings);
+    host.wallet_mut().on_cmd(Cmd::Press {
+        press: Press::Reset(ResetPress::Cancel),
+        input: yw_engine::form::PressInput::default(),
+    });
+    host.drain();
+    assert_eq!(host.wallet().screen, Screen::KeyLost(true));
+    // A load that opens (the restore moved the files) leaves the screen.
+    load_answered(
+        &mut host,
+        KeyOutcome::Loaded {
+            status: yw_core::vault::VaultStatus::NoVault,
+            leftover: false,
+        },
+    );
+    assert_eq!(host.wallet().mode, AppMode::NoVault);
+    assert_eq!(host.wallet().screen, Screen::FirstRun);
+}
+
+/// 2026-12-12 A7-7 (spec/15 §1.2, §1 18, §5.2): S01's phone notices, S02's and S04's device-key
+/// lines and the settings' line, in both languages, with no Windows word.
+#[test]
+fn the_phone_notices_are_drawn() {
+    use yw_engine::testkit::screen::device_key::text;
+    use yw_engine::wording;
+    let mut host = host();
+    let _ = host.start();
+    for lang in [yw_core::lang::Lang::Ko, yw_core::lang::Lang::En] {
+        host.wallet_mut().settings.language = lang;
+        for (mode, screen, lines) in [
+            (
+                AppMode::NoVault,
+                Screen::FirstRun,
+                vec![
+                    text::PHONE_TITLE,
+                    text::PHONE_COMPARTMENT,
+                    text::PHONE_UNINSTALL,
+                    text::DEVICE_KEY_LINE,
+                    text::PHONE_PACKAGE,
+                    text::PHONE_DEBUG,
+                ],
+            ),
+            (
+                AppMode::NoVault,
+                Screen::CreateIntro,
+                vec![text::DEVICE_KEY_LINE, text::BACKUP_DEVICE_KEY],
+            ),
+            (
+                AppMode::BackupPending,
+                Screen::BackupPending,
+                vec![text::DEVICE_KEY_LINE, text::BACKUP_DEVICE_KEY],
+            ),
+            (
+                AppMode::Locked,
+                Screen::Settings(yw_engine::screen::SettingsSection::Security),
+                vec![text::DEVICE_KEY_LINE],
+            ),
+        ] {
+            host.wallet_mut().mode = mode;
+            host.wallet_mut().screen = screen;
+            let items = host.wallet().screen(host.facts());
+            let shown = format!("{items:?}");
+            for line in lines {
+                assert!(shown.contains(line.get(lang)), "{shown}");
+            }
+            assert!(wording::windows_texts(&items).is_empty(), "{shown}");
+        }
+    }
+    // The first write the device key refused says to turn the screen lock on.
+    for code in [0x7977_0001, 0x7977_0002] {
+        let error = yw_core::error::VaultError::Storage(yw_core::error::StorageError::Io(code));
+        assert_eq!(
+            yw_engine::testkit::screen::device_key::key_not_made_text(
+                yw_core::lang::Lang::Ko,
+                error
+            )
+            .as_deref(),
+            Some(text::KEY_NOT_MADE.ko)
+        );
+    }
+    for other in [0x7977_0004, 0x7977_0100, 5] {
+        let error = yw_core::error::VaultError::Storage(yw_core::error::StorageError::Io(other));
+        assert_eq!(
+            yw_engine::testkit::screen::device_key::key_not_made_text(
+                yw_core::lang::Lang::Ko,
+                error
+            ),
+            None
+        );
+    }
+}
+
+/// 2026-12-12 A7-7 (spec/15 §1.2, spec/02 §5.3): `다른 기기에서도 씀` on the EVM account card
+/// marks the selected account in the meta, the send screen then shows the band, and the box
+/// turned off takes it away; a meta value this build cannot read shows the band everywhere.
+#[test]
+fn the_other_device_switch_marks_the_account_and_the_send_band_follows() {
+    use yw_engine::testkit::screen::device_key::text;
+    let (mut host, _clock) = browser_host_at();
+    let mut meta = yw_engine::meta::Meta::new_in(yw_core::lang::Lang::Ko);
+    meta.evm_accounts[0].address = "0x9858effd232b4033e47d90003d41ec34ecaeda94".to_owned();
+    meta_loaded(&mut host, meta);
+    host.wallet_mut().screen = Screen::Main;
+    let band = |host: &mut UiHost| {
+        host.wallet_mut().screen = Screen::Send;
+        let shown = format!("{:?}", host.wallet().screen(host.facts()));
+        host.wallet_mut().screen = Screen::Main;
+        shown.contains(text::OTHER_DEVICE_BAND.ko)
+    };
+    let items = host.wallet().screen(host.facts());
+    let shown = format!("{items:?}");
+    assert!(shown.contains(text::OTHER_DEVICE.ko), "{shown}");
+    assert!(!band(&mut host));
+    let _ = core_press(&mut host, CorePress::OtherDevice(Some(true)));
+    let meta = host.wallet().meta.as_ref().unwrap();
+    assert!(
+        meta.other_device
+            .is_marked("evm:0x9858effd232b4033e47d90003d41ec34ecaeda94")
+    );
+    let written = String::from_utf8(meta.to_json()).unwrap();
+    assert!(
+        written.contains(
+            r#""android_other_device":["evm:0x9858effd232b4033e47d90003d41ec34ecaeda94"]"#
+        ),
+        "{written}"
+    );
+    assert!(band(&mut host));
+    // `None` turns the drawn state over: off.
+    let _ = core_press(&mut host, CorePress::OtherDevice(None));
+    assert!(host.wallet().meta.as_ref().unwrap().other_device.is_empty());
+    assert!(!band(&mut host));
+    // A value this build cannot read: the band on every send screen.
+    let mut meta = host.wallet().meta.clone().unwrap();
+    meta.other_device = yw_engine::meta::OtherDevice::from_meta(&yw_json::Value::Bool(true));
+    meta_loaded(&mut host, meta);
+    assert!(band(&mut host));
+    // Locked: the switch does nothing.
+    host.wallet_mut().mode = AppMode::Locked;
+    let _ = core_press(&mut host, CorePress::OtherDevice(Some(true)));
+    assert!(host.wallet().meta.as_ref().unwrap().other_device.unread());
+}

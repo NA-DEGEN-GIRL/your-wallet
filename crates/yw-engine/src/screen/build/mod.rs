@@ -23,6 +23,7 @@ pub mod accounts;
 pub mod book;
 pub mod btc;
 pub mod core;
+pub mod device_key;
 pub mod evm;
 pub mod explorer;
 pub mod hidden;

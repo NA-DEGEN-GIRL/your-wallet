@@ -46,7 +46,9 @@ use yw_engine::app_store::{AppStore, SealedRead};
 use yw_engine::file_storage::FileStorage;
 use yw_engine::wallet_files::{ResetError, ResetReport, file_name, with_suffix};
 use yw_engine::workers::key::bio::BioPlatform;
-use yw_engine::workers::key::platform::{KdfPass, KdfRuns, KeyPlatform, WalletStore};
+use yw_engine::workers::key::platform::{
+    DeviceKeyCheck, KdfPass, KdfRuns, KeyPlatform, WalletStore,
+};
 use yw_platform::files::{Files, FsError};
 
 use crate::device_key::{DeviceCode, MakeKey};
@@ -111,6 +113,9 @@ pub struct DataPlatform<F, D> {
     kdf: KdfHooks,
     /// Fingerprint unlock (2026-12-04 A5-4, `crate::bio`; `None` until [`Self::with_bio`]).
     bio: Option<Box<dyn BioPlatform>>,
+    /// This process's id for the device-key record (2026-12-12 A7-7, `crate::key_check`;
+    /// [`crate::key_check::process_id`] unless [`Self::with_process`]).
+    process: Option<[u8; 16]>,
 }
 
 impl<F, D> fmt::Debug for DataPlatform<F, D> {
@@ -122,14 +127,23 @@ impl<F, D> fmt::Debug for DataPlatform<F, D> {
 impl<F, D> DataPlatform<F, D> {
     /// The platform over `files` and `device`, making slots with `slot`, with `kdf` around every
     /// Argon2-bound vault call.
-    pub const fn new(files: F, device: D, slot: SlotMaker, kdf: KdfHooks) -> Self {
+    pub fn new(files: F, device: D, slot: SlotMaker, kdf: KdfHooks) -> Self {
         Self {
             files,
             device,
             slot,
             kdf,
             bio: None,
+            process: crate::key_check::process_id(),
         }
+    }
+
+    /// The same platform as another process would be (2026-12-12 A7-7; tests): `process` is the
+    /// id its device-key record uses (`None`: no id, never "lost").
+    #[must_use]
+    pub const fn with_process(mut self, process: Option<[u8; 16]>) -> Self {
+        self.process = process;
+        self
     }
 
     /// The same platform with fingerprint unlock (2026-12-04 A5-4).
@@ -202,6 +216,13 @@ where
 
     fn bio(&self) -> Option<&dyn BioPlatform> {
         self.bio.as_deref()
+    }
+
+    /// 2026-12-12 A7-7 (spec/15 §5.2, §18 127): [`crate::key_check::check`] on the plain files —
+    /// "lost" only for the same definite device-key status in a fresh process; a load that opens
+    /// forgets the record. No wallet file or key is touched.
+    fn device_key_check(&self, dir: &Path, failed: Option<VaultError>) -> DeviceKeyCheck {
+        crate::key_check::check(&self.files, dir, self.process, failed)
     }
 }
 
@@ -847,6 +868,66 @@ mod tests {
             )
             .unwrap();
         assert_eq!(key.made(), 1);
+    }
+
+    /// 2026-12-12 A7-7 (spec/15 §5.2, §18 127): a vault whose device key is lost or unusable
+    /// loads with the definite storage code; the platform answers "unconfirmed" in the process
+    /// that saw it first (again and again) and "lost" in a fresh one, and no wallet file is
+    /// touched — only the record `keycheck` is written. A load that opens (the key came back)
+    /// forgets it, so the next failure asks again.
+    #[test]
+    fn a_lost_device_key_counts_only_in_a_fresh_process() {
+        use yw_engine::workers::key::platform::DeviceKeyCheck;
+        for lost in [SharedKey::lose as fn(&SharedKey), SharedKey::fail] {
+            let files = MemFiles::default();
+            let key = SharedKey::default();
+            let process = |id: u8| {
+                DataPlatform::new(
+                    files.clone(),
+                    key.clone(),
+                    heap_slot,
+                    super::KdfHooks::UNCHECKED,
+                )
+                .with_process(Some([id; 16]))
+            };
+            let dir = Path::new(DIR);
+            SealedFiles::new(files.clone(), key.clone())
+                .write_sealed(&dir.join("vault.ywv"), SealKind::Vault, b"vault bytes")
+                .unwrap();
+            let vault = files.raw(&dir.join("vault.ywv")).unwrap();
+            lost(&key);
+            let error = Vault::load(process(1).open_storage(dir).unwrap())
+                .map(|_| ())
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                VaultError::Storage(StorageError::Io(
+                    DeviceCode::KEY_MISSING | DeviceCode::KEY_FAILED
+                ))
+            ));
+            assert_eq!(
+                process(1).device_key_check(dir, Some(error)),
+                DeviceKeyCheck::Unconfirmed
+            );
+            assert_eq!(
+                process(1).device_key_check(dir, Some(error)),
+                DeviceKeyCheck::Unconfirmed
+            );
+            assert_eq!(
+                process(2).device_key_check(dir, Some(error)),
+                DeviceKeyCheck::Lost
+            );
+            assert_eq!(files.names(), ["keycheck", "vault.ywv"]);
+            assert_eq!(files.raw(&dir.join("vault.ywv")).unwrap(), vault);
+            assert_eq!(key.made(), 0, "no key was made");
+            // The key is back: a load that opens forgets the record.
+            *key.0.lock().unwrap() = KeyState::default();
+            assert_eq!(
+                process(3).device_key_check(dir, None),
+                DeviceKeyCheck::NotLost
+            );
+            assert_eq!(files.names(), ["vault.ywv"]);
+        }
     }
 
     #[test]

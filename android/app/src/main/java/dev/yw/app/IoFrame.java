@@ -261,6 +261,15 @@ final class IoFrame {
         return status;
     }
 
+    /**
+     * An unwrap's answer given what the phone's lock says (2026-12-12 A7-7, spec/15 §5.2): KEY_MISSING and KEY_FAILED
+     * stand only while the phone is unlocked (they may lead to the key-lost screen); while it is locked, or its state is
+     * unknown, they are DEVICE_LOCKED. Every other answer is unchanged.
+     */
+    static int definiteWhileUnlocked(int status, boolean locked) {
+        return locked && (status == KEY_MISSING || status == KEY_FAILED) ? DEVICE_LOCKED : status;
+    }
+
     /** The more telling of two unwrap failures (see {@link #tryNewestFirst}). */
     static int worse(int first, int second) {
         return rank(second) > rank(first) ? second : first;

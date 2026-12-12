@@ -111,6 +111,7 @@ pub mod interim;
 pub mod io_request;
 pub mod jni_table;
 pub mod kdf_gate;
+pub mod key_check;
 pub mod llm_io;
 pub mod log_file;
 pub mod pairing;

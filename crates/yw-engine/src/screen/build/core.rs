@@ -609,8 +609,9 @@ impl super::Screen<'_> {
         header(self, &mut items);
         match &self.screen {
             Screen::Starting => items.push(Item::Muted(text::STARTING.get(lang).to_owned())),
+            Screen::KeyLost(lost) => self.key_lost_screen(*lost, &mut items),
             Screen::FirstRun => self.first_run(&mut items),
-            Screen::CreateIntro => Self::create_intro(lang, &mut items),
+            Screen::CreateIntro => self.create_intro(&mut items),
             Screen::Processing(text) => {
                 items.push(Item::Gap(40));
                 items.push(Item::CardStart(None));
@@ -621,7 +622,7 @@ impl super::Screen<'_> {
                     self.wait_stalled(&mut items);
                 }
             }
-            Screen::BackupPending => Self::backup_pending(lang, &mut items),
+            Screen::BackupPending => self.backup_pending(&mut items),
             Screen::Reset => self.reset_screen(&mut items),
             Screen::Extension => self.extension_screen(&mut items),
             Screen::HyperCore => self.hc_screen(&mut items),
@@ -677,6 +678,8 @@ impl super::Screen<'_> {
             items.push(Item::Text(sentence.get(lang).to_owned()));
         }
         items.push(Item::Gap(8));
+        // 2026-12-12 (A7-7, spec/15 §1.2, §1 18, §5.2): the phone's notices (Android only).
+        self.phone_notice(items);
         if self.leftover {
             items.push(Item::Banner(
                 text::LEFTOVER.get(lang).to_owned(),
@@ -732,7 +735,8 @@ impl super::Screen<'_> {
         items.push(Item::CardEnd);
     }
 
-    fn create_intro(lang: Lang, items: &mut Vec<Item>) {
+    fn create_intro(&self, items: &mut Vec<Item>) {
+        let lang = self.settings.language;
         items.push(Item::Title(text::CREATE_WALLET.get(lang).to_owned()));
         items.push(steps(CREATE_STEPS.map(|step| step.get(lang)), 0));
         items.push(Item::CardStart(Some(
@@ -746,6 +750,8 @@ impl super::Screen<'_> {
             items.push(Item::Text(line.get(lang).to_owned()));
         }
         items.push(Item::Help(text::CREATE_INTRO_HELP.get(lang).to_owned()));
+        // 2026-12-12 (A7-7, spec/15 §5.2): the device key and the screen lock (Android only).
+        self.device_key_line(true, items);
         items.push(Item::CardEnd);
         items.push(Item::Row(vec![
             Ctl::primary(CorePress::CreateNext, text::START.get(lang)),
@@ -753,12 +759,15 @@ impl super::Screen<'_> {
         ]));
     }
 
-    fn backup_pending(lang: Lang, items: &mut Vec<Item>) {
+    fn backup_pending(&self, items: &mut Vec<Item>) {
+        let lang = self.settings.language;
         items.push(Item::Title(text::BACKUP_PENDING_TITLE.get(lang).to_owned()));
         items.push(Item::Banner(
             text::BACKUP_PENDING_BANNER.get(lang).to_owned(),
             Tone::Warn,
         ));
+        // 2026-12-12 (A7-7, spec/15 §5.2): the device key and the screen lock (Android only).
+        self.device_key_line(true, items);
         items.push(Item::CardStart(None));
         items.push(Item::Text(text::BACKUP_PENDING_TEXT.get(lang).to_owned()));
         items.push(Item::Row(vec![
@@ -1522,6 +1531,7 @@ impl super::Screen<'_> {
                 hidden: Some(crate::wallet::app_hidden::Family::Evm),
                 actions,
                 footer,
+                other_device: self.other_device_id(crate::meta::Tab::Evm),
             },
         );
         self.evm_main_sections(items);
@@ -1757,6 +1767,8 @@ impl super::Screen<'_> {
             self.backup_card_rows(unlocked, public, items);
         }
         items.push(Item::Help(text::SECRETS_KEY_NOTE.get(lang).to_owned()));
+        // 2026-12-12 (A7-7, spec/15 §5.2): the device key and the screen lock (Android only).
+        self.device_key_line(false, items);
         if self.facts().flags().secret_copy {
             items.push(Item::Row(vec![Ctl::check(
                 CorePress::CopyToggle(None),

@@ -130,7 +130,7 @@ fn new_slot() -> Result<Box<dyn LockedSlot>, VaultError> {
 }
 
 /// The key worker's platform: the sealed files, the locked slot and the Argon2 hooks.
-pub(crate) const fn platform() -> AndroidPlatform {
+pub(crate) fn platform() -> AndroidPlatform {
     DataPlatform::new(
         AndroidFiles,
         BrokerKey::new(&BROKER),

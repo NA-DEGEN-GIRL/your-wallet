@@ -25,7 +25,7 @@ use crate::events::{
 use crate::logging::{self, Field};
 use crate::meta::{self, Account, EvmAccountPref, Meta, RawAccount, SolRawAccount, Tab};
 use crate::workers::journal::{JournalState, SolSignTimes};
-use platform::{KdfPass, KdfRuns, KeyDeps, KeyPlatform};
+use platform::{DeviceKeyCheck, KdfPass, KdfRuns, KeyDeps, KeyPlatform};
 
 pub mod bio;
 pub mod mnemonics;
@@ -1383,12 +1383,19 @@ impl KeyWorker {
             Ok(vault) => {
                 let status = vault.status();
                 self.vault = Some(vault);
+                // 2026-12-12 (A7-7, spec/15 §5.2): a load that opened ends any device-key record.
+                let _ = self.platform.device_key_check(&self.dir, None);
                 KeyOutcome::Loaded {
                     status,
                     leftover: leftover && status == VaultStatus::NoVault,
                 }
             }
-            Err(error) => KeyOutcome::Status(Err(error)),
+            // 2026-12-12 (A7-7, spec/15 §5.2, §18 127): a definite device-key failure is the
+            // key-lost screen only when it came again in a fresh process (Android; Windows never).
+            Err(error) => match self.platform.device_key_check(&self.dir, Some(error)) {
+                DeviceKeyCheck::NotLost => KeyOutcome::Status(Err(error)),
+                check => KeyOutcome::DeviceKey(check),
+            },
         }
     }
 

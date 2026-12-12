@@ -77,6 +77,10 @@ pub enum CorePress {
     BackgroundLock(u8),
     /// Settings → 기타 → 진단 `로그 내보내기` (2026-12-11 A7-4, spec/15 §5.1; Android only).
     ExportLog,
+    /// The chain tab's account card `다른 기기에서도 씀` check box (2026-12-12 A7-7, spec/15 §1.2;
+    /// Android only, as the presses above): the box's state after the click (`None`: the state
+    /// it was drawn with, turned over).
+    OtherDevice(Option<bool>),
     /// S04 `복구 단어 보고 백업 확인`.
     BackupCheck,
     /// `잠금`.

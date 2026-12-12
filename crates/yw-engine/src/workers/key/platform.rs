@@ -227,6 +227,41 @@ pub trait KeyPlatform: Send {
     fn bio(&self) -> Option<&dyn super::bio::BioPlatform> {
         None
     }
+
+    /// What a load says about the platform's device key (2026-12-12 A7-7, spec/15 §5.2, §18
+    /// 127): `failed` is the load's error, `None` for a load that opened the folder. The key
+    /// worker turns [`DeviceKeyCheck::Lost`] into the key-lost screen and
+    /// [`DeviceKeyCheck::Unconfirmed`] into its "open the app again" line; every other answer
+    /// leaves the load's own result. Android answers `Lost` only when the same definite device-key
+    /// status ("missing" or "failed", which Java gives only while the phone is unlocked) came
+    /// before in another process, and forgets that record at the first load that opens the
+    /// folder. Nothing here reads, moves or deletes a wallet file or a key. The default (Windows:
+    /// no device key) is [`DeviceKeyCheck::NotLost`]: Windows behaviour is unchanged.
+    fn device_key_check(&self, dir: &Path, failed: Option<VaultError>) -> DeviceKeyCheck {
+        let _ = (dir, failed);
+        DeviceKeyCheck::NotLost
+    }
+}
+
+/// Android's storage code of a device key that is missing (`StorageError::Io`, spec/15 §5.2;
+/// `yw-android` `device_key::DeviceCode::KEY_MISSING`, 2026-12-12 A7-7). No Windows storage
+/// error has it (Windows' are Win32 error numbers).
+pub const DEVICE_KEY_MISSING: u32 = 0x7977_0001;
+
+/// Android's storage code of a device key that cannot be used (spec/15 §5.2;
+/// `yw-android` `device_key::DeviceCode::KEY_FAILED`, 2026-12-12 A7-7).
+pub const DEVICE_KEY_FAILED: u32 = 0x7977_0002;
+
+/// [`KeyPlatform::device_key_check`]'s answer (2026-12-12 A7-7, spec/15 §5.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceKeyCheck {
+    /// Not a device-key loss (Windows; a load that opened; any other error).
+    NotLost,
+    /// A definite device-key status seen first in this process (or a record that could not be
+    /// kept): the files stay, the person is asked to open the app again.
+    Unconfirmed,
+    /// The same definite status again in a fresh process: the key-lost screen.
+    Lost,
 }
 
 /// What `KeyWorker::new` takes from the platform.

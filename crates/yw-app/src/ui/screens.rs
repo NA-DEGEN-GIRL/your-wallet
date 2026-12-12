@@ -265,6 +265,9 @@ pub mod ids {
     /// Settings → 기타 → 진단 `로그 내보내기` (2026-12-11 A7-4, spec/15 §5.1; Android only, as
     /// above).
     pub const EXPORT_LOG: u16 = 16_945;
+    /// A chain tab's account card `다른 기기에서도 씀` (2026-12-12 A7-7, spec/15 §1.2; Android only,
+    /// as above).
+    pub const OTHER_DEVICE: u16 = 16_946;
 
     /// Every fixed id of this module (`ui::command_ids` checks them against all ranges).
     pub const FIXED: &[u16] = &[
@@ -589,6 +592,7 @@ pub mod ids {
                 BACKGROUND_LOCK_BASE.wrapping_add(if minutes > 10 { 11 } else { minutes as u16 })
             }
             CorePress::ExportLog => EXPORT_LOG,
+            CorePress::OtherDevice(_) => OTHER_DEVICE,
             CorePress::Network(Row(row)) => NETWORK_BASE.wrapping_add(row),
             CorePress::Account(Row(row)) => ACCOUNT_BASE.wrapping_add(row),
             CorePress::RpcRowOpen(Row(row)) => RPC_ROW_OPEN_BASE.wrapping_add(row),

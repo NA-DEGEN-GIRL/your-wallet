@@ -148,6 +148,137 @@ pub const BROWSER_BOOKMARKS_KEY: &str = "android_browser_bookmarks";
 /// versions.
 pub const BROWSER_NOTICE_KEY: &str = "android_browser_notice";
 
+/// The optional top-level key of `다른 기기에서도 씀` (2026-12-12 A7-7, spec/02 §5.3, spec/15 §1.2,
+/// §18 127): the accounts the person also uses on another device, each an account identity of
+/// [`OtherDevice`] (`evm:`, `sol:`, `btc:` or `zec:` and the chain's own account words). Android
+/// only (Windows never shows the switch and never writes the key); written only when not empty.
+/// A value this build cannot read shows the send band on every send screen (a warning is never
+/// hidden by a value it cannot read) and is kept as read, written back unchanged until a switch
+/// changes the list; the document is kept. Kept unread (as an unknown key) by earlier versions.
+pub const OTHER_DEVICE_KEY: &str = "android_other_device";
+
+/// The most accounts [`OTHER_DEVICE_KEY`] holds (2026-12-12 A7-7).
+pub const MAX_OTHER_DEVICE: usize = 256;
+
+/// The longest account identity of [`OTHER_DEVICE_KEY`], in bytes (2026-12-12 A7-7).
+pub const OTHER_DEVICE_ID_MAX: usize = 256;
+
+/// The prefixes of an account identity of [`OTHER_DEVICE_KEY`] (2026-12-12 A7-7).
+pub const OTHER_DEVICE_PREFIXES: [&str; 4] = ["evm:", "sol:", "btc:", "zec:"];
+
+/// `android_other_device` (2026-12-12 A7-7, spec/15 §1.2, [`OTHER_DEVICE_KEY`]): the accounts
+/// marked `다른 기기에서도 씀`, whose send screens show the band
+/// `이 계정은 다른 기기에서도 씁니다. 대기 거래를 확인하세요`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OtherDevice {
+    /// The marked accounts' identities, in the order they were marked.
+    ids: Vec<String>,
+    /// A value this build cannot read, kept as read (every send screen shows the band).
+    unread: Option<Value>,
+}
+
+impl OtherDevice {
+    /// Whether `id` is an account identity this key may hold: a known prefix and more, graphic
+    /// ASCII only, at most [`OTHER_DEVICE_ID_MAX`] bytes.
+    #[must_use]
+    pub fn valid_id(id: &str) -> bool {
+        id.len() <= OTHER_DEVICE_ID_MAX
+            && OTHER_DEVICE_PREFIXES
+                .iter()
+                .any(|prefix| id.len() > prefix.len() && id.starts_with(prefix))
+            && id.bytes().all(|byte| byte.is_ascii_graphic())
+    }
+
+    /// The value of the file: a list of distinct valid identities, at most
+    /// [`MAX_OTHER_DEVICE`]; anything else is kept unread.
+    #[must_use]
+    pub fn from_meta(value: &Value) -> Self {
+        let read = value.as_array().and_then(|items| {
+            if items.len() > MAX_OTHER_DEVICE {
+                return None;
+            }
+            let mut ids: Vec<String> = Vec::with_capacity(items.len());
+            for item in items {
+                let id = item.as_str().filter(|id| Self::valid_id(id))?;
+                if ids.iter().any(|seen| seen == id) {
+                    return None;
+                }
+                ids.push(id.to_owned());
+            }
+            Some(ids)
+        });
+        read.map_or_else(
+            || Self {
+                ids: Vec::new(),
+                unread: Some(value.clone()),
+            },
+            |ids| Self { ids, unread: None },
+        )
+    }
+
+    /// What is written: the list when not empty, else the unread value, else nothing.
+    #[must_use]
+    pub fn meta_value(&self) -> Option<Value> {
+        if !self.ids.is_empty() {
+            return Some(Value::Array(
+                self.ids.iter().map(|id| json_str(id)).collect(),
+            ));
+        }
+        self.unread.clone()
+    }
+
+    /// Whether the switch of `id` is on.
+    #[must_use]
+    pub fn is_marked(&self, id: &str) -> bool {
+        self.ids.iter().any(|marked| marked == id)
+    }
+
+    /// Whether the send screen of `id` shows the band: its switch is on, or the file's value
+    /// could not be read (then every account's does).
+    #[must_use]
+    pub fn shows_band(&self, id: &str) -> bool {
+        self.unread.is_some() || self.is_marked(id)
+    }
+
+    /// Whether the file's value could not be read.
+    #[must_use]
+    pub const fn unread(&self) -> bool {
+        self.unread.is_some()
+    }
+
+    /// The number of marked accounts.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// Whether no account is marked.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// Turns the switch of `id` on or off. A value that could not be read is dropped by any
+    /// change (the list starts from what this build reads: nothing). `false`: nothing changed —
+    /// an invalid identity, or the list is full.
+    pub fn set(&mut self, id: &str, on: bool) -> bool {
+        if !Self::valid_id(id) {
+            return false;
+        }
+        let marked = self.is_marked(id);
+        if on && !marked && self.ids.len() >= MAX_OTHER_DEVICE {
+            return false;
+        }
+        self.unread = None;
+        if on && !marked {
+            self.ids.push(id.to_owned());
+        } else if !on {
+            self.ids.retain(|marked| marked != id);
+        }
+        true
+    }
+}
+
 /// Fingerprint approval's switch in the meta (spec/15 §6.4: three states and "never").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BioConfirm {
@@ -904,6 +1035,9 @@ pub struct Meta {
     /// A value of `android_browser_notice` this build does not read as acknowledged, kept as
     /// read and written back while [`Self::browser_notice`] is false (2026-12-07 A4-11 review).
     pub browser_notice_unread: Option<Value>,
+    /// `android_other_device` (optional key, 2026-12-12 A7-7, spec/15 §1.2): the accounts also
+    /// used on another device ([`OTHER_DEVICE_KEY`]).
+    pub other_device: OtherDevice,
     /// Top-level keys this version does not know (a newer minor version's), in file order; written
     /// back after the known keys while the plaintext stays within 8 MiB (spec/04 §6.6).
     pub unknown: Vec<(String, Value)>,
@@ -961,6 +1095,7 @@ impl Default for Meta {
             bookmarks: crate::browser::bookmark::Bookmarks::default(),
             browser_notice: false,
             browser_notice_unread: None,
+            other_device: OtherDevice::default(),
             unknown: Vec::new(),
         }
     }
@@ -1540,6 +1675,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
                 && *key != BACKGROUND_LOCK_KEY
                 && *key != BROWSER_BOOKMARKS_KEY
                 && *key != BROWSER_NOTICE_KEY
+                && *key != OTHER_DEVICE_KEY
         })
         .map(|(key, value)| (key.to_owned(), value.clone()))
         .collect();
@@ -1699,6 +1835,12 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         Some(Value::Bool(true)) => (true, None),
         Some(other) => (false, Some(other.clone())),
     };
+    // 2026-12-12 A7-7 (spec/15 §1.2): a value this build cannot read is kept and shows the band
+    // on every send screen (the document is kept).
+    let other_device = object
+        .get(OTHER_DEVICE_KEY)
+        .map(OtherDevice::from_meta)
+        .unwrap_or_default();
     // A view preference: an invalid value falls back to the default like `prefs`.
     let (token_view, token_view_reset) = match object.get(TOKEN_VIEW_KEY) {
         None => (TokenView::default(), false),
@@ -1761,6 +1903,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         bookmarks,
         browser_notice,
         browser_notice_unread,
+        other_device,
         unknown,
     };
     // Names of accounts the document no longer has go (an earlier build removed the account).
@@ -1970,6 +2113,9 @@ impl Meta {
             members.push((BROWSER_NOTICE_KEY, Value::Bool(true)));
         } else if let Some(unread) = &self.browser_notice_unread {
             members.push((BROWSER_NOTICE_KEY, unread.clone()));
+        }
+        if let Some(other_device) = self.other_device.meta_value() {
+            members.push((OTHER_DEVICE_KEY, other_device));
         }
         members
     }
@@ -3978,6 +4124,87 @@ mod tests {
             );
             assert!(parse(bad.as_bytes()).is_err(), "{bad}");
         }
+    }
+
+    /// 2026-12-12 A7-7 (spec/02 §5.3, spec/15 §1.2, §18 127): `android_other_device` is written
+    /// only when an account is marked (a meta that never had it, Windows' always, is byte for
+    /// byte as before), round-trips in order, and a value this build cannot read keeps the
+    /// document, shows the band for every account and is written back unchanged until a switch
+    /// changes the list; a full list and an invalid identity change nothing.
+    #[test]
+    fn other_device_key_is_written_only_when_marked() {
+        use super::{MAX_OTHER_DEVICE, OTHER_DEVICE_KEY, OtherDevice};
+        let plain = Meta::default();
+        let text = String::from_utf8(plain.to_json()).unwrap();
+        assert!(!text.contains(OTHER_DEVICE_KEY));
+        let parsed = parse(text.as_bytes()).unwrap().meta;
+        assert!(parsed.other_device.is_empty() && !parsed.other_device.unread());
+        assert_eq!(parsed.to_json(), plain.to_json());
+        let mut marked = Meta::default();
+        assert!(
+            marked
+                .other_device
+                .set("evm:0x9858effd232b4033e47d90003d41ec34ecaeda94", true)
+        );
+        assert!(
+            marked
+                .other_device
+                .set("sol:11111111111111111111111111111111", true)
+        );
+        let text = String::from_utf8(marked.to_json()).unwrap();
+        assert!(
+            text.contains(r#""android_other_device":["evm:0x9858effd232b4033e47d90003d41ec34ecaeda94","sol:11111111111111111111111111111111"]"#),
+            "{text}"
+        );
+        let parsed = parse(text.as_bytes()).unwrap().meta;
+        assert_eq!(parsed.other_device, marked.other_device);
+        assert!(parsed.unknown.is_empty());
+        assert!(
+            parsed
+                .other_device
+                .shows_band("sol:11111111111111111111111111111111")
+        );
+        assert!(
+            !parsed
+                .other_device
+                .shows_band("sol:22222222222222222222222222222222")
+        );
+        for bad in [
+            "true",
+            "[1]",
+            r#"["pc:x"]"#,
+            r#"["evm:"]"#,
+            r#"["evm:a b"]"#,
+            r#"["evm:a","evm:a"]"#,
+            "{}",
+        ] {
+            let bad_text = text.replacen(
+                r#""android_other_device":["evm:0x9858effd232b4033e47d90003d41ec34ecaeda94","sol:11111111111111111111111111111111"]"#,
+                &format!(r#""android_other_device":{bad}"#),
+                1,
+            );
+            let mut parsed = parse(bad_text.as_bytes()).unwrap().meta;
+            assert!(parsed.other_device.unread(), "{bad}");
+            assert!(parsed.other_device.shows_band("btc:anything"), "{bad}");
+            assert!(!parsed.other_device.is_marked("evm:a"), "{bad}");
+            assert_eq!(parsed.to_json(), bad_text.as_bytes(), "{bad}");
+            assert!(parsed.other_device.set("evm:a", true));
+            assert!(!parsed.other_device.unread());
+            assert!(!parsed.other_device.shows_band("btc:anything"));
+        }
+        let mut full = OtherDevice::default();
+        for at in 0..MAX_OTHER_DEVICE {
+            assert!(full.set(&format!("evm:{at}"), true));
+        }
+        assert!(!full.set("evm:one-more", true));
+        assert!(full.set("evm:0", true), "already marked");
+        assert!(full.set("evm:0", false));
+        assert!(full.set("evm:one-more", true));
+        for invalid in ["", "evm:", "pc:abc", "evm:a b", "evm:한"] {
+            assert!(!full.set(invalid, false), "{invalid}");
+        }
+        assert!(!OtherDevice::valid_id(&format!("evm:{}", "a".repeat(253))));
+        assert!(OtherDevice::valid_id(&format!("evm:{}", "a".repeat(252))));
     }
 
     /// 2026-12-09 A6-4 (spec/02 §5.3, spec/15 §10, §18 116): `android_card_nfc` (the `YubiKey`

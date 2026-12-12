@@ -911,6 +911,10 @@ pub enum KeyOutcome {
     Imported(Result<(), VaultError>),
     /// Unlock / recovery / passphrase steps: the new status.
     Status(Result<VaultStatus, VaultError>),
+    /// A load the platform's device key could not open (2026-12-12 A7-7, spec/15 §5.2):
+    /// `Unconfirmed` the first time in a process, `Lost` when it came again in a fresh one
+    /// (`KeyPlatform::device_key_check`; never `NotLost`, which is the load's own `Status`).
+    DeviceKey(crate::workers::key::platform::DeviceKeyCheck),
     /// Lock done.
     LockDone,
     /// Backup challenge.

@@ -91,6 +91,9 @@ pub struct AccountCard {
     pub actions: Vec<Ctl>,
     /// Items after the actions (pickers the actions open, hints).
     pub footer: Vec<Item>,
+    /// The selected account's identity for the `다른 기기에서도 씀` check box (2026-12-12 A7-7,
+    /// spec/15 §1.2; `Wallet::other_device_id`), drawn after its line with the shell's flag only.
+    pub other_device: Option<String>,
 }
 
 impl Screen<'_> {
@@ -147,6 +150,9 @@ impl Screen<'_> {
             ])),
             Some(SelectedLine::Buttons(buttons)) => items.push(Item::Row(buttons)),
             None => {}
+        }
+        if !card.accounts.is_empty() {
+            self.other_device_check(card.other_device.as_deref(), items);
         }
         items.extend(card.details);
         if let Some(family) = card.hidden {

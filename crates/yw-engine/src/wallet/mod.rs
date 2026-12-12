@@ -33,6 +33,7 @@ pub mod app_hypercore;
 pub mod app_keys;
 pub mod app_llm;
 pub mod app_mnemonics;
+pub mod app_other_device;
 pub mod app_received;
 pub mod app_removed;
 pub mod app_reset;
@@ -137,6 +138,10 @@ pub enum AppMode {
     },
     /// Main vault missing, `.prev` present.
     MainMissing,
+    /// The device key is lost for good (Android only, 2026-12-12 A7-7, spec/15 §5.2): every
+    /// file stays where it is and the only way on is S22 (the files set aside, then the recovery
+    /// words). Treated as no wallet everywhere else (no site answer, nothing to lock).
+    KeyLost,
     /// Shutting down.
     ShuttingDown,
 }
@@ -167,6 +172,7 @@ impl AppMode {
             Self::Unlocked { .. } => "Unlocked",
             Self::Corrupt { .. } => "Corrupt",
             Self::MainMissing => "MainMissing",
+            Self::KeyLost => "KeyLost",
             Self::ShuttingDown => "ShuttingDown",
         }
     }
@@ -309,6 +315,10 @@ pub enum RpcRemoved {
 pub enum Screen {
     /// Waiting for `Vault::load`.
     Starting,
+    /// The device-key screen (Android only, 2026-12-12 A7-7, spec/15 §5.2): `true` the key is
+    /// lost for good (S22 to restore), `false` a definite status seen first in this process (open
+    /// the app again; nothing offered).
+    KeyLost(bool),
     /// S01.
     FirstRun,
     /// S02.
@@ -1553,7 +1563,11 @@ impl Wallet {
         self.browser_lock_begin();
         let vault_present = !matches!(
             self.mode,
-            AppMode::NoVault | AppMode::Starting | AppMode::Corrupt { .. } | AppMode::MainMissing
+            AppMode::NoVault
+                | AppMode::Starting
+                | AppMode::Corrupt { .. }
+                | AppMode::MainMissing
+                | AppMode::KeyLost
         );
         self.lock_epoch = self.lock_epoch.saturating_add(1);
         // 2026-11-21 (S4 F14, owner decision, spec/04 §5.3, spec/15 §18 item 14): the steps kept
@@ -1904,6 +1918,12 @@ impl Wallet {
                 self.startup_load = false;
                 self.browser_vault_loaded();
             }
+            KeyOutcome::DeviceKey(check) => {
+                if self.reset.running {
+                    return;
+                }
+                self.on_device_key(check);
+            }
             KeyOutcome::Created(Ok((phrase, address))) => {
                 self.set_mode(AppMode::BackupPending);
                 // The default meta was written with the vault; S04 `받기` needs it.
@@ -1921,7 +1941,7 @@ impl Wallet {
                 );
             }
             KeyOutcome::Created(Err(error)) => {
-                self.error_banner(vault_code(error));
+                self.start_failed_banner(error);
                 self.reload_after_failed_start();
             }
             KeyOutcome::Preview(Ok(address)) => {
@@ -1959,7 +1979,7 @@ impl Wallet {
             }
             KeyOutcome::Imported(Err(error)) if error != VaultError::InvalidState => {
                 self.import = ImportFlow::default();
-                self.error_banner(vault_code(error));
+                self.start_failed_banner(error);
                 self.reload_after_failed_start();
             }
             KeyOutcome::Status(result) => self.on_status(result, now),
@@ -1997,7 +2017,7 @@ impl Wallet {
             KeyOutcome::HardwareKeys(result) => self.on_hardware_keys(result),
             KeyOutcome::KeyStartCommitted(Err(error)) => {
                 self.keys.start = crate::wallet::app_keys::KeyStartFlow::default();
-                self.error_banner(vault_code(error));
+                self.start_failed_banner(error);
                 self.reload_after_failed_start();
             }
             KeyOutcome::KeyImported(result) => self.on_key_imported(result),
@@ -2452,6 +2472,53 @@ impl Wallet {
                     self.password_failure(error, now);
                 }
             }
+        }
+    }
+
+    /// A load the device key could not open (2026-12-12 A7-7, spec/15 §5.2, §18 127; Android
+    /// only, `KeyPlatform::device_key_check`): `Lost` is the key-lost screen, whose only way on
+    /// is S22 (every file set aside, never deleted); `Unconfirmed` is the same screen without
+    /// it, asking to open the app again (the files stay; the next process decides). No file is
+    /// read, moved or deleted here.
+    fn on_device_key(&mut self, check: crate::workers::key::platform::DeviceKeyCheck) {
+        use crate::workers::key::platform::DeviceKeyCheck;
+        let lost = check == DeviceKeyCheck::Lost;
+        logging::warn(
+            "app",
+            "device_key.check",
+            &[(
+                "state",
+                Field::Word(if lost { "lost" } else { "unconfirmed" }),
+            )],
+        );
+        self.close_secret();
+        self.startup_load = false;
+        self.unlock_failed = false;
+        self.payload_damaged = false;
+        self.set_mode(if lost {
+            AppMode::KeyLost
+        } else {
+            AppMode::Starting
+        });
+        self.set_screen(Screen::KeyLost(lost));
+        self.browser_vault_loaded();
+    }
+
+    /// The banner of a create/import/key-start that failed (2026-12-12 A7-7, spec/15 §5.2): a
+    /// first write the device key refused (Android's missing or unusable key, which API 31–34
+    /// give without a screen lock) says to turn the screen lock on; any other error, and every
+    /// Windows error (no Windows storage error has those codes), shows its code's text as before.
+    fn start_failed_banner(&mut self, error: VaultError) {
+        match crate::screen::build::device_key::key_not_made_text(self.settings.language, error) {
+            Some(text) => {
+                logging::warn(
+                    "app",
+                    "device_key.refused",
+                    &[("code", Field::Code(vault_code(error)))],
+                );
+                self.banner(None, text);
+            }
+            None => self.error_banner(vault_code(error)),
         }
     }
 
@@ -4068,6 +4135,7 @@ impl Wallet {
             // 2026-12-11 A7-4 (spec/15 §5.4, §5.1): Android only.
             CorePress::BackgroundLock(minutes) => self.background_lock_set(minutes),
             CorePress::ExportLog => self.log_export_start(),
+            CorePress::OtherDevice(on) => self.other_device_set(on),
             CorePress::AutolaunchToggle(checked) => {
                 let mut settings = self.settings.clone();
                 settings.browser_auto_launch = checked.unwrap_or(true);

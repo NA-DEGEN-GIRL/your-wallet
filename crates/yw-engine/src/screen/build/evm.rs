@@ -679,6 +679,11 @@ impl Screen<'_> {
                 Tone::BtcMainnet,
             ));
         }
+        // 2026-12-12 (A7-7, spec/15 §1.2): `다른 기기에서도 씀` (Android only).
+        self.other_device_send_band(
+            self.other_device_id(crate::meta::Tab::Evm).as_deref(),
+            items,
+        );
         let form = &self.evm.send;
         if let Some(record) = self.send_in_flight() {
             items.push(Item::Banner(

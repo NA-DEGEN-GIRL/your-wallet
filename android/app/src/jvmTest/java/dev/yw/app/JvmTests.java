@@ -1465,6 +1465,14 @@ public final class JvmTests {
             check(got == row[2], "v2 " + row[0] + ", v1 " + row[1] + " -> " + got);
         }
         check(IoFrame.tryNewestFirst(new int[] {1}, number -> IoFrame.KEY_FAILED) == IoFrame.KEY_FAILED, "one lost key");
+        // 2026-12-12 A7-7 (spec/15 §5.2): a definite unwrap answer only with the phone unlocked.
+        check(IoFrame.definiteWhileUnlocked(IoFrame.KEY_MISSING, true) == IoFrame.DEVICE_LOCKED, "missing, locked");
+        check(IoFrame.definiteWhileUnlocked(IoFrame.KEY_FAILED, true) == IoFrame.DEVICE_LOCKED, "failed, locked");
+        check(IoFrame.definiteWhileUnlocked(IoFrame.KEY_MISSING, false) == IoFrame.KEY_MISSING, "missing, unlocked");
+        check(IoFrame.definiteWhileUnlocked(IoFrame.KEY_FAILED, false) == IoFrame.KEY_FAILED, "failed, unlocked");
+        for (int other : new int[] {IoFrame.OK, IoFrame.CRYPTO_FAILED, IoFrame.DEVICE_LOCKED, IoFrame.OTHER}) {
+            check(IoFrame.definiteWhileUnlocked(other, true) == other, "unchanged " + other);
+        }
     }
 
     private static void memoryFacts() {

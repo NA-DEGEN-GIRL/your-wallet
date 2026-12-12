@@ -272,9 +272,13 @@ impl Wallet {
         // open, `KeyPlatform::kept_keys_block_a_new_key`) starts with the settings box on, so the
         // default reset clears what blocks a new wallet. Before, the box always started off. On
         // Windows a leftover is a meta or journal file, which the list always holds: unchanged.
-        let include_settings = self.mode == AppMode::NoVault
+        // 2026-12-12 (A7-7, spec/15 §5.2): the key-lost screen's restore moves the settings too
+        // (the kept `apikeys.ks` is wrapped with the lost key and would block the next wallet's
+        // first write); the box can still be cleared.
+        let include_settings = (self.mode == AppMode::NoVault
             && self.leftover
-            && self.store.reset_candidates(false).is_empty();
+            && self.store.reset_candidates(false).is_empty())
+            || self.mode == AppMode::KeyLost;
         self.replace_reset(ResetUi {
             back,
             include_settings,
@@ -294,6 +298,7 @@ impl Wallet {
             AppMode::BackupPending => Screen::BackupPending,
             AppMode::Unlocked { .. } => Screen::Main,
             AppMode::Corrupt { .. } | AppMode::MainMissing => Screen::Recovery,
+            AppMode::KeyLost => Screen::KeyLost(true),
             _ => Screen::Locked,
         };
         self.set_screen(back.unwrap_or(fallback));

@@ -405,6 +405,7 @@ impl Screen<'_> {
                 hidden: None,
                 actions,
                 footer: vec![Item::Help(text::IMPORT_HELP.get(lang).to_owned())],
+                other_device: self.other_device_id(crate::meta::Tab::Zec),
             },
         );
     }
@@ -739,6 +740,11 @@ impl Screen<'_> {
 
         // Send.
         items.push(Item::CardStart(Some(text::SEND.get(lang).to_owned())));
+        // 2026-12-12 (A7-7, spec/15 §1.2): `다른 기기에서도 씀` (Android only).
+        self.other_device_send_band(
+            self.other_device_id(crate::meta::Tab::Zec).as_deref(),
+            items,
+        );
         // U7: an account whose phrase has not passed its backup quiz cannot sign; said before
         // the form, with `검토` off, instead of after the approval (E-VLT-009).
         let backup_gate = self.zec_backup_gate();

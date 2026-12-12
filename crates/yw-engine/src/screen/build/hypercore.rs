@@ -334,6 +334,11 @@ impl Screen<'_> {
             ))),
         ));
         network_band(lang, network, items);
+        // 2026-12-12 (A7-7, spec/15 §1.2): `다른 기기에서도 씀` (Android only).
+        self.other_device_send_band(
+            self.other_device_id(crate::meta::Tab::Evm).as_deref(),
+            items,
+        );
         // A failed load is shown and can be retried here (the card is not on this screen).
         if let Some(error) = &self.hypercore.error {
             items.push(Item::Banner(error.clone(), Tone::Warn));

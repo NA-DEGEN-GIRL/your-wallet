@@ -4887,7 +4887,7 @@ fn wallet_chains_on_made_up_code() {
 /// §11.4 S5-10): `timer_tail`, the window timer's tail after its `Tick` (`ApprovalSignal::TimerTail`;
 /// was the shell's `Step::TimerTail` arm); `toggle_ai_panel` and `hold_shown_ai_for_ack` above
 /// are reached through `ApprovalSignal::AiExpand`/`AiPaint` since, no longer from the shell.
-static WALLET_FNS: [(&str, &str); 1068] = [
+static WALLET_FNS: [(&str, &str); 1074] = [
     ("W3", "key"),
     ("W3", "set_mode"),
     ("W3", "passphrase_unverified"),
@@ -5999,6 +5999,14 @@ static WALLET_FNS: [(&str, &str); 1068] = [
     // 2026-12-12 A7-5 (spec/15 §12, §18 57, D8): a saved loopback AI endpoint on a shell that
     // takes `https://` only.
     ("A7-5", "llm_loopback_refused"),
+    // 2026-12-12 A7-7 (spec/15 §1.2, §5.2): the key-lost screen, the first write's screen-lock
+    // line and `다른 기기에서도 씀`.
+    ("A7-7", "on_device_key"),
+    ("A7-7", "start_failed_banner"),
+    ("A7-7", "other_device_id"),
+    ("A7-7", "other_device_band"),
+    ("A7-7", "other_device_marked"),
+    ("A7-7", "other_device_set"),
 ];
 
 /// The `self.` field names `body` reads or writes: the first segment of each `self.` chain that
@@ -9305,9 +9313,10 @@ fn render_asks_the_shell_only_through_facts() {
         .iter()
         .filter(|src| is_render_file(&src.file))
         .collect();
+    // 2026-12-12 (A7-7): 30 with `screen/build/device_key.rs` (before, 29).
     assert_eq!(
         render.len(),
-        29,
+        30,
         "the render files moved: review this check"
     );
     let mut findings = Vec::new();

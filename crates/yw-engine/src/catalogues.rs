@@ -85,6 +85,10 @@ const CATALOGUES: &[(&str, &[Entry])] = &[
         crate::screen::build::core::text::ALL,
     ),
     (
+        "yw_engine::screen::build::device_key::text",
+        crate::screen::build::device_key::text::ALL,
+    ),
+    (
         "yw_engine::screen::build::evm::text",
         crate::screen::build::evm::text::ALL,
     ),

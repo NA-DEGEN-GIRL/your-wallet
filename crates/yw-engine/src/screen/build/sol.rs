@@ -615,6 +615,7 @@ impl Screen<'_> {
                 hidden: Some(crate::wallet::app_hidden::Family::Sol),
                 actions,
                 footer,
+                other_device: self.other_device_id(crate::meta::Tab::Sol),
             },
         );
         if let Some((_, _, address)) = self.sol_selected() {
@@ -891,6 +892,8 @@ impl Screen<'_> {
             self.accounts_loading(items);
             return;
         };
+        // 2026-12-12 (A7-7, spec/15 §1.2): `다른 기기에서도 씀` (Android only).
+        self.other_device_send_band(Some(&format!("sol:{}", from.to_base58())), items);
         if let Some(record) = self.sol_pending(cluster, &from) {
             items.push(Item::Banner(
                 text::PENDING_SEND.get(lang).to_owned(),

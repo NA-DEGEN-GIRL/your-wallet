@@ -46,7 +46,9 @@ pub struct DeviceCode;
 impl DeviceCode {
     /// The common prefix (`"yw"`).
     pub const BASE: u32 = 0x7977_0000;
-    /// Java's status `KEY_MISSING`: no device key exists (no alias).
+    /// Java's status `KEY_MISSING`: no device key exists (no alias). 2026-12-12 A7-7: the
+    /// engine's [`yw_engine::workers::key::platform::DEVICE_KEY_MISSING`], which the key-lost
+    /// check and the first write's screen-lock line read (`device_codes_are_the_engines`).
     pub const KEY_MISSING: u32 = Self::BASE + 0x01;
     /// Java's status `KEY_FAILED`: the device key cannot be used (permanently invalidated, not a
     /// secret key, the Keystore cannot be read). A wrap's `KEY_FAILED` lets a write into a folder
@@ -177,6 +179,23 @@ mod tests {
     use super::{BrokerKey, DeviceCode, MakeKey, memory_facts};
     use crate::io_request::{IoBroker, parse_frame, status};
     use crate::kdf_gate::{Gate, gate};
+
+    /// 2026-12-12 A7-7 (spec/15 §5.2): the engine reads the "missing" and "failed" codes by its
+    /// own names (the key-lost check, the first write's screen-lock line); they are these.
+    #[test]
+    fn device_codes_are_the_engines() {
+        use yw_engine::workers::key::platform::{DEVICE_KEY_FAILED, DEVICE_KEY_MISSING};
+        assert_eq!(DeviceCode::KEY_MISSING, DEVICE_KEY_MISSING);
+        assert_eq!(DeviceCode::KEY_FAILED, DEVICE_KEY_FAILED);
+        assert_eq!(
+            DeviceCode::of(crate::io_request::IoError::Status(status::KEY_MISSING)),
+            DEVICE_KEY_MISSING
+        );
+        assert_eq!(
+            DeviceCode::of(crate::io_request::IoError::Status(status::KEY_FAILED)),
+            DEVICE_KEY_FAILED
+        );
+    }
 
     /// A Java stand-in: wraps by XOR with a pad (60 bytes: 12 "iv", 32, 16 "tag"); `fail` answers
     /// every unwrap with that status.

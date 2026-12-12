@@ -339,9 +339,10 @@ impl Wallet {
             | AppMode::PassphraseRequired
             | AppMode::PassphraseMismatch
             | AppMode::Unlocked { .. } => VaultView::Locked,
-            AppMode::Corrupt { .. } | AppMode::MainMissing | AppMode::ShuttingDown => {
-                VaultView::Unavailable
-            }
+            AppMode::Corrupt { .. }
+            | AppMode::MainMissing
+            | AppMode::KeyLost
+            | AppMode::ShuttingDown => VaultView::Unavailable,
         }
     }
 
@@ -565,6 +566,7 @@ impl Wallet {
             AppMode::NoVault
             | AppMode::Corrupt { .. }
             | AppMode::MainMissing
+            | AppMode::KeyLost
             | AppMode::BackupPending => {
                 let outcome = if self.mode == AppMode::BackupPending {
                     QueueOutcome::NotReady
@@ -753,6 +755,7 @@ impl Wallet {
             AppMode::NoVault
             | AppMode::Corrupt { .. }
             | AppMode::MainMissing
+            | AppMode::KeyLost
             | AppMode::BackupPending => {
                 // No wallet, or backup not confirmed (`NotReady`): 4100 (spec/05 §4.1–§4.2).
                 self.respond(&site.reply, Err(ProviderError::Unauthorized));

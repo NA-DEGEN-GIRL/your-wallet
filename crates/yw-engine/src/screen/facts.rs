@@ -111,6 +111,13 @@ pub struct PlatformFlags {
     /// `true`, Windows `false`): Settings → 기타 → 진단 `로그 내보내기`, where Windows opens the
     /// log folder (`open_folders`).
     pub log_export: bool,
+    /// The wallet files are wrapped with a device key of this device (2026-12-12 A7-7, spec/15
+    /// §5.2; Android `true`, Windows `false`): S01's card `이 폰에서 쓰기 전에`, the device-key
+    /// line of S02, S04 and Settings → 보안 `기기 보호` (spec/15 §1.2, §1 18, §5.2).
+    pub device_key: bool,
+    /// The `다른 기기에서도 씀` switch on the chain tabs' account cards and its send band (2026-12-12
+    /// A7-7, spec/15 §1.2; Android `true`, Windows `false`).
+    pub other_device: bool,
     /// The platform's words (2026-11-28 A3-5b): no flag, it narrows and widens nothing
     /// ([`Wording`]).
     pub wording: Wording,
@@ -131,6 +138,8 @@ impl PlatformFlags {
         wc_phone_pairing: false,
         background_lock: false,
         log_export: false,
+        device_key: false,
+        other_device: false,
         wording: Wording::Windows,
     };
 }
@@ -193,6 +202,8 @@ mod tests {
             wc_phone_pairing,
             background_lock,
             log_export,
+            device_key,
+            other_device,
             wording,
         } = PlatformFlags::WINDOWS;
         assert!(
@@ -219,6 +230,10 @@ mod tests {
         assert!(
             !background_lock && !log_export,
             "Windows locks on its session events and opens the log folder (2026-12-11 A7-4)"
+        );
+        assert!(
+            !device_key && !other_device,
+            "Windows has no device key and no phone notices (2026-12-12 A7-7)"
         );
         assert_eq!(wording, Wording::Windows, "Windows keeps its words");
         assert_eq!(

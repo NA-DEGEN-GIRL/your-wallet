@@ -201,7 +201,7 @@ final class DeviceKeys {
             store = store();
             numbers = numbers(store);
         } catch (Throwable error) {
-            return Answer.of(IoFrame.KEY_FAILED);
+            return Answer.of(lockedOr(context, IoFrame.KEY_FAILED));
         }
         remember(context, numbers);
         byte[][] plain = new byte[1][];
@@ -226,7 +226,23 @@ final class DeviceKeys {
                 return failure(context, error);
             }
         });
-        return status == IoFrame.OK ? Answer.ok(plain[0]) : Answer.of(status);
+        return status == IoFrame.OK ? Answer.ok(plain[0]) : Answer.of(lockedOr(context, status));
+    }
+
+    /**
+     * An unwrap's KEY_MISSING or KEY_FAILED only while the phone is unlocked: while it is locked (or its state cannot be
+     * read) the answer is DEVICE_LOCKED, a passing failure (2026-12-12 A7-7, spec/15 §5.2, §18 127: the key-lost screen
+     * counts only a definite answer given with the phone unlocked; {@link IoFrame#definiteWhileUnlocked}).
+     */
+    private static int lockedOr(Context context, int status) {
+        boolean locked = true;
+        try {
+            KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+            locked = keyguard == null || keyguard.isDeviceLocked();
+        } catch (Throwable error) {
+            // Unknown: treated as locked.
+        }
+        return IoFrame.definiteWhileUnlocked(status, locked);
     }
 
     /**

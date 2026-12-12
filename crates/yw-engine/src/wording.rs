@@ -1070,6 +1070,8 @@ mod tests {
         wc_phone_pairing: true,
         background_lock: true,
         log_export: true,
+        device_key: true,
+        other_device: true,
         wording: Wording::Android,
     };
 

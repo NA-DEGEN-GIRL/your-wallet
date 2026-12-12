@@ -1812,9 +1812,9 @@ pub fn pending_dapp_sign(
 /// [`Wallet::screen`].
 pub mod screen {
     pub use crate::screen::build::{
-        Facts, Screen, accounts, book, btc, core, evm, explorer, hidden, hypercore, keys, links,
-        llm, mnemonics, received, removed, reset, rpc_import, sidecar, sites, sol, walletconnect,
-        yubikey, zec,
+        Facts, Screen, accounts, book, btc, core, device_key, evm, explorer, hidden, hypercore,
+        keys, links, llm, mnemonics, received, removed, reset, rpc_import, sidecar, sites, sol,
+        walletconnect, yubikey, zec,
     };
 
     /// `Screen::reset_link`, crate-private (the S22 entry link under a screen's help line).

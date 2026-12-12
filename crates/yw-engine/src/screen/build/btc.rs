@@ -505,6 +505,7 @@ impl Screen<'_> {
                 hidden: Some(crate::wallet::app_hidden::Family::Btc),
                 actions,
                 footer,
+                other_device: self.other_device_id(crate::meta::Tab::Btc),
             },
         );
     }
@@ -1258,6 +1259,11 @@ impl Screen<'_> {
             )),
         ));
         network_banners(lang, net, items);
+        // 2026-12-12 (A7-7, spec/15 §1.2): `다른 기기에서도 씀` (Android only).
+        self.other_device_send_band(
+            self.other_device_id(crate::meta::Tab::Btc).as_deref(),
+            items,
+        );
         let form = &self.btc.send;
         // Why the form cannot send at all is said first; what `검토` ended with is said next
         // to the button (below).
@@ -1467,6 +1473,11 @@ impl Screen<'_> {
             text::BUMP_TITLE.fill(lang, [net.display_name_in(lang)]),
         ));
         network_banners(lang, net, items);
+        // 2026-12-12 (A7-7, spec/15 §1.2): `다른 기기에서도 씀` (Android only).
+        self.other_device_send_band(
+            self.other_device_id(crate::meta::Tab::Btc).as_deref(),
+            items,
+        );
         let form = &self.btc.bump;
         if let Some(info) = &form.info {
             items.push(Item::Banner(info.clone(), Tone::Warn));
