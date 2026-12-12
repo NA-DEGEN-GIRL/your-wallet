@@ -1251,3 +1251,59 @@ fn the_shell_takes_loopback_ai_from_the_screen_flags() {
         "the shell's Services::loopback_ai"
     );
 }
+
+/// 2026-12-13 A7-9 (spec/15 §17, §18 51): the test-build constant and the status line of spec/15
+/// §17 move together — exactly one line `- **시험용 빌드 띠: 켜짐**` or `… 꺼짐**`, and it says
+/// what `crate::device::TEST_BUILD` is; the constant is declared once, in `device.rs`, and nothing
+/// else in the crate names a literal for it. And the floor (§18 92): the APK's `minSdk` is its
+/// `targetSdk` and the shell's `MIN_SDK` is not below it.
+#[test]
+fn the_test_build_constant_follows_the_spec_status_line() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let spec = std::fs::read_to_string(root.join("spec/15-android.md")).unwrap();
+    // The line's words as escapes (scripts/i18n-scan.mjs: no Hangul literal outside a catalogue).
+    let prefix = "- **\u{c2dc}\u{d5d8}\u{c6a9} \u{be4c}\u{b4dc} \u{b760}: ";
+    let status: Vec<&str> = spec
+        .lines()
+        .filter(|line| line.starts_with(prefix))
+        .collect();
+    assert_eq!(status.len(), 1, "one status line: {status:?}");
+    let on = status[0].starts_with(&format!("{prefix}\u{cf1c}\u{c9d0}**"));
+    let off = status[0].starts_with(&format!("{prefix}\u{aebc}\u{c9d0}**"));
+    assert!(on ^ off, "the status line says on or off: {}", status[0]);
+    assert_eq!(crate::device::TEST_BUILD, on, "TEST_BUILD and spec/15 §17");
+    let declared: Vec<(String, String)> = sources()
+        .into_iter()
+        .filter(|(file, _)| file != "source_checks.rs")
+        .flat_map(|(file, text)| {
+            code_lines(&text)
+                .filter(|line| line.contains("TEST_BUILD:") || line.contains("TEST_BUILD ="))
+                .map(|line| (file.clone(), line.to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(
+        declared,
+        [(
+            "device.rs".to_owned(),
+            format!(
+                "pub const TEST_BUILD: bool = {};",
+                crate::device::TEST_BUILD
+            )
+        )],
+        "TEST_BUILD is declared once"
+    );
+    let gradle = std::fs::read_to_string(root.join("android/app/build.gradle")).unwrap();
+    let level = |key: &str| -> u32 {
+        let lines: Vec<&str> = gradle
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with(&format!("{key} = ")))
+            .collect();
+        assert_eq!(lines.len(), 1, "{key}: {lines:?}");
+        lines[0][key.len() + 3..].parse().unwrap()
+    };
+    let (min, target) = (level("minSdk"), level("targetSdk"));
+    assert_eq!(min, target, "minSdk = targetSdk (spec/15 §18 92)");
+    assert!(crate::device::MIN_SDK >= min, "the shell's floor");
+}

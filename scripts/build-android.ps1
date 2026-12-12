@@ -375,24 +375,21 @@ foreach ($one in $Variants) {
     if ($LASTEXITCODE -ne 0) { Stop-Build "aapt2 dump xmltree $one (exit $LASTEXITCODE)" }
     [IO.File]::WriteAllLines($tree, [string[]]$dump)
     Invoke-Native "check-android-deps manifest ($one)" "node" @((Join-Path $RepoRoot "scripts\check-android-deps.mjs"), "manifest", $tree, $one)
-    # 2026-11-26 A3-2 (§12, §18 56): 두 network security config — 평문 금지(localhost·127.0.0.1의 WebView 예외 하나), 시스템 CA만,
-    # debug-overrides·시험 CA 없음(debug도), v36은 인증서 투명성. 시험 CA는 에뮬레이터의 시스템 저장소에만 넣는다([09] §2.6).
+    # 2026-11-26 A3-2 (§12, §18 56): network security config — 평문 금지(localhost·127.0.0.1의 WebView 예외 하나), 시스템 CA만,
+    # debug-overrides·시험 CA 없음(debug도), 인증서 투명성. 시험 CA는 에뮬레이터의 시스템 저장소에만 넣는다([09] §2.6).
     # release는 리소스 경로를 줄이므로(res/8G.xml 꼴) 파일은 리소스 표와 매니페스트의 참조로 찾는다(nscfiles).
+    # 2026-12-13 A7-9([15] §18 129): 파일은 하나다(minSdk 36; 전에는 기본과 v36 둘).
     $resources = Join-Path $AndroidDir "app\build\yw-resources-$one.txt"
     $resourceDump = @(& (Join-Path $BuildTools "aapt2.exe") dump resources $aligned)
     if ($LASTEXITCODE -ne 0) { Stop-Build "aapt2 dump resources $one (exit $LASTEXITCODE)" }
     [IO.File]::WriteAllLines($resources, [string[]]$resourceDump)
     $configs = @(& node (Join-Path $RepoRoot "scripts\check-android-deps.mjs") "nscfiles" $resources $tree)
-    if ($LASTEXITCODE -ne 0 -or $configs.Count -ne 2) { Stop-Build "check-android-deps nscfiles ($one) (exit $LASTEXITCODE)" }
-    $nscTrees = @()
-    foreach ($at in 0, 1) {
-        $nscTree = Join-Path $AndroidDir "app\build\yw-nsc-tree-$one-$at.txt"
-        $nscDump = @(& (Join-Path $BuildTools "aapt2.exe") dump xmltree --file $configs[$at] $aligned)
-        if ($LASTEXITCODE -ne 0) { Stop-Build "aapt2 dump xmltree $($configs[$at]) $one (exit $LASTEXITCODE)" }
-        [IO.File]::WriteAllLines($nscTree, [string[]]$nscDump)
-        $nscTrees += $nscTree
-    }
-    Invoke-Native "check-android-deps nsc ($one)" "node" @((Join-Path $RepoRoot "scripts\check-android-deps.mjs"), "nsc", $nscTrees[0], $nscTrees[1])
+    if ($LASTEXITCODE -ne 0 -or $configs.Count -ne 1) { Stop-Build "check-android-deps nscfiles ($one) (exit $LASTEXITCODE)" }
+    $nscTree = Join-Path $AndroidDir "app\build\yw-nsc-tree-$one.txt"
+    $nscDump = @(& (Join-Path $BuildTools "aapt2.exe") dump xmltree --file $configs[0] $aligned)
+    if ($LASTEXITCODE -ne 0) { Stop-Build "aapt2 dump xmltree $($configs[0]) $one (exit $LASTEXITCODE)" }
+    [IO.File]::WriteAllLines($nscTree, [string[]]$nscDump)
+    Invoke-Native "check-android-deps nsc ($one)" "node" @((Join-Path $RepoRoot "scripts\check-android-deps.mjs"), "nsc", $nscTree)
     $alignedOf[$one] = $aligned
 }
 

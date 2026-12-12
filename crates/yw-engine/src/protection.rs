@@ -7,7 +7,8 @@
 //! - [`Tier`]: from the API level alone (spec/15 §1.1 table): 36+ `완전`, 34–35 `기본`, 31–33
 //!   `약함`, below 31 `시험용` (the build's floor is API 29; anything lower reads as `시험용` too).
 //! - [`Band::TestBuild`]: every screen of every build before A7-9 (spec/15 §17; 2026-11-26: was A5,
-//!   §18 51); the shell passes `test_build` from a build-time constant.
+//!   §18 51); the shell passes `test_build` from a build-time constant (2026-12-13 A7-9: `false`,
+//!   so the finished build draws it nowhere; the rule here is unchanged).
 //! - [`Band::WeakDevice`]: every screen when the tier is `약함` or `시험용`, or the security patch
 //!   (`Build.VERSION.SECURITY_PATCH`) is more than one year before today, or unknown (fail toward
 //!   the warning: a patch string the shell could not read never hides it). It warns and never
@@ -71,6 +72,10 @@ pub mod text {
         /// The band of every build before A7-9 (spec/15 §17): no real phrase, no real funds.
         BAND_TEST_BUILD = "시험용 빌드입니다. 실제 복구 단어와 실제 자금을 쓰지 마세요"
             / "This is a test build. Do not use a real recovery phrase or real funds.";
+        /// The one screen of a device below the tested level (spec/15 §1, §18 92; 2026-12-13
+        /// A7-9): the Android shell opens no wallet file there (yw-android `device::Refusal`).
+        UNSUPPORTED_ANDROID = "이 앱은 Android 17(API 37) 이상에서만 돌아갑니다. 이 폰에서는 지갑을 열지 않습니다"
+            / "This app runs only on Android 17 (API 37) or later. It does not open the wallet on this phone.";
         /// The weak-protection band (spec/15 §1.1).
         BAND_WEAK_DEVICE = "이 기기는 보호가 약합니다(시험용으로만 쓰세요)"
             / "This device's protection is weak (use it for testing only).";
@@ -1152,6 +1157,7 @@ mod tests {
             "다른 앱의 창이 이 창을 덮고 있을 수 있습니다. 덮인 자리의 누름은 이 창에 오지 않고 그 앱이 받을 수 있으니, 그 창을 닫고 입력하세요",
             "spec/15 §8.2"
         );
-        assert_eq!(text::ALL.len(), 15);
+        // 2026-12-13 A7-9: 16 with `UNSUPPORTED_ANDROID` (before, 15).
+        assert_eq!(text::ALL.len(), 16);
     }
 }

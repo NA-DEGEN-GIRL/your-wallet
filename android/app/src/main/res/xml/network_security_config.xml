@@ -3,10 +3,13 @@
      user installed is not trusted; a private-CA RPC is not supported). The one cleartext exception is exactly localhost
      and 127.0.0.1, for the in-app browser's localhost toggle (D22); the wallet's own HTTPS client takes https URLs only
      (yw-android http_io, HttpWorker). No debug-overrides and no test CA in any APK: the lab's test CA goes into the
-     emulator's system store (spec/09 §2.6). res/xml-v36 adds certificate transparency. scripts/check-android-deps.mjs
-     checks both files in every built APK. -->
+     emulator's system store (spec/09 §2.6). Certificate transparency is on, never turned off for a test.
+     2026-12-13 A7-9 (§18 129): one file. With minSdk 36 every device reads the API 36 rules, so the file of
+     res/xml-v36 (this one with certificate transparency) became the only one; before, res/xml held the same rules
+     without it for API 29-35. scripts/check-android-deps.mjs checks it in every built APK. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false">
+        <certificateTransparency enabled="true" />
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

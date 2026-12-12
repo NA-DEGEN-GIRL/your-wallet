@@ -18,7 +18,8 @@ import android.webkit.WebView;
  * where Rust keeps the data folder v3 and its log file.
  *
  * <p>2026-11-25 A2-5: then the device facts (DeviceFacts, spec/15 §1.1, §8.2), so that Rust logs the protection tier
- * once at start; the main Activity sends them again on every onStart.
+ * once at start; the main Activity sends them again on every onStart. (2026-12-13 A7-9: the facts go first, before the
+ * start input: Rust refuses to open the wallet below API 37 or without facts, spec/15 §18 92.)
  *
  * <p>2026-11-25 A2-6: the screen state keeps the application context (the clipboard of a copy) before the I/O thread
  * starts handing it frames; the start input makes Rust post the first screen model.
@@ -62,11 +63,14 @@ public final class App extends Application {
         if (loaded) {
             Screen.init(this);
             IoLoop.start(this);
+            // 2026-12-13 A7-9 (spec/15 §1, §18 92): the device facts before the start input, so that Rust decides on
+            // the API level before it opens any wallet file (below the tested level it opens none; no facts is the
+            // same). Before, the facts came right after the start.
+            Native.call(DeviceFacts.input(this));
             byte[] start = Wire.start(getNoBackupFilesDir().getAbsolutePath());
             if (start != null) {
                 Native.call(start);
             }
-            Native.call(DeviceFacts.input(this));
             Native.call(TimeZones.input());
             BroadcastReceiver screenOff = new BroadcastReceiver() {
                 @Override

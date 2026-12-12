@@ -11,9 +11,14 @@ android {
     defaultConfig {
         // A neutral application id: the package name of a sideloaded app can leave the device (§14.1 P0-1 F1-4).
         applicationId = 'dev.yw.app'
-        minSdk = 29
+        // 2026-12-13 A7-9 (spec/15 §1, §18 92, 주인 위임 결정(2026-11-26) of 2026-12-11): the floor is the tested level.
+        // The pinned SDK has no platform 37, so minSdk = targetSdk = 36 and the shell refuses below API 37 at start
+        // (yw-android device::MIN_SDK; source check the_test_build_constant_follows_the_spec_status_line). Before, 29.
+        minSdk = 36
         targetSdk = 36
-        versionCode = 1
+        // 2026-12-13 A7-9 (spec/15 §14.2): YYYYMMDDnn, the build day and that day's build 01-99, strictly greater for
+        // every update (check-android-deps.mjs manifest). Before, 1.
+        versionCode = 2026121301
         versionName = '0.3.0'
     }
     buildTypes {

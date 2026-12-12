@@ -29,11 +29,13 @@
 //     최근 앱에서 빠지며, 작업 친화성이 없고(""), noHistory이며, 필터는 정확히 하나(VIEW, DEFAULT·BROWSABLE, data는
 //     scheme "wc" 하나뿐 — 호스트·경로·MIME 없음)다. 다른 필터·속성·켜진 채 배포는 실패.
 //   node scripts/check-android-deps.mjs nscfiles <aapt2 dump resources 출력> <매니페스트 xmltree>  (2026-11-26 A3-2)
-//     매니페스트의 networkSecurityConfig가 가리키는 xml/network_security_config의 파일 둘(기본, v36)을 찍는다 — release는
+//     매니페스트의 networkSecurityConfig가 가리키는 xml/network_security_config의 파일 하나를 찍는다 — release는
 //     리소스 경로를 줄이므로(res/8G.xml 꼴) 이름이 아니라 리소스 표로 찾는다. raw 리소스 형식이 있으면 실패.
-//   node scripts/check-android-deps.mjs nsc <기본의 xmltree> <v36의 xmltree>  (2026-11-26 A3-2, §12, §18 56)
+//     (2026-12-13 A7-9, [15] §18 129: 파일은 하나다 — minSdk 36이라 v36의 규칙(인증서 투명성)이 모든 기기의 것이다.
+//     전에는 둘(기본, v36)이었다.)
+//   node scripts/check-android-deps.mjs nsc <xmltree>  (2026-11-26 A3-2, §12, §18 56)
 //     평문 금지·시스템 CA만인 base-config와 정확히 localhost·127.0.0.1의 평문 예외 하나; debug-overrides·핀·시스템이 아닌
-//     신뢰 앵커(사용자·시험 CA)는 어느 변형에도 없다; v36은 인증서 투명성을 켠다. apk 검사는 raw 리소스 폴더·인증서·
+//     신뢰 앵커(사용자·시험 CA)는 없다; 인증서 투명성을 켠다(2026-12-13 전에는 v36 파일만). apk 검사는 raw 리소스 폴더·인증서·
 //     키 파일이 없음을 본다.
 //   node scripts/check-android-deps.mjs unsigned <APK>  (2026-12-12 A7-8, [15] §13·§14.2)
 //     서명 전이어야 한다: APK Signing Block이 없고 META-INF의 v1 서명 파일(MANIFEST.MF, *.SF·*.RSA·*.DSA·*.EC)이 없다.
@@ -525,15 +527,36 @@ function isLauncher(element) {
   return main && launcher;
 }
 
+/**
+ * The versionCode rule (2026-12-13 A7-9, spec/15 §14.2): `YYYYMMDDnn` — the build day (a real calendar date from
+ * 2026-12-13 on, the first release) and the build of that day, 01–99. Every update needs a greater code (Android refuses a
+ * lower one), and the day first makes that hold for builds made in order. `null` when it holds, else the problem.
+ */
+export function versionCodeProblem(text) {
+  const match = /^(\d{4})(\d{2})(\d{2})(\d{2})$/u.exec(text ?? "");
+  if (match === null) return `versionCode ${text} is not YYYYMMDDnn`;
+  const [year, month, day, build] = match.slice(1).map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const real = date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  if (!real) return `versionCode ${text} does not start with a real date`;
+  if (build < 1) return `versionCode ${text} has build 00 (the first of a day is 01)`;
+  if (Number(text) < 2026121301) return `versionCode ${text} is before the first release's 2026121301`;
+  return null;
+}
+
 export function checkManifest(text, variant) {
   const problems = [];
   const root = manifestTree(text);
   const manifest = root.children.find((child) => child.name === "manifest");
   if (manifest === undefined) return ["no manifest element"];
   if (manifest.attributes.get("package") !== "dev.yw.app") problems.push("package is not dev.yw.app");
+  // 2026-12-13 A7-9 (spec/15 §1, §18 92): minSdk = targetSdk = 36 (the pinned SDK has no platform 37; the shell refuses
+  // below API 37 at start). Before, minSdk 29. And the versionCode rule YYYYMMDDnn (§14.2).
   const sdk = manifest.children.find((child) => child.name === "uses-sdk");
-  if (sdk?.attributes.get("minSdkVersion") !== "29") problems.push("minSdkVersion is not 29");
+  if (sdk?.attributes.get("minSdkVersion") !== "36") problems.push("minSdkVersion is not 36");
   if (sdk?.attributes.get("targetSdkVersion") !== "36") problems.push("targetSdkVersion is not 36");
+  const versionProblem = versionCodeProblem(manifest.attributes.get("versionCode"));
+  if (versionProblem !== null) problems.push(versionProblem);
   const application = manifest.children.find((child) => child.name === "application");
   if (application === undefined) return [...problems, "no application element"];
   const expected = {
@@ -659,20 +682,24 @@ export function configFiles(resources, manifestText) {
   const manifest = manifestTree(manifestText).children.find((child) => child.name === "manifest");
   const application = manifest?.children.find((child) => child.name === "application");
   const reference = /^@0x([0-9a-f]{8})$/u.exec(application?.attributes.get("networkSecurityConfig") ?? "");
-  if (reference === null) return { base: null, v36: null, problems: ["the manifest names no networkSecurityConfig resource"] };
+  if (reference === null) return { file: null, problems: ["the manifest names no networkSecurityConfig resource"] };
   const lines = resources.split(/\r?\n/u);
   if (lines.some((line) => /^\s+type raw\b/u.test(line))) problems.push("a raw resource type");
   const start = lines.findIndex((line) => line.trim() === `resource 0x${reference[1]} xml/network_security_config`);
-  if (start === -1) return { base: null, v36: null, problems: [...problems, "networkSecurityConfig is not xml/network_security_config"] };
+  if (start === -1) return { file: null, problems: [...problems, "networkSecurityConfig is not xml/network_security_config"] };
   const files = {};
   for (const line of lines.slice(start + 1)) {
     const match = /^\s+\(([^)]*)\) \(file\) (\S+) type=XML$/u.exec(line);
     if (match === null) break;
     files[match[1]] = match[2];
   }
+  // 2026-12-13 A7-9 (spec/15 §18 129): one file, the default configuration's (minSdk 36: AAPT folds res/xml-v36 into it;
+  // the repository has res/xml only). Before, the default and v36.
   const configs = Object.keys(files).sort().join(",");
-  if (configs !== ",v36") problems.push(`network security config files for (${configs}), expected the default and v36`);
-  return { base: files[""] ?? null, v36: files.v36 ?? null, problems };
+  if (Object.keys(files).length !== 1 || files[""] === undefined) {
+    problems.push(`network security config files for (${configs}), expected the default only`);
+  }
+  return { file: files[""] ?? null, problems };
 }
 
 function trustsSystemOnly(element, where, problems) {
@@ -692,7 +719,8 @@ function trustsSystemOnly(element, where, problems) {
  * without cleartext that trusts the system CAs only, one domain-config with cleartext for exactly localhost and 127.0.0.1
  * (no subdomains; the WebView's toggle) that trusts the system CAs only, and nothing else: no debug-overrides, no pins, no
  * other certificate source (a user or test CA), in every variant. The API 36 file (`v36`) also turns certificate
- * transparency on in the base-config; the other must not name it (older parsers never see it there).
+ * transparency on in the base-config; the other must not name it (older parsers never see it there). 2026-12-13 A7-9 (spec/15
+ * §18 129): there is one file (minSdk 36) and the CLI checks it with `v36` true: transparency on.
  */
 export function checkNetworkConfig(text, v36) {
   const problems = [];
@@ -738,18 +766,16 @@ function main(argv) {
   const [mode, ...rest] = argv;
   let problems;
   if (mode === "nscfiles" && rest.length === 2) {
-    // Prints the two files (default, then v36) for build-android.ps1 to dump.
+    // Prints the one file for build-android.ps1 to dump (2026-12-13 A7-9; before, two).
     const found = configFiles(readFileSync(rest[0], "utf8"), readFileSync(rest[1], "utf8"));
     problems = found.problems;
     if (problems.length === 0) {
-      process.stdout.write(`${found.base}\n${found.v36}\n`);
+      process.stdout.write(`${found.file}\n`);
       return 0;
     }
-  } else if (mode === "nsc" && rest.length === 2) {
-    problems = [
-      ...checkNetworkConfig(readFileSync(rest[0], "utf8"), false).map((problem) => `default: ${problem}`),
-      ...checkNetworkConfig(readFileSync(rest[1], "utf8"), true).map((problem) => `v36: ${problem}`),
-    ];
+  } else if (mode === "nsc" && rest.length === 1) {
+    // 2026-12-13 A7-9: one file, certificate transparency on (before, the default without it and v36 with it).
+    problems = checkNetworkConfig(readFileSync(rest[0], "utf8"), true);
   } else if (mode === "runtime" && rest.length === 2) {
     problems = checkRuntime(readFileSync(rest[0], "utf8"), readFileSync(rest[1], "utf8"));
   } else if (mode === "apk" && rest.length === 2) {
@@ -768,7 +794,7 @@ function main(argv) {
   } else if (mode === "signed" && rest.length === 2) {
     problems = checkSignedSame(readFileSync(rest[0]), readFileSync(rest[1]));
   } else {
-    process.stderr.write("usage: check-android-deps.mjs runtime <report> <list> | apk <apk> <abis> | dex <apk> <release|debug> | manifest <tree> <release|debug> | nscfiles <resources> <manifest tree> | nsc <tree> <tree-v36> | unsigned <apk> | signed <unsigned apk> <signed apk>\n");
+    process.stderr.write("usage: check-android-deps.mjs runtime <report> <list> | apk <apk> <abis> | dex <apk> <release|debug> | manifest <tree> <release|debug> | nscfiles <resources> <manifest tree> | nsc <tree> | unsigned <apk> | signed <unsigned apk> <signed apk>\n");
     return 2;
   }
   if (problems.length > 0) {

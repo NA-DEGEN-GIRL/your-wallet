@@ -9,7 +9,7 @@ import test from "node:test";
 
 import {
   APP_COMPONENT_FACTORY, COMPONENT_LIST, FEATURES, FOREGROUND_SERVICES, KOTLIN_TYPE, PERMISSIONS, QUERIES_ACTIONS, SIGNING_BLOCK_MAGIC, TEST_APP_CLASS, WINDOW_ACTIVITIES, checkApk, checkDex, checkManifest,
-  checkNetworkConfig, checkRuntime, checkSignedSame, checkUnsigned, configFiles, dexTables, hasSigningBlock, readExpected, resolvedRuntime, zipEntries,
+  checkNetworkConfig, checkRuntime, checkSignedSame, checkUnsigned, configFiles, dexTables, hasSigningBlock, readExpected, resolvedRuntime, versionCodeProblem, zipEntries,
 } from "./check-android-deps.mjs";
 import { ASSET_ENTRY, assembleBridge } from "./android-bridge.mjs";
 
@@ -333,7 +333,7 @@ test("the APK has no place for a test CA (2026-11-26 A3-2, spec/15 §12)", () =>
   }
 });
 
-/** `aapt2 dump resources` of the release APK (2026-11-26 A3-2: release shortens the paths). */
+/** `aapt2 dump resources` of the release APK (2026-11-26 A3-2: release shortens the paths; 2026-12-13 A7-9: one file). */
 const RESOURCES = [
   "Binary APK",
   "Package name=dev.yw.app id=7f",
@@ -342,17 +342,18 @@ const RESOURCES = [
   "      () (file) res/4j.xml type=XML",
   "    resource 0x7f050001 xml/network_security_config",
   "      () (file) res/8G.xml type=XML",
-  "      (v36) (file) res/wP.xml type=XML",
 ].join("\n");
 
-test("the network security config files are found by the resource table, not by name (2026-11-26 A3-2)", () => {
-  assert.deepEqual(configFiles(RESOURCES, manifest()), { base: "res/8G.xml", v36: "res/wP.xml", problems: [] });
-  const debugNames = RESOURCES.replace("res/8G.xml", "res/xml/network_security_config.xml").replace("res/wP.xml", "res/xml-v36/network_security_config.xml");
+test("the network security config file is found by the resource table, not by name (2026-11-26 A3-2; one file since 2026-12-13 A7-9)", () => {
+  assert.deepEqual(configFiles(RESOURCES, manifest()), { file: "res/8G.xml", problems: [] });
+  const debugNames = RESOURCES.replace("res/8G.xml", "res/xml/network_security_config.xml");
   assert.deepEqual(configFiles(debugNames, manifest()).problems, []);
-  assert.deepEqual(configFiles(RESOURCES.replace(/.*\(v36\).*\n?/u, ""), manifest()).problems,
-    ["network security config files for (), expected the default and v36"]);
-  const extra = RESOURCES.replace("      (v36)", "      (debug) (file) res/x.xml type=XML\n      (v36)");
-  assert.deepEqual(configFiles(extra, manifest()).problems, ["network security config files for (,debug,v36), expected the default and v36"]);
+  assert.deepEqual(configFiles(RESOURCES.replace(/.*res\/8G.*\n?/u, ""), manifest()).problems,
+    ["network security config files for (), expected the default only"]);
+  const v36 = `${RESOURCES}\n      (v36) (file) res/wP.xml type=XML`;
+  assert.deepEqual(configFiles(v36, manifest()).problems, ["network security config files for (,v36), expected the default only"]);
+  const extra = `${RESOURCES}\n      (debug) (file) res/x.xml type=XML`;
+  assert.deepEqual(configFiles(extra, manifest()).problems, ["network security config files for (,debug), expected the default only"]);
   assert.deepEqual(configFiles(`${RESOURCES}\n  type raw id=06 entryCount=1\n    resource 0x7f060000 raw/ca\n      () (file) res/Zz.pem type=XML`, manifest()).problems,
     ["a raw resource type"]);
   assert.deepEqual(configFiles(RESOURCES, manifest().replace("=@0x7f050001", "=@0x7f050000")).problems,
@@ -476,18 +477,18 @@ const usesFeature = (name, required = "false") => [
   `        A: ${NS}:name(0x01010003)="${name}" (Raw: "${name}")`,
   ...(required === null ? [] : [`        A: ${NS}:required(0x0101028e)=${required}`]),
 ];
-function manifest({ application = [], components = null, extra = [], debuggable = null, permissions = PERMISSIONS, windows = WINDOWS, queries = QUERIES, others = OTHERS, features = FEATURES.flatMap((name) => usesFeature(name)) } = {}) {
+function manifest({ versionCode = "2026121301", minSdk = "36", application = [], components = null, extra = [], debuggable = null, permissions = PERMISSIONS, windows = WINDOWS, queries = QUERIES, others = OTHERS, features = FEATURES.flatMap((name) => usesFeature(name)) } = {}) {
   const lines = [
     `N: android=${NS} (line=2)`,
     "  E: manifest (line=2)",
-    `    A: ${NS}:versionCode(0x0101021b)=1`,
+    `    A: ${NS}:versionCode(0x0101021b)=${versionCode}`,
     "    A: package=\"dev.yw.app\" (Raw: \"dev.yw.app\")",
     ...permissions.flatMap(usesPermission),
     ...features,
     ...queries,
     ...extra,
     "      E: uses-sdk (line=12)",
-    `        A: ${NS}:minSdkVersion(0x0101020c)=29`,
+    `        A: ${NS}:minSdkVersion(0x0101020c)=${minSdk}`,
     `        A: ${NS}:targetSdkVersion(0x01010270)=36`,
     "      E: application (line=16)",
     `        A: ${NS}:name(0x01010003)="dev.yw.app.App" (Raw: "dev.yw.app.App")`,
@@ -524,6 +525,24 @@ test("the manifest passes: INTERNET only, no backup, only the launcher exported"
   assert.deepEqual(checkManifest(manifest(), "release"), []);
   assert.deepEqual(checkManifest(manifest({ debuggable: "true" }), "debug"), []);
   assert.deepEqual(checkManifest(manifest({ debuggable: "true" }), "release"), ["release build is debuggable"]);
+});
+
+test("the floor and the versionCode rule (2026-12-13 A7-9, spec/15 §14.2, §18 92)", () => {
+  assert.deepEqual(checkManifest(manifest({ minSdk: "29" }), "release"), ["minSdkVersion is not 36"]);
+  assert.deepEqual(checkManifest(manifest({ minSdk: "37" }), "release"), ["minSdkVersion is not 36"]);
+  for (const good of ["2026121301", "2026121302", "2027010101", "2028022999"]) assert.equal(versionCodeProblem(good), null, good);
+  const bad = {
+    "1": "is not YYYYMMDDnn", "202612130": "is not YYYYMMDDnn", "20261213010": "is not YYYYMMDDnn", "": "is not YYYYMMDDnn",
+    "2026121300": "has build 00", "2026123201": "real date", "2027022901": "real date", "2026130101": "real date",
+    "2026121201": "before the first release", "1999010101": "before the first release",
+  };
+  for (const [code, why] of Object.entries(bad)) assert.match(versionCodeProblem(code), new RegExp(why), code);
+  assert.match(versionCodeProblem(undefined), /is not YYYYMMDDnn/);
+  assert.deepEqual(checkManifest(manifest({ versionCode: "1" }), "release"), ["versionCode 1 is not YYYYMMDDnn"]);
+  const gradle = readFileSync(fileURLToPath(new URL("../android/app/build.gradle", import.meta.url)), "utf8");
+  const code = /^\s*versionCode = (\d+)$/mu.exec(gradle);
+  assert.ok(code !== null, "build.gradle's versionCode");
+  assert.equal(versionCodeProblem(code[1]), null, "build.gradle's versionCode follows the rule");
 });
 
 test("the permission list is exact: INTERNET, HIDE_OVERLAY_WINDOWS, USE_BIOMETRIC, DETECT_SCREEN_CAPTURE, DETECT_SCREEN_RECORDING, NFC, FOREGROUND_SERVICE and CAMERA once and nothing else (2026-11-26 A3-2, 2026-11-28 A5-1, 2026-12-04 A5-4, A5-6, 2026-12-08 A6-3, 2026-12-11 A7-2, A7-3)", () => {

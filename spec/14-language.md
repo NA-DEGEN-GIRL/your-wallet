@@ -1660,6 +1660,7 @@
 | TIER_WEAK | 약함 | Weak |
 | TIER_TEST | 시험용 | Test only |
 | BAND_TEST_BUILD | 시험용 빌드입니다. 실제 복구 단어와 실제 자금을 쓰지 마세요 | This is a test build. Do not use a real recovery phrase or real funds. |
+| UNSUPPORTED_ANDROID | 이 앱은 Android 17(API 37) 이상에서만 돌아갑니다. 이 폰에서는 지갑을 열지 않습니다 | This app runs only on Android 17 (API 37) or later. It does not open the wallet on this phone. |
 | BAND_WEAK_DEVICE | 이 기기는 보호가 약합니다(시험용으로만 쓰세요) | This device's protection is weak (use it for testing only). |
 | BAND_DEBUGGING | USB·무선 디버깅이 켜져 있습니다. 컴퓨터가 대신 누를 수 있습니다 | USB or wireless debugging is on. A computer can press buttons for you. |
 | BAND_ACCESSIBILITY | 설치한 앱의 접근성 서비스가 켜져 있습니다: {0}. 이 앱은 화면을 읽고, 덮고, 대신 누를 수 있습니다 | An installed app's accessibility service is on: {0}. This app can read the screen, cover it and press buttons for you. |

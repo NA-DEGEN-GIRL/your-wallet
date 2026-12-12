@@ -195,6 +195,7 @@ pub(crate) fn start(no_backup: &Path) -> bool {
         fields.push(("commit", Field::Commit(commit)));
     }
     logging::info("app", "app.start", &fields);
+    crate::device::log_at_start(now_unix_ms());
     if finished > 0 || unfinished > 0 {
         logging::warn(
             "storage",
@@ -205,8 +206,37 @@ pub(crate) fn start(no_backup: &Path) -> bool {
             ],
         );
     }
+    // 2026-12-13 A7-9 (spec/15 §1, §18 92): Java sends the device facts before the start input;
+    // below the tested level (or with no facts) no wallet file is opened and no worker started,
+    // the one screen says why (`crate::device::Refusal`). Fail closed.
+    let facts = crate::device::current();
+    if !crate::device::supported(facts.as_ref()) {
+        logging::warn(
+            "app",
+            "app.unsupported",
+            &[(
+                "sdk",
+                Field::Num(u64::from(facts.map_or(0, |facts| facts.sdk))),
+            )],
+        );
+        refuse(load_settings(&folder).settings.language);
+        return true;
+    }
     start_screen(&folder);
     true
+}
+
+/// The refusal of an unsupported device (2026-12-13 A7-9, `crate::device::Refusal`): its screen
+/// now, and the answers of later inputs ([`ui_input`] while no host was made).
+static REFUSAL: Mutex<Option<crate::device::Refusal>> = Mutex::new(None);
+
+fn refuse(lang: yw_core::lang::Lang) {
+    let refusal = crate::device::Refusal::new(lang);
+    let _ = BROKER.post_ui(UiKind::Model, &refusal.model());
+    if let Ok(mut slot) = REFUSAL.lock() {
+        *slot = Some(refusal);
+    }
+    logging::flush();
 }
 
 /// `settings.json` of the data folder (spec/04 §6.2), as Windows' `load_settings`: a missing file
@@ -502,6 +532,14 @@ pub(crate) fn ui_input(bytes: &[u8]) {
         return;
     };
     let Some(host) = slot.as_mut() else {
+        // 2026-12-13 A7-9: an unsupported device's refusal screen answers the `front` alone.
+        if let Ok(mut refused) = REFUSAL.lock()
+            && let Some(refusal) = refused.as_mut()
+        {
+            for frame in refusal.input(bytes) {
+                let _ = BROKER.post_ui(ui_host::ui_kind(&frame), &frame);
+            }
+        }
         return;
     };
     resync_if_due(host);
