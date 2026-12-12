@@ -414,6 +414,17 @@ const fn level_word(level: KeyLevel) -> &'static str {
 /// `None` when either cannot be read (no fingerprint then; fail closed).
 #[cfg(target_os = "android")]
 pub(crate) fn boot_facts() -> Option<BootFacts> {
+    Some(BootFacts {
+        boot_count: boot_id()?,
+        elapsed_ms: crate::boottime::now_ms()?,
+    })
+}
+
+/// This boot's identity on Android: the first 8 bytes (little-endian) of the SHA-256 of
+/// `/proc/sys/kernel/random/boot_id`, `None` when it cannot be read. Also the device-key
+/// record's boot (2026-12-12 A7-7 review, `crate::key_check`).
+#[cfg(target_os = "android")]
+pub(crate) fn boot_id() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     let id = text.trim();
     if id.len() != 36
@@ -426,10 +437,7 @@ pub(crate) fn boot_facts() -> Option<BootFacts> {
     let hash = yw_core::codec::sha256(id.as_bytes());
     let mut first = [0_u8; 8];
     first.copy_from_slice(hash.get(..8)?);
-    Some(BootFacts {
-        boot_count: u64::from_le_bytes(first),
-        elapsed_ms: crate::boottime::now_ms()?,
-    })
+    Some(u64::from_le_bytes(first))
 }
 
 /// The device's SDK level from the newest facts (`crate::device`).

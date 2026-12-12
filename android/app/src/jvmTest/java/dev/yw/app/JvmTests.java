@@ -1473,6 +1473,24 @@ public final class JvmTests {
         for (int other : new int[] {IoFrame.OK, IoFrame.CRYPTO_FAILED, IoFrame.DEVICE_LOCKED, IoFrame.OTHER}) {
             check(IoFrame.definiteWhileUnlocked(other, true) == other, "unchanged " + other);
         }
+        // 2026-12-12 A7-7 review (spec/15 §5.2): a Keystore call's failure is KEY_FAILED only for the definite type,
+        // itself or among the first eight causes; anything else (a binder error, a busy backend) is OTHER.
+        Class<IllegalStateException> definite = IllegalStateException.class;
+        check(IoFrame.keystoreFailure(new IllegalStateException("x"), definite) == IoFrame.KEY_FAILED, "definite");
+        check(IoFrame.keystoreFailure(new RuntimeException(new java.io.IOException(new IllegalStateException("x"))), definite)
+                == IoFrame.KEY_FAILED, "definite as a cause");
+        check(IoFrame.keystoreFailure(new RuntimeException("binder"), definite) == IoFrame.OTHER, "passing");
+        check(IoFrame.keystoreFailure(new RuntimeException(new java.io.IOException("busy")), definite) == IoFrame.OTHER,
+                "passing chain");
+        Throwable deep = new IllegalStateException("x");
+        for (int depth = 0; depth < IoFrame.CAUSE_DEPTH; depth++) {
+            deep = new RuntimeException(deep);
+        }
+        check(IoFrame.keystoreFailure(deep, definite) == IoFrame.OTHER, "too deep");
+        RuntimeException first = new RuntimeException("a");
+        RuntimeException second = new RuntimeException("b", first);
+        first.initCause(second);
+        check(IoFrame.keystoreFailure(second, definite) == IoFrame.OTHER, "a loop ends");
     }
 
     private static void memoryFacts() {

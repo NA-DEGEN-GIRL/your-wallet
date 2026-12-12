@@ -270,6 +270,28 @@ final class IoFrame {
         return locked && (status == KEY_MISSING || status == KEY_FAILED) ? DEVICE_LOCKED : status;
     }
 
+    /** How deep {@link #keystoreFailure} follows a cause chain (a chain may loop). */
+    static final int CAUSE_DEPTH = 8;
+
+    /**
+     * The status of a Keystore call that threw error (opening the store, listing the aliases, reading a key, a cipher's
+     * init): KEY_FAILED only when an exception of type definite is error or one of its first {@link #CAUSE_DEPTH} causes
+     * (the key is permanently invalidated: it never comes back), else OTHER, a passing failure (2026-12-12 A7-7 review,
+     * spec/15 §5.2, §18 127 (3)): a keystore2 restart or hang (a binder error) or a busy backend, which the framework
+     * wraps in KeyStoreException or UnrecoverableKeyException, may pass, and the key-lost screen counts only answers that
+     * cannot pass. Before, every such Throwable was KEY_FAILED.
+     */
+    static int keystoreFailure(Throwable error, Class<? extends Throwable> definite) {
+        Throwable at = error;
+        for (int depth = 0; at != null && depth < CAUSE_DEPTH; depth++) {
+            if (definite.isInstance(at)) {
+                return KEY_FAILED;
+            }
+            at = at.getCause();
+        }
+        return OTHER;
+    }
+
     /** The more telling of two unwrap failures (see {@link #tryNewestFirst}). */
     static int worse(int first, int second) {
         return rank(second) > rank(first) ? second : first;

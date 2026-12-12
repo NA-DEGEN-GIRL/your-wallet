@@ -2506,7 +2506,9 @@ impl Wallet {
 
     /// The banner of a create/import/key-start that failed (2026-12-12 A7-7, spec/15 §5.2): a
     /// first write the device key refused (Android's missing or unusable key, which API 31–34
-    /// give without a screen lock) says to turn the screen lock on; any other error, and every
+    /// give without a screen lock) says to turn the screen lock on, and one a kept file blocked
+    /// (no key made over it, A3-1b) says to move the leftover files first (2026-12-12 A7-7 review;
+    /// before, that one said to turn the screen lock on too); any other error, and every
     /// Windows error (no Windows storage error has those codes), shows its code's text as before.
     fn start_failed_banner(&mut self, error: VaultError) {
         match crate::screen::build::device_key::key_not_made_text(self.settings.language, error) {
@@ -4135,7 +4137,7 @@ impl Wallet {
             // 2026-12-11 A7-4 (spec/15 §5.4, §5.1): Android only.
             CorePress::BackgroundLock(minutes) => self.background_lock_set(minutes),
             CorePress::ExportLog => self.log_export_start(),
-            CorePress::OtherDevice(on) => self.other_device_set(on),
+            CorePress::OtherDevice(on, tag) => self.other_device_set(on, tag),
             CorePress::AutolaunchToggle(checked) => {
                 let mut settings = self.settings.clone();
                 settings.browser_auto_launch = checked.unwrap_or(true);

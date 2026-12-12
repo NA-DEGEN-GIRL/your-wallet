@@ -592,7 +592,7 @@ pub mod ids {
                 BACKGROUND_LOCK_BASE.wrapping_add(if minutes > 10 { 11 } else { minutes as u16 })
             }
             CorePress::ExportLog => EXPORT_LOG,
-            CorePress::OtherDevice(_) => OTHER_DEVICE,
+            CorePress::OtherDevice(..) => OTHER_DEVICE,
             CorePress::Network(Row(row)) => NETWORK_BASE.wrapping_add(row),
             CorePress::Account(Row(row)) => ACCOUNT_BASE.wrapping_add(row),
             CorePress::RpcRowOpen(Row(row)) => RPC_ROW_OPEN_BASE.wrapping_add(row),

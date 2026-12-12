@@ -2258,7 +2258,18 @@ fn the_phone_notices_are_drawn() {
             assert!(wording::windows_texts(&items).is_empty(), "{shown}");
         }
     }
-    // The first write the device key refused says to turn the screen lock on.
+    // The first write the device key refused says to turn the screen lock on; a kept file
+    // that blocked a new key says so (A7-7 review).
+    assert_eq!(
+        yw_engine::testkit::screen::device_key::key_not_made_text(
+            yw_core::lang::Lang::Ko,
+            yw_core::error::VaultError::Storage(yw_core::error::StorageError::Io(
+                crate::sealed_files::KEY_KEPT
+            ))
+        )
+        .as_deref(),
+        Some(text::KEY_KEPT.ko)
+    );
     for code in [0x7977_0001, 0x7977_0002] {
         let error = yw_core::error::VaultError::Storage(yw_core::error::StorageError::Io(code));
         assert_eq!(
@@ -2282,9 +2293,30 @@ fn the_phone_notices_are_drawn() {
     }
 }
 
+/// The `다른 기기에서도 씀` press of the box drawn now, with the state `on` (2026-12-12 A7-7
+/// review: the press carries the drawn account's tag).
+fn other_device_press(host: &UiHost, on: Option<bool>) -> CorePress {
+    use yw_engine::screen::model::Item;
+    host.wallet()
+        .screen(host.facts())
+        .iter()
+        .find_map(|item| match item {
+            Item::Row(row) => row.iter().find_map(|ctl| match ctl.act {
+                Act::Press(Press::Core(CorePress::OtherDevice(_, tag))) => {
+                    Some(CorePress::OtherDevice(on, tag))
+                }
+                _ => None,
+            }),
+            _ => None,
+        })
+        .unwrap()
+}
+
 /// 2026-12-12 A7-7 (spec/15 §1.2, spec/02 §5.3): `다른 기기에서도 씀` on the EVM account card
 /// marks the selected account in the meta, the send screen then shows the band, and the box
 /// turned off takes it away; a meta value this build cannot read shows the band everywhere.
+/// 2026-12-12 A7-7 review: a press of a box drawn for another account (the selection changed
+/// since) does nothing, and the switch keeps a value this build cannot read (it says so).
 #[test]
 fn the_other_device_switch_marks_the_account_and_the_send_band_follows() {
     use yw_engine::testkit::screen::device_key::text;
@@ -2303,7 +2335,14 @@ fn the_other_device_switch_marks_the_account_and_the_send_band_follows() {
     let shown = format!("{items:?}");
     assert!(shown.contains(text::OTHER_DEVICE.ko), "{shown}");
     assert!(!band(&mut host));
-    let _ = core_press(&mut host, CorePress::OtherDevice(Some(true)));
+    // A box drawn for another account: nothing changes.
+    let CorePress::OtherDevice(_, tag) = other_device_press(&host, None) else {
+        unreachable!()
+    };
+    let _ = core_press(&mut host, CorePress::OtherDevice(Some(true), tag ^ 1));
+    assert!(host.wallet().meta.as_ref().unwrap().other_device.is_empty());
+    let press = other_device_press(&host, Some(true));
+    let _ = core_press(&mut host, press);
     let meta = host.wallet().meta.as_ref().unwrap();
     assert!(
         meta.other_device
@@ -2318,7 +2357,8 @@ fn the_other_device_switch_marks_the_account_and_the_send_band_follows() {
     );
     assert!(band(&mut host));
     // `None` turns the drawn state over: off.
-    let _ = core_press(&mut host, CorePress::OtherDevice(None));
+    let press = other_device_press(&host, None);
+    let _ = core_press(&mut host, press);
     assert!(host.wallet().meta.as_ref().unwrap().other_device.is_empty());
     assert!(!band(&mut host));
     // A value this build cannot read: the band on every send screen.
@@ -2326,8 +2366,19 @@ fn the_other_device_switch_marks_the_account_and_the_send_band_follows() {
     meta.other_device = yw_engine::meta::OtherDevice::from_meta(&yw_json::Value::Bool(true));
     meta_loaded(&mut host, meta);
     assert!(band(&mut host));
+    // The switch keeps a value it cannot read, and says so.
+    let press = other_device_press(&host, Some(true));
+    let frames = core_press(&mut host, press);
+    assert!(host.wallet().meta.as_ref().unwrap().other_device.unread());
+    assert!(band(&mut host));
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.contains(text::OTHER_DEVICE_UNREAD.ko)),
+        "{frames:?}"
+    );
     // Locked: the switch does nothing.
     host.wallet_mut().mode = AppMode::Locked;
-    let _ = core_press(&mut host, CorePress::OtherDevice(Some(true)));
+    let _ = core_press(&mut host, CorePress::OtherDevice(Some(true), 0));
     assert!(host.wallet().meta.as_ref().unwrap().other_device.unread());
 }

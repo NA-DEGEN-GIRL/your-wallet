@@ -116,6 +116,9 @@ pub struct DataPlatform<F, D> {
     /// This process's id for the device-key record (2026-12-12 A7-7, `crate::key_check`;
     /// [`crate::key_check::process_id`] unless [`Self::with_process`]).
     process: Option<[u8; 16]>,
+    /// This boot's id for the same record (2026-12-12 A7-7 review; [`crate::key_check::boot_id`]
+    /// unless [`Self::with_process`]).
+    boot: Option<u64>,
 }
 
 impl<F, D> fmt::Debug for DataPlatform<F, D> {
@@ -135,14 +138,17 @@ impl<F, D> DataPlatform<F, D> {
             kdf,
             bio: None,
             process: crate::key_check::process_id(),
+            boot: crate::key_check::boot_id(),
         }
     }
 
-    /// The same platform as another process would be (2026-12-12 A7-7; tests): `process` is the
-    /// id its device-key record uses (`None`: no id, never "lost").
+    /// The same platform as another process would be (2026-12-12 A7-7; tests): `process` and
+    /// `boot` are the ids its device-key record uses (`None`: no id, never "lost"; the boot
+    /// since the A7-7 review).
     #[must_use]
-    pub const fn with_process(mut self, process: Option<[u8; 16]>) -> Self {
+    pub const fn with_process(mut self, process: Option<[u8; 16]>, boot: Option<u64>) -> Self {
         self.process = process;
+        self.boot = boot;
         self
     }
 
@@ -199,7 +205,12 @@ where
     /// wallet's first write, so the key worker counts it as a leftover and S01 offers S22. A
     /// damaged file (the key opened its envelope's wrap or the file is not one) or any other
     /// answer (a timeout) is not counted. A key that only seemed missing shows the leftover until
-    /// the next start: availability only.
+    /// the next start: availability only. 2026-12-12 (A7-7 review): the read is an unwrap, which
+    /// since A7-7 answers `DEVICE_LOCKED` instead of "missing" or "failed" while the phone is
+    /// locked and `OTHER` for a passing Keystore failure; neither is counted (no leftover, S22's
+    /// settings box starts off). A first write the kept file then blocks fails with
+    /// `sealed_files::KEY_KEPT`, whose line sends the person to S01's leftover link, and the
+    /// load after that failed start counts again.
     fn kept_keys_block_a_new_key(&self, dir: &Path) -> bool {
         let sealed = SealedFiles::new(self.files.clone(), self.device.clone());
         matches!(
@@ -219,10 +230,11 @@ where
     }
 
     /// 2026-12-12 A7-7 (spec/15 §5.2, §18 127): [`crate::key_check::check`] on the plain files —
-    /// "lost" only for the same definite device-key status in a fresh process; a load that opens
-    /// forgets the record. No wallet file or key is touched.
+    /// "lost" only for the same definite device-key status in a fresh process after a restart of
+    /// the phone (another boot since the A7-7 review); a load that opens forgets the record. No
+    /// wallet file or key is touched.
     fn device_key_check(&self, dir: &Path, failed: Option<VaultError>) -> DeviceKeyCheck {
-        crate::key_check::check(&self.files, dir, self.process, failed)
+        crate::key_check::check(&self.files, dir, self.process, self.boot, failed)
     }
 }
 
@@ -578,17 +590,17 @@ mod tests {
         storage.commit(FileKind::Meta, None, &inner).unwrap();
         assert_eq!(key.made(), 1);
         assert_eq!(storage.load(FileKind::Meta).unwrap().unwrap(), inner);
-        // The key is lost while sealed files exist: reads and every write say "key missing".
+        // The key is lost while sealed files exist: reads say "key missing", every write "kept"
+        // (no key made over a kept file; 2026-12-12 A7-7 review: before, "key missing" too).
         key.lose();
         let missing = StorageError::Io(DeviceCode::KEY_MISSING);
         assert_eq!(missing, StorageError::Io(0x7977_0001));
+        let kept = StorageError::Io(crate::sealed_files::KEY_KEPT);
+        assert_eq!(kept, StorageError::Io(0x7977_0112));
         let before = files.names();
         assert_eq!(storage.load(FileKind::Meta), Err(missing));
         let journal = sidecar(JOURNAL_MAGIC, FileKind::Journal, 1);
-        assert_eq!(
-            storage.commit(FileKind::Journal, None, &journal),
-            Err(missing)
-        );
+        assert_eq!(storage.commit(FileKind::Journal, None, &journal), Err(kept));
         let store = DataStore::new(files.clone(), key.clone(), Path::new(DIR));
         assert!(
             !store.write_sealed_keys(b"rpc:keys"),
@@ -597,7 +609,7 @@ mod tests {
         let sealed = SealedFiles::new(files.clone(), key.clone());
         assert_eq!(
             sealed.write_sealed(&Path::new(DIR).join("vault.ywv.tmp"), SealKind::Vault, b"v"),
-            Err(FsError::Os(DeviceCode::KEY_MISSING))
+            Err(FsError::Os(crate::sealed_files::KEY_KEPT))
         );
         assert_eq!(files.names(), before, "nothing written");
         assert_eq!(key.made(), 1, "no new key");
@@ -606,7 +618,7 @@ mod tests {
         files.put(&Path::new(DIR).join("meta.ywm.corrupt-9"), b"old");
         assert_eq!(
             sealed.write_sealed(&Path::new(DIR).join("meta.ywm.tmp"), SealKind::Meta, b"m"),
-            Err(FsError::Os(DeviceCode::KEY_MISSING))
+            Err(FsError::Os(crate::sealed_files::KEY_KEPT))
         );
         assert_eq!(files.names(), ["meta.ywm.corrupt-9"]);
         assert_eq!(key.made(), 1);
@@ -647,7 +659,7 @@ mod tests {
                 None,
                 &sidecar(JOURNAL_MAGIC, FileKind::Journal, 1)
             ),
-            Err(failed)
+            Err(StorageError::Io(crate::sealed_files::KEY_KEPT))
         );
         let store = DataStore::new(files.clone(), key.clone(), Path::new(DIR));
         assert!(!store.write_sealed_keys(b"rpc:keys"));
@@ -680,6 +692,7 @@ mod tests {
                 Some(1),
                 &sidecar(META_MAGIC, FileKind::Meta, 2)
             ),
+            // The commit reads the current file first (its generation): the read's "missing".
             Err(missing)
         );
         assert_eq!(
@@ -834,16 +847,22 @@ mod tests {
         for lost in [SharedKey::lose as fn(&SharedKey), SharedKey::fail] {
             lost(&key);
             assert!(platform.kept_keys_block_a_new_key(dir));
-            // The trap: the new wallet's first write makes no key and writes nothing.
+            // The trap: the new wallet's first write makes no key and writes nothing, and says
+            // that a kept file blocks the key (2026-12-12 A7-7 review: the restore whose
+            // settings box was cleared ends here; before, the wrap's code, whose line says to
+            // turn the screen lock on).
             let mut storage = sealed_storage(&files, &key);
-            assert!(
-                storage
-                    .commit(
-                        FileKind::Meta,
-                        None,
-                        &sidecar(META_MAGIC, FileKind::Meta, 1)
-                    )
-                    .is_err()
+            assert_eq!(
+                storage.commit(
+                    FileKind::Meta,
+                    None,
+                    &sidecar(META_MAGIC, FileKind::Meta, 1)
+                ),
+                Err(StorageError::Io(crate::sealed_files::KEY_KEPT))
+            );
+            assert_eq!(
+                crate::sealed_files::KEY_KEPT,
+                yw_engine::workers::key::platform::DEVICE_KEY_KEPT
             );
             assert!(!files.exists(&dir.join("meta.ywm")));
             *key.0.lock().unwrap() = KeyState::default();
@@ -872,23 +891,24 @@ mod tests {
 
     /// 2026-12-12 A7-7 (spec/15 §5.2, §18 127): a vault whose device key is lost or unusable
     /// loads with the definite storage code; the platform answers "unconfirmed" in the process
-    /// that saw it first (again and again) and "lost" in a fresh one, and no wallet file is
+    /// that saw it first (again and again) and in another process of the same boot (A7-7
+    /// review), and "lost" in a fresh process after a restart, and no wallet file is
     /// touched — only the record `keycheck` is written. A load that opens (the key came back)
     /// forgets it, so the next failure asks again.
     #[test]
-    fn a_lost_device_key_counts_only_in_a_fresh_process() {
+    fn a_lost_device_key_counts_only_after_a_restart() {
         use yw_engine::workers::key::platform::DeviceKeyCheck;
         for lost in [SharedKey::lose as fn(&SharedKey), SharedKey::fail] {
             let files = MemFiles::default();
             let key = SharedKey::default();
-            let process = |id: u8| {
+            let process = |id: u8, boot: u64| {
                 DataPlatform::new(
                     files.clone(),
                     key.clone(),
                     heap_slot,
                     super::KdfHooks::UNCHECKED,
                 )
-                .with_process(Some([id; 16]))
+                .with_process(Some([id; 16]), Some(boot))
             };
             let dir = Path::new(DIR);
             SealedFiles::new(files.clone(), key.clone())
@@ -896,7 +916,7 @@ mod tests {
                 .unwrap();
             let vault = files.raw(&dir.join("vault.ywv")).unwrap();
             lost(&key);
-            let error = Vault::load(process(1).open_storage(dir).unwrap())
+            let error = Vault::load(process(1, 1).open_storage(dir).unwrap())
                 .map(|_| ())
                 .unwrap_err();
             assert!(matches!(
@@ -906,15 +926,20 @@ mod tests {
                 ))
             ));
             assert_eq!(
-                process(1).device_key_check(dir, Some(error)),
+                process(1, 1).device_key_check(dir, Some(error)),
                 DeviceKeyCheck::Unconfirmed
             );
             assert_eq!(
-                process(1).device_key_check(dir, Some(error)),
+                process(1, 1).device_key_check(dir, Some(error)),
+                DeviceKeyCheck::Unconfirmed
+            );
+            // An app restart in the same boot is not enough (A7-7 review).
+            assert_eq!(
+                process(2, 1).device_key_check(dir, Some(error)),
                 DeviceKeyCheck::Unconfirmed
             );
             assert_eq!(
-                process(2).device_key_check(dir, Some(error)),
+                process(3, 2).device_key_check(dir, Some(error)),
                 DeviceKeyCheck::Lost
             );
             assert_eq!(files.names(), ["keycheck", "vault.ywv"]);
@@ -923,7 +948,7 @@ mod tests {
             // The key is back: a load that opens forgets the record.
             *key.0.lock().unwrap() = KeyState::default();
             assert_eq!(
-                process(3).device_key_check(dir, None),
+                process(4, 2).device_key_check(dir, None),
                 DeviceKeyCheck::NotLost
             );
             assert_eq!(files.names(), ["vault.ywv"]);

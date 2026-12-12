@@ -153,8 +153,9 @@ pub const BROWSER_NOTICE_KEY: &str = "android_browser_notice";
 /// [`OtherDevice`] (`evm:`, `sol:`, `btc:` or `zec:` and the chain's own account words). Android
 /// only (Windows never shows the switch and never writes the key); written only when not empty.
 /// A value this build cannot read shows the send band on every send screen (a warning is never
-/// hidden by a value it cannot read) and is kept as read, written back unchanged until a switch
-/// changes the list; the document is kept. Kept unread (as an unknown key) by earlier versions.
+/// hidden by a value it cannot read) and is kept as read and written back unchanged; the switch
+/// changes nothing then (2026-12-12 A7-7 review: before, a switch replaced it with this build's
+/// list); the document is kept. Kept unread (as an unknown key) by earlier versions.
 pub const OTHER_DEVICE_KEY: &str = "android_other_device";
 
 /// The most accounts [`OTHER_DEVICE_KEY`] holds (2026-12-12 A7-7).
@@ -258,25 +259,44 @@ impl OtherDevice {
         self.ids.is_empty()
     }
 
-    /// Turns the switch of `id` on or off. A value that could not be read is dropped by any
-    /// change (the list starts from what this build reads: nothing). `false`: nothing changed —
-    /// an invalid identity, or the list is full.
-    pub fn set(&mut self, id: &str, on: bool) -> bool {
+    /// Turns the switch of `id` on or off.
+    ///
+    /// # Errors
+    ///
+    /// Nothing changed: [`OtherDeviceRefusal::Unread`] while the file's value could not be read
+    /// (it is kept, with the band on every account; 2026-12-12 A7-7 review: before, any change
+    /// dropped it and started from this build's empty list, so the marks a newer build wrote for
+    /// every other account were lost without a word), [`OtherDeviceRefusal::Invalid`] for an
+    /// invalid identity, [`OtherDeviceRefusal::Full`] when the list is full.
+    pub fn set(&mut self, id: &str, on: bool) -> Result<(), OtherDeviceRefusal> {
+        if self.unread.is_some() {
+            return Err(OtherDeviceRefusal::Unread);
+        }
         if !Self::valid_id(id) {
-            return false;
+            return Err(OtherDeviceRefusal::Invalid);
         }
         let marked = self.is_marked(id);
         if on && !marked && self.ids.len() >= MAX_OTHER_DEVICE {
-            return false;
+            return Err(OtherDeviceRefusal::Full);
         }
-        self.unread = None;
         if on && !marked {
             self.ids.push(id.to_owned());
         } else if !on {
             self.ids.retain(|marked| marked != id);
         }
-        true
+        Ok(())
     }
+}
+
+/// Why [`OtherDevice::set`] changed nothing (2026-12-12 A7-7 review).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtherDeviceRefusal {
+    /// The file's value could not be read (a newer build's, or damaged): kept as it is.
+    Unread,
+    /// Not an account identity this key may hold.
+    Invalid,
+    /// [`MAX_OTHER_DEVICE`] accounts are marked already.
+    Full,
 }
 
 /// Fingerprint approval's switch in the meta (spec/15 §6.4: three states and "never").
@@ -4129,11 +4149,12 @@ mod tests {
     /// 2026-12-12 A7-7 (spec/02 §5.3, spec/15 §1.2, §18 127): `android_other_device` is written
     /// only when an account is marked (a meta that never had it, Windows' always, is byte for
     /// byte as before), round-trips in order, and a value this build cannot read keeps the
-    /// document, shows the band for every account and is written back unchanged until a switch
-    /// changes the list; a full list and an invalid identity change nothing.
+    /// document, shows the band for every account and is written back unchanged, and the switch
+    /// changes nothing then (A7-7 review; before, a switch replaced it); a full list and an
+    /// invalid identity change nothing.
     #[test]
     fn other_device_key_is_written_only_when_marked() {
-        use super::{MAX_OTHER_DEVICE, OTHER_DEVICE_KEY, OtherDevice};
+        use super::{MAX_OTHER_DEVICE, OTHER_DEVICE_KEY, OtherDevice, OtherDeviceRefusal};
         let plain = Meta::default();
         let text = String::from_utf8(plain.to_json()).unwrap();
         assert!(!text.contains(OTHER_DEVICE_KEY));
@@ -4141,15 +4162,17 @@ mod tests {
         assert!(parsed.other_device.is_empty() && !parsed.other_device.unread());
         assert_eq!(parsed.to_json(), plain.to_json());
         let mut marked = Meta::default();
-        assert!(
+        assert_eq!(
             marked
                 .other_device
-                .set("evm:0x9858effd232b4033e47d90003d41ec34ecaeda94", true)
+                .set("evm:0x9858effd232b4033e47d90003d41ec34ecaeda94", true),
+            Ok(())
         );
-        assert!(
+        assert_eq!(
             marked
                 .other_device
-                .set("sol:11111111111111111111111111111111", true)
+                .set("sol:11111111111111111111111111111111", true),
+            Ok(())
         );
         let text = String::from_utf8(marked.to_json()).unwrap();
         assert!(
@@ -4188,20 +4211,36 @@ mod tests {
             assert!(parsed.other_device.shows_band("btc:anything"), "{bad}");
             assert!(!parsed.other_device.is_marked("evm:a"), "{bad}");
             assert_eq!(parsed.to_json(), bad_text.as_bytes(), "{bad}");
-            assert!(parsed.other_device.set("evm:a", true));
-            assert!(!parsed.other_device.unread());
-            assert!(!parsed.other_device.shows_band("btc:anything"));
+            // 2026-12-12 A7-7 review: the switch changes nothing while the value is unread (the
+            // value and the band on every account stay; before, it started an empty list).
+            for on in [true, false] {
+                assert_eq!(
+                    parsed.other_device.set("evm:a", on),
+                    Err(OtherDeviceRefusal::Unread),
+                    "{bad}"
+                );
+            }
+            assert!(parsed.other_device.unread());
+            assert!(parsed.other_device.shows_band("btc:anything"));
+            assert_eq!(parsed.to_json(), bad_text.as_bytes(), "{bad}");
         }
         let mut full = OtherDevice::default();
         for at in 0..MAX_OTHER_DEVICE {
-            assert!(full.set(&format!("evm:{at}"), true));
+            assert_eq!(full.set(&format!("evm:{at}"), true), Ok(()));
         }
-        assert!(!full.set("evm:one-more", true));
-        assert!(full.set("evm:0", true), "already marked");
-        assert!(full.set("evm:0", false));
-        assert!(full.set("evm:one-more", true));
+        assert_eq!(
+            full.set("evm:one-more", true),
+            Err(OtherDeviceRefusal::Full)
+        );
+        assert_eq!(full.set("evm:0", true), Ok(()), "already marked");
+        assert_eq!(full.set("evm:0", false), Ok(()));
+        assert_eq!(full.set("evm:one-more", true), Ok(()));
         for invalid in ["", "evm:", "pc:abc", "evm:a b", "evm:한"] {
-            assert!(!full.set(invalid, false), "{invalid}");
+            assert_eq!(
+                full.set(invalid, false),
+                Err(OtherDeviceRefusal::Invalid),
+                "{invalid}"
+            );
         }
         assert!(!OtherDevice::valid_id(&format!("evm:{}", "a".repeat(253))));
         assert!(OtherDevice::valid_id(&format!("evm:{}", "a".repeat(252))));

@@ -231,12 +231,13 @@ pub trait KeyPlatform: Send {
     /// What a load says about the platform's device key (2026-12-12 A7-7, spec/15 §5.2, §18
     /// 127): `failed` is the load's error, `None` for a load that opened the folder. The key
     /// worker turns [`DeviceKeyCheck::Lost`] into the key-lost screen and
-    /// [`DeviceKeyCheck::Unconfirmed`] into its "open the app again" line; every other answer
+    /// [`DeviceKeyCheck::Unconfirmed`] into its "restart the phone" line; every other answer
     /// leaves the load's own result. Android answers `Lost` only when the same definite device-key
-    /// status ("missing" or "failed", which Java gives only while the phone is unlocked) came
-    /// before in another process, and forgets that record at the first load that opens the
-    /// folder. Nothing here reads, moves or deletes a wallet file or a key. The default (Windows:
-    /// no device key) is [`DeviceKeyCheck::NotLost`]: Windows behaviour is unchanged.
+    /// status ("missing" or "failed", which Java gives only while the phone is unlocked and only
+    /// for a cause that cannot pass) came before in another process **of another boot** (since the
+    /// A7-7 review; before, of the same boot too), and forgets that record at the first load that
+    /// opens the folder. Nothing here reads, moves or deletes a wallet file or a key. The default
+    /// (Windows: no device key) is [`DeviceKeyCheck::NotLost`]: Windows behaviour is unchanged.
     fn device_key_check(&self, dir: &Path, failed: Option<VaultError>) -> DeviceKeyCheck {
         let _ = (dir, failed);
         DeviceKeyCheck::NotLost
@@ -252,15 +253,22 @@ pub const DEVICE_KEY_MISSING: u32 = 0x7977_0001;
 /// `yw-android` `device_key::DeviceCode::KEY_FAILED`, 2026-12-12 A7-7).
 pub const DEVICE_KEY_FAILED: u32 = 0x7977_0002;
 
+/// Android's storage code of a write that found no usable device key while the data folder holds
+/// a sealed file, so no key was made (spec/15 §5.2, A3-1b; `yw-android`
+/// `sealed_files::KEY_KEPT`, 2026-12-12 A7-7 review: before, such a write answered the wrap's
+/// [`DEVICE_KEY_MISSING`] or [`DEVICE_KEY_FAILED`]).
+pub const DEVICE_KEY_KEPT: u32 = 0x7977_0112;
+
 /// [`KeyPlatform::device_key_check`]'s answer (2026-12-12 A7-7, spec/15 §5.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceKeyCheck {
     /// Not a device-key loss (Windows; a load that opened; any other error).
     NotLost,
-    /// A definite device-key status seen first in this process (or a record that could not be
-    /// kept): the files stay, the person is asked to open the app again.
+    /// A definite device-key status seen first in this boot (or a record that could not be
+    /// kept): the files stay, the person is asked to restart the phone (before the A7-7 review,
+    /// to open the app again).
     Unconfirmed,
-    /// The same definite status again in a fresh process: the key-lost screen.
+    /// The same definite status again in a fresh process after a restart: the key-lost screen.
     Lost,
 }
 

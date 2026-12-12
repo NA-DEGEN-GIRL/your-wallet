@@ -686,7 +686,9 @@ impl Press {
             Self::Core(CorePress::SafeBrowsingToggle(_)) => {
                 Self::Core(CorePress::SafeBrowsingToggle(None))
             }
-            Self::Core(CorePress::OtherDevice(_)) => Self::Core(CorePress::OtherDevice(None)),
+            Self::Core(CorePress::OtherDevice(_, tag)) => {
+                Self::Core(CorePress::OtherDevice(None, tag))
+            }
             Self::Core(CorePress::OverwriteCheck(_)) => Self::Core(CorePress::OverwriteCheck(None)),
             Self::Evm(EvmPress::SendAck(_)) => Self::Evm(EvmPress::SendAck(None)),
             Self::Evm(EvmPress::TokenHideZero(_)) => Self::Evm(EvmPress::TokenHideZero(None)),
@@ -729,7 +731,9 @@ impl Press {
             Self::Core(CorePress::SafeBrowsingToggle(_)) => {
                 Self::Core(CorePress::SafeBrowsingToggle(state))
             }
-            Self::Core(CorePress::OtherDevice(_)) => Self::Core(CorePress::OtherDevice(state)),
+            Self::Core(CorePress::OtherDevice(_, tag)) => {
+                Self::Core(CorePress::OtherDevice(state, tag))
+            }
             Self::Core(CorePress::OverwriteCheck(_)) => {
                 Self::Core(CorePress::OverwriteCheck(state))
             }

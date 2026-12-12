@@ -101,15 +101,17 @@ final class DeviceKeys {
     }
 
     /**
-     * The key of alias number: KEY_MISSING when the entry is gone (since the listing), KEY_FAILED when it cannot be
-     * read or is not a secret key (it is never made over), else OK with the key in out[0].
+     * The key of alias number: KEY_MISSING when the entry is gone (since the listing), KEY_FAILED when it is not a
+     * secret key or reading it says it is permanently invalidated (it is never made over), OTHER for any other failure
+     * to read it (a passing Keystore failure, {@link #keystoreFailure}; 2026-12-12 A7-7 review: before, KEY_FAILED),
+     * else OK with the key in out[0].
      */
     private static int load(KeyStore store, int number, SecretKey[] out) {
         Key key;
         try {
             key = store.getKey(IoFrame.alias(number), null);
         } catch (Throwable error) {
-            return IoFrame.KEY_FAILED;
+            return keystoreFailure(error);
         }
         if (key == null) {
             return IoFrame.KEY_MISSING;
@@ -135,11 +137,19 @@ final class DeviceKeys {
         generator.generateKey();
     }
 
+    /**
+     * A Keystore call's failure: KEY_FAILED only for a key permanently invalidated (also as a cause), else OTHER
+     * ({@link IoFrame#keystoreFailure}; 2026-12-12 A7-7 review).
+     */
+    private static int keystoreFailure(Throwable error) {
+        return IoFrame.keystoreFailure(error, KeyPermanentlyInvalidatedException.class);
+    }
+
     private static int failure(Context context, Throwable error) {
         if (error instanceof AEADBadTagException) {
             return IoFrame.CRYPTO_FAILED;
         }
-        if (error instanceof KeyPermanentlyInvalidatedException) {
+        if (keystoreFailure(error) == IoFrame.KEY_FAILED) {
             return IoFrame.KEY_FAILED;
         }
         KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
@@ -161,7 +171,8 @@ final class DeviceKeys {
             store = store();
             numbers = numbers(store);
         } catch (Throwable error) {
-            return Answer.of(IoFrame.KEY_FAILED);
+            // 2026-12-12 A7-7 review: a passing failure is OTHER, so no key is made over it (before, KEY_FAILED).
+            return Answer.of(keystoreFailure(error));
         }
         if (numbers.length == 0) {
             return Answer.of(IoFrame.KEY_MISSING);
@@ -201,7 +212,8 @@ final class DeviceKeys {
             store = store();
             numbers = numbers(store);
         } catch (Throwable error) {
-            return Answer.of(lockedOr(context, IoFrame.KEY_FAILED));
+            // 2026-12-12 A7-7 review: opening the store or listing it may fail and pass (OTHER); before, KEY_FAILED.
+            return Answer.of(lockedOr(context, keystoreFailure(error)));
         }
         remember(context, numbers);
         byte[][] plain = new byte[1][];

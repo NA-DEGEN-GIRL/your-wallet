@@ -79,8 +79,11 @@ pub enum CorePress {
     ExportLog,
     /// The chain tab's account card `다른 기기에서도 씀` check box (2026-12-12 A7-7, spec/15 §1.2;
     /// Android only, as the presses above): the box's state after the click (`None`: the state
-    /// it was drawn with, turned over).
-    OtherDevice(Option<bool>),
+    /// it was drawn with, turned over) and the tag of the account the box was drawn for
+    /// (`Wallet::other_device_tag`; 2026-12-12 A7-7 review: so a box drawn for one account
+    /// never marks another selected since, as the wire's press check then finds the item changed
+    /// and the handler finds the tag another; before, the state only).
+    OtherDevice(Option<bool>, u32),
     /// S04 `복구 단어 보고 백업 확인`.
     BackupCheck,
     /// `잠금`.

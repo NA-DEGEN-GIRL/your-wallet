@@ -17,8 +17,9 @@
 //!   listed counts as holding one), [`MakeKey::make_key`] makes a new one and the write seals
 //!   again. That is the first write of a new data folder (or one whose files the user moved away,
 //!   the restore from the recovery words included). With any sealed file there, the write fails
-//!   with its error and writes nothing: a lost key is reported as lost and never replaced by a new
-//!   one without a word. A read never makes a key. A new key takes a new Keystore alias and every
+//!   with [`KEY_KEPT`] (2026-12-12 A7-7 review; before, with the wrap's error) and writes nothing:
+//!   a lost key is reported as lost and never replaced by a new one without a word. A read never
+//!   makes a key. A new key takes a new Keystore alias and every
 //!   old one stays (D22, [`crate::device_key`]), so files of an old key still open — before A3-1b
 //!   there was one alias, and only "key missing" made a key: one made over a falsely missing key
 //!   would have made every file unreadable for good, and after an invalidated key no wallet could
@@ -50,6 +51,10 @@ use crate::device_key::{DeviceCode, MakeKey};
 pub const NOT_SEALED: u32 = DeviceCode::BASE + 0x110;
 /// The error code of an envelope that could not be made (no randomness, too large).
 pub const SEAL_FAILED: u32 = DeviceCode::BASE + 0x111;
+/// The error code of a write whose wrap found no usable device key while the folder holds a
+/// sealed file, so no key is made (module doc; 2026-12-12 A7-7 review: before, the wrap's own
+/// `KEY_MISSING`/`KEY_FAILED`). The engine's `DEVICE_KEY_KEPT`.
+pub const KEY_KEPT: u32 = DeviceCode::BASE + 0x112;
 
 /// The kind of a sealed file by its name (module doc), `None` for any other name.
 #[must_use]
@@ -129,28 +134,35 @@ impl<F: Files, D: MakeKey + Send> SealedFiles<F, D> {
     ///
     /// # Errors
     ///
-    /// A device-key error (`KEY_MISSING`/`KEY_FAILED` when no usable key exists and sealed files
-    /// do; nothing is written then) or the plain write's error.
+    /// [`KEY_KEPT`] when no usable key exists and sealed files do (nothing is written then), a
+    /// device-key error (`KEY_MISSING`/`KEY_FAILED` as well when the folder cannot be listed, or
+    /// the make's own error) or the plain write's error.
     pub fn write_sealed(&self, path: &Path, kind: SealKind, bytes: &[u8]) -> Result<(), FsError> {
         let sealed = match envelope::seal(kind, bytes, &self.device) {
-            Err(EnvelopeError::Device(DeviceCode::KEY_MISSING | DeviceCode::KEY_FAILED))
-                if self.holds_no_sealed(path) =>
-            {
-                self.device.make_key().map_err(device_error)?;
-                envelope::seal(kind, bytes, &self.device)
-            }
+            Err(EnvelopeError::Device(
+                code @ (DeviceCode::KEY_MISSING | DeviceCode::KEY_FAILED),
+            )) => match self.holds_sealed(path) {
+                Some(false) => {
+                    self.device.make_key().map_err(device_error)?;
+                    envelope::seal(kind, bytes, &self.device)
+                }
+                // 2026-12-12 (A7-7 review, spec/15 §5.2): its own code, so the first write of a
+                // new wallet that a kept file blocks says so instead of "turn the screen lock
+                // on". Before, the wrap's "missing"/"failed".
+                Some(true) => return Err(FsError::Os(KEY_KEPT)),
+                None => Err(EnvelopeError::Device(code)),
+            },
             other => other,
         }
         .map_err(device_error)?;
         self.files.write_new_synced(path, &sealed)
     }
 
-    /// Whether the folder of `path` holds no file with a sealed name (module doc); `false` when
-    /// it cannot be listed.
-    fn holds_no_sealed(&self, path: &Path) -> bool {
-        path.parent()
-            .and_then(|dir| self.files.list_dir(dir).ok())
-            .is_some_and(|names| names.iter().all(|name| kind_of(Path::new(name)).is_none()))
+    /// Whether the folder of `path` holds a file with a sealed name (module doc); `None` when
+    /// it cannot be listed (no key is made then).
+    fn holds_sealed(&self, path: &Path) -> Option<bool> {
+        let names = self.files.list_dir(path.parent()?).ok()?;
+        Some(names.iter().any(|name| kind_of(Path::new(name)).is_some()))
     }
 }
 

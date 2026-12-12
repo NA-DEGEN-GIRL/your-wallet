@@ -494,7 +494,7 @@ mod tests {
         .chain((0..=255_u8).map(CorePress::BackgroundLock))
         .chain([CorePress::ExportLog])
         // 2026-12-12 (A7-7): the account cards' `다른 기기에서도 씀`.
-        .chain([None, Some(false), Some(true)].map(CorePress::OtherDevice))
+        .chain([None, Some(false), Some(true)].map(|on| CorePress::OtherDevice(on, 0)))
         {
             let id = id_of(Press::Core(press));
             assert!(!ids.contains(&id), "{press:?} has a Windows control id");
@@ -535,7 +535,7 @@ mod tests {
                             | CorePress::BookmarkRemove(_)
                             | CorePress::BackgroundLock(_)
                             | CorePress::ExportLog
-                            | CorePress::OtherDevice(_)
+                            | CorePress::OtherDevice(..)
                     ))
                 ),
                 "{id}"
