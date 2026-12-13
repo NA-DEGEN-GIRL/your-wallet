@@ -1642,6 +1642,32 @@ impl KeyWorker {
         out
     }
 
+    /// A password change, and whether fingerprint unlock went first: its file and key deleted,
+    /// or tried to be (2026-12-13 A7-12, spec/15 §6.3; `false` without a fingerprint platform or
+    /// when the change ended before that step).
+    fn password_change(&mut self, old: &[u8], new: &[u8]) -> (KeyOutcome, bool) {
+        let mut dropped = false;
+        let result = (|| {
+            let old = password(old).map_err(|_| VaultError::UnlockFailed)?;
+            let new = password(new)?;
+            // Fingerprint unlock goes first (2026-12-04 A5-4, spec/15 §6.3): `bio.ywb` and
+            // `yw.bio.v1` are deleted before the rotation, and a delete that fails refuses the
+            // change, so no file of the old password check outlives it.
+            dropped = self.platform.bio().is_some();
+            if !self.bio_before_rewrap() {
+                return Err(VaultError::Storage(yw_core::error::StorageError::Io(0)));
+            }
+            // A meta or journal this build cannot read refuses the change (E-VLT-006): the
+            // rotation would push out its readable older `.prev` (spec/02 §4.4 step 0). Two
+            // derivations in one call; the leave's step runs between them (2026-11-27 A3-4,
+            // spec/15 §5.3; before, Android refused the call in A2).
+            let kdf = self.kdf(KdfRuns::Two)?;
+            self.vault()?
+                .change_password(&old, &new, &sidecar_readable, &mut || kdf.between())
+        })();
+        (KeyOutcome::PasswordChanged(result), dropped)
+    }
+
     fn reveal(
         &mut self,
         password_bytes: &[u8],
@@ -2132,6 +2158,21 @@ impl KeyWorker {
             }
             KeyJob::RecoverFromPrev { password: bytes } => self.recover_from_prev(&bytes),
             KeyJob::Bio(job) => self.bio_job(job),
+            KeyJob::ChangePassword { old, new } => {
+                let (outcome, dropped) = self.password_change(&old, &new);
+                // 2026-12-13 (A7-12, spec/15 §6.3, review F07): a change that failed after the
+                // fingerprint unlock went first says so, so the meta follows the files (off).
+                // Before, only a change that succeeded did, and a wrong current password left
+                // Settings showing fingerprint unlock on with its file and key gone.
+                if dropped && matches!(outcome, KeyOutcome::PasswordChanged(Err(_))) {
+                    vec![
+                        outcome,
+                        KeyOutcome::Bio(bio::BioOutcome::DroppedForPassword),
+                    ]
+                } else {
+                    vec![outcome]
+                }
+            }
             other => {
                 let outcome = self.handle_single(other);
                 // Several mnemonics with a passphrase: say which one the window asks for.
@@ -2223,23 +2264,7 @@ impl KeyWorker {
                 self.vault()?.confirm_backup(id, answers)
             })()),
             KeyJob::Reveal { password, what } => KeyOutcome::Revealed(self.reveal(&password, what)),
-            KeyJob::ChangePassword { old, new } => KeyOutcome::PasswordChanged((|| {
-                let old = password(&old).map_err(|_| VaultError::UnlockFailed)?;
-                let new = password(&new)?;
-                // Fingerprint unlock goes first (2026-12-04 A5-4, spec/15 §6.3): `bio.ywb` and
-                // `yw.bio.v1` are deleted before the rotation, and a delete that fails refuses
-                // the change, so no file of the old password check outlives it.
-                if !self.bio_before_rewrap() {
-                    return Err(VaultError::Storage(yw_core::error::StorageError::Io(0)));
-                }
-                // A meta or journal this build cannot read refuses the change (E-VLT-006):
-                // the rotation would push out its readable older `.prev` (spec/02 §4.4 step 0).
-                // Two derivations in one call; the leave's step runs between them (2026-11-27
-                // A3-4, spec/15 §5.3; before, Android refused the call in A2).
-                let kdf = self.kdf(KdfRuns::Two)?;
-                self.vault()?
-                    .change_password(&old, &new, &sidecar_readable, &mut || kdf.between())
-            })()),
+            KeyJob::ChangePassword { old, new } => self.password_change(&old, &new).0,
             KeyJob::ImportPrivateKey { hex } => KeyOutcome::RawKeyImported((|| {
                 let text = core::str::from_utf8(&hex)
                     .map_err(|_| VaultError::Key(KeyError::InvalidPrivateKey))?;

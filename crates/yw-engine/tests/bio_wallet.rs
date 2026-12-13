@@ -445,6 +445,35 @@ fn the_meta_and_the_file_follow_each_other() {
     assert_eq!(opened(&mut wallet), [SecretKind::ConfirmPassword]);
 }
 
+/// 2026-12-13 (A7-12, spec/15 §6.3, review F07): a password change that failed after fingerprint
+/// unlock went first turns the meta's switch off and saves it at once, as a change that
+/// succeeded does (before, Settings kept showing it on until a later peek found the file gone).
+#[test]
+fn a_failed_password_change_turns_fingerprint_unlock_off() {
+    let mut wallet = wallet(true);
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.screen = Screen::Settings(SettingsSection::Security);
+    let mut meta = Meta::new_in(Lang::Ko);
+    meta.bio_unlock = true;
+    wallet.meta = Some(meta);
+    assert!(drawn(&wallet).contains("BioOff"));
+    answer(
+        &mut wallet,
+        KeyOutcome::PasswordChanged(Err(yw_core::error::VaultError::UnlockFailed)),
+    );
+    bio(&mut wallet, BioOutcome::DroppedForPassword);
+    assert!(wallet.meta.as_ref().is_some_and(|meta| !meta.bio_unlock));
+    assert!(
+        jobs(&wallet)
+            .iter()
+            .any(|job| matches!(job, KeyJob::SaveMeta { meta } if !meta.bio_unlock))
+    );
+    let shown = drawn(&wallet);
+    assert!(shown.contains("BioOn") && !shown.contains("BioOff"));
+}
+
 /// 2026-12-04 (A5-4 review): a fingerprint unlock, then a lock whose `Load` never answers (it
 /// lost the race with the device lock): the lock screen asks again when it comes to the front
 /// and draws the button for a ready answer; while hidden, or while a prompt is up, it does not

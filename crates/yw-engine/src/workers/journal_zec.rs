@@ -132,9 +132,23 @@ pub enum ZecKeyOutcome {
     PublicKey(Result<ZecAccount, String>),
     /// A signing job finished.
     Signed(Result<ZecSignedSummary, ZecSignFailure>),
-    /// A transition was applied and committed (`Some(state)` when a record changed; `None`:
-    /// nothing to write).
+    /// A [`ZecTransition::Disclose`] of `txid` was committed (`Some(state)` when the record
+    /// changed; `None`: it was disclosed already), and the journal on disk holds the record
+    /// disclosed and still able to confirm: the one answer that hands its bytes to a node
+    /// (spec/12 §10.1). 2026-12-13 (A7-12, review F04): before, every transition answered this
+    /// way and the UI sent on any answer about `txid`, an `Expired` one included, so bytes
+    /// whose mark never reached the disk could go out; the others answer
+    /// [`ZecKeyOutcome::Applied`] now.
     Journal {
+        /// Txid.
+        txid: [u8; 32],
+        /// New state.
+        state: Option<ZecTxState>,
+    },
+    /// Any other transition was applied and committed (`Some(state)` when a record changed;
+    /// `None`: nothing to write), or a `Disclose` that releases nothing — its record is gone,
+    /// ended or not marked (2026-12-13 A7-12). Never a reason to send.
+    Applied {
         /// Txid.
         txid: [u8; 32],
         /// New state.
@@ -315,7 +329,15 @@ impl JournalState {
             Err(error) => return vec![KeyOutcome::Journal(Err(error))],
         };
         let state = apply(&mut next, &txid, transition);
-        let applied = KeyOutcome::Zec(Box::new(ZecKeyOutcome::Journal { txid, state }));
+        // Read from the document that is (or, below, will be) on disk: a `Disclose` of a record
+        // that is gone, ended or not marked releases nothing.
+        let applied = KeyOutcome::Zec(Box::new(
+            if matches!(transition, ZecTransition::Disclose) && disclosed_open(&next, &txid) {
+                ZecKeyOutcome::Journal { txid, state }
+            } else {
+                ZecKeyOutcome::Applied { txid, state }
+            },
+        ));
         if state.is_none() {
             return vec![applied];
         }
@@ -344,5 +366,77 @@ impl JournalState {
                 ]
             }
         }
+    }
+}
+
+/// Whether `plain` holds the record `txid` disclosed and still able to confirm (spec/12 §10.1:
+/// its bytes may go to a node only then; 2026-12-13 A7-12, review F04).
+fn disclosed_open(plain: &yw_core::journal::JournalPlain, txid: &[u8; 32]) -> bool {
+    releases(
+        &yw_core::journal::zec::ZecEntries::from_plain(plain).records(),
+        txid,
+    )
+}
+
+/// [`disclosed_open`] over the records read.
+fn releases(records: &[ZecRecord], txid: &[u8; 32]) -> bool {
+    records
+        .iter()
+        .any(|record| record.txid() == *txid && record.disclosed && record.may_still_confirm())
+}
+
+#[cfg(test)]
+mod tests {
+    use yw_core::journal::JournalPlain;
+    use yw_core::journal::zec::{ZecRecord, ZecTxState};
+    use yw_core::zec::{ZecAccount, ZecKeySource, ZecNetwork};
+
+    use super::{disclosed_open, releases};
+
+    /// A record whose bytes are no transaction (its txid reads as zero; only the flags count).
+    fn record(state: ZecTxState, disclosed: bool) -> ZecRecord {
+        let mut pubkey = [0x11; 33];
+        pubkey[0] = 0x02;
+        ZecRecord {
+            state,
+            account: ZecAccount {
+                network: ZecNetwork::Testnet,
+                source: ZecKeySource::DEFAULT,
+                pubkey,
+            },
+            approval_id: [1; 16],
+            approval_digest: [2; 32],
+            signed_at_ms: 1,
+            disclosed,
+            mined_height: 0,
+            not_found: 0,
+            amount: 1,
+            fee: 1,
+            input_total: 2,
+            raw: vec![5, 0],
+        }
+    }
+
+    /// 2026-12-13 (A7-12, spec/12 §10.1, review F04): only a record disclosed and still able to
+    /// confirm lets its `Disclose` answer release a send; one not marked, ended, or another
+    /// record does not, and an empty journal releases nothing.
+    #[test]
+    fn only_a_marked_open_record_releases_its_send() {
+        let txid = record(ZecTxState::Signed, false).txid();
+        for (state, disclosed, open) in [
+            (ZecTxState::Signed, true, true),
+            (ZecTxState::Rejected, true, true),
+            (ZecTxState::Signed, false, false),
+            (ZecTxState::Expired, true, false),
+            (ZecTxState::Confirmed, true, false),
+            (ZecTxState::InputsSpent, true, false),
+        ] {
+            let records = [record(state, disclosed)];
+            assert_eq!(releases(&records, &txid), open, "{state:?} {disclosed}");
+            let mut other = txid;
+            other[0] ^= 1;
+            assert!(!releases(&records, &other));
+        }
+        assert!(!disclosed_open(&JournalPlain::default(), &txid));
     }
 }

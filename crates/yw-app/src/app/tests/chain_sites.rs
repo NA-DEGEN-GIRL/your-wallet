@@ -1336,6 +1336,148 @@ fn a_send_is_answered_after_its_first_round() {
     assert!(app.sol.tracking.contains_key(&tx_id));
 }
 
+/// 2026-12-13 (A7-12, spec/07 §20.8, spec/05 §5, review F03): a dApp failure answer never
+/// coexists with a re-send. The RPC answering another signature answers the transaction id (the
+/// result is unknown; before, -32603 while the record was still sent); a deterministic preflight
+/// error answers -32603 and its stop outlives a lock (before, the rebuilt loop sent the bytes
+/// again first); a `Pending` dApp record of an earlier run is tracked without automatic re-sends
+/// until this run approves the same bytes again.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one record through its answers and a lock"
+)]
+fn a_dapp_failure_answer_never_coexists_with_a_resend() {
+    use yw_core::sol::broadcast::{LoopState, Outcome};
+    use yw_engine::events::SolDappSigned;
+    use yw_engine::workers::rpc::RpcJob;
+    let mut app = app(true);
+    devnet(&mut app);
+    app.mode = yw_engine::wallet::AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    let (events, frames, conn) = recorded(&mut app);
+    app.browser.as_mut().unwrap().unlocked = true;
+    let (rpc, jobs) = std::sync::mpsc::channel();
+    app.set_rpc_tx(rpc);
+    let record = dapp_pending(public());
+    let tx_id = record.signature();
+    let mut earlier = dapp_pending(public());
+    // Another transaction id (signature 0 follows the signature count).
+    earlier.tx[1] = 7;
+    let earlier_id = earlier.signature();
+    assert_ne!(earlier_id, tx_id);
+    app.evm.journal = Some(yw_engine::events::JournalView {
+        sol_records: vec![record, earlier],
+        ..yw_engine::events::JournalView::default()
+    });
+    // Signed in this run; its first round: the RPC answered another signature.
+    let first = queued_send(&app, &events, conn, 1);
+    let ticket = send_waiter(&mut app, &first);
+    app.on_sol_dapp_signed(SolDappSigned {
+        ticket,
+        result: Ok(summary(tx_id, false, None)),
+    });
+    let Ok(RpcJob::SolTrack(job)) = jobs.try_recv() else {
+        unreachable!("the first round");
+    };
+    assert!(!job.state.stop_rebroadcast);
+    app.sol_rpc_event(first_round(
+        tx_id,
+        LoopState {
+            anomaly: true,
+            ..LoopState::default()
+        },
+        Ok(Outcome::Pending { notice: false }),
+    ));
+    assert_eq!(texts(answers(&frames)), vec![Ok(send_answer_text(tx_id))]);
+    assert!(app.sol.dapp_failed.is_empty());
+    // Approved again; the round's re-send is refused in preflight: -32603 and the stop.
+    let again = queued_send(&app, &events, conn, 2);
+    let ticket = send_waiter(&mut app, &again);
+    app.on_sol_dapp_signed(SolDappSigned {
+        ticket,
+        result: Ok(summary(tx_id, true, None)),
+    });
+    app.sol_tick_tracking(u64::MAX);
+    while jobs.try_recv().is_ok() {}
+    app.sol_rpc_event(first_round(
+        tx_id,
+        LoopState {
+            stop_rebroadcast: true,
+            preflight_err: Some(9),
+            ..LoopState::default()
+        },
+        Ok(Outcome::Pending { notice: false }),
+    ));
+    assert_eq!(answers(&frames), vec![Err(ProviderError::BroadcastFailed)]);
+    assert_eq!(app.sol.dapp_failed.get(&tx_id), Some(&9));
+    // A lock rebuilds the loops from the journal: the failed send stays stopped, the earlier
+    // run's record is paused, and neither round sends first.
+    app.sol.tracking.clear();
+    app.sol_schedule_tracking();
+    app.sol_tick_tracking(u64::MAX);
+    let mut rounds: Vec<([u8; 64], LoopState)> = jobs
+        .try_iter()
+        .filter_map(|job| match job {
+            RpcJob::SolTrack(job) => Some((job.signature, job.state)),
+            _ => None,
+        })
+        .collect();
+    rounds.sort_by_key(|(signature, _)| *signature);
+    let mut expected = vec![
+        (
+            tx_id,
+            LoopState {
+                stop_rebroadcast: true,
+                preflight_err: Some(9),
+                ..LoopState::default()
+            },
+        ),
+        (
+            earlier_id,
+            LoopState {
+                stop_rebroadcast: true,
+                ..LoopState::default()
+            },
+        ),
+    ];
+    expected.sort_by_key(|(signature, _)| *signature);
+    assert_eq!(rounds, expected);
+    let records = app.sol_records();
+    let status = |id: [u8; 64]| {
+        records
+            .iter()
+            .find(|record| record.signature() == id)
+            .map(|record| app.sol_record_status(record))
+            .unwrap()
+    };
+    assert!(status(tx_id).contains("재전송 중지"), "{}", status(tx_id));
+    assert!(
+        status(earlier_id).contains("자동 재전송 멈춤"),
+        "{}",
+        status(earlier_id)
+    );
+    // The earlier run's bytes approved again in this run: its pause ends with a send first.
+    let resumed = queued_send(&app, &events, conn, 3);
+    let ticket = send_waiter(&mut app, &resumed);
+    for state in app.sol.tracking.values_mut() {
+        state.busy = false;
+    }
+    app.on_sol_dapp_signed(SolDappSigned {
+        ticket,
+        result: Ok(summary(earlier_id, true, None)),
+    });
+    let resent: Vec<LoopState> = jobs
+        .try_iter()
+        .filter_map(|job| match job {
+            RpcJob::SolTrack(job) if job.signature == earlier_id => Some(job.state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resent, vec![LoopState::default()]);
+}
+
 /// spec/07 §20.8, §20.10-5: a send cancelled by the lock before it ran answers 4001, the
 /// pending caps -32002, a signer refusal -32603 with the reason in a band; a send whose
 /// record already ended (approved again) is answered at once. The lock answers a send

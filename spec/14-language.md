@@ -4004,6 +4004,7 @@
 | STATUS_PROCESSING | 처리 중 (confirmed 대기) | Processing (waiting for confirmed) |
 | STATUS_CONFIRMING | 전송 확인 중 | Confirming the send |
 | STATUS_RESEND_STOPPED | 재전송 중지: {0} | resending stopped: {0} |
+| STATUS_RESEND_PAUSED | 자동 재전송 멈춤: 이전 실행에서 서명한 사이트 거래 | automatic resending paused: a site transaction signed in an earlier run |
 | STATUS_ANOMALY | RPC가 다른 서명을 반환함(RpcAnomaly) | the RPC returned another signature (RpcAnomaly) |
 | STATUS_QUERY_FAILED | 조회 실패 {0} | lookup failed {0} |
 | STATUS_LANDED | 성공 | Succeeded |

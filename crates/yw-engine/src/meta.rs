@@ -158,6 +158,15 @@ pub const BROWSER_NOTICE_KEY: &str = "android_browser_notice";
 /// list); the document is kept. Kept unread (as an unknown key) by earlier versions.
 pub const OTHER_DEVICE_KEY: &str = "android_other_device";
 
+/// The optional top-level key of the last `HyperCore` action nonce this wallet issued
+/// (2026-12-13 A7-12, spec/02 §5.3, spec/11 §4, review F-05): Unix ms, kept so the next nonce is
+/// `max(now, last + 1)` — strictly increasing for every account, across restarts and a clock set
+/// back (Hyperliquid takes each nonce once per signer). Both platforms; written only when not 0.
+/// A value this build cannot read reads as 0 (the document is kept; the next action writes a
+/// readable one, and a nonce used twice is refused by Hyperliquid, never run twice). Kept unread
+/// (as an unknown key) by earlier versions.
+pub const HC_LAST_NONCE_KEY: &str = "hypercore_last_nonce";
+
 /// The most accounts [`OTHER_DEVICE_KEY`] holds (2026-12-12 A7-7).
 pub const MAX_OTHER_DEVICE: usize = 256;
 
@@ -1058,6 +1067,9 @@ pub struct Meta {
     /// `android_other_device` (optional key, 2026-12-12 A7-7, spec/15 §1.2): the accounts also
     /// used on another device ([`OTHER_DEVICE_KEY`]).
     pub other_device: OtherDevice,
+    /// `hypercore_last_nonce` (optional key, 2026-12-13 A7-12, spec/11 §4): the last `HyperCore`
+    /// action nonce issued ([`HC_LAST_NONCE_KEY`]; 0 when none).
+    pub hc_last_nonce: u64,
     /// Top-level keys this version does not know (a newer minor version's), in file order; written
     /// back after the known keys while the plaintext stays within 8 MiB (spec/04 §6.6).
     pub unknown: Vec<(String, Value)>,
@@ -1116,6 +1128,7 @@ impl Default for Meta {
             browser_notice: false,
             browser_notice_unread: None,
             other_device: OtherDevice::default(),
+            hc_last_nonce: 0,
             unknown: Vec::new(),
         }
     }
@@ -1696,6 +1709,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
                 && *key != BROWSER_BOOKMARKS_KEY
                 && *key != BROWSER_NOTICE_KEY
                 && *key != OTHER_DEVICE_KEY
+                && *key != HC_LAST_NONCE_KEY
         })
         .map(|(key, value)| (key.to_owned(), value.clone()))
         .collect();
@@ -1861,6 +1875,8 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         .get(OTHER_DEVICE_KEY)
         .map(OtherDevice::from_meta)
         .unwrap_or_default();
+    // 2026-12-13 A7-12 (spec/11 §4): a value this build cannot read is 0 (key doc).
+    let hc_last_nonce = object.get(HC_LAST_NONCE_KEY).and_then(u64_of).unwrap_or(0);
     // A view preference: an invalid value falls back to the default like `prefs`.
     let (token_view, token_view_reset) = match object.get(TOKEN_VIEW_KEY) {
         None => (TokenView::default(), false),
@@ -1924,6 +1940,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         browser_notice,
         browser_notice_unread,
         other_device,
+        hc_last_nonce,
         unknown,
     };
     // Names of accounts the document no longer has go (an earlier build removed the account).
@@ -2136,6 +2153,9 @@ impl Meta {
         }
         if let Some(other_device) = self.other_device.meta_value() {
             members.push((OTHER_DEVICE_KEY, other_device));
+        }
+        if self.hc_last_nonce != 0 {
+            members.push((HC_LAST_NONCE_KEY, json_u64(self.hc_last_nonce)));
         }
         members
     }
@@ -4273,6 +4293,37 @@ mod tests {
                 1,
             );
             assert!(parse(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    /// 2026-12-13 A7-12 (spec/02 §5.3, spec/11 §4, review F-05): `hypercore_last_nonce` is written
+    /// only when not 0, read back as written, and a value this build cannot read is 0 with the
+    /// document kept.
+    #[test]
+    fn hypercore_last_nonce_round_trips() {
+        let none = Meta::default();
+        let text = String::from_utf8(none.to_json()).unwrap();
+        assert!(!text.contains(super::HC_LAST_NONCE_KEY));
+        let set = Meta {
+            hc_last_nonce: 1_800_000_000_123,
+            ..Meta::default()
+        };
+        let text = String::from_utf8(set.to_json()).unwrap();
+        assert!(text.contains("\"hypercore_last_nonce\":1800000000123"));
+        let parsed = parse(text.as_bytes()).unwrap();
+        assert_eq!(parsed.meta.hc_last_nonce, 1_800_000_000_123);
+        assert!(parsed.meta.unknown.is_empty());
+        for bad in ["-1", "1.5", "\"5\"", "true", "null", "[]"] {
+            let bad = text.replacen(
+                "\"hypercore_last_nonce\":1800000000123",
+                &format!("\"hypercore_last_nonce\":{bad}"),
+                1,
+            );
+            assert_eq!(
+                parse(bad.as_bytes()).unwrap().meta.hc_last_nonce,
+                0,
+                "{bad}"
+            );
         }
     }
 
