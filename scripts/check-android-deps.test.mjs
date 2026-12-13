@@ -530,7 +530,15 @@ test("the manifest passes: INTERNET only, no backup, only the launcher exported"
 test("the floor and the versionCode rule (2026-12-13 A7-9, spec/15 §14.2, §18 92)", () => {
   assert.deepEqual(checkManifest(manifest({ minSdk: "29" }), "release"), ["minSdkVersion is not 36"]);
   assert.deepEqual(checkManifest(manifest({ minSdk: "37" }), "release"), ["minSdkVersion is not 36"]);
-  for (const good of ["2026121301", "2026121302", "2027010101", "2028022999"]) assert.equal(versionCodeProblem(good), null, good);
+  const later = new Date(Date.UTC(2030, 0, 1));
+  for (const good of ["2026121301", "2026121302", "2027010101", "2028022999"]) assert.equal(versionCodeProblem(good, later), null, good);
+  // 2026-12-13 A7-9 review (spec/15 §14.2): not after the build day (plus one for time zones), not above 2100000000.
+  const day = new Date(Date.UTC(2026, 11, 13, 23, 30));
+  for (const good of ["2026121301", "2026121399", "2026121401"]) assert.equal(versionCodeProblem(good, day), null, good);
+  for (const late of ["2026121501", "2027010101", "2062121301"]) assert.match(versionCodeProblem(late, day), /dated after the build day/, late);
+  const far = new Date(Date.UTC(2200, 0, 1));
+  for (const high of ["2100010101", "2150010101", "9999123199"]) assert.match(versionCodeProblem(high, far), /above 2100000000/, high);
+  assert.equal(versionCodeProblem("2099123199", far), null);
   const bad = {
     "1": "is not YYYYMMDDnn", "202612130": "is not YYYYMMDDnn", "20261213010": "is not YYYYMMDDnn", "": "is not YYYYMMDDnn",
     "2026121300": "has build 00", "2026123201": "real date", "2027022901": "real date", "2026130101": "real date",

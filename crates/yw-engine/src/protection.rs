@@ -5,10 +5,15 @@
 //! [`bands`] on every screen it builds.
 //!
 //! - [`Tier`]: from the API level alone (spec/15 §1.1 table): 36+ `완전`, 34–35 `기본`, 31–33
-//!   `약함`, below 31 `시험용` (the build's floor is API 29; anything lower reads as `시험용` too).
-//! - [`Band::TestBuild`]: every screen of every build before A7-9 (spec/15 §17; 2026-11-26: was A5,
-//!   §18 51); the shell passes `test_build` from a build-time constant (2026-12-13 A7-9: `false`,
-//!   so the finished build draws it nowhere; the rule here is unchanged).
+//!   `약함`, below 31 `시험용` (anything lower reads as `시험용` too). 2026-12-13 A7-9 (spec/15
+//!   §1, §18 92): the APK's floor is API 36 and the Android shell opens no wallet below API 37, so
+//!   the finished app only ever reads `완전`; before, the build's floor was API 29. The table is
+//!   unchanged.
+//! - [`Band::TestBuild`]: every screen of every build before the A7-9 flip (spec/15 §17;
+//!   2026-11-26: was A5, §18 51); the shell passes `test_build` from a build-time constant (yw-android
+//!   `device::TEST_BAND`: the test-build constant or a `-DeviceTest` lab build; 2026-12-13 A7-9
+//!   turned the constant off and its review the same day back on, §18 129 (3); the rule here is
+//!   unchanged).
 //! - [`Band::WeakDevice`]: every screen when the tier is `약함` or `시험용`, or the security patch
 //!   (`Build.VERSION.SECURITY_PATCH`) is more than one year before today, or unknown (fail toward
 //!   the warning: a patch string the shell could not read never hides it). It warns and never

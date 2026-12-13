@@ -10,7 +10,15 @@ where the two differ, the Korean one is the reference. The checks to do before r
 - **Only the finished app goes on a phone.** A test build (the band "This is a test build…" at the top of every screen) never goes
   on a real phone. The finished app is the A7-9 release, and it exists only after you have signed it as below. Before
   that there is only an unsigned file.
-- **What has been checked**: every feature ran on an Android emulator (Android 17, API 37) against a local test server.
+- **Below Android 17 (API 37) the app opens no wallet.** It installs on an Android 16 (API 36) phone but shows only one
+  screen ("This app runs only on Android 17 (API 37) or later…") and makes or opens no wallet file; it does not install
+  on Android 15 or older (2026-12-13 A7-9).
+- **What has been checked**: the features ran on an Android emulator (Android 17, API 37) against a local test server,
+  mostly with test builds (debug; YubiKey with the `-DeviceTest` build that holds the mock card, WalletConnect with debug
+  and `-DeviceTest` builds). With the release-shaped file, create, import, unlock, one send per chain, a dApp signature,
+  lock and the update path ran through the emulator's ARM translation (`docs/acceptance/a7-20261213.md`, which also lists
+  the rows that did not run). Fingerprint was not checked with the finished app (the emulator's key is a software key,
+  which the finished app refuses).
   **Not checked**: real blockchains, a real YubiKey, a Samsung phone, arm64 hardware. So start with a new wallet made on
   the phone and a small amount, do the "before real funds" items of the [checklist](android-checklist.ko.md) first, and
   keep the recovery words on paper.

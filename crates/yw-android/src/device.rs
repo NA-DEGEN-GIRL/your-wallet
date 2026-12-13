@@ -3,12 +3,19 @@
 //! the Java side sent (the interim facts input, `crate::interim::facts`) and the build's
 //! test-build constant.
 //!
-//! - [`TEST_BUILD`]: every build before A7-9 was a test build (spec/15 §17, §18 51; before
-//!   2026-11-26: before A5), so every screen showed the test-build band. A build-time constant,
-//!   never a setting; only A7-9 changed it, together with the status line of spec/15 §17
-//!   (2026-12-13 A7-9: `false`; yw-android source check
-//!   `the_test_build_constant_follows_the_spec_status_line` keeps the two together). The
-//!   weak-device, debugging and accessibility bands stay: they are about the phone, not the build.
+//! - [`TEST_BUILD`]: every build before A7-9 is a test build (spec/15 §17, §18 51; before
+//!   2026-11-26: before A5), so every screen shows the test-build band. A build-time constant,
+//!   never a setting; only the A7-9 commit that records its conditions closed (§18 51: the
+//!   independent A3–A7 security review with no open finding, the open emulator rows) changes it,
+//!   together with the status line of spec/15 §17 (yw-android source check
+//!   `the_test_build_constant_follows_the_spec_status_line` keeps the two together). 2026-12-13
+//!   A7-9 turned it off before those conditions held; the A7-9 review the same day turned it back
+//!   on (§18 129 (3)). The weak-device, debugging and accessibility bands stay after it: they are
+//!   about the phone, not the build.
+//! - [`TEST_BAND`] (2026-12-13 A7-9 review, §18 129 (3)): what the bands and the fingerprint
+//!   platform read — [`TEST_BUILD`], and every `-DeviceTest` lab build (`--cfg yw_device_test`,
+//!   which holds the mock card and the fault points) whatever [`TEST_BUILD`] says, so a lab build
+//!   never looks like the finished app and its emulator keeps the software Keystore key.
 //! - [`MIN_SDK`] and [`supported`] (2026-12-13 A7-9, spec/15 §1, §18 92, 주인 위임 결정
 //!   (2026-11-26) of 2026-12-11): the app runs only on the API level it was tested on. The pinned
 //!   SDK has no platform 37, so the APK's `minSdk` is its `targetSdk` (36) and the shell refuses at
@@ -37,8 +44,12 @@ use yw_engine::screen::model::Item;
 use yw_engine::wire::{Input, Life, decode_input, encode_model};
 use yw_json::{Number, Object, Value};
 
-/// Every build before A7-9 was a test build; the finished build is not (module doc).
-pub const TEST_BUILD: bool = false;
+/// Every build before the A7-9 flip is a test build (module doc).
+pub const TEST_BUILD: bool = true;
+
+/// The test-build band and the software Keystore key: [`TEST_BUILD`] or a `-DeviceTest` lab build
+/// (module doc).
+pub const TEST_BAND: bool = TEST_BUILD || cfg!(yw_device_test);
 
 /// The lowest API level the app runs on (module doc): Android 17, the one level it was tested on
 /// (spec/15 §18 91 (1), 92).
@@ -143,7 +154,7 @@ pub fn bands_with(fresh: Option<DeviceFacts>, surface: Surface, now_unix_ms: u64
     if let Some(facts) = fresh {
         record(facts, now_unix_ms);
     }
-    protection::bands(fresh.as_ref(), surface, TEST_BUILD, now_unix_ms)
+    protection::bands(fresh.as_ref(), surface, TEST_BAND, now_unix_ms)
 }
 
 #[cfg(test)]
@@ -152,16 +163,34 @@ mod tests {
 
     use yw_core::lang::Lang;
 
-    use super::{MIN_SDK, Refusal, TEST_BUILD, bands_with, current, supported};
+    use super::{MIN_SDK, Refusal, TEST_BAND, TEST_BUILD, bands_with, current, supported};
 
     /// 2026-11-25T00:00:00Z.
     const NOW: u64 = 1_795_564_800_000;
 
-    /// spec/15 §17: every build before A7-9 showed the test-build band; A7-9 turned it off
-    /// (2026-12-13; before, `builds_before_a7_9_are_test_builds` held it on).
+    /// spec/15 §17, §18 51: every build before the A7-9 flip shows the test-build band; that flip
+    /// changes this test with the constant and the status line. 2026-12-13 A7-9 had flipped it
+    /// (`the_finished_build_is_not_a_test_build`) before its conditions held; the A7-9 review the
+    /// same day turned it back (§18 129 (3)).
     #[test]
-    fn the_finished_build_is_not_a_test_build() {
-        const { assert!(!TEST_BUILD) };
+    fn builds_before_the_a7_9_flip_are_test_builds() {
+        const { assert!(TEST_BUILD && TEST_BAND) };
+    }
+
+    /// A `-DeviceTest` lab build always shows the band (2026-12-13 A7-9 review, §18 129 (3)).
+    #[test]
+    fn a_lab_build_always_shows_the_band() {
+        const { assert!(TEST_BAND || !cfg!(yw_device_test)) };
+    }
+
+    /// `bands` with the test-build band first when this build shows it.
+    fn with_test(bands: &[Band]) -> Vec<Band> {
+        let mut all = Vec::new();
+        if TEST_BAND {
+            all.push(Band::TestBuild);
+        }
+        all.extend_from_slice(bands);
+        all
     }
 
     /// 2026-12-13 A7-9 (spec/15 §18 92): only API 37 and above; no facts is refused.
@@ -223,11 +252,11 @@ mod tests {
     #[test]
     fn only_the_facts_of_the_open_decide() {
         assert_eq!(current(), None);
-        let worst = [
+        let worst = with_test(&[
             Band::WeakDevice,
             Band::Debugging,
             Band::Accessibility(Accessibility::Unknown),
-        ];
+        ]);
         assert_eq!(bands_with(None, Surface::Secret, NOW), worst);
         assert_eq!(current(), None);
         let device = DeviceFacts {
@@ -237,21 +266,24 @@ mod tests {
             adb_wifi: false,
             a11y: Accessibility::NONE,
         };
-        assert_eq!(bands_with(Some(device), Surface::Main, NOW), []);
+        assert_eq!(bands_with(Some(device), Surface::Main, NOW), with_test(&[]));
         assert_eq!(
             bands_with(Some(device), Surface::Secret, NOW),
-            [Band::Debugging]
+            with_test(&[Band::Debugging])
         );
         let off = DeviceFacts {
             adb: false,
             ..device
         };
-        assert_eq!(bands_with(Some(off), Surface::Secret, NOW), []);
+        assert_eq!(bands_with(Some(off), Surface::Secret, NOW), with_test(&[]));
         assert_eq!(current(), Some(off));
         // Kept facts with debugging off never hide the band of an open that sent none.
         assert_eq!(bands_with(None, Surface::Secret, NOW), worst);
         assert_eq!(bands_with(None, Surface::Approval, NOW), worst);
-        assert_eq!(bands_with(None, Surface::Main, NOW), [Band::WeakDevice]);
+        assert_eq!(
+            bands_with(None, Surface::Main, NOW),
+            with_test(&[Band::WeakDevice])
+        );
         assert_eq!(current(), Some(off), "a worst-case open keeps the facts");
         // 2026-11-28 A5-1 (spec/15 §8.3): a service on names its app on the window surfaces.
         let reader = DeviceFacts {
@@ -260,8 +292,8 @@ mod tests {
         };
         assert_eq!(
             bands_with(Some(reader), Surface::Approval, NOW),
-            [Band::Accessibility(reader.a11y)]
+            with_test(&[Band::Accessibility(reader.a11y)])
         );
-        assert_eq!(bands_with(Some(reader), Surface::Main, NOW), []);
+        assert_eq!(bands_with(Some(reader), Surface::Main, NOW), with_test(&[]));
     }
 }

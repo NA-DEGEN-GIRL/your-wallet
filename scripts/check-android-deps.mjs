@@ -531,8 +531,12 @@ function isLauncher(element) {
  * The versionCode rule (2026-12-13 A7-9, spec/15 §14.2): `YYYYMMDDnn` — the build day (a real calendar date from
  * 2026-12-13 on, the first release) and the build of that day, 01–99. Every update needs a greater code (Android refuses a
  * lower one), and the day first makes that hold for builds made in order. `null` when it holds, else the problem.
+ * 2026-12-13 A7-9 review (spec/15 §14.2, §18 129 (2)): the day may not be later than `now`'s UTC day plus one (time
+ * zones), and the code may not pass 2100000000 (Play's ceiling, below Android's int): a mistyped future day, once
+ * installed, makes every correctly dated update a downgrade, and the only way out deletes the wallet files. Before, any
+ * real day from 2026-12-13 on passed.
  */
-export function versionCodeProblem(text) {
+export function versionCodeProblem(text, now = new Date()) {
   const match = /^(\d{4})(\d{2})(\d{2})(\d{2})$/u.exec(text ?? "");
   if (match === null) return `versionCode ${text} is not YYYYMMDDnn`;
   const [year, month, day, build] = match.slice(1).map(Number);
@@ -541,6 +545,9 @@ export function versionCodeProblem(text) {
   if (!real) return `versionCode ${text} does not start with a real date`;
   if (build < 1) return `versionCode ${text} has build 00 (the first of a day is 01)`;
   if (Number(text) < 2026121301) return `versionCode ${text} is before the first release's 2026121301`;
+  if (Number(text) > 2100000000) return `versionCode ${text} is above 2100000000`;
+  const tomorrow = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  if (date.getTime() > tomorrow) return `versionCode ${text} is dated after the build day`;
   return null;
 }
 

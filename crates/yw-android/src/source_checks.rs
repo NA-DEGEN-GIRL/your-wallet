@@ -1254,9 +1254,11 @@ fn the_shell_takes_loopback_ai_from_the_screen_flags() {
 
 /// 2026-12-13 A7-9 (spec/15 §17, §18 51): the test-build constant and the status line of spec/15
 /// §17 move together — exactly one line `- **시험용 빌드 띠: 켜짐**` or `… 꺼짐**`, and it says
-/// what `crate::device::TEST_BUILD` is; the constant is declared once, in `device.rs`, and nothing
-/// else in the crate names a literal for it. And the floor (§18 92): the APK's `minSdk` is its
-/// `targetSdk` and the shell's `MIN_SDK` is not below it.
+/// what `crate::device::TEST_BUILD` is; the constant is declared once, in `device.rs`. And the
+/// floor (§18 92): the APK's `minSdk` is its `targetSdk` and the shell's `MIN_SDK` is not below it.
+/// 2026-12-13 A7-9 review (§18 129 (3)): before, the doc also said "nothing else in the crate names
+/// a literal for it", but only declarations were read; what reads the flag is pinned by
+/// [`the_bands_and_the_fingerprint_key_read_the_test_band`].
 #[test]
 fn the_test_build_constant_follows_the_spec_status_line() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1306,4 +1308,184 @@ fn the_test_build_constant_follows_the_spec_status_line() {
     let (min, target) = (level("minSdk"), level("targetSdk"));
     assert_eq!(min, target, "minSdk = targetSdk (spec/15 §18 92)");
     assert!(crate::device::MIN_SDK >= min, "the shell's floor");
+}
+
+/// 2026-12-13 A7-9 review (spec/15 §18 129 (3)): the bands and the fingerprint platform's
+/// software-key flag read `TEST_BAND`, declared once as `TEST_BUILD` or a `-DeviceTest` build; the
+/// one `protection::bands(` call passes it (no `use` brings `bands` in bare), and the shell's one
+/// `AndroidBio::new(` passes `crate::device::TEST_BAND` (the other is in `bio.rs`'s tests). Before,
+/// a literal passed to either went through every check.
+#[test]
+fn the_bands_and_the_fingerprint_key_read_the_test_band() {
+    let named = |what: &str| -> Vec<(String, String)> {
+        sources()
+            .into_iter()
+            .filter(|(file, _)| file != "source_checks.rs")
+            .flat_map(|(file, text)| {
+                code_lines(&text)
+                    .filter(|line| line.contains(what))
+                    .map(|line| (file.clone(), line.to_owned()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let band: Vec<(String, String)> = named("TEST_BAND")
+        .into_iter()
+        .filter(|(_, line)| line.contains("TEST_BAND:") || line.contains("TEST_BAND ="))
+        .collect();
+    assert_eq!(
+        band,
+        [(
+            "device.rs".to_owned(),
+            "pub const TEST_BAND: bool = TEST_BUILD || cfg!(yw_device_test);".to_owned()
+        )],
+        "TEST_BAND is declared once"
+    );
+    assert_eq!(
+        named("protection::bands("),
+        [(
+            "device.rs".to_owned(),
+            "protection::bands(fresh.as_ref(), surface, TEST_BAND, now_unix_ms)".to_owned()
+        )],
+        "the one bands call passes TEST_BAND"
+    );
+    for (file, text) in sources() {
+        if file == "source_checks.rs" {
+            continue;
+        }
+        let mut in_use = false;
+        for line in code_lines(&text) {
+            let starts = ["use ", "pub use ", "pub(crate) use "]
+                .iter()
+                .any(|head| line.starts_with(head));
+            if starts && line.contains("protection") {
+                in_use = true;
+            }
+            if in_use {
+                let bare = line
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(|word| word == "bands");
+                assert!(!bare, "{file} imports protection's bands: {line}");
+                if line.contains(';') {
+                    in_use = false;
+                }
+            }
+        }
+    }
+    let mut bio_calls = 0;
+    for (file, text) in sources() {
+        let lines: Vec<&str> = code_lines(&text).collect();
+        let tests_at = lines
+            .iter()
+            .position(|line| *line == "mod tests {")
+            .unwrap_or(lines.len());
+        for (at, line) in lines.iter().enumerate() {
+            if file == "source_checks.rs" || !line.contains("AndroidBio::new(") {
+                continue;
+            }
+            if file == "bio.rs" && at > tests_at {
+                continue;
+            }
+            bio_calls += 1;
+            assert_eq!(file, "shell.rs", "AndroidBio::new outside the shell");
+            let args: Vec<&str> = lines[at + 1..]
+                .iter()
+                .take_while(|arg| !arg.starts_with("))"))
+                .copied()
+                .collect();
+            assert_eq!(
+                args.last().copied(),
+                Some("crate::device::TEST_BAND,"),
+                "the fingerprint platform's software-key flag: {args:?}"
+            );
+        }
+    }
+    assert_eq!(bio_calls, 1, "the shell's one AndroidBio::new");
+}
+
+/// 2026-12-13 A7-9 review (spec/15 §1, §18 92, 129 (1)): the floor is decided only in
+/// `shell::start`, which the Windows gate never compiles, so a moved or dropped check passed every
+/// test. `start` reads `crate::device::current()`, and right after it, before `start_screen`,
+/// asks `crate::device::supported` and returns from that branch; nothing before the branch starts
+/// the wallet (no `start_screen`, platform, worker, thread or settings read; the reset finish and
+/// the log are before it on purpose, §18 129 (1)), and `start_screen` is called once, there.
+#[test]
+fn the_shell_refuses_below_the_floor_before_anything_starts() {
+    let text = sources()
+        .into_iter()
+        .find(|(file, _)| file == "shell.rs")
+        .map(|(_, text)| text)
+        .unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let head = lines
+        .iter()
+        .position(|line| *line == "pub(crate) fn start(no_backup: &Path) -> bool {")
+        .unwrap();
+    let end = head + lines[head..].iter().position(|line| *line == "}").unwrap();
+    let body: Vec<&str> = lines[head + 1..end]
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.starts_with("//"))
+        .collect();
+    let check = body
+        .iter()
+        .position(|line| *line == "if !crate::device::supported(facts.as_ref()) {")
+        .unwrap();
+    assert_eq!(
+        body[check - 1],
+        "let facts = crate::device::current();",
+        "the facts are read right before the check"
+    );
+    for line in &body[..check] {
+        for refused in [
+            "start_screen",
+            "platform(",
+            "spawn",
+            "thread",
+            "load_settings",
+            "attach_browser",
+            "Wallet",
+            "refuse(",
+        ] {
+            assert!(!line.contains(refused), "before the floor check: {line}");
+        }
+    }
+    let close = check
+        + lines[head + 1..end]
+            .iter()
+            .filter(|line| !line.trim().starts_with("//"))
+            .skip(check)
+            .position(|line| *line == "    }")
+            .unwrap();
+    assert_eq!(
+        body[close - 1],
+        "return true;",
+        "the refusal branch returns"
+    );
+    assert_eq!(
+        &body[close + 1..],
+        ["start_screen(&folder);", "true"],
+        "the wallet starts only after the branch"
+    );
+    let calls: Vec<(String, String)> = sources()
+        .into_iter()
+        .filter(|(file, _)| file != "source_checks.rs")
+        .flat_map(|(file, text)| {
+            code_lines(&text)
+                .filter(|line| line.contains("start_screen("))
+                .map(|line| (file.clone(), line.to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("shell.rs".to_owned(), "start_screen(&folder);".to_owned()),
+            (
+                "shell.rs".to_owned(),
+                "fn start_screen(folder: &Path) {".to_owned()
+            ),
+        ],
+        "start_screen is called once, from start"
+    );
 }
