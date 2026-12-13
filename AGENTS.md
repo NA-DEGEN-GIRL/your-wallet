@@ -401,7 +401,9 @@ If a task seems to require breaking one of these, stop and ask the owner.
 - **Refused methods:** `eth_sign` is unsupported, and `wallet_addEthereumChain` is always 4200 (D14).
 - **The wallet computes fees** and ignores dApp fee values. EVM gas ≤ 16,777,216. EIP-1559 type 2 only.
 - **Simulation never changes the dApp response code.** A failed or missing simulation is High risk and is never hidden.
+- **An RPC never lowers a risk level** (2026-12-13 A7-11, spec/03 R4, §10.2): an `approve` the simulation logs read as an NFT approval is still E13 on a registry ERC-20 token and E14 when its value read as a token amount is the maximum or at least 2^128 (`evm/risk/mod.rs`, test `f3_a_lying_rpc_cannot_lower_an_unlimited_approve`).
 - **Post-sign check:** EVM recovers the signer and requires it to equal the account. The journal is written before broadcast (spec/03 §4.3, §5.3; spec/07 §20.8).
+- **"Not sent" only once it is durable** (2026-12-13 A7-11, spec/03 §4.4, §5.3, §5.4-3, spec/05 §5): a dApp hears EVM `BroadcastFailed` only after a journal answer shows the record's `manual_resend`/`rpc_hash_mismatch` committed (`Wallet::settle_held_broadcasts`; a journal error, a lock or a refusal while locked answer the hash), the flag rides on every journal write until then (`EvmUi::unsaved_flags`), and the RPC worker's stop set (`RpcWorker::may_resend`, `RpcJob::StopResend` for `폐기`) keeps a tracking round or reconcile queued with an older journal snapshot from re-sending those bytes (tests `crates/yw-engine/tests/evm_no_resend.rs`).
 - **Grant re-check before every dApp answer** (spec/05 §4.5): a signature (any chain) or an EVM tx hash goes to the
   site only while its grant still names the signer (4100 otherwise; a journaled tx is still broadcast). A `YubiKey`
   step still waiting for its PIN ends on a revoke (4100) or page cancel (4001) via `Wallet::card_site_check`; a card

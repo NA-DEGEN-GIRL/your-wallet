@@ -587,6 +587,8 @@
 | MULTICALL_UNINTERPRETED | 해석되지 않은 호출 포함 | Contains uninterpreted calls |
 | R4_UNRESOLVED | 시뮬레이션 로그로 토큰 종류(ERC-20/ERC-721)를 정할 수 없습니다 | The simulation logs cannot tell the token kind (ERC-20/ERC-721) |
 | R6_UNCONFIRMED | 해석한 승인·이동이 시뮬레이션 로그에 없거나 다릅니다 | The interpreted approval or transfer is missing from the simulation logs or differs |
+| NFT_READING_UNLIMITED | 시뮬레이션은 NFT 승인으로 읽지만, 같은 값을 토큰 금액으로 읽으면 2^128 이상의 무제한 승인입니다 | The simulation reads this as an NFT approval, but read as a token amount the same value is 2^128 or more — unlimited |
+| NFT_READING_REGISTERED | 등록된 ERC-20 토큰인데 시뮬레이션 로그는 NFT 승인으로 읽습니다 — 토큰 승인으로도 판정합니다 | A registered ERC-20 token, but the simulation logs read an NFT approval — also judged as a token approval |
 | ACCOUNT_CODE_UNKNOWN | 서명 계정의 코드를 확인할 수 없습니다 | The signing account's code cannot be checked |
 | ONLY_UNVERIFIED_RECEIPTS | 받는 자산은 등록되지 않은 토큰·NFT뿐입니다 | The only assets received are unregistered tokens or NFTs |
 | SITE_RECIPIENT | 사이트가 정한 주소입니다 — 받는 주소가 맞는지 확인하세요 | The site chose this address — check that the recipient is right |

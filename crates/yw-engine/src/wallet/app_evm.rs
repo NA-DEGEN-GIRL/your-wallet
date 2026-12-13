@@ -421,6 +421,18 @@ pub struct EvmUi {
     pub tracking: HashMap<GroupKey, TrackState>,
     /// Last broadcast outcome per hash (activity buttons and notes).
     pub notes: HashMap<[u8; 32], BroadcastOutcome>,
+    /// The no-resend flags (`manual_resend`, `rpc_hash_mismatch`) of this session's refused
+    /// broadcasts that no journal answer has shown committed yet (2026-12-13 A7-11, review F01,
+    /// spec/03 §4.4, §5.3). Every journal write carries them again (`Wallet::apply_transitions`)
+    /// and the first journal read after an unlock writes them, so a refusal seen while locked or
+    /// whose write failed is still recorded; tracking does not re-send them meanwhile. Not
+    /// cleared by a lock (a flag of an absent record is a no-op).
+    pub(crate) unsaved_flags: Vec<Transition>,
+    /// The dApp broadcasts refused for good whose -32603 `BroadcastFailed` waits until the
+    /// journal shows the no-resend flag committed (2026-12-13 A7-11, review F01, spec/03 §4.4:
+    /// `Wallet::settle_held_broadcasts`), with the broadcast's outcome; their replies stay in
+    /// `BrowserUi::broadcasts`.
+    pub(crate) held_failures: HashMap<[u8; 32], BroadcastOutcome>,
     /// S11.
     pub send: SendForm,
     /// Last sent.
@@ -602,6 +614,63 @@ pub fn seed_notes<S: std::hash::BuildHasher>(
         };
         notes.entry(record.tx_hash).or_insert(note);
     }
+}
+
+/// The hash a no-resend flag transition names (`manual_resend`, `rpc_hash_mismatch`).
+const fn flag_hash(transition: &Transition) -> Option<[u8; 32]> {
+    match transition {
+        Transition::ManualResend { tx_hash, .. } | Transition::HashMismatch { tx_hash, .. } => {
+            Some(*tx_hash)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the journal `records` no longer need `tx_hash`'s no-resend flag written (2026-12-13
+/// A7-11, review F01): a `Signed` record of the hash holds `manual_resend` or
+/// `rpc_hash_mismatch`, or no record of the hash is `Signed` any more (sent, final, dropped or
+/// gone), so no automatic re-broadcast can follow from it.
+fn flag_settled(records: &[EvmRecord], tx_hash: &[u8; 32]) -> bool {
+    records
+        .iter()
+        .filter(|record| record.tx_hash == *tx_hash && record.state == TxState::Signed)
+        .all(|record| record.has_flag(FLAG_MANUAL_RESEND | FLAG_RPC_HASH_MISMATCH))
+}
+
+/// What a dApp broadcast whose failure answer is held gets now that the journal reads `records`
+/// (2026-12-13 A7-11, review F01, spec/03 §4.4, spec/05 §5): `None` = keep waiting (the hash's
+/// record is still `Signed` without its flag: the write is on its way). The failure itself
+/// (`outcome`, -32603 `BroadcastFailed`) only once a `Signed` record of the hash holds its
+/// no-resend flag or the group is `Dropped`, so nothing re-sends it, not even after a restart;
+/// a record the node knows (`Broadcast` or later) or no record at all is answered with the hash
+/// ([`BroadcastOutcome::UNCERTAIN`]): the transaction may be out, or may still be sent.
+#[must_use]
+pub fn held_answer(
+    records: &[EvmRecord],
+    tx_hash: &[u8; 32],
+    outcome: BroadcastOutcome,
+) -> Option<BroadcastOutcome> {
+    let of_hash: Vec<&EvmRecord> = records
+        .iter()
+        .filter(|record| record.tx_hash == *tx_hash)
+        .collect();
+    let stop = FLAG_MANUAL_RESEND | FLAG_RPC_HASH_MISMATCH;
+    if of_hash
+        .iter()
+        .any(|record| record.state == TxState::Signed && !record.has_flag(stop))
+    {
+        return None;
+    }
+    let durable = !of_hash.is_empty()
+        && of_hash.iter().all(|record| {
+            (record.state == TxState::Signed && record.has_flag(stop))
+                || record.state == TxState::Dropped
+        });
+    Some(if durable {
+        outcome
+    } else {
+        BroadcastOutcome::UNCERTAIN
+    })
 }
 
 impl Wallet {
@@ -873,6 +942,9 @@ impl Wallet {
         for (item, outcome) in self.evm.queue.lock() {
             self.approval_finished(&item.payload, outcome);
         }
+        // 2026-12-13 A7-11 (review F01): no journal answer is read after the lock, so a held
+        // "not sent" cannot be shown durable: the held dApp answers get the hash.
+        self.settle_held_broadcasts(false);
         self.evm.clear_unlocked();
         self.hypercore.clear_unlocked();
     }
@@ -900,7 +972,17 @@ impl Wallet {
                 // of one hash) looped about every 0.4 s and the screen was never idle. An unlock's
                 // first load (no view yet) and every real change still poll at once.
                 let changed = self.evm.journal.as_ref() != Some(&view);
+                let first_read = self.evm.journal.is_none();
+                // 2026-12-13 A7-11 (review F01): flags this view shows committed (or no longer
+                // needed) are done; the first read after an unlock writes the rest.
+                self.evm.unsaved_flags.retain(|flag| {
+                    flag_hash(flag).is_some_and(|hash| !flag_settled(&view.records, &hash))
+                });
                 self.evm.journal = Some(view);
+                self.settle_held_broadcasts(true);
+                if first_read && !self.evm.unsaved_flags.is_empty() {
+                    self.apply_transitions(Vec::new());
+                }
                 self.schedule_tracking(changed);
                 self.sol_schedule_tracking();
                 self.btc_journal_changed();
@@ -912,13 +994,19 @@ impl Wallet {
                 error @ (yw_core::error::VaultError::SidecarCorrupt(FileKind::Journal)
                 | yw_core::error::VaultError::SidecarVaultMismatch(FileKind::Journal)
                 | yw_core::error::VaultError::SidecarUnsupported(FileKind::Journal)),
-            )) => self.journal_unreadable(error),
+            )) => {
+                self.settle_held_broadcasts(false);
+                self.journal_unreadable(error);
+            }
             KeyOutcome::Journal(Err(error)) => {
                 logging::warn(
                     "journal",
                     "journal.error",
                     &[("code", Field::Code(crate::errors::vault_code(error)))],
                 );
+                // 2026-12-13 A7-11 (review F01): a write may have failed, so a held "not sent"
+                // cannot be shown durable: the held dApp answers get the hash.
+                self.settle_held_broadcasts(false);
             }
             KeyOutcome::ActivityMoved(rows) => {
                 if let Some(meta) = self.meta.as_mut() {
@@ -1375,14 +1463,21 @@ impl Wallet {
             // A refusal seen this session whose `manual_resend` record flag is not committed
             // yet; once committed, tracking itself honours the flag (and still notices a node
             // that knows the transaction after all).
+            // 2026-12-13 A7-11 (review F01): also a flag this session has not seen committed
+            // (`EvmUi::unsaved_flags`, kept through a lock, which clears the notes).
             let manual = group.iter().any(|record| {
-                matches!(
+                (matches!(
                     self.evm.notes.get(&record.tx_hash),
                     Some(
                         BroadcastOutcome::Rejected { known: false }
                             | BroadcastOutcome::ChainMismatch
                     )
-                ) && !record.has_flag(FLAG_MANUAL_RESEND)
+                ) && !record.has_flag(FLAG_MANUAL_RESEND))
+                    || self
+                        .evm
+                        .unsaved_flags
+                        .iter()
+                        .any(|flag| flag_hash(flag) == Some(record.tx_hash))
             });
             let drop_seen = self
                 .evm
@@ -1404,8 +1499,15 @@ impl Wallet {
         }
     }
 
-    /// Sends transitions to the key worker (only while unlocked: commits need the DEK).
-    pub fn apply_transitions(&mut self, transitions: Vec<Transition>) {
+    /// Sends transitions to the key worker (only while unlocked: commits need the DEK). Since
+    /// 2026-12-13 (A7-11, review F01) every write also carries the no-resend flags not yet seen
+    /// committed (`EvmUi::unsaved_flags`).
+    pub fn apply_transitions(&mut self, mut transitions: Vec<Transition>) {
+        for flag in &self.evm.unsaved_flags {
+            if !transitions.contains(flag) {
+                transitions.push(flag.clone());
+            }
+        }
         if matches!(self.mode, AppMode::Unlocked { .. }) && !transitions.is_empty() {
             self.key(KeyJob::JournalApply {
                 transitions,
@@ -1435,7 +1537,30 @@ impl Wallet {
             other => other,
         };
         self.evm.notes.insert(tx_hash, note);
-        self.browser_broadcast(tx_hash, outcome);
+        let transition = outcome.transition(tx_hash, at_unix_ms);
+        // 2026-12-13 A7-11 (review F01, spec/03 §4.4, spec/05 §5): a refusal's no-resend flag is
+        // kept until a journal answer shows it committed, and a dApp hears "not sent"
+        // (`BroadcastFailed`) only then (`settle_held_broadcasts`). While locked nothing can be
+        // committed now, so the dApp gets the hash at once: the transaction may still be sent
+        // (after a restart, if no unlock writes the flag first). Before, the dApp was answered
+        // here, before the flag was even queued, and a lock dropped the flag.
+        if let Some(flag) = transition.as_ref().filter(|t| flag_hash(t).is_some())
+            && !self.evm.unsaved_flags.contains(flag)
+        {
+            self.evm.unsaved_flags.push(flag.clone());
+        }
+        let unlocked = matches!(self.mode, AppMode::Unlocked { .. });
+        if !outcome.stops_resend() {
+            self.browser_broadcast(tx_hash, outcome);
+        } else if !unlocked {
+            self.browser_broadcast(tx_hash, BroadcastOutcome::UNCERTAIN);
+        } else if self
+            .browser
+            .as_ref()
+            .is_some_and(|browser| browser.broadcasts.contains_key(&tx_hash))
+        {
+            self.evm.held_failures.insert(tx_hash, outcome);
+        }
         match outcome {
             BroadcastOutcome::HashMismatch => self.banner(
                 None,
@@ -1451,12 +1576,45 @@ impl Wallet {
             BroadcastOutcome::ChainMismatch => self.error_banner(ErrorCode::Rpc006),
             _ => {}
         }
-        if let Some(transition) = outcome.transition(tx_hash, at_unix_ms) {
+        if let Some(transition) = transition {
             self.apply_transitions(vec![transition]);
         }
         let _ = chain_id;
         self.schedule_tracking(false);
         self.refresh();
+    }
+
+    /// Answers the dApp broadcasts whose "not sent" waits for the journal (2026-12-13 A7-11,
+    /// review F01, spec/03 §4.4, spec/05 §5): with `journal_read`, each by [`held_answer`] over
+    /// the journal view just taken (still `Signed` without its flag: kept); without (a journal
+    /// error, a lock), every one with the hash, since its flag cannot be shown committed.
+    pub(crate) fn settle_held_broadcasts(&mut self, journal_read: bool) {
+        let held: Vec<([u8; 32], BroadcastOutcome)> = self
+            .evm
+            .held_failures
+            .iter()
+            .map(|(hash, outcome)| (*hash, *outcome))
+            .collect();
+        for (tx_hash, outcome) in held {
+            let answer = if journal_read {
+                held_answer(self.evm.records(), &tx_hash, outcome)
+            } else {
+                Some(BroadcastOutcome::UNCERTAIN)
+            };
+            let Some(answer) = answer else {
+                continue;
+            };
+            self.evm.held_failures.remove(&tx_hash);
+            logging::info(
+                "browser",
+                "evm.broadcast_answer",
+                &[
+                    ("tx", Field::Hash(&tx_hash)),
+                    ("result", Field::Word(answer.name())),
+                ],
+            );
+            self.browser_broadcast(tx_hash, answer);
+        }
     }
 
     // ----- timer --------------------------------------------------------------------------
@@ -2123,8 +2281,18 @@ impl Wallet {
         }
     }
 
-    /// `폐기` confirmed.
+    /// `폐기` confirmed. Since 2026-12-13 (A7-11, review F02, spec/03 §5.4-3) the RPC worker first
+    /// stops every automatic re-broadcast of the group's candidates (`RpcJob::StopResend`,
+    /// applied before any job queued ahead of it), so a tracking round or preparation queued
+    /// before the press with the old journal snapshot sends nothing.
     pub fn discard_group(&mut self, key: GroupKey) {
+        let tx_hashes: Vec<[u8; 32]> = self
+            .group(&key)
+            .map(|group| group.iter().map(|record| record.tx_hash).collect())
+            .unwrap_or_default();
+        if !tx_hashes.is_empty() {
+            let _ = self.rpc(RpcJob::StopResend { tx_hashes });
+        }
         self.apply_transitions(vec![Transition::Discarded {
             key,
             at_unix_ms: self.clock.now_unix_ms(),

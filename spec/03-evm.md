@@ -486,6 +486,11 @@ pub struct SignedTx { pub raw: Vec<u8>, pub tx_hash: [u8; 32], pub tx: Eip1559Tx
 
 dApp에 실패(`BroadcastFailed`)를 알린 거래는 자동으로 보내지 않는다: 그 레코드에 `manual_resend`(또는 `rpc_hash_mismatch`)를 커밋해 앱을 다시 시작해도 사용자의 `재전송`만 보낸다. 자동 재전송이 이어지는 경우에만 tx hash를 돌려준다. 어떤 경우에도 자동으로 다시 서명하지 않는다.
 
+**'보내지 않음'은 플래그가 커밋된 뒤에만(2026-12-13 A7-11, 검토 F01·F02).** 전에는 dApp에 -32603 `BroadcastFailed`를 먼저 답하고 그 뒤에 플래그 쓰기를 키 작업자에 맡겼다: 쓰기가 실패하거나, 잠금 중이라 쓰지 않았거나, 쓰기 전에 앱이 끝나면 다시 시작한 지갑은 플래그 없는 `Signed` 레코드를 읽고 §5.4가 같은 바이트를 보낼 수 있었다 — '보내지 않음'이라 답한 거래가 나중에 처리될 수 있었다. 이제:
+- 위 표에서 `BroadcastFailed`로 답하는 결과(해시 불일치, 노드가 모르는 JSON-RPC 오류, 체인 불일치; yw-engine `BroadcastOutcome::stops_resend`)는 dApp 답을 붙잡아 두고(`EvmUi::held_failures`), 저널 응답이 그 해시의 `Signed` 레코드에 `manual_resend`/`rpc_hash_mismatch`가 커밋된 것을 보이거나(그룹이 `Dropped`여도) 그때 -32603 `BroadcastFailed`로 답한다. 응답이 아직 플래그 없는 `Signed`를 보이면 계속 기다린다(쓰기가 오는 중이다). 저널 오류 응답, 잠금(잠금 뒤에는 저널 응답을 읽지 않는다), 또는 그 해시의 레코드가 없거나 노드가 아는 상태(`Broadcast` 이후)면 tx hash로 답한다: 그 거래는 나갔거나 아직 나갈 수 있다. 결과가 잠금 중에 오면 지금은 커밋할 수 없으므로 곧바로 tx hash다. 답과 쓰기 사이에 앱이 끝나면 dApp은 답을 받지 못한다(연결이 끊긴다) — '보내지 않음'은 커밋 뒤에만 나간다.
+- 플래그(`Transition::ManualResend`/`HashMismatch`)는 저널 응답이 그것을 커밋된 것으로 보일 때까지 지갑이 들고 있다가(`EvmUi::unsaved_flags`, 잠금이 지우지 않는다) 모든 저널 쓰기에 다시 싣고, 잠금 해제 뒤 첫 저널 읽기가 그것을 쓴다; 그동안 §5.4 추적은 그 그룹을 다시 보내지 않는다. 저널의 이 전이는 같은 것을 두 번 적용해도 바뀌지 않는다(§5.2).
+- RPC 작업자는 그런 결과를 본 해시를 곧바로 멈춘다(`RpcWorker`의 멈춤 집합, 그 사건을 내보내기 전): 거절된 첫 전송이 도는 동안 줄에 선 추적 라운드나 준비 단계 4의 조정은 줄에 설 때의 저널 사본(플래그 없음, 재전송 허용)을 들고 있으므로, 보내기 바로 전에 이 집합을 묻는다(`track::MaySend`) — 줄에 선 순서와 상관없이 그 바이트를 다시 보내지 않는다. 같은 바이트의 `Broadcast` 작업(첫 전송, 사용자의 `재전송`)만 그 해시를 집합에서 뺀다. 집합은 작업자가 사는 동안(잠금을 지나서도) 남고, 다시 시작한 뒤에는 커밋된 플래그가 같은 일을 한다.
+
 ### 4.5 영수증·확정
 
 - 폴링: 같은 nonce의 모든 후보 해시에 `eth_getTransactionReceipt`. 전송 후 120 s까지 4 s 간격, 이후 15 s 간격. 저널 쓰기에 DEK가 필요하므로(D10) 잠금 중에는 폴링을 멈추고 잠금 해제 때 §5.4 조정으로 이어 간다.
@@ -554,7 +559,7 @@ off  size  field
 
 ### 5.3 쓰기 순서
 
-1. 서명·§4.3 검증 → 2. `Signed` 레코드 추가 후 저널 커밋(임시 파일 → FlushFileBuffers → MoveFileExW, spec §4.3) → 3. 커밋 성공 후에만 전송 → 4. 상태 바뀔 때마다 커밋.
+1. 서명·§4.3 검증 → 2. `Signed` 레코드 추가 후 저널 커밋(임시 파일 → FlushFileBuffers → MoveFileExW, spec §4.3) → 3. 커밋 성공 후에만 전송 → 4. 상태 바뀔 때마다 커밋 → 5. 자동 재전송을 막는 플래그(`manual_resend`·`rpc_hash_mismatch`)가 커밋된 것을 본 뒤에만 dApp에 '보내지 않음'(`BroadcastFailed`)을 답한다(§4.4, 2026-12-13 A7-11; 전에는 4보다 먼저 답했다).
 2단계 실패 → 전송하지 않고 서명 결과를 지운다. dApp -32603 `Internal error.`([05](05-browser.md) §5 `Internal`), 창 "저널 저장 실패".
 
 ### 5.4 복구·조정
@@ -562,7 +567,7 @@ off  size  field
 잠금 해제 직후, 그리고 §3.6 단계마다 `reconcile(chain, account)`:
 1. 미종결 레코드의 nonce 그룹마다 모든 후보 영수증 조회 → §5.2.
 2. 영수증 없음, `latest nonce == nonce` → 그룹의 최신 후보 `raw`를 그대로 재전송(`eth_getTransactionByHash`가 null일 때만, 60 s에 최대 1회, 직전에 §1.4 체인 재확인). **다시 서명하지 않는다.**
-3. `rpc_hash_mismatch`·`manual_resend` 레코드는 자동 재전송하지 않는다(사용자 재전송 버튼만). `Broadcast`로 바뀌면(노드가 알게 되면) 두 플래그를 지운다.
+3. `rpc_hash_mismatch`·`manual_resend` 레코드는 자동 재전송하지 않는다(사용자 재전송 버튼만). `Broadcast`로 바뀌면(노드가 알게 되면) 두 플래그를 지운다. (2026-12-13 A7-11, 검토 F02) 라운드와 준비 단계의 조정은 줄에 설 때의 저널 사본을 읽으므로, 보내기 바로 전에 RPC 작업자의 멈춤 집합도 묻는다(§4.4 끝): 이 세션에서 거절된 바이트와 사용자가 `폐기`한 그룹의 후보는 사본에 플래그가 없어도 보내지 않는다. `폐기`는 `RpcJob::StopResend`로 작업자를 먼저 멈추고 `Dropped` 전이를 쓴다; 작업자는 줄에 있는 모든 `StopResend`를 다음 작업 전에 적용하므로(`workers::rpc::apply_queued_stops`) 그 앞에 선 라운드도 보내지 않는다. 남는 것: `폐기`를 누를 때 이미 돌고 있는 라운드는 막지 못한다(보내기를 이미 정했을 수 있다) — §5.2 폐기 행의 경고 "이미 전파됐으면 나중에 처리될 수 있음" 그대로다([15] §18 130 (2)). 전에는 사본의 플래그만 읽어, 거절 전에 줄에 선 라운드나 `폐기` 전에 선 라운드가 같은 바이트를 다시 보낼 수 있었다.
 4. 정리·상한: 종결 레코드(`Finalized`/`Dropped`/`Replaced`)는 종결 후 7일 지나면 다음 저널 쓰기 때 [02](02-core-keys-vault.md) §5.3 `activity`로 옮긴 뒤 삭제한다. 개수·용량 상한은 EVM·SOL·BTC·ZEC가 함께 쓰는 [02] §5.4 값(전체 ≤ 256, 평문 ≤ 16 MiB, EVM 최대 본문 131,761)이다. 새 레코드(`Signed` 원본·SpeedUp·Cancel)를 만들 서명 전(§3.7 단계 4, §4.6)에 [02] §5.4 추가 전 검사를 하고, 자리가 없으면 EVM 종결 레코드를 오래된 것부터(activity로 옮긴 뒤) 지운다. 다른 체인 항목은 그 문서 규칙으로만 지운다. 그래도 없으면 `journal::JournalError::Full` → E06 "거래 저널 공간이 부족합니다"(서명·전송 없음).
 
 **activity 대응(EVM, [02] §5.3).** 종결 레코드를 activity로 옮길 때: `account` = 레코드 계정(소문자 `0x` hex), `tx_id` = `0x`+최종 후보의 tx_hash, `title` = 서명 당시 승인 제목(§11.1). calldata가 ERC-20 `transfer`로 해석되면 `asset` = 토큰 주소, `amount` = 토큰 최소 단위 10진, `counterparty` = 받는 주소; 아니면 `asset` = `"native"`, `amount` = value(wei 10진, 0이면 `"0"`), `counterparty` = tx `to`. `status`: `Finalized` + 영수증 status 1 → `succeeded`, 0 → `failed`; `Dropped`(사용자 폐기 포함) → `dropped`; `Replaced` → `replaced`. `time_unix_ms` = 종결 관측 시각. SpeedUp은 원본과 한 행(확정된 후보의 해시), Cancel이 확정되면 원본 행은 `replaced`이고 취소 거래는 `title` "거래 취소"인 별도 행이다.
@@ -753,7 +758,7 @@ sim_digest = SHA-256(T)
 - **R1** 정적 함수는 표의 정확한 길이, 뒤 바이트 없음.
 - **R2** 정규 인코딩: address 워드 상위 12바이트 0; bool 0/1; uint160 상위 12바이트 0; uint48 상위 26바이트 0; uint8 상위 31바이트 0; 동적 오프셋은 정규 위치(첫 tail = head 크기, 다음 tail = 앞 tail 끝); 길이 워드 ≤ 남은 바이트; 패딩 0; 뒤 바이트 없음; 배열 ≤ 64; ERC-1155 배치 `ids.len()==amounts.len()`; bytes 인수 ≤ 131,072. 위반 → `Uninterpreted`(안전 아님).
 - **R3** WETH·Permit2·Seaport 셀렉터는 그 체인 레지스트리 주소에서만 해석한다. 다른 주소면 `Uninterpreted`. 사용자 체인은 레지스트리가 비어 있으므로 항상 `Uninterpreted`(§1.2). 그 밖 셀렉터(ERC-20·721·1155 등)는 체인과 무관하게 해석한다.
-- **R4** `0x095ea7b3`, `0x23b872dd`: 시뮬레이션에서 `to`가 낸 Approval/Transfer 로그가 topics 3이면 ERC-20, 4면 ERC-721. 로그가 없으면 인수를 `amount_or_token_id`로 표시하고, 시뮬레이션 로그를 쓸 수 있었으면(verdict `Ok`·`Incomplete`) E13.
+- **R4** `0x095ea7b3`, `0x23b872dd`: 시뮬레이션에서 `to`가 낸 Approval/Transfer 로그가 topics 3이면 ERC-20, 4면 ERC-721. 로그가 없으면 인수를 `amount_or_token_id`로 표시하고, 시뮬레이션 로그를 쓸 수 있었으면(verdict `Ok`·`Incomplete`) E13. **로그의 읽기는 `approve`의 위험을 낮추지 않는다(2026-12-13 A7-11, 검토 F3):** 로그만이 `approve`를 `erc721_approve`(E20, 주의)로 바꾸므로, 거짓말하거나 고장 난 RPC가 무제한 토큰 승인을 체크박스·누르기 없는 NFT 승인으로 보이게 할 수 있었다. 이제 두 읽기를 모두 판정하고 높은 쪽이 선다: `to`가 레지스트리(§1.2)의 ERC-20 토큰이면 NFT 읽기는 레지스트리와 어긋나 E13(원인 줄 "등록된 ERC-20 토큰인데 시뮬레이션 로그는 NFT 승인으로 읽습니다 — 토큰 승인으로도 판정합니다")이고 같은 값을 토큰 승인으로도 판정한다(E14/E20, 잔액 포함); 그 밖의 `to`에서는 같은 값이 토큰 금액으로 크기만으로 무제한(2^256−1 또는 2^128 이상, E14의 기준; 잔액은 보지 않는다 — NFT 계약의 `balanceOf`는 개수다)이면 로그가 무엇이라 하든 E14(원인 줄 "시뮬레이션은 NFT 승인으로 읽지만, 같은 값을 토큰 금액으로 읽으면 2^128 이상의 무제한 승인입니다"). NFT 읽기의 표시(제목·`token_id`)와 E20은 그대로 함께 보인다. 승인 해제(받는 주소 0)와 2^128 아래의 토큰 id는 전처럼 E20이다. 전에는 로그의 읽기만으로 정했다. 해시로 만든 토큰 id(예: ENS 이름)의 개별 승인은 대개 2^128 이상이라 이제 고위험이다 — 더 안전한 쪽을 택한 비용이다([15] §18 130 (3)). `transferFrom`의 두 읽기는 그대로다(이 검토의 몫이 아니다).
 - **R5** multicall: 한 단계만, 내부 호출 ≤ 16, 각 내부 호출은 같은 `to`에 대해 이 표로 해석, 내부 multicall은 `Uninterpreted`. 빈 내부 호출(0바이트)은 네이티브 전송이 아니라 `Uninterpreted { selector: None }`(fallback/receive 호출). 내부 하나라도 `Uninterpreted`면 전체에 E12("해석되지 않은 호출 포함"), 내부 호출이 없는 `multicall([])`도 E12("내부 호출이 없는 묶음 호출"). `deadline`은 UTC 시각으로 표시.
 - **R6** 해석된 승인·이동·WETH 변환마다 emitter == `to`(Permit2 함수는 Permit2)이고 같은 종류(§6.4 분류)·같은 주소 인수(owner/spender/operator/from/to/dst/src)를 가진 로그가 있어야 한다. 금액은 `transfer`·`transferFrom`·`approve`·`deposit`(= value)·`withdraw`에서만 비교한다. 없거나 다르면 E13. 시뮬레이션 로그를 쓸 수 없으면(`None`·`Reverted`) R6 검사와 E13을 생략한다(E01·E02·E36이 이미 고위험). 승인 위험 등급은 시뮬레이션 로그(§6.4)로 판정하고, 로그를 쓸 수 없으면 R8.
 - **R7** (D16) `Uninterpreted`는 허용하고 E12(고위험 → §10.1 공통 체크박스 1개 + 2초 누르기). 시뮬레이션 결과까지 없으면 E12와 E01(또는 E36)을 함께 표시하고 체크박스는 여전히 1개다.
@@ -987,8 +992,8 @@ pub struct RuleId(pub u16);   // 상위 바이트 = 'E'(0x45)·'T'(0x54)·'P'(0x
 | E10 | 가스 추정값 > 16,777,216(거래 가스 상한, D20) | 차단 |
 | E11 | 서명 거래 > 131,072바이트 | 차단 |
 | E12 | 해석되지 않은 calldata, 라벨만, multicall 내 미해석·빈 내부 호출, 내부 호출 없는 multicall (D16, R5). 문구 "해석되지 않은 컨트랙트 호출" | 고위험 |
-| E13 | 해석된 의도가 시뮬레이션 로그로 확인되지 않음 (R4·R6, 로그를 쓸 수 있을 때만) | 고위험 |
-| E14 | 사실상 무제한 승인 로그(로그를 쓸 수 없으면 R8 인수): ERC-20 amount == 2^256−1, Permit2 amount == 2^160−1, 또는 (ERC-20·Permit2) amount ≥ 2^128(원인 줄 "2^128 이상의 승인 — 사실상 무제한"), 또는 현재 `balanceOf`를 알 때 amount > 잔액(원인 줄 "잔액보다 큰 승인 — 사실상 무제한") | 고위험 |
+| E13 | 해석된 의도가 시뮬레이션 로그로 확인되지 않음 (R4·R6, 로그를 쓸 수 있을 때만); 레지스트리 ERC-20 토큰의 `approve`를 로그가 NFT 승인으로 읽음(R4, 2026-12-13 A7-11) | 고위험 |
+| E14 | 사실상 무제한 승인 로그(로그를 쓸 수 없으면 R8 인수): ERC-20 amount == 2^256−1, Permit2 amount == 2^160−1, 또는 (ERC-20·Permit2) amount ≥ 2^128(원인 줄 "2^128 이상의 승인 — 사실상 무제한"), 또는 현재 `balanceOf`를 알 때 amount > 잔액(원인 줄 "잔액보다 큰 승인 — 사실상 무제한"); 로그가 NFT 승인으로 읽은 `approve`라도 같은 값이 토큰 금액으로 2^256−1 또는 2^128 이상(R4, 2026-12-13 A7-11; 전에는 E20만) | 고위험 |
 | E15 | ApprovalForAll(true) | 고위험 |
 | E16 | 승인 spender/operator가 `Eoa` 또는 `Delegated7702` | 고위험 |
 | E17 | 서명 계정에 코드 있음(7702 위임 포함) | 고위험 |
@@ -1276,7 +1281,7 @@ dApp 오류 코드·문구·상위 오류 정화의 정본은 [05](05-browser.md
 | `from`·`address`가 grant 계정이 아님 | `Unauthorized` (4100). 잠김은 오류가 아니라 잠금 해제 창([05] §4.4) |
 | §3.2·§8.1·§9.1 파라미터 위반, T01, T02 | `InvalidParams` (-32602 `Invalid params.`) |
 | 송신 슬롯 사용 중(§3.6) | `TransactionPending` (-32002 `Transaction already pending.`) |
-| §4.4 RPC 확정 거부·해시 불일치 | `BroadcastFailed` (-32603) |
+| §4.4 RPC 확정 거부·해시 불일치 | `BroadcastFailed` (-32603), 자동 재전송을 막는 플래그가 커밋된 것을 본 뒤에만; 보일 수 없으면 tx hash (2026-12-13 A7-11) |
 | 저널 저장 실패(§5.3), 그 밖 내부 오류 | `Internal` (-32603) |
 
 성공 응답: `eth_sendTransaction` → `tx_hash`(`0x` 소문자 64자), 서명 메서드 → 65바이트 서명 hex(§4.2).

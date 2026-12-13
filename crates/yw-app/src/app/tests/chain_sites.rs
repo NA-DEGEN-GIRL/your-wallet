@@ -2659,3 +2659,119 @@ fn a_wrong_pin_with_one_try_left_confirms_its_card() {
         "the warned resubmit confirms that card"
     );
 }
+
+/// 2026-12-13 A7-11 (review F01, spec/03 §4.4, spec/05 §5): a dApp hears -32603
+/// `BroadcastFailed` for a refused transaction only once a journal answer shows its
+/// `manual_resend` flag committed, so no "not sent" goes out for bytes a restart could still
+/// send. A journal error or a lock before that answers the hash (the transaction may still go
+/// out), and a refusal that comes while locked is answered with the hash at once.
+#[test]
+fn a_dapp_hears_not_sent_only_once_the_flag_is_committed() {
+    use yw_core::journal::evm::{EvmRecord, FLAG_MANUAL_RESEND, Role};
+    use yw_engine::events::{JournalView, KeyOutcome, KeyResult, RpcEvent, UiEvent};
+    use yw_engine::flow::evm::track::BroadcastOutcome;
+    use yw_engine::wallet::app_browser::SignWaiter;
+    let mut app = app(true);
+    let (events, frames, conn) = recorded(&mut app);
+    let core = core(&app);
+    core.upsert_grant(evm_grant());
+    app.mode = yw_engine::wallet::AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    // Any page request serves as the reply handle a broadcast answers on; made before the
+    // journal answers below sync the dispatcher.
+    let mut replies = (1..=4)
+        .map(|n| queued_sol_tx(&app, &events, conn, n).reply)
+        .collect::<Vec<_>>()
+        .into_iter();
+    let record = |hash: u8, flags: u8| {
+        let mut record = EvmRecord::new_signed(
+            4,
+            yw_core::evm::address::parse_address("0xFE3B557E8Fb62b89F4916B721be55cEb828dBd73")
+                .unwrap(),
+            819,
+            Role::Original,
+            1_790_000_000_000,
+            [0; 32],
+            "https://app.example",
+            "t",
+            yw_core::hex::decode(
+                "02f86e048203338301284d8301d97c828ae094000000000000000000000000000000000000aaaa8402933bc980c080a00f924cb68412c8f1cfd74d9b581c71eeaf94fff6abdde3e5b02ca6b2931dcf47a07dd1c50027c3e31f8b565e25ce68a5072110f61fce5eee81b195dd51273c2f83",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        record.chain_id = yw_core::evm::chain::SEPOLIA;
+        record.tx_hash = [hash; 32];
+        record.flags = flags;
+        record
+    };
+    // A journal answer syncs the dispatcher, which reloads the grants from meta (none here):
+    // the grant is put back after each one, so the answers below are the broadcast's own.
+    let journal = |app: &mut App, outcome: KeyOutcome| {
+        let epoch = app.lock_epoch();
+        app.on_key_result(KeyResult { epoch, outcome });
+        core.upsert_grant(evm_grant());
+    };
+    let view = |records: Vec<EvmRecord>| JournalView {
+        records,
+        room: true,
+        sol_room: true,
+        btc_room: true,
+        ..JournalView::default()
+    };
+    let mut sent = |app: &mut App, hash: u8| {
+        let tx = replies.next().expect("a reply");
+        let ticket = app.push_sign_waiter(SignWaiter::Tx(tx, evm_signer()));
+        app.browser_tx_signed(ticket, Ok([hash; 32]));
+        let at_unix_ms = app.clock.now_unix_ms();
+        app.worker_event(UiEvent::Rpc(RpcEvent::Broadcast {
+            chain_id: yw_core::evm::chain::SEPOLIA,
+            tx_hash: [hash; 32],
+            outcome: BroadcastOutcome::Rejected { known: false },
+            at_unix_ms,
+        }));
+    };
+    let hash_answer = |hash: u8| {
+        Ok(yw_json::Value::String(format!(
+            "0x{}",
+            format!("{hash:02x}").repeat(32)
+        )))
+    };
+    // Refused: nothing yet; a journal answer still without the flag: nothing yet.
+    sent(&mut app, 0x11);
+    assert!(
+        answers(&frames).is_empty(),
+        "held until the flag is committed"
+    );
+    journal(
+        &mut app,
+        KeyOutcome::Journal(Ok(view(vec![record(0x11, 0)]))),
+    );
+    assert!(answers(&frames).is_empty());
+    // The flag committed: "not sent".
+    journal(
+        &mut app,
+        KeyOutcome::Journal(Ok(view(vec![record(0x11, FLAG_MANUAL_RESEND)]))),
+    );
+    assert_eq!(answers(&frames), vec![Err(ProviderError::BroadcastFailed)]);
+    // A journal error before the flag shows: the hash.
+    sent(&mut app, 0x22);
+    assert!(answers(&frames).is_empty());
+    journal(
+        &mut app,
+        KeyOutcome::Journal(Err(yw_core::error::VaultError::Storage(
+            yw_core::error::StorageError::TooLarge,
+        ))),
+    );
+    assert_eq!(answers(&frames), vec![hash_answer(0x22)]);
+    // A lock before the flag shows: the hash.
+    sent(&mut app, 0x33);
+    assert!(answers(&frames).is_empty());
+    app.evm_lock();
+    assert_eq!(answers(&frames), vec![hash_answer(0x33)]);
+    // Refused while locked: nothing can be committed now, the hash at once.
+    app.mode = yw_engine::wallet::AppMode::Locked;
+    sent(&mut app, 0x44);
+    assert_eq!(answers(&frames), vec![hash_answer(0x44)]);
+}

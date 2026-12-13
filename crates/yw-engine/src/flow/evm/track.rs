@@ -41,6 +41,12 @@ pub enum BroadcastOutcome {
 }
 
 impl BroadcastOutcome {
+    /// What a dApp is answered when whether the bytes are or will be sent cannot be told
+    /// (2026-12-13 A7-11, review F01, spec/03 §4.4): the hash, as for a timed-out broadcast. A
+    /// held "not sent" whose no-resend flag cannot be shown committed (a journal error, a lock)
+    /// gets it: the transaction may still go out.
+    pub const UNCERTAIN: Self = Self::Unconfirmed { known: false };
+
     /// The journal transition of this outcome: a definite refusal (unknown to the node) and a
     /// chain mismatch persist `manual_resend` so no automatic re-broadcast follows the failure
     /// the dApp was told about — not even after a restart.
@@ -75,6 +81,19 @@ impl BroadcastOutcome {
         matches!(
             self,
             Self::Unconfirmed { known: false } | Self::ChainUnverified
+        )
+    }
+
+    /// Whether this outcome of a broadcast stops every automatic re-broadcast of the same bytes
+    /// (2026-12-13 A7-11, review F02, spec/03 §4.4, §5.4-3): the outcomes whose dApp answer is
+    /// `BroadcastFailed` and whose journal transition sets `manual_resend` or
+    /// `rpc_hash_mismatch`. The RPC worker stops the hash the moment it sees one, before any
+    /// later job runs.
+    #[must_use]
+    pub const fn stops_resend(self) -> bool {
+        matches!(
+            self,
+            Self::HashMismatch | Self::Rejected { known: false } | Self::ChainMismatch
         )
     }
 
@@ -237,6 +256,13 @@ fn receipts(
     Ok(false)
 }
 
+/// Whether the worker still lets an automatic re-broadcast send these bytes (2026-12-13 A7-11,
+/// review F02, spec/03 §5.4-3): asked right before `eth_sendRawTransaction`, after the round's
+/// own checks. A round reads a snapshot of the journal taken when it was queued; a refusal the
+/// worker saw since then, or a user's `폐기`, is only in the worker's stop set
+/// (`workers::rpc::RpcWorker`), which this asks. `false` sends nothing this round.
+pub type MaySend<'a> = &'a dyn Fn(&[u8; 32]) -> bool;
+
 fn rebroadcast(
     client: &RpcClient<'_>,
     url: &HttpsUrl,
@@ -244,6 +270,7 @@ fn rebroadcast(
     latest: &EvmRecord,
     now: u64,
     result: &mut TrackResult,
+    may_send: MaySend<'_>,
 ) -> Result<(), RpcFailure> {
     let known = rpc::transaction_known(client, url, &latest.tx_hash)?;
     if known {
@@ -265,6 +292,12 @@ fn rebroadcast(
     // `eth_sendRawTransaction` (a transport failure ends the round; the next one retries).
     if let ChainCheck::Mismatch(kind) = check_once(client, url, chain)? {
         result.chain_mismatch = Some(kind);
+        return Ok(());
+    }
+    // 2026-12-13 A7-11 (review F02): the worker's stop set, asked last, right before the send.
+    // Before, only the snapshot's flags were read, so a round queued before a refusal (the first
+    // broadcast still running) or before a `폐기` sent the bytes again.
+    if !may_send(&latest.tx_hash) {
         return Ok(());
     }
     result.rebroadcast = true;
@@ -294,6 +327,7 @@ fn track_inner(
     chain: &ChainInfo,
     input: &TrackInput,
     result: &mut TrackResult,
+    may_send: MaySend<'_>,
 ) -> Result<(), RpcFailure> {
     let now = input.now_unix_ms;
     let members: Vec<&EvmRecord> = input.group.iter().collect();
@@ -342,7 +376,7 @@ fn track_inner(
         && input.allow_rebroadcast
         && let Some(latest) = latest_candidate(&open)
     {
-        rebroadcast(client, url, chain, latest, now, result)?;
+        rebroadcast(client, url, chain, latest, now, result, may_send)?;
     }
     Ok(())
 }
@@ -350,7 +384,7 @@ fn track_inner(
 /// One tracking round for a nonce group (spec/03 §4.5 receipts, final at one confirmation, §5.2
 /// drop rule, §5.4 reconcile with the re-broadcast of the newest candidate at most once per 60 s,
 /// never for `rpc_hash_mismatch` or `manual_resend`, and only after the chain re-check of
-/// `chain`).
+/// `chain`). Every re-broadcast is allowed by the caller ([`track_group_gated`] asks).
 #[must_use]
 pub fn track_group(
     transport: &SharedTransport,
@@ -358,12 +392,25 @@ pub fn track_group(
     chain: &ChainInfo,
     input: &TrackInput,
 ) -> TrackResult {
+    track_group_gated(transport, url, chain, input, &|_| true)
+}
+
+/// [`track_group`] whose re-broadcast first asks `may_send` (2026-12-13 A7-11, review F02: the
+/// RPC worker's stop set).
+#[must_use]
+pub fn track_group_gated(
+    transport: &SharedTransport,
+    url: &HttpsUrl,
+    chain: &ChainInfo,
+    input: &TrackInput,
+    may_send: MaySend<'_>,
+) -> TrackResult {
     let client = RpcClient::new(&**transport);
     let mut result = TrackResult {
         drop_seen_unix_ms: input.drop_seen_unix_ms,
         ..TrackResult::default()
     };
-    if let Err(failure) = track_inner(&client, url, chain, input, &mut result) {
+    if let Err(failure) = track_inner(&client, url, chain, input, &mut result, may_send) {
         result.error = Some(classify(failure));
     }
     result

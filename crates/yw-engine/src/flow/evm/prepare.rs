@@ -40,7 +40,7 @@ use yw_core::lang::Lang;
 use yw_core::vault::EvmKeySource;
 use yw_platform::http::HttpsUrl;
 
-use super::track::{TrackInput, track_group};
+use super::track::{TrackInput, track_group_gated};
 use super::{
     ChainCache, ChainCheck, ChainJob, Clock, Limits, MAX_FACT_LOOKUPS, SharedTransport,
     with_genesis,
@@ -771,13 +771,16 @@ struct Reconciled {
 }
 
 /// Reconciles the open groups of `(chain, account)` before the nonce rule (spec/03 §3.6, §5.4);
-/// a re-broadcast re-checks `chain` first (§1.4) and honours `manual_resend`.
+/// a re-broadcast re-checks `chain` first (§1.4), honours `manual_resend` and, since 2026-12-13
+/// (A7-11, review F02), asks `may_send` (the RPC worker's stop set) right before it sends: the
+/// job's records are a snapshot taken when it was queued.
 fn reconcile_account(
     transport: &SharedTransport,
     url: &HttpsUrl,
     chain: &ChainInfo,
     job: &PrepareJob,
     clock: &dyn Clock,
+    may_send: super::track::MaySend<'_>,
 ) -> Reconciled {
     let mut records = job.records.clone();
     let mut transitions = Vec::new();
@@ -792,7 +795,7 @@ fn reconcile_account(
         .map(|(_, members)| members.into_iter().cloned().collect())
         .collect();
     for group in open {
-        let result = track_group(
+        let result = track_group_gated(
             transport,
             url,
             chain,
@@ -802,6 +805,7 @@ fn reconcile_account(
                 now_unix_ms: clock.now_unix_ms(),
                 allow_rebroadcast: true,
             },
+            may_send,
         );
         mismatch = mismatch.or(result.chain_mismatch);
         for transition in result.transitions {
@@ -967,18 +971,34 @@ fn finish(
 }
 
 /// The preparation pipeline of spec/03 §3.7 steps 3–10. `on_simulating(since_ms)` is called right
-/// before `eth_simulateV1` (spec/04 §3.5 `Preparing(Simulating)`).
+/// before `eth_simulateV1` (spec/04 §3.5 `Preparing(Simulating)`). Every re-broadcast of the
+/// step-4 reconcile is allowed ([`prepare_gated`] asks).
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the spec/03 §3.7 steps in order, each with its failure rule"
-)]
 pub fn prepare(
     transport: &SharedTransport,
     cache: &mut ChainCache,
     job: &PrepareJob,
     clock: &dyn Clock,
     on_simulating: &dyn Fn(u64),
+) -> PrepareResult {
+    prepare_gated(transport, cache, job, clock, on_simulating, &|_| true)
+}
+
+/// [`prepare`] whose step-4 reconcile asks `may_send` before each re-broadcast (2026-12-13
+/// A7-11, review F02: the RPC worker's stop set; before, the reconcile re-sent from the job's
+/// snapshot alone).
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the spec/03 §3.7 steps in order, each with its failure rule"
+)]
+pub fn prepare_gated(
+    transport: &SharedTransport,
+    cache: &mut ChainCache,
+    job: &PrepareJob,
+    clock: &dyn Clock,
+    on_simulating: &dyn Fn(u64),
+    may_send: super::track::MaySend<'_>,
 ) -> PrepareResult {
     let lang = job.lang;
     let client = RpcClient::new(&**transport);
@@ -1030,7 +1050,7 @@ pub fn prepare(
         Ok(code) => facts.account_code = CodeKind::from_code(&code),
         Err(failure) => return fail(result, PrepareFailure::rpc(lang)(failure)),
     }
-    let reconciled = reconcile_account(transport, url, &chain, job, clock);
+    let reconciled = reconcile_account(transport, url, &chain, job, clock, may_send);
     result.transitions = reconciled.transitions;
     if let Some(kind) = reconciled.mismatch {
         let check = ChainCheck::Mismatch(kind);

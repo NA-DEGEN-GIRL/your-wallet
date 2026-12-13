@@ -2111,3 +2111,100 @@ fn c15_sim_digest_binds_the_transaction() {
     );
     assert_ne!(a.binding(), b.binding());
 }
+
+/// One `approve(spender, value)` on `to` whose simulation (the lying RPC of review F3) answers a
+/// 4-topic `Approval` log: the logs read it as an NFT approval of token id `value`.
+fn nft_read_approve(to: Address, spender: Address, value: U256) -> Fallible<ApprovalDraft> {
+    let approve = tx(
+        to,
+        0,
+        encode_call(
+            SEL_APPROVE,
+            &[AbiValue::Address(spender), AbiValue::Uint(value)],
+        ),
+    );
+    let nft_log = log(
+        to,
+        vec![
+            TOPIC_APPROVAL,
+            pad_address(&USER),
+            pad_address(&spender),
+            word(value),
+        ],
+        Vec::new(),
+    );
+    try_request(
+        &sepolia(),
+        &approve,
+        &ok(vec![nft_log]),
+        site()?,
+        &facts(),
+        Vec::new(),
+    )
+}
+
+/// 2026-12-13 A7-11 (review F3, spec/03 §10.2 E13/E14, R4): the simulation's reading of
+/// `approve` as an NFT approval never lowers it. A value of 2^128 or more (the type maximum
+/// included) is E14 (high, checkbox and hold) whatever the logs say, with the token reading as
+/// its cause line; on a registered ERC-20 token the NFT reading is E13 and the token reading is
+/// judged as any token approval. Below 2^128 on another contract, and for an NFT revocation,
+/// the NFT reading stands (E20) as before.
+#[test]
+fn f3_a_lying_rpc_cannot_lower_an_unlimited_approve() -> Fallible<()> {
+    let two_128 = {
+        let mut bytes = [0_u8; 32];
+        bytes[15] = 1;
+        U256::from_be_bytes(bytes)
+    };
+    let nft_unlimited = risk::text::NFT_READING_UNLIMITED.get(yw_core::lang::Lang::Ko);
+    for value in [U256::MAX, two_128] {
+        let draft = nft_read_approve(TOKEN, SPENDER, value)?;
+        let labels = labels_of(&draft);
+        assert!(has(&labels, "E14"), "{labels:?}");
+        assert!(
+            has(&labels, "E20"),
+            "the NFT reading is still shown: {labels:?}"
+        );
+        let e14 = rule_text(&draft, risk::E14).ok_or("E14")?;
+        assert!(e14.ends_with(nft_unlimited), "{e14}");
+        assert_eq!(
+            request_risk(&draft.display.warnings),
+            (RiskLevel::High, true)
+        );
+    }
+    // Below 2^128, a plain token id and a revocation: the NFT reading stands.
+    let below = two_128.checked_sub(U256::ONE).ok_or("2^128 - 1")?;
+    for (spender, value) in [
+        (SPENDER, below),
+        (SPENDER, U256::from_u64(7)),
+        (Address::from_bytes([0; 20]), U256::MAX),
+    ] {
+        let draft = nft_read_approve(TOKEN, spender, value)?;
+        let labels = labels_of(&draft);
+        assert!(!has(&labels, "E14"), "{labels:?}");
+        assert!(!has(&labels, "E13"), "{labels:?}");
+    }
+    let finite = nft_read_approve(TOKEN, SPENDER, U256::from_u64(7))?;
+    assert_eq!(
+        request_risk(&finite.display.warnings),
+        (RiskLevel::Caution, false)
+    );
+    // A registered ERC-20 token read as an NFT: E13, and the token reading (E20, or E14).
+    let usdc = sepolia_usdc();
+    let registered = nft_read_approve(usdc, SPENDER, U256::from_u64(1_000))?;
+    let labels = labels_of(&registered);
+    assert!(has(&labels, "E13") && has(&labels, "E20"), "{labels:?}");
+    let e13 = rule_text(&registered, risk::E13).ok_or("E13")?;
+    assert!(
+        e13.ends_with(risk::text::NFT_READING_REGISTERED.get(yw_core::lang::Lang::Ko)),
+        "{e13}"
+    );
+    assert_eq!(
+        request_risk(&registered.display.warnings),
+        (RiskLevel::High, true)
+    );
+    let unlimited = nft_read_approve(usdc, SPENDER, U256::MAX)?;
+    let labels = labels_of(&unlimited);
+    assert!(has(&labels, "E13") && has(&labels, "E14"), "{labels:?}");
+    Ok(())
+}

@@ -653,6 +653,42 @@ pub fn tx_rules(input: &TxRiskInput<'_>) -> Vec<Warning> {
             _ => {}
         }
     }
+    // E13, E14: the token-id reading never lowers an `approve` (2026-12-13 A7-11, review F3,
+    // spec/03 §10.2, R4). Only the simulation's logs turn `approve(address,uint256)` into
+    // `erc721_approve` (E20, Caution); a lying or broken RPC could so show an unlimited token
+    // approval as an NFT approval with no checkbox or hold. Both readings are judged and the
+    // higher level stands: on a registered ERC-20 token the NFT reading contradicts the registry
+    // (E13) and the token reading is judged as any token approval (E14/E20); elsewhere a value
+    // the token reading calls unlimited by its size alone (the type maximum or at least 2^128,
+    // `EFFECTIVELY_UNLIMITED_BITS`; not by a balance, which an NFT contract answers as a count)
+    // is E14 whatever the logs say. Before, the logs' reading alone decided.
+    for call in calls(input.call) {
+        if call.kind() != Some("erc721_approve") {
+            continue;
+        }
+        let (Some(approved), Some(value)) =
+            (arg_address(call, "approved"), arg_uint(call, "token_id"))
+        else {
+            continue;
+        };
+        let granted = !is_zero(&approved) && !value.is_zero();
+        if chain.token(&tx.to).is_some() {
+            warnings.push(warning(
+                lang,
+                E13,
+                Some(text::NFT_READING_REGISTERED.get(lang)),
+            ));
+            if granted {
+                warnings.push(allowance(&value, &U256::MAX, &tx.to));
+            }
+        } else if granted && unlimited_allowance(&value, &U256::MAX, None).is_some() {
+            warnings.push(warning(
+                lang,
+                E14,
+                Some(text::NFT_READING_UNLIMITED.get(lang)),
+            ));
+        }
+    }
     // E17
     match facts.account_code {
         CodeKind::Eoa => {}
