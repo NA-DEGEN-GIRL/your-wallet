@@ -723,20 +723,27 @@ final class RelayTests {
         budget.fit(0);
         budget.release(0);
         check(budget.frames() == 0 && budget.bytes() == 0, "nothing left over");
-        // 2026-12-13 A7-14: the other frame kinds share the places; none is taken past them.
+        // 2026-12-13 A7-14: the other frame kinds are bounded too; 2026-12-14 (A7-14 review) by places of their own,
+        // so messages that fill their bound never crowd out a generation change, a tab's close or a cancel.
         for (int i = 0; i < RelayBudget.FRAMES_MAX; i++) {
-            check(budget.reserveSmall(), "small kind " + i);
+            check(budget.reserve(), "message " + i);
+            budget.fit(10);
         }
-        check(!budget.reserveSmall() && !budget.reserve() && budget.refused() == 4, "no place for any kind");
-        check(budget.bytes() == (long) RelayBudget.SMALL_MAX * RelayBudget.FRAMES_MAX, "their bytes");
+        check(!budget.reserve() && budget.refused() == 3, "the messages' places are used up");
+        for (int i = 0; i < RelayBudget.SMALL_FRAMES_MAX; i++) {
+            check(budget.reserveSmall(), "other kind " + i + " beside a full message bound");
+        }
+        check(!budget.reserveSmall() && budget.refused() == 4, "none is taken past its own places");
+        check(budget.frames() == RelayBudget.FRAMES_MAX && budget.small() == RelayBudget.SMALL_FRAMES_MAX, "apart");
         budget.releaseSmall();
-        check(budget.reserve(), "a message again once one was handled");
-        budget.fit(10);
-        budget.release(10);
-        for (int i = 1; i < RelayBudget.FRAMES_MAX; i++) {
+        check(budget.reserveSmall() && !budget.reserve(), "a place of its own kind again once one was handled");
+        for (int i = 0; i < RelayBudget.FRAMES_MAX; i++) {
+            budget.release(10);
+        }
+        for (int i = 0; i < RelayBudget.SMALL_FRAMES_MAX; i++) {
             budget.releaseSmall();
         }
-        check(budget.frames() == 0 && budget.bytes() == 0, "all kinds given back");
+        check(budget.frames() == 0 && budget.bytes() == 0 && budget.small() == 0, "all kinds given back");
     }
 
     /** A tab relays at most 80 messages at once and 40 a second, and 8 MiB at once and 4 MiB a second. */

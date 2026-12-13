@@ -1262,7 +1262,10 @@ pub fn puk_guard(transport: &mut dyn CardTransport, last_try: bool) -> Result<()
 /// management-key protection or an applet clear while it has one try left unless the user confirmed
 /// it (`last_try`, after seeing [`CardError::PivPinLastTry`]) — the rule the admin PIN and the PUK
 /// already had. Read-only (GET METADATA `80`). Before, those writes sent it unasked: a mistyped PIN
-/// at one try left blocked it.
+/// at one try left blocked it. 2026-12-14 (A7-14 review): also the PIV PIN's change and "PIN 하나로
+/// 통일" with a typed current value, which send the current PIN too. The connect flow's optional
+/// ownership check (`verify_card_pin`) is not guarded: the user asks for it, it writes nothing,
+/// and a wrong value's text carries the tries left (spec/15 §18 133 (7)).
 ///
 /// # Errors
 ///
@@ -1557,7 +1560,8 @@ fn on_serial_any<T>(
 
 /// Changes a PIN or PUK of card `serial` (spec/10 §9.3: `OpenPGP` CHANGE REFERENCE DATA `81` /
 /// `83`, PIV `80` / `81`). A factory value ([`yw_core::yubikey::FACTORY_SECRETS`]) is never set.
-/// The last try of the admin PIN or the PUK needs `last_try` ([`admin_guard`], [`puk_guard`]).
+/// The last try of the admin PIN, the PUK or (2026-12-14 A7-14 review) the PIV PIN needs
+/// `last_try` ([`admin_guard`], [`puk_guard`], [`pin_guard`]).
 ///
 /// # Errors
 ///
@@ -1592,6 +1596,9 @@ pub fn change_card_pin(
             PinTarget::PivPin | PinTarget::PivPuk => {
                 if target == PinTarget::PivPuk {
                     puk_guard(transport, last_try)?;
+                } else {
+                    // 2026-12-14 (A7-14 review): CHANGE REFERENCE sends the current PIV PIN.
+                    pin_guard(transport, last_try)?;
                 }
                 yw_core::yubikey::piv::Piv::open(transport, MODE)?.change_reference(
                     target == PinTarget::PivPuk,
@@ -1799,6 +1806,9 @@ pub struct LastTries {
     pub admin: bool,
     /// The PIV PUK's last try may be spent ([`puk_guard`]).
     pub puk: bool,
+    /// The PIV PIN's last try may be spent ([`pin_guard`]; 2026-12-14 A7-14 review): a typed
+    /// `current` is sent as the PIV PIN.
+    pub piv: bool,
 }
 
 /// "PIN 하나로 통일" of card `serial` (spec/10 §9.3): one `new` value (8 characters, valid for
@@ -1807,7 +1817,8 @@ pub struct LastTries {
 /// `OpenPGP` user PIN. `current` empty = the factory values; otherwise the one current value of
 /// all four (PIV: as the card reports, [`piv_current`]). A factory `new` value is refused before the card is touched (`12345678` would
 /// "change" the factory PUK and admin PIN to themselves and clear the factory-PIN note). The
-/// last tries of the admin PIN and the PUK are checked first (`last_tries`). The first failure
+/// last tries of the admin PIN, the PUK and (2026-12-14, for a typed `current`) the PIV PIN are
+/// checked first (`last_tries`). The first failure
 /// stops the sequence; the report says what changed. An applet the card lacks is skipped.
 /// `applets` are the ones used to identify the card (its record's).
 ///
@@ -1848,6 +1859,15 @@ pub fn set_pins(
             }
             if let Err(error) = puk_guard(transport, last_tries.puk) {
                 report.failed = Some((DefaultsStep::PivPuk, error));
+                return Ok(report);
+            }
+            // 2026-12-14 (A7-14 review): a typed current value goes as the PIV PIN (CHANGE
+            // REFERENCE); on a unified card the PUK holds the same value and cannot rescue it.
+            // An empty one sends only the factory value, which the card says is still set.
+            if !current.is_empty()
+                && let Err(error) = pin_guard(transport, last_tries.piv)
+            {
+                report.failed = Some((DefaultsStep::PivPin, error));
                 return Ok(report);
             }
             match yw_core::yubikey::piv::Piv::open(transport, MODE) {
@@ -3203,6 +3223,38 @@ mod one_tap_tests {
         assert!(super::protect_management_key(&mut source, SERIAL, (b"123456", true)).is_ok());
         assert!(log(&cards).contains(&VERIFY));
         assert_eq!(cards.lock().unwrap()[0].piv_retries, 3);
+        // 2026-12-14 (A7-14 review): the PIV PIN's change and "PIN 하나로 통일" with a typed
+        // current value send the current PIN too: the same rule.
+        cards.lock().unwrap()[0].piv_retries = 1;
+        let unify = super::set_pins(
+            &mut source,
+            SERIAL,
+            (true, true),
+            (b"123456", b"97531086"),
+            super::LastTries::default(),
+        )
+        .unwrap();
+        assert!(unify.done.is_empty());
+        assert_eq!(
+            unify.failed,
+            Some((super::DefaultsStep::PivPin, CardError::PivPinLastTry))
+        );
+        let change = |source: &mut MockSource, last_try| {
+            super::change_card_pin(
+                source,
+                SERIAL,
+                super::PinTarget::PivPin,
+                (b"123456", b"975310"),
+                last_try,
+            )
+        };
+        assert_eq!(
+            change(&mut source, false),
+            Err(CardJobError::Card(CardError::PivPinLastTry))
+        );
+        assert_eq!(cards.lock().unwrap()[0].piv_pin, b"123456");
+        assert!(change(&mut source, true).is_ok());
+        assert_eq!(cards.lock().unwrap()[0].piv_pin, b"975310");
     }
     /// Over NFC every operation that sends a secret to be written (a key import, a new PIN,
     /// PUK or admin PIN, the PIV management key) or erases is refused before any frame; over

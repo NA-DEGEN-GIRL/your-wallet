@@ -17,54 +17,60 @@ import java.util.concurrent.atomic.AtomicLong;
  * bound exact however many Binder threads read at once. Thread-safe; tested by the JVM runner.
  *
  * <p>2026-12-13 (A7-14, spec/15 §7.4, §18 133): every other frame kind from {@code :browser} (counts, tab and
- * generation changes, cancels, bookmarks, pairing links) takes one of the same places and {@link #SMALL_MAX} bytes
- * ({@link #reserveSmall}) until the main thread handled it, so no kind is posted to the main thread unbounded.
- * Before, only a {@code MESSAGE} was counted.
+ * generation changes, cancels, bookmarks, pairing links) takes one of {@link #SMALL_FRAMES_MAX} places of its own
+ * ({@link #reserveSmall}) until the main thread handled it, so no kind is posted to the main thread unbounded. Before,
+ * only a {@code MESSAGE} was counted. 2026-12-14 (A7-14 review): those places are not the messages' (the first version
+ * shared the 64 places and 8 MiB, at 4 096 bytes each), so pages that keep the message bound full can no longer crowd
+ * out a generation change, a tab's close or a cancel, which would leave a departed document's requests waiting.
  */
 final class RelayBudget {
     /** Messages read and not yet handled by the main thread. */
     static final int FRAMES_MAX = 64;
     /** Their bytes (each reserved at {@link RelayFrame#MESSAGE_MAX} until it is read). */
     static final long BYTES_MAX = 8L * 1024 * 1024;
-    /** The most bytes a frame other than {@code MESSAGE} carries (its longest text is a 2 048-unit ASCII link). */
-    static final int SMALL_MAX = 4096;
+    /**
+     * Frames of the other kinds read and not yet handled (2026-12-14 A7-14 review). Each is at most a few KiB (its
+     * longest text is a 2 048-unit ASCII link), so this bounds their copies at about 1 MiB.
+     */
+    static final int SMALL_FRAMES_MAX = 256;
 
     private final AtomicInteger frames = new AtomicInteger();
     private final AtomicLong bytes = new AtomicLong();
+    private final AtomicInteger small = new AtomicInteger();
     private final AtomicInteger refused = new AtomicInteger();
 
     /** Before a message is read: false (and counted) when the bound is used up — drop it unread. */
     boolean reserve() {
-        return reserve(RelayFrame.MESSAGE_MAX);
-    }
-
-    /**
-     * Before any other frame kind is read (2026-12-13 A7-14): false (and counted) when the bound is used up — drop it
-     * unread. Given back with {@link #releaseSmall}.
-     */
-    boolean reserveSmall() {
-        return reserve(SMALL_MAX);
-    }
-
-    /** The main thread handled a frame taken by {@link #reserveSmall}. */
-    void releaseSmall() {
-        bytes.addAndGet(-SMALL_MAX);
-        frames.decrementAndGet();
-    }
-
-    private boolean reserve(int most) {
         if (frames.incrementAndGet() > FRAMES_MAX) {
             frames.decrementAndGet();
             refused.incrementAndGet();
             return false;
         }
-        if (bytes.addAndGet(most) > BYTES_MAX) {
-            bytes.addAndGet(-most);
+        if (bytes.addAndGet(RelayFrame.MESSAGE_MAX) > BYTES_MAX) {
+            bytes.addAndGet(-RelayFrame.MESSAGE_MAX);
             frames.decrementAndGet();
             refused.incrementAndGet();
             return false;
         }
         return true;
+    }
+
+    /**
+     * Before any other frame kind is read (2026-12-13 A7-14): false (and counted) when its own bound is used up — drop
+     * it unread. Given back with {@link #releaseSmall}.
+     */
+    boolean reserveSmall() {
+        if (small.incrementAndGet() > SMALL_FRAMES_MAX) {
+            small.decrementAndGet();
+            refused.incrementAndGet();
+            return false;
+        }
+        return true;
+    }
+
+    /** The main thread handled a frame taken by {@link #reserveSmall}. */
+    void releaseSmall() {
+        small.decrementAndGet();
     }
 
     /** After the read: the reservation becomes the text's {@code length} (0 for a frame that was not read whole). */
@@ -80,6 +86,10 @@ final class RelayBudget {
 
     int frames() {
         return frames.get();
+    }
+
+    int small() {
+        return small.get();
     }
 
     long bytes() {

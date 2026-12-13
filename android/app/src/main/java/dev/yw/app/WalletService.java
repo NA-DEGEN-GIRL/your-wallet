@@ -135,6 +135,7 @@ public final class WalletService extends Service {
             if (code != RelayFrame.MESSAGE) {
                 // 2026-12-13 A7-14 (spec/15 §7.4, §18 133): every kind within the budget too, read only after its
                 // place was taken and given back when the main thread handled it; before, these were posted unbounded.
+                // 2026-12-14 (A7-14 review): places of their own, so page messages cannot crowd them out.
                 if (!RELAY.budget.reserveSmall()) {
                     return true;
                 }

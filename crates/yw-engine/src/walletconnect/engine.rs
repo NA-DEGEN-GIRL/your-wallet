@@ -1470,6 +1470,14 @@ impl Engine {
             out
         } else {
             session.accounts.retain(|a| next.accounts.contains(a));
+            if session.accounts.is_empty() {
+                // 2026-12-14 (A7-14 review): every account it named left (the grant's accounts were
+                // replaced): a session with none is no state the store reads back, so the narrowing to
+                // nothing is a disconnect (`wc_sessionDelete` if it can be built, the session gone
+                // either way). Before, the session was kept with no account and vanished silently at
+                // the next start.
+                return self.disconnect(topic, now);
+            }
             vec![Out::Notice(Notice::NotSent), Out::SessionsChanged]
         }
     }

@@ -606,8 +606,11 @@ pub mod text {
         UNCONFIRMED(1) = "dApp이 WalletConnect 연결을 확인하지 않아 세션을 끊었습니다(dApp 창이 닫혔을 수 있습니다). 필요하면 {0}"
             / "The dApp did not confirm the WalletConnect connection, so the session was disconnected (the dApp window may have closed). If needed: {0}";
         // 2026-12-13 A7-14 (spec/13 §3.3): a message the system random source left unbuilt.
-        NOT_SENT = "WalletConnect 메시지를 보내지 못했습니다: 시스템 난수를 얻지 못해 암호화할 수 없었습니다. 그 메시지가 알릴 변경(연결 연장·네트워크 추가)은 하지 않았습니다."
-            / "A WalletConnect message was not sent: the system random source failed, so it could not be encrypted. The change it would have announced (a longer connection, a new network) was not made.";
+        // 2026-12-14 (A7-14 review): true of every such message (an answer or event changes
+        // nothing; a disconnect or a removed account or network holds here); before, it said only
+        // that the change it would have announced was not made.
+        NOT_SENT = "WalletConnect 메시지를 dApp에 보내지 못했습니다: 시스템 난수를 얻지 못해 암호화할 수 없었습니다. 알리려던 것이 연결 연장이나 네트워크 추가였다면 하지 않았고, 연결 끊기나 계정·네트워크 제외였다면 dApp에 알리지 못한 채 이 지갑에는 적용했습니다."
+            / "A WalletConnect message could not be sent to the dApp: the system random source failed, so it could not be encrypted. If it announced a longer connection or a new network, that was not made; if it announced a disconnect or a removed account or network, that holds here though the dApp was not told.";
         PAIR_NO_PROJECT = "먼저 Reown Project ID를 저장하세요 (연결된 사이트 → WalletConnect)."
             / "Save a Reown Project ID first (Connected sites → WalletConnect).";
         PAIR_LOCKED = "지갑 잠금을 해제한 뒤 다시 시도하세요." / "Unlock the wallet, then try again.";

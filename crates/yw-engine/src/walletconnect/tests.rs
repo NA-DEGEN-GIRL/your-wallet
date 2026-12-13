@@ -544,6 +544,27 @@ fn a_message_that_cannot_be_built_commits_nothing() {
     assert!(outs.contains(&Out::Notice(Notice::NotSent)));
     assert!(outs.contains(&Out::Ended(topic)));
     assert!(engine.session(&topic).is_none());
+
+    // 2026-12-14 (A7-14 review): an account update that cannot be built keeps only the accounts
+    // still listed (none added); when none is left (the accounts were swapped) the session ends
+    // as a disconnect, never kept with no account.
+    let key = [0xb3_u8; 32];
+    let _ = engine.pair(&pairing_uri(&key, None), now);
+    let view = proposed(&propose_on(&mut engine, &key, 3, personal, "[]", now)).unwrap();
+    let other = yw_core::evm::address::Address::from_bytes([4; 20]);
+    let third = yw_core::evm::address::Address::from_bytes([5; 20]);
+    let outs = engine.approve(&view.session_topic, vec![account, other], now);
+    assert!(outs.contains(&Out::SessionsChanged));
+    let topic = view.session_topic;
+    fail(true);
+    let outs = engine.update(&topic, Some(vec![other, third]), None, now);
+    assert!(outs.contains(&Out::Notice(Notice::NotSent)));
+    assert_eq!(engine.session(&topic).unwrap().accounts, vec![other]);
+    let outs = engine.update(&topic, Some(vec![account]), None, now);
+    fail(false);
+    assert!(outs.contains(&Out::Notice(Notice::NotSent)));
+    assert!(outs.contains(&Out::Ended(topic)));
+    assert!(engine.session(&topic).is_none());
 }
 
 /// 2026-12-13 (A7-14, codex-rng F-04): relay call ids count up from the SDK's time shape, wrap

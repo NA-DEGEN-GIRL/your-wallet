@@ -100,8 +100,8 @@ pub enum YkJob {
         old: Zeroizing<Vec<u8>>,
         /// New value.
         new: Zeroizing<Vec<u8>>,
-        /// The user confirmed spending the last try of the admin PIN or the PUK (whichever is
-        /// changed; spec/10 §9.1).
+        /// The user confirmed spending the last try of the admin PIN, the PUK or (2026-12-14
+        /// A7-14 review) the PIV PIN, whichever is changed (spec/10 §9.1).
         last_try: bool,
     },
     /// Identify the one inserted card (read-only; more than one is refused) for the
@@ -132,7 +132,8 @@ pub enum YkJob {
         current: Zeroizing<Vec<u8>>,
         /// The new value (8 characters).
         new: Zeroizing<Vec<u8>>,
-        /// The last tries of the admin PIN and the PUK the user confirmed (spec/10 §9.1).
+        /// The last tries of the admin PIN, the PUK and (2026-12-14) the PIV PIN the user
+        /// confirmed (spec/10 §9.1).
         last_tries: LastTries,
     },
     /// Remove a `YubiKey` record after the password (spec/10 §7.5).

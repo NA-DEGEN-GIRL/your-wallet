@@ -1143,9 +1143,13 @@ impl Wallet {
         else {
             return;
         };
-        let admin_last_try = self.yk_take_last_try(serial);
+        // Both guarded last tries (admin PIN, PIV PIN) go with the job; the consents stay until a
+        // job runs past the guards (`yk_settle_last_tries`), so confirming one does not lose the
+        // other (2026-12-14 A7-14 review; before, each was used up by the submit, and a card at
+        // one try of both asked for the two in turn without end).
+        let admin_last_try = self.card.admin_last_try == Some(serial);
         let piv_last_try = piv_pin.as_ref().is_some_and(|pin| !pin.is_empty())
-            && self.yk_take_piv_last_try(serial);
+            && self.card.piv_last_try == Some(serial);
         let lang = self.settings.language;
         let Some(wizard) = self.card.wizard.as_mut() else {
             return;
@@ -1277,14 +1281,15 @@ impl Wallet {
             YkPurpose::SetPins => {
                 let current = next();
                 let new = next();
-                // Both guarded last tries (admin PIN, PUK) go with the job; the consents stay
-                // until a job runs past the guards (`on_yk_pins_set`), so confirming one does
-                // not lose the other.
+                // Every guarded last try (admin PIN, PUK and, since 2026-12-14, the PIV PIN) goes
+                // with the job; the consents stay until a job runs past the guards
+                // (`on_yk_pins_set`), so confirming one does not lose another.
                 let last_tries = self.yk_pin_serial().map_or_else(
                     crate::yubikey::LastTries::default,
                     |serial| crate::yubikey::LastTries {
                         admin: self.card.admin_last_try == Some(serial),
                         puk: self.card.puk_last_try == Some(serial),
+                        piv: self.card.piv_last_try == Some(serial),
                     },
                 );
                 self.yk_pin_job(|serial| YkJob::SetPins {
@@ -1319,7 +1324,9 @@ impl Wallet {
                 let last_try = match target {
                     PinTarget::OpenPgpAdmin => self.yk_take_last_try(serial),
                     PinTarget::PivPuk => self.yk_take_puk_last_try(serial),
-                    PinTarget::OpenPgpUser | PinTarget::PivPin => false,
+                    // 2026-12-14 (A7-14 review): the PIV PIN's change sends the current PIN.
+                    PinTarget::PivPin => self.yk_take_piv_last_try(serial),
+                    PinTarget::OpenPgpUser => false,
                 };
                 self.secret_form(SecretFormOp::Busy(true));
                 self.key(KeyJob::YubiKey(YkJob::ChangePin {
@@ -1596,6 +1603,24 @@ impl Wallet {
         }
     }
 
+    /// An enrolment or a clear of card `serial` ended (`error`: its card failure, `None` for a
+    /// success or any other failure). Those jobs carry two guarded consents (admin PIN, PIV PIN)
+    /// read, not used up, at the submit: a guard's refusal sent nothing, so the consents stay and
+    /// the refused one is added; any other end used or did not need them, and they go
+    /// (2026-12-14 A7-14 review, the `SetPins` rule: confirming one never loses the other).
+    pub(crate) fn yk_settle_last_tries(&mut self, serial: u32, error: Option<CardJobError>) {
+        match error {
+            Some(error) if error.is_admin_last_try() || error.is_piv_pin_last_try() => {
+                self.yk_note_last_try(serial, error);
+            }
+            _ => {
+                self.card.admin_last_try =
+                    self.card.admin_last_try.filter(|other| *other != serial);
+                self.card.piv_last_try = self.card.piv_last_try.filter(|other| *other != serial);
+            }
+        }
+    }
+
     /// Enters step (d): identifies the one inserted card again (it may have been swapped), then
     /// reads its management key state when the plan has PIV (`on_yk_identified`).
     fn yk_enter_credentials(&mut self) {
@@ -1787,12 +1812,16 @@ impl Wallet {
             Ok(report) if report.done.is_empty()
                 && matches!(
                     report.failed,
-                    Some((_, CardError::AdminLastTry | CardError::PukLastTry))
+                    Some((
+                        _,
+                        CardError::AdminLastTry | CardError::PukLastTry | CardError::PivPinLastTry
+                    ))
                 )
         );
         if !guarded {
             self.card.admin_last_try = self.card.admin_last_try.filter(|other| *other != serial);
             self.card.puk_last_try = self.card.puk_last_try.filter(|other| *other != serial);
+            self.card.piv_last_try = self.card.piv_last_try.filter(|other| *other != serial);
         }
         let report = match result {
             Ok(report) if !report.done.is_empty() || report.failed.is_none() => report,
@@ -2091,15 +2120,18 @@ impl Wallet {
                 }
             }
         }
-        if let (Err(YubiKeyJobError::Card(error)), Some(serial)) = (
-            result,
-            self.card
-                .wizard
-                .as_ref()
-                .and_then(|wizard| wizard.card)
-                .map(|card| card.serial),
-        ) {
-            self.yk_note_last_try(serial, *error);
+        if let Some(serial) = self
+            .card
+            .wizard
+            .as_ref()
+            .and_then(|wizard| wizard.card)
+            .map(|card| card.serial)
+        {
+            let error = match result {
+                Err(YubiKeyJobError::Card(error)) => Some(*error),
+                _ => None,
+            };
+            self.yk_settle_last_tries(serial, error);
         }
         // The user left the wizard while the card worked (`yk_leaving` keeps a running flow): the
         // flow ends now and the key worker wipes the held words (and a connect password); the
