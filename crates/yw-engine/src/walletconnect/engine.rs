@@ -230,6 +230,10 @@ pub enum Notice {
     SettleRefused,
     /// The dApp never confirmed a session ([`SETTLE_ACK_S`]); it was disconnected.
     Unconfirmed,
+    /// A message of ours could not be built ([`NotSent`]): nothing of it went out, and what it
+    /// would have granted (a session, a chain, a longer expiry) was not committed (2026-12-13
+    /// A7-14, spec/13 §3.3).
+    NotSent,
 }
 
 /// Engine output.
@@ -377,18 +381,38 @@ pub fn wallet_metadata() -> Value {
     ])
 }
 
-fn random_bytes<const N: usize>() -> Option<[u8; N]> {
+/// A message of ours could not be built: the system random source failed (its IV or id), or the
+/// topic has no key. Nothing of it was sent (2026-12-13 A7-14, spec/13 §3.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotSent;
+
+#[cfg(test)]
+thread_local! {
+    /// Test builds only: every draw of [`random_bytes`] fails while set (2026-12-13 A7-14).
+    pub(super) static FAIL_RANDOM: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+fn random_bytes<const N: usize>() -> Result<[u8; N], NotSent> {
+    #[cfg(test)]
+    if FAIL_RANDOM.with(core::cell::Cell::get) {
+        return Err(NotSent);
+    }
     let mut out = [0_u8; N];
-    yw_core::entropy::fill_random(&mut out).ok()?;
-    Some(out)
+    yw_core::entropy::fill_random(&mut out).map_err(|_| NotSent)?;
+    Ok(out)
 }
 
 /// A JSON-RPC id: Unix ms × 1000 + 3 random digits (the SDK's `payloadId` shape, ≤ 2^53).
+/// 2026-12-13 (A7-14, codex-rng F-04): `None` when the random source fails; before, its digits
+/// were silently `000`.
 #[must_use]
-pub fn new_id(now_ms: u64) -> u64 {
-    let extra = random_bytes::<2>().map_or(0, |b| u64::from(u16::from_le_bytes(b)) % 1_000);
-    now_ms.saturating_mul(1_000).saturating_add(extra)
+pub fn new_id(now_ms: u64) -> Option<u64> {
+    let extra = u64::from(u16::from_le_bytes(random_bytes::<2>().ok()?)) % 1_000;
+    Some(now_ms.saturating_mul(1_000).saturating_add(extra))
 }
+
+/// Our own requests' ids kept to refuse a repeat ([`Engine::fresh_id`]).
+const ISSUED_IDS: usize = 64;
 
 fn error_value(code: i64, message: &str) -> Value {
     json_object(vec![
@@ -552,6 +576,8 @@ pub struct Engine {
     settling: Vec<Settling>,
     /// The latest `now` a caller passed (the clock of [`Self::reject`], which takes none).
     last_now: u64,
+    /// The ids of our latest requests ([`Self::fresh_id`]).
+    issued: VecDeque<u64>,
     /// The wallet's supported chains (registered EVM chains), set by the worker.
     pub supported_chains: Vec<u64>,
 }
@@ -585,8 +611,28 @@ impl Engine {
             cooldowns: Vec::new(),
             settling: Vec::new(),
             last_now: 0,
+            issued: VecDeque::new(),
             supported_chains: Vec::new(),
         }
+    }
+
+    /// The id of a request of ours (2026-12-13 A7-14, codex-rng F-04): [`new_id`], drawn again
+    /// while it equals the id of one of our latest requests or of a settle still waiting for its
+    /// answer, at most four times. `None` when the random source fails or no fresh id came.
+    fn fresh_id(&mut self, now_ms: u64) -> Option<u64> {
+        for _ in 0..4 {
+            let id = new_id(now_ms)?;
+            let live =
+                self.issued.contains(&id) || self.settling.iter().any(|entry| entry.id == Some(id));
+            if !live {
+                if self.issued.len() >= ISSUED_IDS {
+                    self.issued.pop_front();
+                }
+                self.issued.push_back(id);
+                return Some(id);
+            }
+        }
+        None
     }
 
     fn cool_down(&mut self, pairing_topic: [u8; 32]) {
@@ -786,16 +832,46 @@ impl Engine {
             })
     }
 
-    fn publish(&self, topic: [u8; 32], value: &Value, tag: u32, ttl: u32) -> Option<Out> {
-        let key = self.key_of(&topic)?;
+    /// `value` sealed under `key` for `topic`. 2026-12-13 (A7-14, codex-rng F-03): a failed IV
+    /// draw or seal is [`NotSent`]; before, the message was silently left out while the change
+    /// it announced was committed.
+    fn seal(
+        key: &[u8; 32],
+        topic: [u8; 32],
+        value: &Value,
+        tag: u32,
+        ttl: u32,
+    ) -> Result<Out, NotSent> {
         let iv = random_bytes::<12>()?;
-        let message = seal_envelope(&key, &iv, &yw_json::to_vec(value), None)?;
-        Some(Out::Publish(Publish {
+        let message = seal_envelope(key, &iv, &yw_json::to_vec(value), None).ok_or(NotSent)?;
+        Ok(Out::Publish(Publish {
             topic,
             message,
             tag,
             ttl,
         }))
+    }
+
+    /// `value` for `topic` under its key: `Ok(None)` when the topic has no key (gone meanwhile,
+    /// nothing to send to), [`NotSent`] when the message could not be built.
+    fn publish(
+        &self,
+        topic: [u8; 32],
+        value: &Value,
+        tag: u32,
+        ttl: u32,
+    ) -> Result<Option<Out>, NotSent> {
+        match self.key_of(&topic) {
+            Some(key) => Self::seal(&key, topic, value, tag, ttl).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// [`Self::publish`] of a message that commits nothing: one that could not be built is the
+    /// user's [`Notice::NotSent`] (2026-12-13 A7-14).
+    fn send(&self, topic: [u8; 32], value: &Value, tag: u32, ttl: u32) -> Option<Out> {
+        self.publish(topic, value, tag, ttl)
+            .unwrap_or(Some(Out::Notice(Notice::NotSent)))
     }
 
     /// A relay message on `topic` (`message` = base64 envelope).
@@ -868,16 +944,16 @@ impl Engine {
                 } else {
                     Vec::new()
                 };
-                out.extend(self.publish(*topic, &rpc_result(id, Value::Bool(true)), 1115, 30));
+                out.extend(self.send(*topic, &rpc_result(id, Value::Bool(true)), 1115, 30));
                 out
             }
             "wc_pairingPing" => self
-                .publish(*topic, &rpc_result(id, Value::Bool(true)), 1003, 30)
+                .send(*topic, &rpc_result(id, Value::Bool(true)), 1003, 30)
                 .into_iter()
                 .collect(),
             "wc_sessionDelete" if is_session => {
                 let mut out: Vec<Out> = self
-                    .publish(*topic, &rpc_result(id, Value::Bool(true)), 1113, 86_400)
+                    .send(*topic, &rpc_result(id, Value::Bool(true)), 1113, 86_400)
                     .into_iter()
                     .collect();
                 out.extend(self.drop_session(topic));
@@ -887,7 +963,7 @@ impl Engine {
             // unsubscribe the session (its requests would go unheard until a reconnect).
             "wc_pairingDelete" if !is_session => {
                 let out: Vec<Out> = self
-                    .publish(*topic, &rpc_result(id, Value::Bool(true)), 1001, 86_400)
+                    .send(*topic, &rpc_result(id, Value::Bool(true)), 1001, 86_400)
                     .into_iter()
                     .collect();
                 self.pairings.retain(|p| p.topic != *topic);
@@ -899,7 +975,7 @@ impl Engine {
             // back to its proposal (spec/13 §9); unknown methods are ignored the same way.
             // Only the controller (this wallet) may update or extend; events go wallet → dApp.
             "wc_sessionUpdate" | "wc_sessionExtend" | "wc_sessionEvent" if is_session => self
-                .publish(
+                .send(
                     *topic,
                     &rpc_error(id, 3003, "Unauthorized update request"),
                     1105,
@@ -927,7 +1003,7 @@ impl Engine {
         // the dApp alone would otherwise know, and the panel would keep waiting.
         let reject = |engine: &Self, code: i64, message: &str, notice: Notice| -> Vec<Out> {
             let mut out: Vec<Out> = engine
-                .publish(pairing_topic, &rpc_error(id, code, message), 1120, 300)
+                .send(pairing_topic, &rpc_error(id, code, message), 1120, 300)
                 .into_iter()
                 .collect();
             out.push(Out::Notice(notice));
@@ -1148,24 +1224,43 @@ impl Engine {
             ]),
         );
         let topic = session.topic;
+        // 2026-12-13 (A7-14, codex-rng F-03): both messages are built before anything is
+        // committed. One that cannot be built (the random source failed) or a pairing gone
+        // meanwhile (no key to answer on) abandons the approval: no session, no grant, and the
+        // user hears why ([`Notice::NotSent`]). Before, the session was stored first and a
+        // message that could not be built was silently left out.
+        let settle_id = self.fresh_id(now.saturating_mul(1_000));
+        let settle_out = settle_id.ok_or(NotSent).and_then(|settle_id| {
+            Self::seal(
+                &session.sym_key,
+                topic,
+                &rpc_request(settle_id, "wc_sessionSettle", settle),
+                SETTLE_TAG,
+                300,
+            )
+        });
+        let response_out = self.publish(proposal.pairing_topic, &response, 1101, 300);
+        let (settle_id, settle_out, response_out) = match (settle_id, settle_out, response_out) {
+            (Some(settle_id), Ok(settle_out), Ok(Some(response_out))) => {
+                (settle_id, settle_out, response_out)
+            }
+            (_, Err(NotSent), _) | (_, _, Err(NotSent)) | (None, ..) => {
+                let mut out = vec![Out::Notice(Notice::NotSent)];
+                out.extend(self.retire_settled());
+                return out;
+            }
+            (_, _, Ok(None)) => return self.retire_settled(),
+        };
         self.sessions.push(session);
         // Unconfirmed until the dApp answers the settle (or uses the session); its wait starts
         // when the settle actually goes out ([`Self::settle_reachable`]).
-        let settle_id = new_id(now * 1_000);
         self.settling.retain(|entry| entry.topic != topic);
         self.settling.push(Settling {
             topic,
             id: Some(settle_id),
             since: None,
         });
-        let mut out = vec![Out::Subscribe(topic)];
-        out.extend(self.publish(
-            topic,
-            &rpc_request(settle_id, "wc_sessionSettle", settle),
-            SETTLE_TAG,
-            300,
-        ));
-        out.extend(self.publish(proposal.pairing_topic, &response, 1101, 300));
+        let mut out = vec![Out::Subscribe(topic), settle_out, response_out];
         // The pairing made its session: it takes no more proposals and leaves (unsubscribed)
         // once its other pending ones, if any, are answered.
         if let Some(pairing) = self
@@ -1194,7 +1289,7 @@ impl Engine {
             self.cool_down(proposal.pairing_topic);
         }
         let mut out: Vec<Out> = self
-            .publish(
+            .send(
                 proposal.pairing_topic,
                 &rpc_error(proposal.view.id, code, message),
                 1120,
@@ -1233,7 +1328,7 @@ impl Engine {
         };
         let error = |engine: &Self, code: i64, message: &str| -> Vec<Out> {
             engine
-                .publish(topic, &rpc_error(id, code, message), 1109, 300)
+                .send(topic, &rpc_error(id, code, message), 1109, 300)
                 .into_iter()
                 .collect()
         };
@@ -1285,15 +1380,25 @@ impl Engine {
             Ok(result) => rpc_result(id, result),
             Err((code, message)) => rpc_error(id, code, &message),
         };
-        self.publish(*topic, &value, 1109, 300)
-            .into_iter()
-            .collect()
+        self.send(*topic, &value, 1109, 300).into_iter().collect()
+    }
+
+    /// A request of ours on `topic`: a fresh id ([`Self::fresh_id`]) and the sealed message
+    /// (`Ok(None)`: the topic has no key).
+    fn request(
+        &mut self,
+        topic: [u8; 32],
+        (method, params): (&str, Value),
+        (tag, ttl): (u32, u32),
+        now_ms: u64,
+    ) -> Result<Option<Out>, NotSent> {
+        let id = self.fresh_id(now_ms).ok_or(NotSent)?;
+        self.publish(topic, &rpc_request(id, method, params), tag, ttl)
     }
 
     /// `wc_sessionEvent` (`chainChanged` data = the chain id number; `accountsChanged` data = the
     /// CAIP-10 accounts of the chain).
-    #[must_use]
-    pub fn emit(&self, topic: &[u8; 32], name: &str, chain_id: u64, now_ms: u64) -> Vec<Out> {
+    pub fn emit(&mut self, topic: &[u8; 32], name: &str, chain_id: u64, now_ms: u64) -> Vec<Out> {
         let Some(session) = self.session(topic) else {
             return Vec::new();
         };
@@ -1320,17 +1425,16 @@ impl Engine {
             ),
             ("chainId", json_str(&chain_caip2(chain_id))),
         ]);
-        self.publish(
-            *topic,
-            &rpc_request(new_id(now_ms), "wc_sessionEvent", params),
-            1110,
-            300,
-        )
-        .into_iter()
-        .collect()
+        self.request(*topic, ("wc_sessionEvent", params), (1110, 300), now_ms)
+            .unwrap_or(Some(Out::Notice(Notice::NotSent)))
+            .into_iter()
+            .collect()
     }
 
-    /// `wc_sessionUpdate` with new accounts and/or chains.
+    /// `wc_sessionUpdate` with new accounts and/or chains. 2026-12-13 (A7-14, codex-rng F-03):
+    /// the session takes them only once the update is built; when it cannot be (the random
+    /// source failed) no chain or account is added, an account no longer listed still leaves
+    /// (the narrowing holds without the dApp's word), and the user hears why.
     pub fn update(
         &mut self,
         topic: &[u8; 32],
@@ -1338,32 +1442,53 @@ impl Engine {
         add_chain: Option<u64>,
         now: u64,
     ) -> Vec<Out> {
-        let Some(session) = self.sessions.iter_mut().find(|s| s.topic == *topic) else {
+        let Some(mut next) = self.session(topic).cloned() else {
             return Vec::new();
         };
         if let Some(accounts) = accounts.filter(|a| !a.is_empty()) {
-            session.accounts = accounts;
+            next.accounts = accounts;
         }
         if let Some(chain) = add_chain
-            && !session.chains.contains(&chain)
+            && !next.chains.contains(&chain)
         {
-            session.chains.push(chain);
+            next.chains.push(chain);
         }
-        self.send_update(topic, now)
+        let params = json_object(vec![("namespaces", next.namespaces())]);
+        let sent = self.request(
+            *topic,
+            ("wc_sessionUpdate", params),
+            (1104, 86_400),
+            now.saturating_mul(1_000),
+        );
+        let Some(session) = self.sessions.iter_mut().find(|s| s.topic == *topic) else {
+            return Vec::new();
+        };
+        if let Ok(sent) = sent {
+            *session = next;
+            let mut out: Vec<Out> = sent.into_iter().collect();
+            out.push(Out::SessionsChanged);
+            out
+        } else {
+            session.accounts.retain(|a| next.accounts.contains(a));
+            vec![Out::Notice(Notice::NotSent), Out::SessionsChanged]
+        }
     }
 
-    fn send_update(&self, topic: &[u8; 32], now: u64) -> Vec<Out> {
+    /// `wc_sessionUpdate` of a narrowing already made (chains removed): it holds whether or not
+    /// the update could be built.
+    fn send_update(&mut self, topic: &[u8; 32], now: u64) -> Vec<Out> {
         let Some(session) = self.session(topic) else {
             return Vec::new();
         };
         let params = json_object(vec![("namespaces", session.namespaces())]);
         let mut out: Vec<Out> = self
-            .publish(
+            .request(
                 *topic,
-                &rpc_request(new_id(now * 1_000), "wc_sessionUpdate", params),
-                1104,
-                86_400,
+                ("wc_sessionUpdate", params),
+                (1104, 86_400),
+                now.saturating_mul(1_000),
             )
+            .unwrap_or(Some(Out::Notice(Notice::NotSent)))
             .into_iter()
             .collect();
         out.push(Out::SessionsChanged);
@@ -1395,27 +1520,35 @@ impl Engine {
         out
     }
 
-    /// `wc_sessionExtend` to now + 7 days.
+    /// `wc_sessionExtend` to now + 7 days. 2026-12-13 (A7-14, codex-rng F-03): the new expiry is
+    /// kept only once the extend is built; before, it was kept even when the message was not.
     pub fn extend(&mut self, topic: &[u8; 32], now: u64) -> Vec<Out> {
-        let Some(session) = self.sessions.iter_mut().find(|s| s.topic == *topic) else {
+        if self.session(topic).is_none() {
             return Vec::new();
-        };
-        session.expiry = now + SESSION_TTL_S;
-        let params = json_object(vec![("expiry", json_u64(session.expiry))]);
-        let mut out: Vec<Out> = self
-            .publish(
-                *topic,
-                &rpc_request(new_id(now * 1_000), "wc_sessionExtend", params),
-                1106,
-                86_400,
-            )
-            .into_iter()
-            .collect();
-        out.push(Out::SessionsChanged);
-        out
+        }
+        let expiry = now + SESSION_TTL_S;
+        let params = json_object(vec![("expiry", json_u64(expiry))]);
+        let sent = self.request(
+            *topic,
+            ("wc_sessionExtend", params),
+            (1106, 86_400),
+            now.saturating_mul(1_000),
+        );
+        match sent {
+            Ok(sent) => {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.topic == *topic) {
+                    session.expiry = expiry;
+                }
+                let mut out: Vec<Out> = sent.into_iter().collect();
+                out.push(Out::SessionsChanged);
+                out
+            }
+            Err(NotSent) => vec![Out::Notice(Notice::NotSent)],
+        }
     }
 
-    /// Our disconnect: `wc_sessionDelete` (6000 user disconnected), then the session is dropped.
+    /// Our disconnect: `wc_sessionDelete` (6000 user disconnected), then the session is dropped
+    /// (also when the delete could not be built: the session ends here whatever the dApp hears).
     pub fn disconnect(&mut self, topic: &[u8; 32], now: u64) -> Vec<Out> {
         if self.session(topic).is_none() {
             return Vec::new();
@@ -1425,18 +1558,18 @@ impl Engine {
             ("message", json_str("User disconnected.")),
         ]);
         let mut out: Vec<Out> = self
-            .publish(
+            .request(
                 *topic,
-                &rpc_request(new_id(now * 1_000), "wc_sessionDelete", params),
-                1112,
-                86_400,
+                ("wc_sessionDelete", params),
+                (1112, 86_400),
+                now.saturating_mul(1_000),
             )
+            .unwrap_or(Some(Out::Notice(Notice::NotSent)))
             .into_iter()
             .collect();
         out.extend(self.drop_session(topic));
         out
     }
-
     fn drop_session(&mut self, topic: &[u8; 32]) -> Vec<Out> {
         self.settling.retain(|entry| entry.topic != *topic);
         let before = self.sessions.len();

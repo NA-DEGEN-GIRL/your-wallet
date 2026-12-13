@@ -462,6 +462,9 @@ pub struct CardUi {
     pub admin_last_try: Option<u32>,
     /// The same for the PIV PUK (`PukLastTry`).
     pub puk_last_try: Option<u32>,
+    /// The same for the PIV PIN of an enrolment, the management-key protection and an applet
+    /// clear (`PivPinLastTry`; 2026-12-13 A7-14).
+    pub piv_last_try: Option<u32>,
     /// A card signing was refused because the card still uses factory PINs: the main window
     /// shows "PIN 설정" for it (spec/10 §9.3).
     pub pin_needed: Option<u32>,
@@ -502,6 +505,7 @@ impl CardUi {
         self.manage = None;
         self.admin_last_try = None;
         self.puk_last_try = None;
+        self.piv_last_try = None;
         self.pin_needed = None;
         self.list_changed.clear();
         self.list_protected.clear();

@@ -864,6 +864,8 @@ pub struct EnrolSecrets<'a> {
     pub piv_pin: &'a [u8],
     /// The user confirmed spending the admin PIN's last try ([`admin_guard`]).
     pub admin_last_try: bool,
+    /// The user confirmed spending the PIV PIN's last try ([`pin_guard`]; 2026-12-13 A7-14).
+    pub piv_last_try: bool,
     /// The user saw the keys already in the planned slots ([`occupied_serial`]) and confirmed
     /// that they are destroyed (`enrol::EnrolAuth::overwrite`).
     pub overwrite: bool,
@@ -1088,6 +1090,17 @@ impl CardJobError {
         matches!(self, Self::Card(CardError::PukLastTry))
     }
 
+    /// The job was refused because the PIV PIN has one try left and the user did not confirm
+    /// spending it (nothing was sent; 2026-12-13 A7-14).
+    #[must_use]
+    pub const fn is_piv_pin_last_try(self) -> bool {
+        matches!(
+            self,
+            Self::Card(CardError::PivPinLastTry)
+                | Self::Enrol(EnrolError::Card(CardError::PivPinLastTry))
+        )
+    }
+
     /// The text of this failure of an operation that sent `kind` ([`PinKind::error_text`]).
     #[must_use]
     pub fn text_for(self, lang: Lang, kind: PinKind) -> String {
@@ -1245,6 +1258,27 @@ pub fn puk_guard(transport: &mut dyn CardTransport, last_try: bool) -> Result<()
     }
 }
 
+/// spec/10 §9.1 (2026-12-13 A7-14, fable F7): the PIV PIN is not sent by an enrolment, the
+/// management-key protection or an applet clear while it has one try left unless the user confirmed
+/// it (`last_try`, after seeing [`CardError::PivPinLastTry`]) — the rule the admin PIN and the PUK
+/// already had. Read-only (GET METADATA `80`). Before, those writes sent it unasked: a mistyped PIN
+/// at one try left blocked it.
+///
+/// # Errors
+///
+/// [`CardError::PivPinLastTry`].
+pub fn pin_guard(transport: &mut dyn CardTransport, last_try: bool) -> Result<(), CardError> {
+    if last_try {
+        return Ok(());
+    }
+    match yw_core::yubikey::piv::Piv::open(transport, MODE)
+        .and_then(|mut session| session.pin_metadata())
+    {
+        Ok((_, 1)) => Err(CardError::PivPinLastTry),
+        _ => Ok(()),
+    }
+}
+
 /// The applets a plan uses.
 fn plan_applets(slots: &[PlannedSlot]) -> (bool, bool) {
     (
@@ -1281,6 +1315,9 @@ pub fn enrol_card_serial(
         &mut |transport, cipher| {
             if applets.0 && !secrets.admin_pin.is_empty() {
                 admin_guard(transport, secrets.admin_last_try)?;
+            }
+            if applets.1 && !secrets.piv_pin.is_empty() {
+                pin_guard(transport, secrets.piv_last_try)?;
             }
             let auth = EnrolAuth {
                 admin_pin: secrets.admin_pin,
@@ -1606,7 +1643,7 @@ pub fn probe_management(
 pub fn protect_management_key(
     source: &mut dyn CardSource,
     serial: u32,
-    pin: &[u8],
+    (pin, last_try): (&[u8], bool),
 ) -> Result<(), CardJobError> {
     let challenge = fresh_challenge()?;
     on_serial(
@@ -1615,6 +1652,7 @@ pub fn protect_management_key(
         (false, true),
         Reach::Contact,
         &mut |transport, cipher| {
+            pin_guard(transport, last_try)?;
             yw_core::yubikey::piv::Piv::open(transport, MODE)?
                 .protect_management_key(pin, cipher, &challenge)
         },
@@ -2075,7 +2113,7 @@ pub fn clear_card(
     record: &HwKeyRecord,
     plan: yw_core::yubikey::manage::ClearPlan,
     (admin_pin, last_try): (&[u8], bool),
-    piv_pin: &[u8],
+    (piv_pin, piv_last_try): (&[u8], bool),
 ) -> Result<yw_core::yubikey::manage::ClearReport, CardJobError> {
     let challenge = fresh_challenge()?;
     on_serial_enrol(
@@ -2086,6 +2124,9 @@ pub fn clear_card(
         &mut |transport, cipher| {
             if !admin_pin.is_empty() {
                 admin_guard(transport, last_try)?;
+            }
+            if !piv_pin.is_empty() {
+                pin_guard(transport, piv_last_try)?;
             }
             let auth = yw_core::yubikey::manage::ClearAuth {
                 admin_pin,
@@ -2684,6 +2725,7 @@ mod one_tap_tests {
                 management_key: &yw_core::yubikey::piv::DEFAULT_MANAGEMENT_KEY,
                 piv_pin: b"",
                 admin_last_try: false,
+                piv_last_try: false,
                 overwrite: false,
             },
         )
@@ -3110,6 +3152,58 @@ mod one_tap_tests {
         assert_eq!(stop.reason(), Some("lock"));
     }
 
+    /// 2026-12-13 (A7-14, fable F7, spec/10 §9.1): an enrolment, the management-key protection
+    /// and an applet clear send no PIV PIN at its last try until the user confirmed it; then it
+    /// goes.
+    #[test]
+    fn a_piv_pin_at_its_last_try_is_sent_only_when_confirmed() {
+        use yw_core::yubikey::manage::{ClearMethod, ClearPlan};
+        let (cards, records) = enrolled();
+        let record = &records[0];
+        cards.lock().unwrap()[0].piv_retries = 1;
+        let mut source = MockSource {
+            cards: Arc::clone(&cards),
+        };
+        let enrol = super::enrol_card_serial(
+            &mut source,
+            SERIAL,
+            &[7; 64],
+            &[PlannedSlot::recommended(
+                CardSlot::Piv(PivSlot::new(0x83).unwrap()),
+                KeyRole::Sol {
+                    index: AccountIndex::new(1).unwrap(),
+                },
+            )],
+            &records,
+            &EnrolSecrets {
+                admin_pin: b"",
+                management_key: b"",
+                piv_pin: b"123456",
+                admin_last_try: false,
+                piv_last_try: false,
+                overwrite: false,
+            },
+        );
+        assert!(enrol.is_err_and(CardJobError::is_piv_pin_last_try));
+        let clear = super::clear_card(
+            &mut source,
+            record,
+            ClearPlan {
+                openpgp: None,
+                piv: Some(ClearMethod::OurSlots),
+            },
+            (b"", false),
+            (b"123456", false),
+        );
+        assert!(clear.is_err_and(CardJobError::is_piv_pin_last_try));
+        let protect = super::protect_management_key(&mut source, SERIAL, (b"123456", false));
+        assert_eq!(protect, Err(CardJobError::Card(CardError::PivPinLastTry)));
+        assert!(!log(&cards).contains(&VERIFY), "no PIN was sent");
+        assert_eq!(cards.lock().unwrap()[0].piv_retries, 1);
+        assert!(super::protect_management_key(&mut source, SERIAL, (b"123456", true)).is_ok());
+        assert!(log(&cards).contains(&VERIFY));
+        assert_eq!(cards.lock().unwrap()[0].piv_retries, 3);
+    }
     /// Over NFC every operation that sends a secret to be written (a key import, a new PIN,
     /// PUK or admin PIN, the PIV management key) or erases is refused before any frame; over
     /// USB-C it reaches the card.
@@ -3147,6 +3241,7 @@ mod one_tap_tests {
                         management_key: b"",
                         piv_pin: b"",
                         admin_last_try: false,
+                        piv_last_try: false,
                         overwrite: false,
                     },
                 )
@@ -3158,7 +3253,7 @@ mod one_tap_tests {
                     (b"123456", b"24681357"),
                     false,
                 ),
-                super::protect_management_key(&mut source, SERIAL, b"123456"),
+                super::protect_management_key(&mut source, SERIAL, (b"123456", false)),
                 super::set_pins(
                     &mut source,
                     SERIAL,
@@ -3184,7 +3279,7 @@ mod one_tap_tests {
                         piv: Some(yw_core::yubikey::manage::ClearMethod::OurSlots),
                     },
                     (b"", false),
-                    b"123456",
+                    (b"123456", false),
                 )
                 .map(drop),
             ];

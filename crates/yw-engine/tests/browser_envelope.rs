@@ -238,6 +238,37 @@ fn r_e1_unknown_keys_widths_literals_fail_per_request() -> TestResult {
     Ok(())
 }
 
+/// 2026-12-13 (A7-14, fable F4): a pipe request never presents the wallet's synthetic
+/// `WalletConnect` session origin, nor any host under the reserved `.invalid` name.
+#[test]
+fn a_synthetic_walletconnect_origin_is_refused() -> TestResult {
+    for origin in [
+        "https://0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210.walletconnect.invalid",
+        "https://dapp.invalid",
+    ] {
+        let quoted = json(&format!("\"{origin}\""));
+        let top = with_context("topOrigin", Some(quoted.clone()))?;
+        let parsed = yw_json::parse(&top, &Limits::REQUEST)?;
+        let context = parsed
+            .as_object()
+            .and_then(|object| object.get("context"))
+            .ok_or("no context")?
+            .clone();
+        let context = yw_json::parse(
+            &with(&context, "frameOrigin", Some(quoted))?,
+            &Limits::REQUEST,
+        )?;
+        let frame = with(&parsed, "context", Some(context))?;
+        for localhost in [false, true] {
+            assert_eq!(
+                parse_inbound(&frame, GOLDEN_ID, localhost),
+                Err(EnvelopeError::Invalid(golden_correlation())),
+                "{origin}"
+            );
+        }
+    }
+    Ok(())
+}
 #[test]
 fn r_e1_localhost_toggle_and_pinned_id() -> TestResult {
     let http = with_context("topOrigin", Some(json("\"http://localhost:5173\"")))?;

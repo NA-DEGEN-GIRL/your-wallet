@@ -245,6 +245,10 @@ struct Header {
 #[derive(Default)]
 pub struct Decoder {
     buffer: Vec<u8>,
+    /// Bytes at the buffer's start already parsed, dropped at the next [`Self::push`].
+    /// 2026-12-13 (A7-14, fable I9): before, every frame moved the rest of the buffer, so many
+    /// small frames in one read cost time quadratic in their number.
+    consumed: usize,
     /// The fragments of the message in progress, and whether it is text.
     message: Vec<u8>,
     message_text: Option<bool>,
@@ -255,7 +259,7 @@ impl fmt::Debug for Decoder {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Decoder")
-            .field("buffered", &self.buffer.len())
+            .field("buffered", &self.buffer.len().saturating_sub(self.consumed))
             .field("message", &self.message.len())
             .field("closed", &self.closed)
             .finish_non_exhaustive()
@@ -285,6 +289,10 @@ impl Decoder {
         if self.closed {
             return Ok(());
         }
+        if self.consumed > 0 {
+            self.buffer.drain(..self.consumed.min(self.buffer.len()));
+            self.consumed = 0;
+        }
         if self.buffer.len().saturating_add(bytes.len()) > BUFFER_MAX {
             return Err(FrameError::TooLarge);
         }
@@ -305,24 +313,29 @@ impl Decoder {
             let Some(header) = self.header()? else {
                 return Ok(None);
             };
-            let end = header
-                .start
+            let start = self
+                .consumed
+                .checked_add(header.start)
+                .ok_or(FrameError::TooLarge)?;
+            let end = start
                 .checked_add(header.length)
                 .ok_or(FrameError::TooLarge)?;
-            let Some(payload) = self.buffer.get(header.start..end) else {
+            let Some(payload) = self.buffer.get(start..end) else {
                 return Ok(None);
             };
             let payload = payload.to_vec();
-            self.buffer.drain(..end);
+            self.consumed = end;
             if let Some(event) = self.frame(&header, payload)? {
                 return Ok(Some(event));
             }
         }
     }
 
-    /// Parses the header at the buffer's start; `None` while it is incomplete.
+    /// Parses the header at the start of the unparsed bytes (`start` counted from there);
+    /// `None` while it is incomplete.
     fn header(&self) -> Result<Option<Header>, FrameError> {
-        let (Some(&first), Some(&second)) = (self.buffer.first(), self.buffer.get(1)) else {
+        let buffer = self.buffer.get(self.consumed..).unwrap_or_default();
+        let (Some(&first), Some(&second)) = (buffer.first(), buffer.get(1)) else {
             return Ok(None);
         };
         if first & 0x70 != 0 {
@@ -335,7 +348,7 @@ impl Decoder {
         let fin = first & 0x80 != 0;
         let (length, start) = match second & 0x7F {
             126 => {
-                let Some(bytes) = self.buffer.get(2..4) else {
+                let Some(bytes) = buffer.get(2..4) else {
                     return Ok(None);
                 };
                 let length =
@@ -346,7 +359,7 @@ impl Decoder {
                 (u64::from(length), 4)
             }
             127 => {
-                let Some(bytes) = self.buffer.get(2..10) else {
+                let Some(bytes) = buffer.get(2..10) else {
                     return Ok(None);
                 };
                 let length =
@@ -389,6 +402,7 @@ impl Decoder {
                 let code = close_code(&payload)?;
                 self.closed = true;
                 self.buffer.clear();
+                self.consumed = 0;
                 self.message.clear();
                 Ok(Some(Event::Close(code)))
             }

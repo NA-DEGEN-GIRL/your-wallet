@@ -756,6 +756,7 @@ impl KeyWorker {
             management_key,
             piv_pin: &[],
             admin_last_try: false,
+            piv_last_try: false,
             overwrite: false,
         };
         // The one inserted card (spec/10 §7.3: several are refused, never guessed).
@@ -4287,6 +4288,7 @@ pub(crate) mod tests {
                     piv_pin: Zeroizing::new(Vec::new()),
                     adopt,
                     admin_last_try: false,
+                    piv_last_try: false,
                     overwrite: false,
                 }))
                 .pop()

@@ -71,6 +71,8 @@ pub enum YkJob {
         adopt: bool,
         /// The user confirmed spending the admin PIN's last try (spec/10 §9.1).
         admin_last_try: bool,
+        /// The user confirmed spending the PIV PIN's last try (spec/10 §9.1, 2026-12-13 A7-14).
+        piv_last_try: bool,
         /// The user saw the keys already in the planned slots ([`YkJob::Occupied`]) and
         /// confirmed that they are destroyed (spec/10 §7.4).
         overwrite: bool,
@@ -119,6 +121,8 @@ pub enum YkJob {
         serial: u32,
         /// The current PIV PIN.
         pin: Zeroizing<Vec<u8>>,
+        /// The user confirmed spending the PIV PIN's last try (spec/10 §9.1, 2026-12-13 A7-14).
+        last_try: bool,
     },
     /// "PIN 하나로 통일" of card `serial` (`crate::yubikey::set_pins`).
     SetPins {
@@ -406,6 +410,7 @@ impl KeyWorker {
                 piv_pin,
                 adopt,
                 admin_last_try,
+                piv_last_try,
                 overwrite,
             } => KeyOutcome::YubiKeyEnrolled(self.yk_enrol(
                 serial,
@@ -415,6 +420,7 @@ impl KeyWorker {
                     management_key: &management_key,
                     piv_pin: &piv_pin,
                     admin_last_try,
+                    piv_last_try,
                     overwrite,
                 },
                 adopt,
@@ -482,9 +488,16 @@ impl KeyWorker {
             YkJob::Counters(target) => {
                 KeyOutcome::YubiKey(YkOutcome::Counters(target, self.yk_counters(target)))
             }
-            YkJob::ProtectManagementKey { serial, pin } => {
-                let result =
-                    crate::yubikey::protect_management_key(self.cards.as_mut(), serial, &pin);
+            YkJob::ProtectManagementKey {
+                serial,
+                pin,
+                last_try,
+            } => {
+                let result = crate::yubikey::protect_management_key(
+                    self.cards.as_mut(),
+                    serial,
+                    (&pin, last_try),
+                );
                 logging::info(
                     "key",
                     "yubikey.management_key_protect",

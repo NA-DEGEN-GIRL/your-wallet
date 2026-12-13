@@ -489,6 +489,90 @@ fn proposal_refusals_say_why_and_unconfirmed_sessions_end() {
     assert_eq!(reply_code(&outs, &answered_key), Some(8_000));
 }
 
+/// 2026-12-13 (A7-14, codex-rng F-03, F-04): a message the random source leaves unbuilt commits
+/// nothing it would announce — no session (and its proposal is gone), no longer expiry, no new
+/// chain — and the user hears it ([`Notice::NotSent`]); an answer is never silently dropped, and
+/// a disconnect still ends the session here. An id is never made of a failed draw.
+#[test]
+fn a_message_that_cannot_be_built_commits_nothing() {
+    use super::engine::{Engine, FAIL_RANDOM, Notice, Out, new_id};
+    let now = 1_700_000_000_u64;
+    let fail = |on: bool| FAIL_RANDOM.with(|flag| flag.set(on));
+    let mut engine = Engine::new();
+    engine.supported_chains = vec![1, 10];
+    let account = yw_core::evm::address::Address::from_bytes([3; 20]);
+    let personal = r#"["personal_sign"]"#;
+
+    let key = [0xb1_u8; 32];
+    let _ = engine.pair(&pairing_uri(&key, None), now);
+    let view = proposed(&propose_on(&mut engine, &key, 1, personal, "[]", now)).unwrap();
+    fail(true);
+    let outs = engine.approve(&view.session_topic, vec![account], now);
+    fail(false);
+    assert_eq!(outs, vec![Out::Notice(Notice::NotSent)]);
+    assert!(engine.session(&view.session_topic).is_none());
+    assert!(engine.proposal(&view.session_topic).is_none());
+    assert!(!engine.topics().contains(&view.session_topic));
+
+    let key = [0xb2_u8; 32];
+    let _ = engine.pair(&pairing_uri(&key, None), now);
+    let view = proposed(&propose_on(&mut engine, &key, 2, personal, "[]", now)).unwrap();
+    let outs = engine.approve(&view.session_topic, vec![account], now);
+    assert!(outs.contains(&Out::SessionsChanged));
+    let topic = view.session_topic;
+    let expiry = engine.session(&topic).unwrap().expiry;
+    fail(true);
+    assert!(new_id(now * 1_000).is_none());
+    assert_eq!(
+        engine.extend(&topic, now + 86_400),
+        vec![Out::Notice(Notice::NotSent)]
+    );
+    assert_eq!(engine.session(&topic).unwrap().expiry, expiry);
+    let outs = engine.update(&topic, None, Some(10), now);
+    assert!(outs.contains(&Out::Notice(Notice::NotSent)));
+    assert_eq!(engine.session(&topic).unwrap().chains, vec![1]);
+    assert_eq!(
+        engine.emit(&topic, "chainChanged", 1, now * 1_000),
+        vec![Out::Notice(Notice::NotSent)]
+    );
+    assert_eq!(
+        engine.respond(&topic, 7, Ok(Value::Null)),
+        vec![Out::Notice(Notice::NotSent)]
+    );
+    let outs = engine.disconnect(&topic, now);
+    fail(false);
+    assert!(outs.contains(&Out::Notice(Notice::NotSent)));
+    assert!(outs.contains(&Out::Ended(topic)));
+    assert!(engine.session(&topic).is_none());
+}
+
+/// 2026-12-13 (A7-14, codex-rng F-04): relay call ids count up from the SDK's time shape, wrap
+/// below 2^53 and skip every id still waiting for its answer, so a waiting call is never
+/// overwritten.
+#[test]
+fn relay_call_ids_never_repeat_a_waiting_one() {
+    use std::collections::HashMap;
+
+    use super::worker::next_relay_id;
+    let mut live: HashMap<u64, u8> = HashMap::new();
+    assert_eq!(
+        next_relay_id(0, 1_700_000_000_000, &live),
+        Some(1_700_000_000_000_001)
+    );
+    assert_eq!(next_relay_id(41, 0, &live), Some(42));
+    live.insert(42, 0);
+    live.insert(43, 0);
+    assert_eq!(next_relay_id(41, 0, &live), Some(44));
+    let max = (1_u64 << 53) - 1;
+    assert_eq!(next_relay_id(max - 1, 0, &live), Some(max));
+    assert_eq!(next_relay_id(max, 0, &live), Some(1));
+    live.insert(1, 0);
+    assert_eq!(next_relay_id(max, 0, &live), Some(2));
+    assert_eq!(
+        next_relay_id(0, u64::MAX, &HashMap::<u64, u8>::new()),
+        Some(1)
+    );
+}
 /// Required method and event names enter the session only when known and plain (the rest are
 /// counted, never shown or stored); stored sessions are filtered the same way on read.
 #[test]

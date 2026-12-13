@@ -163,7 +163,8 @@
   // spec/05 §2.4: https, or http with hostname exactly localhost / 127.0.0.1 (any port), and the
   // serialized origin must pass yw-core `BrowserOrigin::parse` (§4.7): DNS-style labels of
   // [a-z0-9_-]{1,63} (no trailing dot, no empty label), host ≤ 253 bytes, origin ≤ 256 bytes, no
-  // port 0. Same rule in provider-main.js (copy); vectors in native-host/v1-origins.golden.json.
+  // port 0, no host under the reserved `.invalid` name (2026-12-13). Same rule in provider-main.js
+  // (copy); vectors in native-host/v1-origins.golden.json.
   function isSupportedPageUrl(value) {
     let url;
     try {
@@ -177,8 +178,11 @@
       return false;
     }
     if (url.protocol === "https:") {
+      // 2026-12-13 (A7-14): never a host under the reserved `.invalid` name (RFC 6761), which
+      // the wallet's own synthetic WalletConnect origins use.
       return url.hostname.length <= MAX_HOST_LENGTH
-        && url.hostname.split(".").every((label) => HOST_LABEL_PATTERN.test(label));
+        && url.hostname.split(".").every((label) => HOST_LABEL_PATTERN.test(label))
+        && url.hostname.split(".").pop() !== "invalid";
     }
     return url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
   }

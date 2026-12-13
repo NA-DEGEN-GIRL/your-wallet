@@ -305,6 +305,9 @@ pub enum ProposalEnd {
     Connected,
     /// Approved after the proposal lapsed (or with no session slot left): nothing connected.
     TooLate,
+    /// Approved, but its messages could not be built (the system random source failed):
+    /// nothing connected (2026-12-13 A7-14, spec/13 §3.3).
+    NotSent,
     /// Refused while the wallet was locked (4100 at once — no password window for a remote
     /// dApp — or its window closed by the lock).
     Locked,
@@ -429,6 +432,8 @@ pub struct Worker {
     /// Requests refused (4100) while the wallet was locked since the last unlock.
     locked_refusals: u32,
     counter: u64,
+    /// The last relay call id ([`Self::next_id`]; 0 before the first).
+    relay_id: u64,
     status: RelayStatus,
     /// Android's lifetime (2026-12-11 A7-2; [`Lifetime`]); `None`: never told (Windows).
     lifetime: Option<Lifetime>,
@@ -458,6 +463,30 @@ impl core::fmt::Debug for Worker {
 
 fn hex(topic: &[u8; 32]) -> String {
     yw_core::hex::encode(topic)
+}
+
+/// The relay call id after `last` ([`Worker::next_id`]): `last + 1`, the first one after the
+/// SDK's time shape `now_ms × 1000`, 1 again past 2^53 − 1, and never a key of `live` (the calls
+/// waiting for their answer). `None` only if every candidate is live, which `live`'s bound rules
+/// out.
+pub(super) fn next_relay_id<V>(last: u64, now_ms: u64, live: &HashMap<u64, V>) -> Option<u64> {
+    const MAX_SAFE: u64 = (1 << 53) - 1;
+    let mut id = if last == 0 {
+        now_ms.saturating_mul(1_000).min(MAX_SAFE)
+    } else {
+        last
+    };
+    for _ in 0..=live.len() {
+        id = if id >= MAX_SAFE {
+            1
+        } else {
+            id.saturating_add(1)
+        };
+        if !live.contains_key(&id) {
+            return Some(id);
+        }
+    }
+    None
 }
 
 /// The relay user agent (`wc-2/rust-yourwallet-{version}/{platform}`, spec/13 §4; the relay
@@ -529,6 +558,7 @@ pub fn notice_text(lang: Lang, notice: &Notice, label: &dyn Fn(u64) -> String) -
         Notice::PairingExpired => text::PAIRING_EXPIRED.fill(lang, [new_link]),
         Notice::SettleRefused => text::SETTLE_REFUSED.get(lang).to_owned(),
         Notice::Unconfirmed => text::UNCONFIRMED.fill(lang, [new_link]),
+        Notice::NotSent => text::NOT_SENT.get(lang).to_owned(),
     }
 }
 
@@ -575,6 +605,9 @@ pub mod text {
             / "The dApp did not accept the connection just approved, so that WalletConnect session was removed. Connect again from the dApp.";
         UNCONFIRMED(1) = "dApp이 WalletConnect 연결을 확인하지 않아 세션을 끊었습니다(dApp 창이 닫혔을 수 있습니다). 필요하면 {0}"
             / "The dApp did not confirm the WalletConnect connection, so the session was disconnected (the dApp window may have closed). If needed: {0}";
+        // 2026-12-13 A7-14 (spec/13 §3.3): a message the system random source left unbuilt.
+        NOT_SENT = "WalletConnect 메시지를 보내지 못했습니다: 시스템 난수를 얻지 못해 암호화할 수 없었습니다. 그 메시지가 알릴 변경(연결 연장·네트워크 추가)은 하지 않았습니다."
+            / "A WalletConnect message was not sent: the system random source failed, so it could not be encrypted. The change it would have announced (a longer connection, a new network) was not made.";
         PAIR_NO_PROJECT = "먼저 Reown Project ID를 저장하세요 (연결된 사이트 → WalletConnect)."
             / "Save a Reown Project ID first (Connected sites → WalletConnect).";
         PAIR_LOCKED = "지갑 잠금을 해제한 뒤 다시 시도하세요." / "Unlock the wallet, then try again.";
@@ -630,6 +663,7 @@ impl Worker {
             cooldowns: HashMap::new(),
             locked_refusals: 0,
             counter: 0,
+            relay_id: 0,
             status: RelayStatus::NoProject,
             lifetime: None,
             lock_flush_until: None,
@@ -1079,7 +1113,7 @@ impl Worker {
             yw_core::walletconnect::RELAY_URL,
             self.now_s(),
             JWT_TTL_S,
-        );
+        )?;
         Some(format!(
             "https://relay.walletconnect.org/?auth={jwt}&projectId={project}&ua={}",
             percent_encode(&relay_ua(self.ua_platform))
@@ -1152,16 +1186,24 @@ impl Worker {
         self.set_status(RelayStatus::Offline);
     }
 
-    fn next_id(&mut self) -> u64 {
-        self.counter = self.counter.wrapping_add(1);
-        super::engine::new_id(self.now_ms()).wrapping_add(self.counter)
+    /// The id of a relay call of ours (2026-12-13 A7-14, codex-rng F-04): one after the last,
+    /// starting at the SDK's time-shaped id, back to 1 past 2^53 − 1 (JSON's exact integers),
+    /// and never the id of a call still waiting for its answer. Before, each id was the time
+    /// shape plus a counter, its random digits silently `000` when the random source failed,
+    /// and a repeat overwrote the waiting call.
+    fn next_id(&mut self) -> Option<u64> {
+        let id = next_relay_id(self.relay_id, self.now_ms(), &self.calls)?;
+        self.relay_id = id;
+        Some(id)
     }
 
     fn send_rpc(&mut self, method: &str, params: Value, call: RelayCall) -> bool {
         let Some(link) = self.link.clone() else {
             return false;
         };
-        let id = self.next_id();
+        let Some(id) = self.next_id() else {
+            return false;
+        };
         let text = yw_json::to_vec(&json_object(vec![
             ("id", json_u64(id)),
             ("jsonrpc", json_str("2.0")),
@@ -1580,6 +1622,21 @@ impl Worker {
         if !session.chains.contains(&target) {
             let outs = self.engine.update(&request.topic, None, Some(target), now);
             self.apply(outs);
+            // 2026-12-13 (A7-14, codex-rng F-03): the update could not be built, so the
+            // session did not take the chain: no switch.
+            if !self
+                .engine
+                .session(&request.topic)
+                .is_some_and(|s| s.chains.contains(&target))
+            {
+                let error = ProviderError::Internal;
+                self.answer(
+                    &request.topic,
+                    request.id,
+                    Err((error.code(), error.message().to_owned())),
+                );
+                return;
+            }
         }
         if let Some(origin) = session_origin(&request.topic) {
             self.core.set_origin_chain(&origin, target);
@@ -1669,10 +1726,19 @@ impl Worker {
         let accounts = accounts
             .filter(|list| !list.is_empty() && super::topic_of_origin(origin) == Some(proposal));
         let (outs, end) = if let Some(accounts) = accounts {
-            let outs = self.engine.approve(&proposal, accounts, now);
+            let mut outs = self.engine.approve(&proposal, accounts, now);
+            let not_sent = Out::Notice(Notice::NotSent);
             if self.engine.session(&proposal).is_some() {
                 self.attach(proposal);
                 (outs, ProposalEnd::Connected)
+            } else if outs.contains(&not_sent) {
+                // 2026-12-13 (A7-14, codex-rng F-03): its messages could not be built, so nothing
+                // connected; the panel says so (once, not also as a notice), and the grant the
+                // window stored goes.
+                outs.retain(|out| *out != not_sent);
+                self.core.remove_grant(origin);
+                self.sink.push(WcEvent::Ended(origin.clone()));
+                (outs, ProposalEnd::NotSent)
             } else {
                 // The proposal expired meanwhile (or no session fits): the grant the window
                 // stored goes again.

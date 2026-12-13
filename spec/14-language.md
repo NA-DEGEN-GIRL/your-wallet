@@ -1126,6 +1126,7 @@
 | ERR_DEFAULT_PIN | 공장 기본값(123456·12345678)은 새 PIN으로 쓸 수 없습니다 — YubiKey를 가진 사람이 그 값으로 바로 서명할 수 있습니다. 다른 값을 고르세요. | A factory default (123456 or 12345678) cannot be a new PIN — anyone holding the YubiKey could sign with it right away. Choose another value. |
 | ERR_NOT_BLOCKED | 애플릿 초기화를 멈췄습니다: PIN이 카드가 알려 준 횟수 안에 잠기지 않았습니다. 키는 지우지 않았습니다(PIN 남은 시도는 줄었을 수 있습니다). YubiKey를 다시 연결하고 한 번 더 시도하세요. | The applet reset stopped: the PIN did not lock within the number of tries the card reported. No keys were erased (the PIN's remaining tries may have gone down). Reconnect the YubiKey and try once more. |
 | ERR_PUK_LAST_TRY | PIV PUK 시도가 1회 남았습니다. 한 번 더 틀리면 PUK가 잠기고, 그 뒤 PIV PIN까지 잠기면 PIV 초기화밖에 방법이 없습니다(복구 단어 없이 연결한 Solana 키는 그때 영구히 사라집니다). 정확한 PUK가 확실하면 다시 입력해 제출하세요 — 그때는 마지막 시도로 카드에 보냅니다. | 1 PIV PUK try is left. One more wrong PUK locks it, and if the PIV PIN then locks too, only a PIV reset is left (Solana keys connected without recovery words are then lost for good). If you are sure of the PUK, enter it again and submit — it is then sent to the card as the last try. |
+| ERR_PIV_PIN_LAST_TRY | PIV PIN 시도가 1회 남았습니다. 한 번 더 틀리면 PIV PIN이 잠기고(PUK로만 풀 수 있습니다) 그동안 이 카드로 서명할 수 없습니다. 정확한 PIV PIN이 확실하면 다시 입력해 제출하세요 — 그때는 마지막 시도로 카드에 보냅니다. | 1 PIV PIN try is left. One more wrong PIN locks the PIV PIN (only the PUK unlocks it), and the card cannot sign until then. If you are sure of the PIV PIN, enter it again and submit — it is then sent to the card as the last try. |
 | ERR_NOT_FACTORY | 이 YubiKey의 PIV PIN이나 PUK는 이미 공장 기본값이 아닙니다(카드가 알려 줌). '현재 PIN'에 지금 값(전에 통일했다면 그 8자)을 넣으세요. 카드에 보내지 않았으니 남은 시도는 그대로입니다. | This YubiKey's PIV PIN or PUK is no longer the factory default (the card says so). Enter the current value (the 8 characters, if you unified them before) under 'Current PIN'. Nothing was sent, so no tries were used. |
 | ERR_PIN_BLOCKED | PIN이 잠겼습니다. PUK(또는 관리자 PIN)로 풀거나 복구 단어로 다시 등록하세요. | The PIN is locked. Unlock it with the PUK (or the admin PIN), or enrol again with the recovery words. |
 | ERR_REFUSED | YubiKey가 작업을 거부했습니다. PIN 확인과 터치(시간 안에)를 다시 시도하세요. | The YubiKey refused the operation. Try the PIN check and the touch (in time) again. |
@@ -4044,6 +4045,7 @@
 | REFUSED_WHILE_LOCKED | 지갑이 잠겨 있는 동안 WalletConnect 요청 {0}개를 거절했습니다(잠금 해제 창은 열지 않습니다). 필요하면 dApp에서 다시 요청하세요. | Refused {0} WalletConnect requests while the wallet was locked (no unlock window is opened). Request again from the dApp if needed. |
 | END_CONNECTED | 연결을 승인했습니다. 아래 WalletConnect 세션 카드에서 확인하세요. | Connection approved. See the WalletConnect session card below. |
 | END_TOO_LATE | 연결 요청이 그 사이 만료되어 연결하지 않았습니다. dApp에서 다시 연결하세요. | The connection request expired in the meantime, so nothing was connected. Connect again from the dApp. |
+| END_NOT_SENT | 시스템 난수를 얻지 못해 dApp에 보낼 연결 메시지를 암호화할 수 없어 연결하지 않았습니다. dApp에서 다시 연결하세요. | The system random source failed, so the connection messages for the dApp could not be encrypted and nothing was connected. Connect again from the dApp. |
 | END_LOCKED | 지갑이 잠겨 있어 연결 요청을 거절했습니다(잠금 해제 창은 열지 않습니다). 잠금을 해제한 뒤 dApp에서 다시 연결하세요. | The connection request was refused because the wallet is locked (no unlock window is opened). Unlock, then connect again from the dApp. |
 | END_REJECTED | 연결 요청을 거절했습니다. | Connection request rejected. |
 | END_EXPIRED | 연결 창의 시간이 지나 연결하지 않았습니다. dApp에서 다시 연결하세요. | The connection window timed out, so nothing was connected. Connect again from the dApp. |
@@ -4353,6 +4355,7 @@
 | PAIRING_EXPIRED | dApp의 연결 요청이 오지 않은 채 연결 주소가 만료되었습니다. {0} | The link expired before the dApp sent a connection request. {0} |
 | SETTLE_REFUSED | dApp이 방금 승인한 연결을 받아들이지 않아 그 WalletConnect 세션을 지웠습니다. dApp에서 다시 연결하세요. | The dApp did not accept the connection just approved, so that WalletConnect session was removed. Connect again from the dApp. |
 | UNCONFIRMED | dApp이 WalletConnect 연결을 확인하지 않아 세션을 끊었습니다(dApp 창이 닫혔을 수 있습니다). 필요하면 {0} | The dApp did not confirm the WalletConnect connection, so the session was disconnected (the dApp window may have closed). If needed: {0} |
+| NOT_SENT | WalletConnect 메시지를 보내지 못했습니다: 시스템 난수를 얻지 못해 암호화할 수 없었습니다. 그 메시지가 알릴 변경(연결 연장·네트워크 추가)은 하지 않았습니다. | A WalletConnect message was not sent: the system random source failed, so it could not be encrypted. The change it would have announced (a longer connection, a new network) was not made. |
 | PAIR_NO_PROJECT | 먼저 Reown Project ID를 저장하세요 (연결된 사이트 → WalletConnect). | Save a Reown Project ID first (Connected sites → WalletConnect). |
 | PAIR_LOCKED | 지갑 잠금을 해제한 뒤 다시 시도하세요. | Unlock the wallet, then try again. |
 | PAIR_EXPIRED | 연결 주소가 만료되었습니다. dApp에서 새 WalletConnect 주소를 받으세요. | The link has expired. Get a new WalletConnect link from the dApp. |

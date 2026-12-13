@@ -1009,6 +1009,7 @@ impl Wallet {
             return;
         };
         let admin_last_try = !admin_pin.is_empty() && self.yk_take_last_try(serial);
+        let piv_last_try = !piv_pin.is_empty() && self.yk_take_piv_last_try(serial);
         let Some(flow) = self.clear_flow() else {
             return;
         };
@@ -1020,6 +1021,7 @@ impl Wallet {
             admin_pin,
             piv_pin,
             admin_last_try,
+            piv_last_try,
         };
         logging::info("app", "yubikey.clear_start", &[]);
         self.key(KeyJob::YubiKey(YkJob::Manage(job)));

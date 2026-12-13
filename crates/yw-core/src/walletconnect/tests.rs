@@ -175,7 +175,8 @@ fn relay_auth_jwt_matches_the_spec_vector() {
         "wss://relay.walletconnect.com",
         1_656_910_097,
         86_400,
-    );
+    )
+    .unwrap();
     assert_eq!(
         jwt,
         "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJkaWQ6a2V5Ono2TWtvZEhad25lVlJTaHRhTGY4SktZa3hwREdwMXZHWm5wR21kQnBYOE0yZXh4SCIsInN1YiI6ImM0NzlmZTVkYzQ2NGU3NzFlNzhiMTkzZDIzOWE2NWI1OGQyNzhjYWQxYzM0YmZiMGI1NzE2ZTViYjUxNDkyOGUiLCJhdWQiOiJ3c3M6Ly9yZWxheS53YWxsZXRjb25uZWN0LmNvbSIsImlhdCI6MTY1NjkxMDA5NywiZXhwIjoxNjU2OTk2NDk3fQ.bAKl1swvwqqV_FgwvD4Bx3Yp987B9gTpZctyBviA-EkAuWc8iI8SyokOjkv9GJESgid4U8Tf2foCgrQp2qrxBA"
@@ -191,6 +192,23 @@ fn relay_auth_jwt_matches_the_spec_vector() {
     assert!(base64url_decode("Y+").is_none());
 }
 
+/// 2026-12-13 (A7-14, codex-rng F-07): a JWT goes out only with a signature that verifies for
+/// the signing key; a wrong one (another key's, or a flipped bit) is never returned.
+#[test]
+fn a_jwt_whose_signature_does_not_verify_is_never_used() {
+    use ed25519_dalek::{Signer as _, SigningKey};
+    let key = SigningKey::from_bytes(&[7_u8; 32]);
+    let other = SigningKey::from_bytes(&[8_u8; 32]);
+    let input = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.e30";
+    let good = key.sign(input.as_bytes());
+    assert!(jwt::signed_jwt(&key.verifying_key(), input, &good).is_some());
+    let foreign = other.sign(input.as_bytes());
+    assert!(jwt::signed_jwt(&key.verifying_key(), input, &foreign).is_none());
+    let mut bytes = good.to_bytes();
+    bytes[5] ^= 1;
+    let flipped = ed25519_dalek::Signature::from_bytes(&bytes);
+    assert!(jwt::signed_jwt(&key.verifying_key(), input, &flipped).is_none());
+}
 /// RFC 7748 §6.1 X25519 vector, then the session key and topic of `deriveSymKey`/`hashKey`:
 /// HKDF-SHA256 with no salt (= 32 zero bytes) and empty info, computed here with HMAC directly.
 #[test]

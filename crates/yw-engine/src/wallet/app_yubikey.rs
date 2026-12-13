@@ -1144,6 +1144,8 @@ impl Wallet {
             return;
         };
         let admin_last_try = self.yk_take_last_try(serial);
+        let piv_last_try = piv_pin.as_ref().is_some_and(|pin| !pin.is_empty())
+            && self.yk_take_piv_last_try(serial);
         let lang = self.settings.language;
         let Some(wizard) = self.card.wizard.as_mut() else {
             return;
@@ -1167,6 +1169,7 @@ impl Wallet {
             piv_pin: piv_pin.unwrap_or_default(),
             adopt: wizard.adopt,
             admin_last_try,
+            piv_last_try,
             overwrite,
         };
         if writes_new_words {
@@ -1262,7 +1265,14 @@ impl Wallet {
             }
             YkPurpose::ProtectManagement => {
                 let pin = next();
-                self.yk_pin_job(|serial| YkJob::ProtectManagementKey { serial, pin });
+                let last_try = self
+                    .yk_pin_serial()
+                    .is_some_and(|serial| self.yk_take_piv_last_try(serial));
+                self.yk_pin_job(|serial| YkJob::ProtectManagementKey {
+                    serial,
+                    pin,
+                    last_try,
+                });
             }
             YkPurpose::SetPins => {
                 let current = next();
@@ -1559,14 +1569,30 @@ impl Wallet {
         }
     }
 
-    /// A card job of card `serial` was refused for the last try of the admin PIN or the PUK:
-    /// the next submission for that card sends it (spec/10 §9.1).
+    /// The consent to spend the PIV PIN's last try on card `serial` in an enrolment, the
+    /// management-key protection or an applet clear (given by seeing
+    /// [`yw_core::yubikey::CardError::PivPinLastTry`] and submitting again), used once
+    /// (2026-12-13 A7-14).
+    pub(crate) fn yk_take_piv_last_try(&mut self, serial: u32) -> bool {
+        if self.card.piv_last_try == Some(serial) {
+            self.card.piv_last_try = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A card job of card `serial` was refused for the last try of the admin PIN, the PUK or
+    /// (2026-12-13 A7-14) the PIV PIN: the next submission for that card sends it (spec/10 §9.1).
     pub(crate) fn yk_note_last_try(&mut self, serial: u32, error: CardJobError) {
         if error.is_admin_last_try() {
             self.card.admin_last_try = Some(serial);
         }
         if error.is_puk_last_try() {
             self.card.puk_last_try = Some(serial);
+        }
+        if error.is_piv_pin_last_try() {
+            self.card.piv_last_try = Some(serial);
         }
     }
 
@@ -1733,6 +1759,7 @@ impl Wallet {
                     PinKind::PivPin,
                     &self.pin_context(serial, PinKind::PivPin),
                 );
+                self.yk_note_last_try(serial, error);
                 self.secret_form(SecretFormOp::Busy(false));
                 self.secret_form(SecretFormOp::Error(Some(text)));
             }

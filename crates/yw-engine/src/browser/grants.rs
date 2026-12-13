@@ -15,7 +15,9 @@ use crate::text::{json_object, json_str, json_u64};
 #[must_use]
 pub fn site_from_value(value: &Value) -> Option<ConnectedSite> {
     let object = value.as_object()?;
-    let origin = BrowserOrigin::parse(object.get("origin")?.as_str()?)?;
+    // The wallet's own sealed record: a `WalletConnect` session's grant has its synthetic
+    // `.invalid` origin (2026-12-13 A7-14, fable F4; `BrowserOrigin::parse` refuses it).
+    let origin = BrowserOrigin::parse_record(object.get("origin")?.as_str()?)?;
     let accounts = object
         .get("accounts")?
         .as_array()?

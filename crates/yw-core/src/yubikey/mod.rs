@@ -193,6 +193,10 @@ pub enum CardError {
     /// The PIV PUK has one try left and the user did not confirm spending it: nothing was sent
     /// (spec/10 §9.1).
     PukLastTry,
+    /// The PIV PIN has one try left and the user did not confirm spending it: nothing was sent
+    /// (spec/10 §9.1; 2026-12-13 A7-14: enrolment, management-key protection and an applet clear,
+    /// as the admin PIN and the PUK before).
+    PivPinLastTry,
     /// "PIN 하나로 통일" with an empty current value, but the card reports (GET METADATA, no try
     /// spent) that the PIV PIN or PUK is no longer the factory value: nothing was sent
     /// (spec/10 §9.3, 2026-11-16).
@@ -295,6 +299,7 @@ impl CardError {
             Self::DefaultPin => "default_pin",
             Self::NotBlocked => "not_blocked",
             Self::PukLastTry => "puk_last_try",
+            Self::PivPinLastTry => "piv_pin_last_try",
             Self::NotFactory => "not_factory",
             Self::NfcRefused => "nfc_refused",
             Self::Internal => "internal",
@@ -322,6 +327,7 @@ impl CardError {
             Self::DefaultPin => text::ERR_DEFAULT_PIN,
             Self::NotBlocked => text::ERR_NOT_BLOCKED,
             Self::PukLastTry => text::ERR_PUK_LAST_TRY,
+            Self::PivPinLastTry => text::ERR_PIV_PIN_LAST_TRY,
             Self::NotFactory => text::ERR_NOT_FACTORY,
             Self::NfcRefused => text::ERR_NFC_REFUSED,
             Self::WrongPin { retries: 0 } | Self::PinBlocked => text::ERR_PIN_BLOCKED,

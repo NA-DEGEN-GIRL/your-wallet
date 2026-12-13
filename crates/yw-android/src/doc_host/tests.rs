@@ -462,6 +462,9 @@ fn origins_are_checked_again_here() {
         "http://dapp.example",
         "http://localhost:5173",
         "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+        // 2026-12-13 (A7-14, fable F4): never the wallet's synthetic WalletConnect origin.
+        "https://0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210.walletconnect.invalid",
+        "https://dapp.invalid",
     ] {
         assert!(
             lab.feed(&message(1, 1, 1, refused, &port_open(PORT_A)), false)
@@ -469,7 +472,7 @@ fn origins_are_checked_again_here() {
             "{refused}"
         );
     }
-    assert_eq!(lab.host.drops().origin, 6);
+    assert_eq!(lab.host.drops().origin, 8);
     // With the toggle on, the loopback origin connects.
     let replies = lab.feed(
         &message(1, 1, 1, "http://localhost:5173", &port_open(PORT_A)),
@@ -490,7 +493,7 @@ fn origins_are_checked_again_here() {
         )
         .is_empty()
     );
-    assert_eq!(lab.host.drops().origin, 8);
+    assert_eq!(lab.host.drops().origin, 10);
 }
 
 #[test]

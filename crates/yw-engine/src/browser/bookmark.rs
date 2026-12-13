@@ -258,6 +258,8 @@ mod tests {
             ("https://example.com:99999/", BookmarkError::Origin),
             ("https://[::1]/", BookmarkError::Origin),
             ("https:///path", BookmarkError::Origin),
+            // 2026-12-13 (A7-14): never a host under the reserved `.invalid` name.
+            ("https://x.walletconnect.invalid/", BookmarkError::Origin),
             ("https://exa mple.com/", BookmarkError::Shape),
             ("https://example.com/a b", BookmarkError::Shape),
             ("https://example.com\\@evil.example/", BookmarkError::Shape),

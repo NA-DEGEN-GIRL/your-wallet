@@ -164,6 +164,24 @@
       "note": "file"
     },
     {
+      "url": "https://0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210.walletconnect.invalid/",
+      "origin": "https://0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210.walletconnect.invalid",
+      "ok": false,
+      "note": "the wallet's synthetic WalletConnect session origin (reserved .invalid name, 2026-12-13 A7-14)"
+    },
+    {
+      "url": "https://invalid/x",
+      "origin": "https://invalid",
+      "ok": false,
+      "note": "reserved .invalid name (RFC 6761)"
+    },
+    {
+      "url": "https://invalid.example/",
+      "origin": "https://invalid.example",
+      "ok": true,
+      "note": "invalid as a first label"
+    },
+    {
       "url": "about:blank",
       "origin": null,
       "ok": false,

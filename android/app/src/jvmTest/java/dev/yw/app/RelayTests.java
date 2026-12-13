@@ -723,6 +723,20 @@ final class RelayTests {
         budget.fit(0);
         budget.release(0);
         check(budget.frames() == 0 && budget.bytes() == 0, "nothing left over");
+        // 2026-12-13 A7-14: the other frame kinds share the places; none is taken past them.
+        for (int i = 0; i < RelayBudget.FRAMES_MAX; i++) {
+            check(budget.reserveSmall(), "small kind " + i);
+        }
+        check(!budget.reserveSmall() && !budget.reserve() && budget.refused() == 4, "no place for any kind");
+        check(budget.bytes() == (long) RelayBudget.SMALL_MAX * RelayBudget.FRAMES_MAX, "their bytes");
+        budget.releaseSmall();
+        check(budget.reserve(), "a message again once one was handled");
+        budget.fit(10);
+        budget.release(10);
+        for (int i = 1; i < RelayBudget.FRAMES_MAX; i++) {
+            budget.releaseSmall();
+        }
+        check(budget.frames() == 0 && budget.bytes() == 0, "all kinds given back");
     }
 
     /** A tab relays at most 80 messages at once and 40 a second, and 8 MiB at once and 4 MiB a second. */
