@@ -3,7 +3,7 @@
 //! re-simulation, broadcast, receipt tracking and user-chain checks. It never touches the DEK.
 //! URLs travel inside jobs and are never logged (D13): logs carry `net=<NetworkId>` only.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::Receiver;
 
 use yw_core::approval::TokenMeta;
@@ -17,7 +17,7 @@ use crate::flow::evm::form::quote;
 use crate::flow::evm::prepare::{
     ChainEvent, PrepareJob, ResimJob, SendIntent, prepare_gated, resimulate,
 };
-use crate::flow::evm::track::{TrackInput, broadcast_checked, track_group_gated};
+use crate::flow::evm::track::{BroadcastOutcome, TrackInput, broadcast_checked, track_group_gated};
 use crate::flow::evm::user_chain::probe_chain;
 use crate::flow::evm::{
     ChainCache, ChainCheck, ChainJob, Clock, Limits, MismatchKind, SharedTransport,
@@ -291,14 +291,17 @@ pub struct RpcWorker {
     btc: crate::btc::work::BtcWorker,
     /// EVM hashes no automatic re-broadcast may send (2026-12-13 A7-11, review F02, spec/03
     /// §5.4-3): a broadcast of this worker refused for good ([`BroadcastOutcome::stops_resend`],
-    /// added before its event is pushed) or a user's `폐기` ([`RpcJob::StopResend`]). Tracking
-    /// rounds and the preparation's reconcile ask it right before they send
-    /// ([`crate::flow::evm::track::MaySend`]); a broadcast job of the same bytes (the first one,
-    /// or the user's `재전송`) takes the hash out first. Kept for the worker's life, through
-    /// locks: each entry stems from a person's approval or press, and the journal flag is the
-    /// durable record across restarts.
-    ///
-    /// [`BroadcastOutcome::stops_resend`]: crate::flow::evm::track::BroadcastOutcome::stops_resend
+    /// added before its event is pushed), a tracking round's or reconcile's re-broadcast that
+    /// got another hash or a no-resend flag (`Transition::HashMismatch`/`ManualResend` in its
+    /// result, added before its event is pushed; 2026-12-13 A7-11 review: before, only a
+    /// broadcast job's refusal stopped the hash, so a round with an older snapshot re-sent the
+    /// bytes a round had just seen answered with another hash) or a user's `폐기`
+    /// ([`RpcJob::StopResend`]). Tracking rounds and the preparation's reconcile ask it right
+    /// before they send ([`crate::flow::evm::track::MaySend`]); a broadcast job of the same bytes
+    /// (the first one, or the user's `재전송`) queued after every `폐기` of them takes the hash
+    /// out first (one queued before a `폐기` is dropped unsent, [`apply_queued_stops`]). Kept for
+    /// the worker's life, through locks: each entry stems from a person's approval or press, and
+    /// the journal flag is the durable record across restarts.
     stopped: HashSet<[u8; 32]>,
 }
 
@@ -371,6 +374,44 @@ impl RpcWorker {
                 "count",
                 Field::Num(u64::try_from(tx_hashes.len()).unwrap_or(u64::MAX)),
             )],
+        );
+    }
+
+    /// Stops every hash a round's or reconcile's `transitions` flag for no automatic re-send
+    /// (`HashMismatch`, `ManualResend`; 2026-12-13 A7-11 review), before their event goes out.
+    fn stop_flagged(&mut self, transitions: &[yw_core::journal::evm::Transition]) {
+        use yw_core::journal::evm::Transition;
+        for transition in transitions {
+            if let Transition::HashMismatch { tx_hash, .. }
+            | Transition::ManualResend { tx_hash, .. } = transition
+            {
+                self.stopped.insert(*tx_hash);
+            }
+        }
+    }
+
+    /// A broadcast job of `tx_hash` queued before a user's `폐기` of it (2026-12-13 A7-11
+    /// review, spec/03 §5.4-3): nothing is sent and the wallet hears
+    /// [`BroadcastOutcome::Discarded`].
+    fn discarded_unsent(&self, chain_id: u64, tx_hash: [u8; 32], events: &EventQueue) {
+        let outcome = BroadcastOutcome::Discarded;
+        logging::info(
+            "rpc",
+            "evm.broadcast",
+            &[
+                ("net", Field::Net(NetworkId::Eip155(chain_id))),
+                ("tx", Field::Hash(&tx_hash)),
+                ("result", Field::Word(outcome.name())),
+            ],
+        );
+        push(
+            events,
+            RpcEvent::Broadcast {
+                chain_id,
+                tx_hash,
+                outcome,
+                at_unix_ms: self.clock.now_unix_ms(),
+            },
         );
     }
 
@@ -739,6 +780,7 @@ impl RpcWorker {
                     },
                     &|tx_hash| !stopped.contains(tx_hash),
                 );
+                self.stop_flagged(&result.transitions);
                 for ChainEvent::Checked { chain_id, check } in &result.chain_events {
                     log_check(*chain_id, check);
                     push(
@@ -785,7 +827,9 @@ impl RpcWorker {
             } => {
                 // 2026-12-13 A7-11 (review F02): these bytes are sent on purpose now (the first
                 // broadcast, or the user's `재전송`); a refusal stops them again below, before
-                // the event goes out and before any later job runs.
+                // the event goes out and before any later job runs. A broadcast job queued before
+                // a `폐기` of the same bytes never gets here ([`apply_queued_stops`], A7-11
+                // review), so only a job asked after every `폐기` of them clears the stop.
                 self.stopped.remove(&tx_hash);
                 let (outcome, check) = broadcast_checked(
                     &transport,
@@ -843,6 +887,7 @@ impl RpcWorker {
                         ..crate::flow::evm::track::TrackResult::default()
                     },
                 };
+                self.stop_flagged(&result.transitions);
                 if let Some(kind) = result.chain_mismatch {
                     self.chain_mismatch(chain.info.chain_id, kind, events);
                 }
@@ -1009,18 +1054,42 @@ fn sol_net(endpoint: &SolEndpoint) -> NetworkId {
 
 /// Takes every [`RpcJob::StopResend`] out of `queued` and applies it now (2026-12-13 A7-11,
 /// review F02): a `폐기` stops the group's re-broadcasts before any job queued ahead of it runs.
-/// The other jobs keep their order.
-pub fn apply_queued_stops(worker: &mut RpcWorker, queued: &mut VecDeque<RpcJob>) {
+/// Since the A7-11 review (the same day) a [`RpcJob::Broadcast`] of a stopped hash queued before
+/// the `폐기` (the first broadcast of a just-signed transaction, or a `재전송` the user then
+/// discarded) is dropped unsent and answered [`BroadcastOutcome::Discarded`] on `events`: the
+/// person's later press wins. Before, that job ran after the hoisted stop, took the hash out of
+/// the stop set and sent the bytes the person had discarded. A broadcast queued after the `폐기`
+/// keeps its place. The other jobs keep their order. `queued` holds the job the loop took next
+/// at its front ([`run`]).
+pub fn apply_queued_stops(
+    worker: &mut RpcWorker,
+    queued: &mut VecDeque<RpcJob>,
+    events: &EventQueue,
+) {
     if !queued
         .iter()
         .any(|job| matches!(job, RpcJob::StopResend { .. }))
     {
         return;
     }
+    // The place of the last `폐기` naming each hash.
+    let mut last_stop: HashMap<[u8; 32], usize> = HashMap::new();
+    for (place, job) in queued.iter().enumerate() {
+        if let RpcJob::StopResend { tx_hashes } = job {
+            for tx_hash in tx_hashes {
+                last_stop.insert(*tx_hash, place);
+            }
+        }
+    }
     let mut kept = VecDeque::with_capacity(queued.len());
-    for job in queued.drain(..) {
+    for (place, job) in queued.drain(..).enumerate() {
         match job {
             RpcJob::StopResend { tx_hashes } => worker.stop_resend(&tx_hashes),
+            RpcJob::Broadcast { chain, tx_hash, .. }
+                if last_stop.get(&tx_hash).is_some_and(|stop| *stop > place) =>
+            {
+                worker.discarded_unsent(chain.info.chain_id, tx_hash, events);
+            }
             other => kept.push_back(other),
         }
     }
@@ -1041,19 +1110,23 @@ pub fn superseded(job: &RpcJob, queued: &VecDeque<RpcJob>) -> bool {
 /// The worker loop: jobs run in FIFO order, except that a re-simulation with a newer one already
 /// queued is dropped ([`superseded`]) and, since 2026-12-13 (A7-11, review F02, spec/03 §5.4-3),
 /// every [`RpcJob::StopResend`] waiting in the queue is applied before the next job runs, so a
-/// tracking round or preparation queued before a `폐기` cannot re-send its group.
+/// tracking round or preparation queued before a `폐기` cannot re-send its group, and a broadcast
+/// queued before it sends nothing (the A7-11 review: the job taken next is put back at the front
+/// for this, then taken again).
 pub fn run(mut worker: RpcWorker, jobs: &Receiver<RpcJob>, events: &EventQueue) {
     let mut queued: VecDeque<RpcJob> = VecDeque::new();
     loop {
-        let job = match queued.pop_front() {
-            Some(job) => job,
-            None => match jobs.recv() {
-                Ok(job) => job,
+        if queued.is_empty() {
+            match jobs.recv() {
+                Ok(job) => queued.push_back(job),
                 Err(_) => break,
-            },
-        };
+            }
+        }
         queued.extend(jobs.try_iter());
-        apply_queued_stops(&mut worker, &mut queued);
+        apply_queued_stops(&mut worker, &mut queued, events);
+        let Some(job) = queued.pop_front() else {
+            continue;
+        };
         if matches!(job, RpcJob::Shutdown) {
             break;
         }

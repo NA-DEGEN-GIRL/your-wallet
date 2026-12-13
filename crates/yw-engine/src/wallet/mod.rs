@@ -1559,6 +1559,11 @@ impl Wallet {
     /// `Effect::ScrollMemoryClear`, `Effect::AwaitKeyLock`). Returns whether a vault is present
     /// (read before the lock changes anything), for [`Self::lock_after_wait`].
     pub fn lock_steps(&mut self, reason: LockReason) -> bool {
+        // 2026-12-13 (A7-11 review, spec/03 §4.4, spec/05 §5): the dApp broadcasts whose "not
+        // sent" waits for the journal are answered with the hash first, while the grants still
+        // stand: no journal answer is read after the lock. Before, `evm_lock` answered them,
+        // after `browser_lock_begin` had put the grants away, so they got 4100 instead.
+        self.settle_held_broadcasts(false);
         // The dispatcher stops answering with accounts now, not after the suspend wait.
         self.browser_lock_begin();
         let vault_present = !matches!(

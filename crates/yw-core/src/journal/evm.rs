@@ -841,34 +841,37 @@ pub fn apply(records: &mut [EvmRecord], transition: &Transition) -> Vec<usize> {
                 changed.push(index);
             }
         }
+        // 2026-12-13 (A7-11 review, spec/03 §5.2): a no-resend flag goes on every `Signed`
+        // record of the hash (the same bytes signed twice, the A6-5 case, are one transaction:
+        // neither may be re-sent). Before, only the first such record took it, so the other
+        // stayed re-sendable, and a dApp's "not sent" answer, which waits until no `Signed`
+        // record of the hash lacks the flag, waited for an unrelated journal write.
         Transition::HashMismatch {
             tx_hash,
             at_unix_ms,
         } => {
-            if let Some(index) =
-                position(records, &tx_hash, |record| record.state == TxState::Signed)
-                && let Some(record) = records.get_mut(index)
-                && record.state == TxState::Signed
-            {
-                record.flags |= FLAG_RPC_HASH_MISMATCH;
-                record.updated_unix_ms = at_unix_ms;
-                record.last_broadcast_unix_ms = at_unix_ms;
-                changed.push(index);
+            for (index, record) in records.iter_mut().enumerate() {
+                if record.tx_hash == tx_hash && record.state == TxState::Signed {
+                    record.flags |= FLAG_RPC_HASH_MISMATCH;
+                    record.updated_unix_ms = at_unix_ms;
+                    record.last_broadcast_unix_ms = at_unix_ms;
+                    changed.push(index);
+                }
             }
         }
         Transition::ManualResend {
             tx_hash,
             at_unix_ms,
         } => {
-            if let Some(index) = position(records, &tx_hash, |record| {
-                record.state == TxState::Signed && !record.has_flag(FLAG_MANUAL_RESEND)
-            }) && let Some(record) = records.get_mut(index)
-                && record.state == TxState::Signed
-                && !record.has_flag(FLAG_MANUAL_RESEND)
-            {
-                record.flags |= FLAG_MANUAL_RESEND;
-                record.updated_unix_ms = at_unix_ms;
-                changed.push(index);
+            for (index, record) in records.iter_mut().enumerate() {
+                if record.tx_hash == tx_hash
+                    && record.state == TxState::Signed
+                    && !record.has_flag(FLAG_MANUAL_RESEND)
+                {
+                    record.flags |= FLAG_MANUAL_RESEND;
+                    record.updated_unix_ms = at_unix_ms;
+                    changed.push(index);
+                }
             }
         }
         Transition::Included {

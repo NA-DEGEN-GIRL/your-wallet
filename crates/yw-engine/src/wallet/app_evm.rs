@@ -422,7 +422,9 @@ pub struct EvmUi {
     /// Last broadcast outcome per hash (activity buttons and notes).
     pub notes: HashMap<[u8; 32], BroadcastOutcome>,
     /// The no-resend flags (`manual_resend`, `rpc_hash_mismatch`) of this session's refused
-    /// broadcasts that no journal answer has shown committed yet (2026-12-13 A7-11, review F01,
+    /// broadcasts (and, since the A7-11 review, of every journal write that asked for one, such
+    /// as a tracking round's other hash) that no journal answer has shown committed yet
+    /// (2026-12-13 A7-11, review F01,
     /// spec/03 §4.4, §5.3). Every journal write carries them again (`Wallet::apply_transitions`)
     /// and the first journal read after an unlock writes them, so a refusal seen while locked or
     /// whose write failed is still recorded; tracking does not re-send them meanwhile. Not
@@ -943,7 +945,9 @@ impl Wallet {
             self.approval_finished(&item.payload, outcome);
         }
         // 2026-12-13 A7-11 (review F01): no journal answer is read after the lock, so a held
-        // "not sent" cannot be shown durable: the held dApp answers get the hash.
+        // "not sent" cannot be shown durable: the held dApp answers get the hash. The lock
+        // answers them first, in `Wallet::lock_steps` before the grants go (A7-11 review); this
+        // one finds none left there.
         self.settle_held_broadcasts(false);
         self.evm.clear_unlocked();
         self.hypercore.clear_unlocked();
@@ -1501,8 +1505,16 @@ impl Wallet {
 
     /// Sends transitions to the key worker (only while unlocked: commits need the DEK). Since
     /// 2026-12-13 (A7-11, review F01) every write also carries the no-resend flags not yet seen
-    /// committed (`EvmUi::unsaved_flags`).
+    /// committed (`EvmUi::unsaved_flags`), and since the A7-11 review (the same day) every flag
+    /// a write asks for joins them, whatever asked it: a tracking round's or a preparation's
+    /// re-broadcast answered with another hash (`HashMismatch`) too, not only a broadcast job's
+    /// refusal. Before, such a flag whose write failed was lost, and tracking re-sent the bytes.
     pub fn apply_transitions(&mut self, mut transitions: Vec<Transition>) {
+        for transition in &transitions {
+            if flag_hash(transition).is_some() && !self.evm.unsaved_flags.contains(transition) {
+                self.evm.unsaved_flags.push(transition.clone());
+            }
+        }
         for flag in &self.evm.unsaved_flags {
             if !transitions.contains(flag) {
                 transitions.push(flag.clone());
@@ -1560,6 +1572,11 @@ impl Wallet {
             .is_some_and(|browser| browser.broadcasts.contains_key(&tx_hash))
         {
             self.evm.held_failures.insert(tx_hash, outcome);
+            // A7-11 review: a broadcast the `폐기` overtook waits for the journal to show the
+            // record `Dropped`; that answer may have come already, and no flag write follows.
+            if outcome == BroadcastOutcome::Discarded && self.evm.journal.is_some() {
+                self.settle_held_broadcasts(true);
+            }
         }
         match outcome {
             BroadcastOutcome::HashMismatch => self.banner(
@@ -2284,7 +2301,9 @@ impl Wallet {
     /// `폐기` confirmed. Since 2026-12-13 (A7-11, review F02, spec/03 §5.4-3) the RPC worker first
     /// stops every automatic re-broadcast of the group's candidates (`RpcJob::StopResend`,
     /// applied before any job queued ahead of it), so a tracking round or preparation queued
-    /// before the press with the old journal snapshot sends nothing.
+    /// before the press with the old journal snapshot sends nothing, and (A7-11 review) a
+    /// broadcast of those bytes queued before the press is dropped unsent
+    /// (`BroadcastOutcome::Discarded`).
     pub fn discard_group(&mut self, key: GroupKey) {
         let tx_hashes: Vec<[u8; 32]> = self
             .group(&key)

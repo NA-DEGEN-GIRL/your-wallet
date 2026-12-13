@@ -2666,6 +2666,10 @@ fn a_wrong_pin_with_one_try_left_confirms_its_card() {
 /// send. A journal error or a lock before that answers the hash (the transaction may still go
 /// out), and a refusal that comes while locked is answered with the hash at once.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: refusal, journal error, discard, lock and locked refusal in order"
+)]
 fn a_dapp_hears_not_sent_only_once_the_flag_is_committed() {
     use yw_core::journal::evm::{EvmRecord, FLAG_MANUAL_RESEND, Role};
     use yw_engine::events::{JournalView, KeyOutcome, KeyResult, RpcEvent, UiEvent};
@@ -2680,7 +2684,7 @@ fn a_dapp_hears_not_sent_only_once_the_flag_is_committed() {
     };
     // Any page request serves as the reply handle a broadcast answers on; made before the
     // journal answers below sync the dispatcher.
-    let mut replies = (1..=4)
+    let mut replies = (1..=6)
         .map(|n| queued_sol_tx(&app, &events, conn, n).reply)
         .collect::<Vec<_>>()
         .into_iter();
@@ -2720,7 +2724,7 @@ fn a_dapp_hears_not_sent_only_once_the_flag_is_committed() {
         btc_room: true,
         ..JournalView::default()
     };
-    let mut sent = |app: &mut App, hash: u8| {
+    let mut sent_as = |app: &mut App, hash: u8, outcome: BroadcastOutcome| {
         let tx = replies.next().expect("a reply");
         let ticket = app.push_sign_waiter(SignWaiter::Tx(tx, evm_signer()));
         app.browser_tx_signed(ticket, Ok([hash; 32]));
@@ -2728,10 +2732,11 @@ fn a_dapp_hears_not_sent_only_once_the_flag_is_committed() {
         app.worker_event(UiEvent::Rpc(RpcEvent::Broadcast {
             chain_id: yw_core::evm::chain::SEPOLIA,
             tx_hash: [hash; 32],
-            outcome: BroadcastOutcome::Rejected { known: false },
+            outcome,
             at_unix_ms,
         }));
     };
+    let refused = BroadcastOutcome::Rejected { known: false };
     let hash_answer = |hash: u8| {
         Ok(yw_json::Value::String(format!(
             "0x{}",
@@ -2739,7 +2744,7 @@ fn a_dapp_hears_not_sent_only_once_the_flag_is_committed() {
         )))
     };
     // Refused: nothing yet; a journal answer still without the flag: nothing yet.
-    sent(&mut app, 0x11);
+    sent_as(&mut app, 0x11, refused);
     assert!(
         answers(&frames).is_empty(),
         "held until the flag is committed"
@@ -2756,7 +2761,7 @@ fn a_dapp_hears_not_sent_only_once_the_flag_is_committed() {
     );
     assert_eq!(answers(&frames), vec![Err(ProviderError::BroadcastFailed)]);
     // A journal error before the flag shows: the hash.
-    sent(&mut app, 0x22);
+    sent_as(&mut app, 0x22, refused);
     assert!(answers(&frames).is_empty());
     journal(
         &mut app,
@@ -2765,13 +2770,38 @@ fn a_dapp_hears_not_sent_only_once_the_flag_is_committed() {
         ))),
     );
     assert_eq!(answers(&frames), vec![hash_answer(0x22)]);
-    // A lock before the flag shows: the hash.
-    sent(&mut app, 0x33);
+    // A broadcast a `폐기` overtook in the RPC worker's queue (A7-11 review): "not sent" once the
+    // journal shows the record dropped, at once when that answer came first.
+    let dropped = |hash: u8| {
+        let mut gone = record(hash, 0);
+        gone.state = yw_core::journal::evm::TxState::Dropped;
+        gone
+    };
+    journal(
+        &mut app,
+        KeyOutcome::Journal(Ok(view(vec![record(0x55, 0)]))),
+    );
+    sent_as(&mut app, 0x55, BroadcastOutcome::Discarded);
+    assert!(
+        answers(&frames).is_empty(),
+        "the discard is not written yet"
+    );
+    journal(
+        &mut app,
+        KeyOutcome::Journal(Ok(view(vec![dropped(0x55), dropped(0x66)]))),
+    );
+    assert_eq!(answers(&frames), vec![Err(ProviderError::BroadcastFailed)]);
+    sent_as(&mut app, 0x66, BroadcastOutcome::Discarded);
+    assert_eq!(answers(&frames), vec![Err(ProviderError::BroadcastFailed)]);
+    // A lock before the flag shows: the hash. The real lock (A7-11 review): its first step puts
+    // the grants away, so the held answer must go out before it; before, only `evm_lock` was
+    // called here, and the lock's real order answered 4100.
+    sent_as(&mut app, 0x33, refused);
     assert!(answers(&frames).is_empty());
-    app.evm_lock();
+    app.lock(yw_engine::wallet::lock::LockReason::Manual);
     assert_eq!(answers(&frames), vec![hash_answer(0x33)]);
     // Refused while locked: nothing can be committed now, the hash at once.
     app.mode = yw_engine::wallet::AppMode::Locked;
-    sent(&mut app, 0x44);
+    sent_as(&mut app, 0x44, refused);
     assert_eq!(answers(&frames), vec![hash_answer(0x44)]);
 }

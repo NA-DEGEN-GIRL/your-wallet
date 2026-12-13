@@ -38,6 +38,10 @@ pub enum BroadcastOutcome {
     /// The chain could not be re-checked (transport failures after the retries of spec/03
     /// §1.4): nothing sent, the record stays `Signed` and tracking re-sends it automatically.
     ChainUnverified,
+    /// The user's `폐기` of these bytes came while their broadcast job still waited in the RPC
+    /// worker's queue (2026-12-13 A7-11 review, spec/03 §5.4-3): nothing sent. The `폐기`'s own
+    /// `Discarded` transition is the record; this one adds none.
+    Discarded,
 }
 
 impl BroadcastOutcome {
@@ -69,7 +73,7 @@ impl BroadcastOutcome {
                     at_unix_ms,
                 })
             }
-            Self::Unconfirmed { known: false } | Self::ChainUnverified => None,
+            Self::Unconfirmed { known: false } | Self::ChainUnverified | Self::Discarded => None,
         }
     }
 
@@ -87,13 +91,16 @@ impl BroadcastOutcome {
     /// Whether this outcome of a broadcast stops every automatic re-broadcast of the same bytes
     /// (2026-12-13 A7-11, review F02, spec/03 §4.4, §5.4-3): the outcomes whose dApp answer is
     /// `BroadcastFailed` and whose journal transition sets `manual_resend` or
-    /// `rpc_hash_mismatch`. The RPC worker stops the hash the moment it sees one, before any
-    /// later job runs.
+    /// `rpc_hash_mismatch`, and (A7-11 review) [`Self::Discarded`], whose record the `폐기`
+    /// drops. The RPC worker stops the hash the moment it sees one, before any later job runs.
     #[must_use]
     pub const fn stops_resend(self) -> bool {
         matches!(
             self,
-            Self::HashMismatch | Self::Rejected { known: false } | Self::ChainMismatch
+            Self::HashMismatch
+                | Self::Rejected { known: false }
+                | Self::ChainMismatch
+                | Self::Discarded
         )
     }
 
@@ -109,6 +116,7 @@ impl BroadcastOutcome {
             Self::Unconfirmed { known: false } => "Unconfirmed",
             Self::ChainMismatch => "ChainMismatch",
             Self::ChainUnverified => "ChainUnverified",
+            Self::Discarded => "Discarded",
         }
     }
 }

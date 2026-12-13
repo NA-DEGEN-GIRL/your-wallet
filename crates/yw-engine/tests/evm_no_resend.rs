@@ -4,9 +4,13 @@
 //! - the RPC worker: a tracking round queued before the first broadcast was refused (its journal
 //!   snapshot still without the `manual_resend` flag) sends nothing, the user's `재전송` sends
 //!   the bytes once again, and a `폐기` stops a round queued ahead of it ([`apply_queued_stops`]);
+//!   since the A7-11 review (the same day) also: a round answered with another hash stops older
+//!   rounds, a broadcast queued before a `폐기` is dropped unsent, and the worker loop [`run`]
+//!   itself applies a `폐기` before the jobs queued ahead of it;
 //! - the wallet: a refusal's no-resend flag rides on every journal write until a journal answer
 //!   shows it committed, is written by the first read after an unlock when the refusal came while
-//!   locked, keeps tracking from re-sending meanwhile, and a `폐기` stops the worker first.
+//!   locked, keeps tracking from re-sending meanwhile, and a `폐기` stops the worker first; since
+//!   the A7-11 review a tracking round's `HashMismatch` rides the same way.
 //!
 //! A fake transport, the wallet's jobs caught on channels and journal answers fed in by hand: no
 //! key worker, file or network.
@@ -14,9 +18,10 @@
 mod common;
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::evm::{S2_UNIX_MS, limits};
 use common::{Answer, FakeClock, FakeRpc, url};
@@ -30,13 +35,13 @@ use yw_engine::events::{
     EventQueue, JournalView, KeyJob, KeyOutcome, KeyResult, RpcEvent, UiEvent,
 };
 use yw_engine::flow::evm::ChainJob;
-use yw_engine::flow::evm::track::{BroadcastOutcome, TrackInput};
+use yw_engine::flow::evm::track::{BroadcastOutcome, TrackInput, TrackResult};
 use yw_engine::network::NetworkId;
 use yw_engine::services::Services;
 use yw_engine::settings::Settings;
 use yw_engine::testkit::WalletTestExt as _;
 use yw_engine::wallet::{AppMode, Wallet};
-use yw_engine::workers::rpc::{RpcJob, RpcWorker, apply_queued_stops};
+use yw_engine::workers::rpc::{RpcJob, RpcWorker, apply_queued_stops, run};
 use yw_platform::http::HttpsUrl;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -63,19 +68,53 @@ fn signed_record() -> TestResult<EvmRecord> {
     Ok(record)
 }
 
-/// A node that refuses every `eth_sendRawTransaction` (JSON-RPC error) and does not know the
-/// transaction; its `latest` nonce is the record's, so a round with nothing else to do re-sends.
-fn refusing_node() -> Arc<FakeRpc> {
-    FakeRpc::new(move |method, _| match method {
+/// The answers of a node that does not know the transaction; its `latest` nonce is the
+/// record's, so a round with nothing else to do re-sends. `send` answers
+/// `eth_sendRawTransaction`.
+fn node_answer(method: &str, send: &Answer) -> Answer {
+    match method {
         "eth_chainId" => Answer::Result("\"0xaa36a7\"".to_owned()),
         "eth_getBlockByNumber" => Answer::Result(common::evm::block(&SEPOLIA_GENESIS, 0)),
-        "eth_sendRawTransaction" => Answer::Error(-32_000, None),
+        "eth_sendRawTransaction" => match send {
+            Answer::Result(text) => Answer::Result(text.clone()),
+            _ => Answer::Error(-32_000, None),
+        },
         "eth_getTransactionByHash" | "eth_getTransactionReceipt" => {
             Answer::Result("null".to_owned())
         }
         "eth_getTransactionCount" => Answer::Result("\"0x333\"".to_owned()),
         _ => Answer::Error(-32_601, None),
-    })
+    }
+}
+
+/// A node that refuses every `eth_sendRawTransaction` (JSON-RPC error) and does not know the
+/// transaction.
+fn refusing_node() -> Arc<FakeRpc> {
+    FakeRpc::new(move |method, _| node_answer(method, &Answer::Error(-32_000, None)))
+}
+
+/// A node that answers every `eth_sendRawTransaction` with another hash (A7-11 review).
+fn other_hash_node() -> Arc<FakeRpc> {
+    let other = Answer::Result(format!("\"0x{}\"", "ab".repeat(32)));
+    FakeRpc::new(move |method, _| node_answer(method, &other))
+}
+
+/// A refusing node whose first `eth_chainId` waits until the returned sender is used (the
+/// worker is busy with its first job); the receiver hears that it is waiting.
+fn held_node() -> (Arc<FakeRpc>, Sender<()>, Receiver<()>) {
+    let (go, go_rx) = channel::<()>();
+    let (waiting_tx, waiting) = channel::<()>();
+    let gate = Mutex::new(Some((go_rx, waiting_tx)));
+    let rpc = FakeRpc::new(move |method, _| {
+        if method == "eth_chainId"
+            && let Some((go_rx, waiting_tx)) = gate.lock().ok().and_then(|mut gate| gate.take())
+        {
+            let _ = waiting_tx.send(());
+            let _ = go_rx.recv_timeout(Duration::from_mins(1));
+        }
+        node_answer(method, &Answer::Error(-32_000, None))
+    });
+    (rpc, go, waiting)
 }
 
 fn sepolia_job() -> ChainJob {
@@ -189,7 +228,7 @@ fn a_discard_stops_a_round_queued_ahead_of_it() -> TestResult {
         },
         RpcJob::ResetChain { chain_id: SEPOLIA },
     ]);
-    apply_queued_stops(&mut worker, &mut queued);
+    apply_queued_stops(&mut worker, &mut queued, &queue);
     let names: Vec<&str> = queued.iter().map(RpcJob::name).collect();
     assert_eq!(names, ["Track", "ResetChain"]);
     assert!(!worker.may_resend(&record.tx_hash));
@@ -197,6 +236,106 @@ fn a_discard_stops_a_round_queued_ahead_of_it() -> TestResult {
         worker.handle(job, &queue);
     }
     assert_eq!(rpc.count("eth_sendRawTransaction"), 0);
+    Ok(())
+}
+
+/// A7-11 review: a broadcast job queued before a `폐기` of the same bytes (a just-signed
+/// transaction's first broadcast, or a `재전송` the person then discarded) is dropped unsent and
+/// answered `Discarded`; one queued after the `폐기` keeps its place and sends.
+#[test]
+fn a_broadcast_queued_before_a_discard_is_dropped_unsent() -> TestResult {
+    let record = signed_record()?;
+    let queue = EventQueue::new(Box::new(|| {}));
+    let rpc = refusing_node();
+    let mut worker = worker(&rpc);
+    let mut queued: VecDeque<RpcJob> = VecDeque::from([
+        broadcast(&record),
+        RpcJob::StopResend {
+            tx_hashes: vec![record.tx_hash],
+        },
+    ]);
+    apply_queued_stops(&mut worker, &mut queued, &queue);
+    assert!(queued.is_empty());
+    assert_eq!(outcomes(&queue), vec![BroadcastOutcome::Discarded]);
+    assert!(!worker.may_resend(&record.tx_hash));
+    assert_eq!(rpc.count("eth_sendRawTransaction"), 0);
+
+    let mut queued: VecDeque<RpcJob> = VecDeque::from([
+        RpcJob::StopResend {
+            tx_hashes: vec![record.tx_hash],
+        },
+        broadcast(&record),
+    ]);
+    apply_queued_stops(&mut worker, &mut queued, &queue);
+    let names: Vec<&str> = queued.iter().map(RpcJob::name).collect();
+    assert_eq!(names, ["Broadcast"], "asked after the discard: kept");
+    assert!(outcomes(&queue).is_empty());
+    Ok(())
+}
+
+/// A7-11 review: a tracking round whose re-broadcast was answered with another hash stops the
+/// bytes in the worker, so a round with an older snapshot (no `rpc_hash_mismatch` flag) sends
+/// nothing more.
+#[test]
+fn a_round_answered_with_another_hash_stops_older_rounds() -> TestResult {
+    let record = signed_record()?;
+    let queue = EventQueue::new(Box::new(|| {}));
+    let rpc = other_hash_node();
+    let mut worker = worker(&rpc);
+    worker.handle(stale_round(&record), &queue);
+    assert_eq!(rpc.count("eth_sendRawTransaction"), 1);
+    assert!(queue.drain().iter().any(|event| matches!(
+        event,
+        UiEvent::Rpc(RpcEvent::Tracked { result, .. }) if result.transitions.iter().any(
+            |transition| matches!(transition, Transition::HashMismatch { .. })
+        )
+    )));
+    assert!(!worker.may_resend(&record.tx_hash));
+    worker.handle(stale_round(&record), &queue);
+    assert_eq!(rpc.count("eth_sendRawTransaction"), 1, "no second send");
+    Ok(())
+}
+
+/// A7-11 review: the worker loop [`run`] itself, with the worker busy while a broadcast, a
+/// tracking round of the old snapshot, a `폐기` and the shutdown are queued: the `폐기` is applied
+/// before both older jobs, so nothing is sent and the broadcast is answered `Discarded`. (The
+/// unit tests above call [`apply_queued_stops`] directly; this pins that `run` calls it before
+/// it runs the next job.)
+#[test]
+fn the_worker_loop_applies_a_discard_before_older_jobs() -> TestResult {
+    let record = signed_record()?;
+    let (rpc, go, waiting) = held_node();
+    let worker = worker(&rpc);
+    let queue = EventQueue::new(Box::new(|| {}));
+    let (jobs, jobs_rx) = channel::<RpcJob>();
+    // The busy job: a round that may not re-send, held in its chain check.
+    let mut busy = stale_round(&record);
+    if let RpcJob::Track { input, .. } = &mut busy {
+        input.allow_rebroadcast = false;
+    }
+    jobs.send(busy).map_err(|_| "send")?;
+    std::thread::scope(|scope| -> TestResult {
+        let events = &queue;
+        let loop_thread = scope.spawn(move || run(worker, &jobs_rx, events));
+        waiting
+            .recv_timeout(Duration::from_mins(1))
+            .map_err(|_| "the worker never got busy")?;
+        for job in [
+            broadcast(&record),
+            stale_round(&record),
+            RpcJob::StopResend {
+                tx_hashes: vec![record.tx_hash],
+            },
+            RpcJob::Shutdown,
+        ] {
+            jobs.send(job).map_err(|_| "send")?;
+        }
+        go.send(()).map_err(|_| "go")?;
+        loop_thread.join().map_err(|_| "the worker loop panicked")?;
+        Ok(())
+    })?;
+    assert_eq!(rpc.count("eth_sendRawTransaction"), 0, "nothing sent");
+    assert_eq!(outcomes(&queue), vec![BroadcastOutcome::Discarded]);
     Ok(())
 }
 
@@ -412,6 +551,91 @@ fn a_refusal_while_locked_is_written_after_the_unlock() -> TestResult {
     );
     let writes = applied(&wallet);
     assert!(matches!(writes.as_slice(), [one] if manual_resend_of(one, &record)));
+    Ok(())
+}
+
+/// A7-11 review: a tracking round's re-broadcast answered with another hash (`HashMismatch`) rides
+/// on every journal write until a journal answer shows it, like a broadcast's refusal, and the
+/// group's rounds do not re-send meanwhile. Before, a failed write of it was lost.
+#[test]
+fn a_rounds_hash_mismatch_is_written_until_a_journal_answer_shows_it() -> TestResult {
+    let (mut wallet, rx) = wallet()?;
+    let record = signed_record()?;
+    journal_answer(
+        &mut wallet,
+        KeyOutcome::Journal(Ok(view(vec![record.clone()]))),
+    );
+    let _ = applied(&wallet);
+    let _ = rounds(&rx);
+    let mismatch = Transition::HashMismatch {
+        tx_hash: record.tx_hash,
+        at_unix_ms: wallet.clock.now_unix_ms(),
+    };
+    wallet.worker_event(UiEvent::Rpc(RpcEvent::Tracked {
+        key: record.key(),
+        result: TrackResult {
+            transitions: vec![mismatch.clone()],
+            rebroadcast: true,
+            ..TrackResult::default()
+        },
+    }));
+    let writes = applied(&wallet);
+    assert!(matches!(writes.as_slice(), [one] if one.contains(&mismatch)));
+    journal_answer(
+        &mut wallet,
+        KeyOutcome::Journal(Err(yw_core::error::VaultError::Storage(
+            yw_core::error::StorageError::TooLarge,
+        ))),
+    );
+    wallet.apply_transitions(Vec::new());
+    let writes = applied(&wallet);
+    assert!(matches!(writes.as_slice(), [one] if one.contains(&mismatch)));
+    wallet.tick_tracking(u64::MAX);
+    assert_eq!(
+        rounds(&rx),
+        vec![false],
+        "no re-send before it is committed"
+    );
+    Ok(())
+}
+
+/// A7-11 review: one write flags every `Signed` record of a hash (the A6-5 case of the same
+/// bytes signed twice), so a held "not sent" is answered by the journal answer of that write.
+#[test]
+fn one_write_flags_every_signed_record_of_the_hash() -> TestResult {
+    let first = signed_record()?;
+    let mut second = signed_record()?;
+    second.created_unix_ms = first.created_unix_ms + 60_000;
+    let mut records = vec![first.clone(), second];
+    for transition in [
+        Transition::ManualResend {
+            tx_hash: first.tx_hash,
+            at_unix_ms: 1,
+        },
+        Transition::HashMismatch {
+            tx_hash: first.tx_hash,
+            at_unix_ms: 2,
+        },
+    ] {
+        assert_eq!(
+            yw_core::journal::evm::apply(&mut records, &transition),
+            [0, 1]
+        );
+    }
+    assert!(
+        records
+            .iter()
+            .all(|record| record.has_flag(FLAG_MANUAL_RESEND)
+                && record.has_flag(yw_core::journal::evm::FLAG_RPC_HASH_MISMATCH))
+    );
+    assert_eq!(
+        yw_engine::wallet::app_evm::held_answer(
+            &records,
+            &first.tx_hash,
+            BroadcastOutcome::Rejected { known: false }
+        ),
+        Some(BroadcastOutcome::Rejected { known: false })
+    );
     Ok(())
 }
 
