@@ -198,7 +198,7 @@ docs/        install.ko.md(설치·업데이트·제거)  recovery-guide.ko.md  
 |---|---|---|---|
 | `secret` | M1 | `SecretBytes<N>`, `SecretVec`, `SecretString` (§5.3) | 이 문서 |
 | `error` | M1 | 모듈별 오류 enum과 수동 `Display` | §5.2 |
-| `entropy` | M1 | `RandomSource`(crate 내부), `OsRandom`, `fill_random(&mut [u8]) -> Result<(), KeyError>`(getrandom, 실패는 `KeyError::RandomnessUnavailable`), `secp_context`(§3.5 `seeded_randomize`), `random_nonzero_id`, `random_below(n)`(거부 샘플링). OS 호출은 여기서만. | [02](02-core-keys-vault.md) |
+| `entropy` | M1 | `RandomSource`(crate 내부), `OsRandom`, `fill_checked(&mut [u8]) -> Result<(), KeyError>`·`random_secret::<N>()`·`random_bytes::<N>()`(getrandom, 실패와 고착 추출은 `KeyError::RandomnessUnavailable`, [02] §1.1; 2026-12-13 A7-13 전에는 검사 없는 `fill_random`), `secp_context`(§3.5 `seeded_randomize`), `random_nonzero_id`, `random_below(n)`(거부 샘플링). OS 호출은 여기서만. | [02](02-core-keys-vault.md) |
 | `bip39` (`src/bip39/mod.rs` + `english.txt`, `include_str!`) | M1 | 생성(24단어), 가져오기, 시드 | [02](02-core-keys-vault.md) |
 | `bip32` (+`bip32::xkey`, `bip32::path`) | M1 | secp256k1 HD 파생(`Bip32Path`, 엄격 경로). 공개 파생 `AccountXpub`·`derive_public_child`(비강화 색인만, BTC 주소용, M8에서 사용). `xkey`: `XKeyParts`, `decode_xkey`, `encode_xkey`, fingerprint = HASH160[0..4](`ripemd`, D5) — M1 벡터 1–5 전체 문자열 비교용. `path`: `AccountIndex`, `BtcCoin`, `BtcChain`, `evm_path`, `btc_path`, `sol_path`(D29; `sol_path`는 M7에 `slip10`과 함께 추가) | [02](02-core-keys-vault.md), [08](08-bitcoin.md) |
 | `slip10` | M7 | Ed25519 hardened-only 파생 | [07](07-solana.md) |
@@ -514,7 +514,7 @@ feature는 dev·다른 멤버를 포함해 워크스페이스 전체에서 통�
 
 feature 선택에 따른 코드 의무(세부 [02](02-core-keys-vault.md)):
 - argon2에 `alloc`이 없으므로 `Argon2::hash_password_into_with_memory(pwd, salt, out, &mut blocks)`를 쓰고, 호출자 소유 `Vec<Block>`(`params.block_count()`개)을 사용 후 `Block::zeroize()`로 지운다.
-- secp256k1에 `rand`가 없으므로 `Secp256k1::new()` 뒤 `seeded_randomize(&[u8; 32])`를 `entropy::fill_random` 값으로 호출한다.
+- secp256k1에 `rand`가 없으므로 `Secp256k1::new()` 뒤 `seeded_randomize(&[u8; 32])`를 `entropy`의 검사한 추출 값으로 호출한다(2026-12-13 A7-13 전에는 `entropy::fill_random`).
 
 ### 3.6 Cargo.lock 정책
 

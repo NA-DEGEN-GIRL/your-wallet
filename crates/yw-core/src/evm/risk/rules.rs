@@ -291,6 +291,8 @@ rules! {
         / "WalletConnect Verify flagged this site as a known scam site";
     C04 = b'C' 4, Info, "WalletConnect 요청 — Verify 서버는 사이트가 주장한 주소와 일치한다고 알렸지만, 브라우저 밖에서 도는 dApp은 이 결과를 꾸밀 수 있습니다"
         / "WalletConnect request — the Verify server reported a match with the claimed address, but a dApp running outside a browser can fake this result";
+    Y01 = b'Y' 1, High, "이 키를 가진 YubiKey의 펌웨어가 5.7.0보다 낮습니다(Yubico YSA-2024-03, EUCLEAK) — 카드를 잠시 손에 넣고 PIN을 아는 공격자가 전문 장비로 서명을 관찰해 개인 키를 알아낼 수 있습니다. 카드를 남에게 맡기지 말고, 큰 금액은 펌웨어 5.7 이상 카드나 다른 키로 옮기세요"
+        / "A YubiKey holding this key runs firmware below 5.7.0 (Yubico YSA-2024-03, EUCLEAK) — an attacker who holds the card for a while and knows its PIN can recover the private key by observing signing with lab equipment. Do not leave the card with others, and move large amounts to a card with firmware 5.7 or later or to another key";
 }
 
 /// Simulation-status rules shown first within their level (spec/03 §10.1, D15; X09 spec/07 §20.6).

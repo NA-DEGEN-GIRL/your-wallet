@@ -1101,6 +1101,7 @@ fn a_card_job_is_one_wait_and_one_session_with_verify_before_the_signature() {
                 &records,
                 role,
                 (b"123456", None),
+                &mut yw_core::yubikey::nonce::NonceRecord::default(),
                 &mut |signer| match role {
                     KeyRole::Sol { .. } => signer.sol(b"one tap").map(drop),
                     _ => signer.evm([3; 32]).map(drop),

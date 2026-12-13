@@ -116,6 +116,9 @@ pub struct MockCard {
     pub refuse_touch: bool,
     /// Return a corrupted signature.
     pub corrupt_signature: bool,
+    /// Sign every `OpenPGP` ECDSA digest with one fixed nonce (2026-12-13 A7-13, spec/10 §6.6):
+    /// a faulty card whose signatures are valid but share `r`, for the nonce record's tests.
+    pub repeat_nonce: bool,
     /// Refuse Ed25519 PIV import (`6A80`), as a 5.7.0–5.7.3 card might.
     pub refuse_ed25519_import: bool,
     /// Every command header received, in order.
@@ -182,6 +185,50 @@ pub struct MockCard {
 
 const RSA2048_ATTRIBUTES: [u8; 6] = super::openpgp::RSA2048_ATTRIBUTES;
 
+/// The secp256k1 group order minus 2 (the exponent of a modular inverse).
+const ORDER_MINUS_2: [u8; 32] = [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE,
+    0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x3F,
+];
+
+/// A valid ECDSA signature `r ‖ s` of `digest` by `secret` with the fixed nonce `k = 0x11…11`
+/// ([`MockCard::repeat_nonce`]): `r = x(kG)`, `s = k⁻¹(z + r·d)`, every digest the same `r`.
+fn fixed_nonce_signature(
+    ctx: &Secp256k1<secp256k1::All>,
+    secret: &SecretKey,
+    digest: [u8; 32],
+) -> Option<[u8; 64]> {
+    use secp256k1::Scalar;
+    let nonce = SecretKey::from_byte_array([0x11; 32]).ok()?;
+    let point = PublicKey::from_secret_key(ctx, &nonce).serialize();
+    let r: [u8; 32] = point.get(1..)?.try_into().ok()?;
+    // k⁻¹ = k^(n−2) by square and multiply.
+    let mut inverse: Option<SecretKey> = None;
+    for byte in ORDER_MINUS_2 {
+        for bit in (0..8).rev() {
+            if let Some(value) = inverse {
+                inverse = Some(value.mul_tweak(&Scalar::from(value)).ok()?);
+            }
+            if (byte >> bit) & 1 == 1 {
+                inverse = Some(match inverse {
+                    Some(value) => value.mul_tweak(&Scalar::from(nonce)).ok()?,
+                    None => nonce,
+                });
+            }
+        }
+    }
+    let r_times_d = secret.mul_tweak(&Scalar::from_be_bytes(r).ok()?).ok()?;
+    let sum = r_times_d
+        .add_tweak(&Scalar::from_be_bytes(digest).ok()?)
+        .ok()?;
+    let s = sum.mul_tweak(&Scalar::from(inverse?)).ok()?;
+    let mut out = [0_u8; 64];
+    for (slot, byte) in out.iter_mut().zip(r.iter().chain(s.secret_bytes().iter())) {
+        *slot = *byte;
+    }
+    Some(out)
+}
+
 fn sw(code: u16) -> Vec<u8> {
     code.to_be_bytes().to_vec()
 }
@@ -212,6 +259,7 @@ impl MockCard {
             high_r: false,
             refuse_touch: false,
             corrupt_signature: false,
+            repeat_nonce: false,
             refuse_ed25519_import: false,
             log: Vec::new(),
             touches: 0,
@@ -592,6 +640,12 @@ impl MockCard {
         let ctx = Secp256k1::new();
         let message = Message::from_digest(digest);
         let mut signature = ctx.sign_ecdsa(message, &secret).serialize_compact();
+        if self.repeat_nonce {
+            match fixed_nonce_signature(&ctx, &secret, digest) {
+                Some(repeated) => signature = repeated,
+                None => return sw(0x6F00),
+            }
+        }
         let mut counter = 0_u32;
         while self.high_r && signature.first().is_some_and(|r| r & 0x80 == 0) && counter < 1_024 {
             counter = counter.saturating_add(1);

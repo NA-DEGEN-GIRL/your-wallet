@@ -1408,6 +1408,25 @@ impl Wallet {
             self.finish_approval(QueueOutcome::Rejected);
             return;
         }
+        // 2026-12-13 (A7-13, spec/10 §10): a card key on firmware before 5.7.0 (YSA-2024-03) adds
+        // the High warning Y01, on every chain; never shown without it (fail closed). The key is
+        // the plan's for a Bitcoin or Zcash send, else the request's signer.
+        let card_role = self
+            .evm
+            .approval
+            .as_ref()
+            .and_then(|flow| match flow.item() {
+                QueuedItem::Btc(item) => crate::yubikey::btc_plan_role(&item.plan),
+                QueuedItem::Zec(item) => crate::yubikey::zec_plan_role(&item.plan),
+                _ => None,
+            })
+            .or_else(|| crate::yubikey::role_of(&draft.signer, &draft.payload));
+        if !crate::yubikey::decorate_card_firmware(&mut draft, &self.card.records, card_role) {
+            logging::warn("app", "E-UI-001", &[("card", Field::Word("firmware"))]);
+            self.error_banner(ErrorCode::Ui001);
+            self.finish_approval(QueueOutcome::Rejected);
+            return;
+        }
         let Ok(request) = self.evm.store.issue(draft, now, now_unix) else {
             self.show_failure(
                 ErrorCode::App009,
@@ -1481,6 +1500,14 @@ impl Wallet {
             });
         if !self.wc_decorate_draft(site_origin.as_ref(), &mut draft) {
             logging::warn("app", "E-UI-001", &[("wc", Field::Word("label"))]);
+            self.error_banner(ErrorCode::Ui001);
+            self.finish_approval(QueueOutcome::Rejected);
+            return;
+        }
+        // 2026-12-13 (A7-13, spec/10 §10): Y01 again on the re-simulated draft (an EVM signer).
+        let card_role = crate::yubikey::role_of(&draft.signer, &draft.payload);
+        if !crate::yubikey::decorate_card_firmware(&mut draft, &self.card.records, card_role) {
+            logging::warn("app", "E-UI-001", &[("card", Field::Word("firmware"))]);
             self.error_banner(ErrorCode::Ui001);
             self.finish_approval(QueueOutcome::Rejected);
             return;

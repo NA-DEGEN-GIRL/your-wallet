@@ -658,7 +658,8 @@ const fn retryable(error: CardJobError) -> bool {
         | CardJobError::Removed { .. }
         | CardJobError::PinLastTry { .. }
         | CardJobError::WrongPinLast { .. } => true,
-        CardJobError::Enrol(_) => false,
+        // 2026-12-13 A7-13 (spec/10 §6.6): a key blocked for a repeated nonce stays blocked.
+        CardJobError::Enrol(_) | CardJobError::NonceRepeated => false,
     }
 }
 
@@ -1788,6 +1789,12 @@ impl Wallet {
     /// shown as usual.
     fn card_unused(&mut self, approved: Box<Approved>, error: CardJobError) {
         let now = self.clock.now_ms();
+        // 2026-12-13 A7-13 (spec/10 §6.6): a key blocked for a repeated nonce is said in the
+        // header band on every path (a site's message answer carries no text of its own).
+        if error == CardJobError::NonceRepeated {
+            let text = error.text_in(self.settings.language);
+            self.banner(None, text);
+        }
         let Some(step) = self.card.step.as_mut() else {
             return;
         };
@@ -1807,6 +1814,7 @@ impl Wallet {
                     CardJobError::Removed { pin_sent: true } => "removed_pin_sent",
                     CardJobError::PinLastTry { .. } => "pin_last_try",
                     CardJobError::WrongPinLast { .. } => "wrong_pin_last",
+                    CardJobError::NonceRepeated => "nonce_repeated",
                 }),
             )],
         );

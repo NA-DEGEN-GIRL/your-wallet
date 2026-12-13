@@ -3903,9 +3903,8 @@ impl BtcUi {
 // ----- App glue ---------------------------------------------------------------------------------
 
 fn layout_seed() -> Option<[u8; 32]> {
-    let mut seed = [0_u8; 32];
-    yw_core::entropy::fill_random(&mut seed).ok()?;
-    Some(seed)
+    // 2026-12-13 (A7-13): a checked draw (before, the raw `fill_random`).
+    yw_core::entropy::random_bytes::<32>().ok()
 }
 
 impl Wallet {

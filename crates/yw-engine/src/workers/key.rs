@@ -81,6 +81,15 @@ pub struct KeyWorker {
     bio_ticket: u64,
     /// The fingerprint prompt that is up (spec/15 §6.2; wiped and cancelled by [`Self::lock`]).
     bio_pending: Option<bio::BioPending>,
+    /// The card signature nonce record (2026-12-13 A7-13, spec/10 §6.6): loaded with meta,
+    /// checked by every card signing job ([`crate::yubikey::card_job`]), sealed in meta
+    /// (`hw_card_nonces`) after each job that changed it and laid over every meta the wallet saves
+    /// (this worker's copy is the only writer), cleared by [`Self::lock`].
+    card_nonces: yw_core::yubikey::nonce::NonceRecord,
+    /// [`Self::card_nonces`] was read from this unlock's meta: until then (and after a lock) it is
+    /// neither sealed nor laid over a meta the wallet saves, so an empty record never replaces a
+    /// sealed one.
+    card_nonces_loaded: bool,
 }
 
 impl core::fmt::Debug for KeyWorker {
@@ -704,6 +713,8 @@ impl KeyWorker {
             epoch: 0,
             bio_ticket: 0,
             bio_pending: None,
+            card_nonces: yw_core::yubikey::nonce::NonceRecord::default(),
+            card_nonces_loaded: false,
         }
     }
 
@@ -825,6 +836,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some(approved) = approved.take() else {
                     return Vec::new();
@@ -897,6 +909,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some(approved) = approved.take() else {
                     return Vec::new();
@@ -948,6 +961,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some(approved) = approved.take() else {
                     return Vec::new();
@@ -1032,6 +1046,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some((approved, job)) = taken.take() else {
                     return Vec::new();
@@ -1138,6 +1153,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some(approved) = approved.take() else {
                     return Vec::new();
@@ -1209,6 +1225,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some(approved) = approved.take() else {
                     return Vec::new();
@@ -1274,6 +1291,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some(approved) = approved.take() else {
                     return Vec::new();
@@ -1362,6 +1380,8 @@ impl KeyWorker {
         self.pending_mnemonic = None;
         self.journal.clear();
         self.bio_lock();
+        self.card_nonces = yw_core::yubikey::nonce::NonceRecord::default();
+        self.card_nonces_loaded = false;
         if let Some(vault) = self.vault.as_mut() {
             vault.lock();
         }
@@ -1705,6 +1725,9 @@ impl KeyWorker {
         // itself refuses only a file that failed to open; T-META-FAILED keeps the UI's copy away).
         self.meta_unreadable = read.is_err();
         let (mut document, prefs_reset) = read?;
+        // 2026-12-13 (A7-13, spec/10 §6.6): the sealed nonce record of this wallet.
+        self.card_nonces = document.card_nonces.clone();
+        self.card_nonces_loaded = true;
         let vault = self.vault()?;
         let keys = vault.imported_keys()?;
         let mut mismatch = false;
@@ -1911,9 +1934,55 @@ impl KeyWorker {
     }
 
     /// Runs one non-control job; journal jobs can report several outcomes (signing result,
-    /// journal view, moved activity).
-    #[expect(clippy::too_many_lines, reason = "one arm per multi-outcome job")]
+    /// journal view, moved activity). Since 2026-12-13 (A7-13, spec/10 §6.6) the card nonce record
+    /// a job changed is sealed before its outcomes leave the worker ([`Self::persist_card_nonces`]).
     pub fn handle(&mut self, job: KeyJob) -> Vec<KeyOutcome> {
+        let outcomes = self.handle_job(job);
+        self.persist_card_nonces();
+        outcomes
+    }
+
+    /// Seals the card nonce record in meta when a job changed it (2026-12-13 A7-13, spec/10 §6.6,
+    /// spec/02 §5.3 `hw_card_nonces`): read, set, write, as [`Self::meta_bio_unknown`]. Not in an
+    /// alt session (nothing is stored) nor over a meta this build could not read; a failed write
+    /// is logged and the record stays in memory, laid over the next meta the wallet saves.
+    fn persist_card_nonces(&mut self) {
+        if !self.card_nonces.take_changed()
+            || !self.card_nonces_loaded
+            || self.is_alt()
+            || self.meta_unreadable
+        {
+            return;
+        }
+        let lang = self.lang;
+        let record = self.card_nonces.clone();
+        let written = (|| {
+            let vault = self.vault.as_mut().ok_or(VaultError::InvalidState)?;
+            let (mut document, _) = Self::read_meta(vault, lang)?;
+            document.card_nonces = record;
+            vault
+                .save_sidecar(FileKind::Meta, &document.to_json())
+                .map(|_| ())
+        })();
+        match written {
+            Ok(()) => logging::info(
+                "key",
+                "card.nonces_saved",
+                &[(
+                    "blocked",
+                    Field::Num(u64::try_from(self.card_nonces.blocked_keys()).unwrap_or(0)),
+                )],
+            ),
+            Err(error) => logging::warn(
+                "key",
+                "card.nonces_save_failed",
+                &[("code", Field::Code(crate::errors::vault_code(error)))],
+            ),
+        }
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one arm per multi-outcome job")]
+    fn handle_job(&mut self, job: KeyJob) -> Vec<KeyOutcome> {
         let alt = self.is_alt();
         match job {
             KeyJob::SetLanguage(lang) => {
@@ -2295,8 +2364,17 @@ impl KeyWorker {
                     return Err(VaultError::SidecarUnsupported(FileKind::Meta));
                 }
                 let mut document = *meta;
+                let lang = self.lang;
                 let vault = self.vault.as_mut().ok_or(VaultError::InvalidState)?;
                 self.journal.merge_overlay(vault, &mut document);
+                // 2026-12-13 (A7-13, spec/10 §6.6): this worker's nonce record, never the copy
+                // the wallet loaded (it never changes it); before this unlock's load, the sealed
+                // one (a meta that cannot be read refuses the save), so a block is never lost.
+                document.card_nonces = if self.card_nonces_loaded {
+                    self.card_nonces.clone()
+                } else {
+                    Self::read_meta(vault, lang)?.0.card_nonces
+                };
                 vault
                     .save_sidecar(FileKind::Meta, &document.to_json())
                     .map(|_| ())
@@ -2965,6 +3043,53 @@ pub(crate) mod tests {
             worker.vault.as_ref().map(yw_core::vault::Vault::status),
             Some(VaultStatus::Locked)
         ));
+    }
+
+    /// 2026-12-13 (A7-13, spec/10 §6.6, spec/02 §5.3): the card nonce record a job changed is
+    /// sealed in meta before the job's outcomes leave; a meta the wallet saves later, which still
+    /// holds the copy it loaded, never takes it back; a lock clears it and the next unlock reads
+    /// the sealed record, so a key blocked for a repeated nonce stays blocked across sessions.
+    #[test]
+    fn the_card_nonce_record_is_sealed_and_survives_a_lock() {
+        use yw_core::secret::Zeroizing;
+        use yw_core::yubikey::record::HwPublicKey;
+
+        let (mut worker, _store, stale) = unlocked_worker("card-nonces");
+        assert!(stale.card_nonces.is_empty());
+        let key = HwPublicKey::Secp256k1([0x02; 33]);
+        worker.card_nonces.check(&key, &[7; 32], &[1; 32]).unwrap();
+        assert!(worker.card_nonces.check(&key, &[7; 32], &[2; 32]).is_err());
+        // Any job seals it (here a language change, which writes nothing else).
+        worker.handle(KeyJob::SetLanguage(yw_core::lang::Lang::Ko));
+        assert!(!worker.card_nonces.take_changed(), "sealed");
+        // The wallet's stale copy is overlaid.
+        assert!(matches!(
+            worker
+                .handle(KeyJob::SaveMeta {
+                    meta: Box::new(stale.clone())
+                })
+                .pop(),
+            Some(KeyOutcome::MetaSaved(Ok(())))
+        ));
+        worker.lock();
+        assert!(worker.card_nonces.is_empty(), "a lock clears the record");
+        let _ = worker.handle(KeyJob::Unlock {
+            password: Zeroizing::new(LOCK_SAVE_PASSWORD.as_bytes().to_vec()),
+        });
+        // A save before this unlock's load keeps the sealed record, not the document's.
+        assert!(matches!(
+            worker
+                .handle(KeyJob::SaveMeta {
+                    meta: Box::new(stale.clone())
+                })
+                .pop(),
+            Some(KeyOutcome::MetaSaved(Ok(())))
+        ));
+        let Some(KeyOutcome::Meta(Ok(loaded))) = worker.handle(KeyJob::LoadMeta).pop() else {
+            unreachable!("meta after the unlock");
+        };
+        assert!(loaded.meta.card_nonces.blocked(&key));
+        assert!(worker.card_nonces.blocked(&key));
     }
 
     /// 2026-12-04 (A5-5 review, spec/15 §6.4 (ㄷ)): an E-VLT-006 meta choice with `bio_unknown`

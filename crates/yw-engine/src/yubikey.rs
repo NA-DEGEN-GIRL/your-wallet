@@ -10,9 +10,10 @@ use yw_core::bip32::path::AccountIndex;
 use yw_core::lang::Lang;
 use yw_core::yubikey::apdu::ApduMode;
 use yw_core::yubikey::enrol::{EnrolAuth, EnrolError, Enrolled, enrol_card, identify};
+use yw_core::yubikey::nonce::NonceRecord;
 use yw_core::yubikey::piv::{ManagementState, MgmtCipher};
 use yw_core::yubikey::plan::{Curve, KeyRole, PlannedSlot, slot_on_card};
-use yw_core::yubikey::record::HwKeyRecord;
+use yw_core::yubikey::record::{HwKeyRecord, HwPublicKey};
 use yw_core::yubikey::sign::{CardKey, sign_evm_checked};
 use yw_core::yubikey::{CardError, CardLink, CardTransport, TransportFault};
 
@@ -173,6 +174,11 @@ pub enum CardJobError {
         /// The card whose PIN has one try left after the refused VERIFY.
         serial: u32,
     },
+    /// A card signature repeated the nonce (`r` / Ed25519 `R`) of an earlier signature of its key
+    /// over another content, or the key was blocked for that before (2026-12-13 A7-13, spec/10
+    /// §6.6, `yw_core::yubikey::nonce`): the signature was never used and every card signing job
+    /// of that key is refused before the card is asked. Not retryable.
+    NonceRepeated,
 }
 
 impl CardJobError {
@@ -184,7 +190,7 @@ impl CardJobError {
             | Self::Enrol(EnrolError::Card(error) | EnrolError::Partial(error)) => Some(error),
             Self::Removed { .. } => Some(CardError::CardRemoved),
             Self::WrongPinLast { .. } => Some(CardError::WrongPin { retries: 1 }),
-            Self::NoCard | Self::Enrol(_) | Self::PinLastTry { .. } => None,
+            Self::NoCard | Self::Enrol(_) | Self::PinLastTry { .. } | Self::NonceRepeated => None,
         }
     }
 
@@ -272,6 +278,13 @@ pub mod text {
         /// review, spec/10 §9.1).
         TAP_LAST_TRY = "이 YubiKey의 PIN은 남은 시도가 1회입니다 — 한 번 더 틀리면 PIN이 잠깁니다. PIN은 보내지 않았습니다. 맞는 PIN인지 확인하고 다시 입력하면 그때 보냅니다."
             / "This YubiKey's PIN has 1 try left — one more mistake locks the PIN. The PIN was not sent. Check it and enter it again; it is sent then.";
+        /// A card signature that repeated its key's nonce, or a key blocked for that (2026-12-13
+        /// A7-13, spec/10 §6.6).
+        NONCE_REPEATED = "이 YubiKey 키가 서로 다른 내용에 같은 서명 난수(r)를 썼습니다. 이 서명을 내보내면 개인 키가 드러날 수 있어 내보내지 않았고, 이 키의 YubiKey 서명은 이제 막혔습니다. 복구 단어가 있으면 그 단어로 연 지갑에서 이 키의 자산을 새 주소로 옮기세요."
+            / "This YubiKey key used the same signature nonce (r) for two different contents. Releasing this signature could reveal the private key, so it was not released, and YubiKey signing with this key is now blocked. If you have its recovery words, move this key's funds to a new address from a wallet opened with them.";
+        /// Y01's cause line per card (2026-12-13 A7-13, spec/10 §10): `{0}` the serial, `{1}` the
+        /// firmware.
+        EUCLEAK_CARD(2) = "YubiKey #{0} 펌웨어 {1}" / "YubiKey #{0} firmware {1}";
         BLOCKED_PUK_RESET = "PIV PUK이 잠겼습니다. 이제 PIV PIN이 잠기면 PIV 초기화(Solana 키 삭제) 말고는 방법이 없으니 PIV PIN을 잊지 마세요."
             / "The PIV PUK is locked. If the PIV PIN now locks, only a PIV reset (erases the Solana keys) is left, so do not forget the PIV PIN.";
     }
@@ -289,6 +302,7 @@ impl CardJobError {
             Self::Removed { pin_sent: true } => text::TAP_LOST_PIN.get(lang).to_owned(),
             Self::PinLastTry { .. } => text::TAP_LAST_TRY.get(lang).to_owned(),
             Self::WrongPinLast { .. } => CardError::WrongPin { retries: 1 }.text_in(lang),
+            Self::NonceRepeated => text::NONCE_REPEATED.get(lang).to_owned(),
         }
     }
 }
@@ -478,6 +492,8 @@ pub enum CardSigner<'a> {
         role: KeyRole,
         /// The PIN the job checked.
         pin: &'a [u8],
+        /// The nonce record every signature is checked against (2026-12-13 A7-13).
+        nonces: &'a mut NonceRecord,
     },
     /// One tap (Android): the session the PIN was just checked in. Each signature selects the
     /// applet, checks serial and key and verifies the same PIN again (`OpenPGP` PW1 may hold
@@ -489,7 +505,52 @@ pub enum CardSigner<'a> {
         key: CardKey,
         /// The PIN the job checked.
         pin: &'a [u8],
+        /// The nonce record every signature is checked against (2026-12-13 A7-13).
+        nonces: &'a mut NonceRecord,
     },
+}
+
+/// Checks a card signature's nonce against the record (2026-12-13 A7-13, spec/10 §6.6) and passes
+/// `value` on only when it is not a repeat: `r` is the ECDSA `r` (or the Ed25519 `R`), `None` when
+/// it could not be read (refused like a bad signature). A repeat blocks the key and is logged with
+/// no value.
+fn nonce_checked<T>(
+    nonces: &mut NonceRecord,
+    public: &HwPublicKey,
+    r: Option<[u8; 32]>,
+    digest: &[u8; 32],
+    value: T,
+) -> Result<T, CardJobError> {
+    let r = r.ok_or(CardJobError::Card(CardError::BadSignature))?;
+    if nonces.check(public, &r, digest).is_err() {
+        crate::logging::warn("key", "card.nonce_repeated", &[]);
+        return Err(CardJobError::NonceRepeated);
+    }
+    Ok(value)
+}
+
+/// The `R` of an Ed25519 signature and the SHA-256 of its message (the nonce record's digest).
+fn ed25519_nonce(signature: &[u8; 64], message: &[u8]) -> (Option<[u8; 32]>, [u8; 32]) {
+    (
+        signature.get(..32).and_then(|r| r.try_into().ok()),
+        yw_core::codec::sha256(message),
+    )
+}
+
+/// The public keys of `role` on the enrolled cards (every card holding it: backups hold the same
+/// key), for the nonce record's blocked check before a card is asked (2026-12-13 A7-13).
+fn role_publics(records: &[HwKeyRecord], role: KeyRole) -> Vec<HwPublicKey> {
+    records
+        .iter()
+        .filter_map(|record| {
+            let holder = slot_on_card(records, role, record.serial)?;
+            record
+                .slots
+                .iter()
+                .find(|slot| slot.slot == holder.slot)
+                .map(|slot| slot.public)
+        })
+        .collect()
 }
 
 impl core::fmt::Debug for CardSigner<'_> {
@@ -508,21 +569,32 @@ impl CardSigner<'_> {
     ///
     /// [`CardJobError::NoCard`], [`CardJobError::Card`].
     pub fn evm(&mut self, digest: [u8; 32]) -> Result<(u8, [u8; 64]), CardJobError> {
-        match self {
+        let (signed, public, nonces) = match self {
             Self::Sessions {
                 source,
                 records,
                 role,
                 pin,
-            } => on_card(*source, records, *role, &mut |transport, key| {
-                sign_evm_checked(transport, MODE, key, pin, digest)
-            }),
+                nonces,
+            } => {
+                let (signed, public) = on_card(*source, records, *role, &mut |transport, key| {
+                    sign_evm_checked(transport, MODE, key, pin, digest).map(|out| (out, key.public))
+                })?;
+                (signed, public, nonces)
+            }
             Self::Session {
                 transport,
                 key,
                 pin,
-            } => sign_evm_checked(*transport, MODE, key, pin, digest).map_err(CardJobError::Card),
-        }
+                nonces,
+            } => (
+                sign_evm_checked(*transport, MODE, key, pin, digest).map_err(CardJobError::Card)?,
+                key.public,
+                nonces,
+            ),
+        };
+        let r = signed.1.get(..32).and_then(|r| r.try_into().ok());
+        nonce_checked(nonces, &public, r, &digest, signed)
     }
 
     /// A Solana signature of `message` ([`sign_sol_message`]'s checks).
@@ -531,22 +603,35 @@ impl CardSigner<'_> {
     ///
     /// [`CardJobError::NoCard`], [`CardJobError::Card`].
     pub fn sol(&mut self, message: &[u8]) -> Result<[u8; 64], CardJobError> {
-        match self {
+        let (signature, public, nonces) = match self {
             Self::Sessions {
                 source,
                 records,
                 role,
                 pin,
-            } => on_card(*source, records, *role, &mut |transport, key| {
-                yw_core::yubikey::sign::sign_sol(transport, MODE, key, pin, message)
-            }),
+                nonces,
+            } => {
+                let (signature, public) =
+                    on_card(*source, records, *role, &mut |transport, key| {
+                        yw_core::yubikey::sign::sign_sol(transport, MODE, key, pin, message)
+                            .map(|out| (out, key.public))
+                    })?;
+                (signature, public, nonces)
+            }
             Self::Session {
                 transport,
                 key,
                 pin,
-            } => yw_core::yubikey::sign::sign_sol(*transport, MODE, key, pin, message)
-                .map_err(CardJobError::Card),
-        }
+                nonces,
+            } => (
+                yw_core::yubikey::sign::sign_sol(*transport, MODE, key, pin, message)
+                    .map_err(CardJobError::Card)?,
+                key.public,
+                nonces,
+            ),
+        };
+        let (r, digest) = ed25519_nonce(&signature, message);
+        nonce_checked(nonces, &public, r, &digest, signature)
     }
 
     /// A Bitcoin (or Zcash transparent) signature of `sighash` ([`sign_btc_sighash`]'s checks).
@@ -555,22 +640,34 @@ impl CardSigner<'_> {
     ///
     /// [`CardJobError::NoCard`], [`CardJobError::Card`].
     pub fn btc(&mut self, sighash: [u8; 32]) -> Result<Vec<u8>, CardJobError> {
-        match self {
+        let (der, public, nonces) = match self {
             Self::Sessions {
                 source,
                 records,
                 role,
                 pin,
-            } => on_card(*source, records, *role, &mut |transport, key| {
-                yw_core::yubikey::sign::sign_btc_checked(transport, MODE, key, pin, sighash)
-            }),
+                nonces,
+            } => {
+                let (der, public) = on_card(*source, records, *role, &mut |transport, key| {
+                    yw_core::yubikey::sign::sign_btc_checked(transport, MODE, key, pin, sighash)
+                        .map(|out| (out, key.public))
+                })?;
+                (der, public, nonces)
+            }
             Self::Session {
                 transport,
                 key,
                 pin,
-            } => yw_core::yubikey::sign::sign_btc_checked(*transport, MODE, key, pin, sighash)
-                .map_err(CardJobError::Card),
-        }
+                nonces,
+            } => (
+                yw_core::yubikey::sign::sign_btc_checked(*transport, MODE, key, pin, sighash)
+                    .map_err(CardJobError::Card)?,
+                key.public,
+                nonces,
+            ),
+        };
+        let r = yw_core::yubikey::sig::der_r(&der);
+        nonce_checked(nonces, &public, r, &sighash, der)
     }
 }
 
@@ -632,8 +729,18 @@ pub fn card_job<T>(
     records: &[HwKeyRecord],
     role: KeyRole,
     (pin, last_try): (&[u8], Option<u32>),
+    nonces: &mut NonceRecord,
     job: &mut dyn FnMut(&mut CardSigner<'_>) -> T,
 ) -> Result<T, CardJobError> {
+    // 2026-12-13 (A7-13, spec/10 §6.6): a key blocked for a repeated nonce is refused before the
+    // card is asked (no frame, no PIN), on every source.
+    if role_publics(records, role)
+        .iter()
+        .any(|public| nonces.blocked(public))
+    {
+        crate::logging::warn("key", "card.nonce_blocked", &[]);
+        return Err(CardJobError::NonceRepeated);
+    }
     if !source.one_tap() {
         check_pin(source, records, role, pin)?;
         return Ok(job(&mut CardSigner::Sessions {
@@ -641,6 +748,7 @@ pub fn card_job<T>(
             records,
             role,
             pin,
+            nonces,
         }));
     }
     let mut output = None;
@@ -668,6 +776,7 @@ pub fn card_job<T>(
             transport,
             key: *key,
             pin,
+            nonces: &mut *nonces,
         }));
         Ok(())
     });
@@ -826,6 +935,81 @@ pub fn role_of(
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// The cards among `records` that hold the key of `role` as an ECDSA (secp256k1, `OpenPGP`) key on
+/// firmware exposed to YSA-2024-03 (2026-12-13 A7-13, spec/10 §2, §10;
+/// `yw_core::yubikey::eucleak_affected`), with their firmware, in record order. Empty for an
+/// Ed25519 (PIV) key: PIV Ed25519 needs 5.7.0 already.
+#[must_use]
+pub fn eucleak_cards(
+    records: &[HwKeyRecord],
+    role: KeyRole,
+) -> Vec<(u32, yw_core::yubikey::Firmware)> {
+    if role.curve() != Curve::Secp256k1 {
+        return Vec::new();
+    }
+    records
+        .iter()
+        .filter(|record| {
+            yw_core::yubikey::eucleak_affected(record.firmware)
+                && slot_on_card(records, role, record.serial).is_some()
+        })
+        .map(|record| (record.serial, record.firmware))
+        .collect()
+}
+
+/// A draft about to be shown that a `YubiKey` key signs (`role`) on a card listed by
+/// [`eucleak_cards`] gets the High warning Y01 with a cause line naming those cards and their
+/// firmware (2026-12-13 A7-13, spec/10 §10, spec/03 §10, review fable F2); every chain, both
+/// platforms, every card source. Like the `WalletConnect` warning it always gets a slot (at
+/// [`yw_core::approval::MAX_DISPLAY_WARNINGS`] the least severe one gives way), and a level only
+/// rises. Returns `false` when the display could not be rebuilt: the caller must not show the
+/// draft (fail closed).
+#[must_use]
+pub fn decorate_card_firmware(
+    draft: &mut yw_core::approval::ApprovalDraft,
+    records: &[HwKeyRecord],
+    role: Option<KeyRole>,
+) -> bool {
+    use yw_core::approval::{ApprovalDisplay, MAX_DISPLAY_WARNINGS};
+    let Some(role) = role else {
+        return true;
+    };
+    let cards = eucleak_cards(records, role);
+    if cards.is_empty() {
+        return true;
+    }
+    let lang = draft.display.lang;
+    let cause = cards
+        .iter()
+        .map(|(serial, firmware)| {
+            text::EUCLEAK_CARD.fill(lang, [&serial.to_string(), &firmware.to_string()])
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut warnings = draft.display.warnings.clone();
+    if warnings.len() >= MAX_DISPLAY_WARNINGS {
+        yw_core::evm::risk::sort_warnings(&mut warnings);
+        warnings.truncate(MAX_DISPLAY_WARNINGS - 1);
+    }
+    warnings.push(yw_core::evm::risk::warning(
+        lang,
+        yw_core::evm::risk::Y01,
+        Some(&cause),
+    ));
+    match ApprovalDisplay::new(
+        lang,
+        draft.display.title.clone(),
+        draft.display.fields.clone(),
+        warnings,
+    ) {
+        Ok(display) => {
+            draft.display = display;
+            true
+        }
+        Err(_) => false,
     }
 }
 
@@ -1105,9 +1289,11 @@ impl CardJobError {
             Self::Enrol(EnrolError::Card(error) | EnrolError::Partial(error)) => {
                 kind.error_text_in(lang, error, context)
             }
-            Self::NoCard | Self::Enrol(_) | Self::Removed { .. } | Self::PinLastTry { .. } => {
-                self.text_in(lang)
-            }
+            Self::NoCard
+            | Self::Enrol(_)
+            | Self::Removed { .. }
+            | Self::PinLastTry { .. }
+            | Self::NonceRepeated => self.text_in(lang),
         }
     }
 }
@@ -1269,8 +1455,8 @@ pub fn enrol_card_serial(
     records: &[HwKeyRecord],
     secrets: &EnrolSecrets<'_>,
 ) -> Result<Enrolled, CardJobError> {
-    let mut challenge = [0_u8; 16];
-    yw_core::entropy::fill_random(&mut challenge)
+    // 2026-12-13 (A7-13, RNG review F-02): a checked draw (before, the raw `fill_random`).
+    let challenge = yw_core::entropy::random_bytes::<16>()
         .map_err(|error| CardJobError::Enrol(EnrolError::Key(error)))?;
     let applets = plan_applets(slots);
     on_serial_enrol(
@@ -1566,11 +1752,10 @@ pub fn change_card_pin(
     )
 }
 
+/// A management-key authentication challenge: a checked draw (2026-12-13 A7-13, RNG review F-02;
+/// before, the raw `fill_random`).
 fn fresh_challenge() -> Result<[u8; 16], CardJobError> {
-    let mut challenge = [0_u8; 16];
-    yw_core::entropy::fill_random(&mut challenge)
-        .map_err(|_| CardJobError::Card(CardError::Internal))?;
-    Ok(challenge)
+    yw_core::entropy::random_bytes::<16>().map_err(|_| CardJobError::Card(CardError::Internal))
 }
 
 /// The PIV management key state of card `serial` (read-only: GET METADATA `9B`, GET DATA ADMIN
@@ -2744,6 +2929,7 @@ mod one_tap_tests {
                     &records,
                     role,
                     (b"123456", None),
+                    &mut yw_core::yubikey::nonce::NonceRecord::default(),
                     &mut |signer| {
                         runs += 1;
                         assert!(matches!(signer, CardSigner::Session { .. }));
@@ -2795,6 +2981,7 @@ mod one_tap_tests {
             &records,
             evm(),
             (b"123456", None),
+            &mut yw_core::yubikey::nonce::NonceRecord::default(),
             &mut |signer| {
                 assert!(matches!(signer, CardSigner::Sessions { .. }));
                 sign(signer, Sigs::Btc(2))
@@ -2811,6 +2998,167 @@ mod one_tap_tests {
         );
     }
 
+    /// 2026-12-13 (A7-13, spec/10 §6.6): a card that signs two different digests with one nonce.
+    /// On the Windows source and on a tap (NFC and USB-C), for EVM and Bitcoin signatures alike:
+    /// the same digest signed again is no repeat; the second digest's signature is refused
+    /// (`NonceRepeated`, never returned) and blocks the key; the key's next job sends nothing.
+    #[test]
+    fn a_repeated_card_nonce_is_refused_and_blocks_the_key() {
+        use yw_core::yubikey::nonce::NonceRecord;
+        for tap in [None, Some(CardLink::Nfc), Some(CardLink::Contact)] {
+            for btc in [false, true] {
+                let (cards, records) = enrolled();
+                cards.lock().unwrap()[0].repeat_nonce = true;
+                let mut nonces = NonceRecord::default();
+                let run = |nonces: &mut NonceRecord, digests: &[[u8; 32]]| {
+                    let mut windows = MockSource {
+                        cards: Arc::clone(&cards),
+                    };
+                    let mut tapped = tap.map(|link| TapSource::new(&cards, link));
+                    let source: &mut dyn super::CardSource = match tapped.as_mut() {
+                        Some(tapped) => tapped,
+                        None => &mut windows,
+                    };
+                    card_job(
+                        source,
+                        &records,
+                        evm(),
+                        (b"123456", None),
+                        nonces,
+                        &mut |signer| {
+                            for digest in digests {
+                                if btc {
+                                    signer.btc(*digest)?;
+                                } else {
+                                    signer.evm(*digest)?;
+                                }
+                            }
+                            Ok::<(), CardJobError>(())
+                        },
+                    )
+                };
+                run(&mut nonces, &[[1; 32]]).unwrap().unwrap();
+                run(&mut nonces, &[[1; 32], [1; 32]]).unwrap().unwrap();
+                assert_eq!(
+                    run(&mut nonces, &[[2; 32]]).unwrap(),
+                    Err(CardJobError::NonceRepeated),
+                    "{tap:?} btc {btc}"
+                );
+                assert!(nonces.take_changed());
+                cards.lock().unwrap()[0].log.clear();
+                assert_eq!(
+                    run(&mut nonces, &[[3; 32]]).map(|_| ()),
+                    Err(CardJobError::NonceRepeated)
+                );
+                assert!(log(&cards).is_empty(), "no frame for a blocked key");
+                assert!(
+                    !CardJobError::NonceRepeated
+                        .text_in(yw_core::lang::Lang::En)
+                        .is_empty()
+                );
+            }
+        }
+        // A card that does not repeat its nonce signs many digests into one record.
+        let (cards, records) = enrolled();
+        let mut nonces = NonceRecord::default();
+        let digests: Vec<[u8; 32]> = (1..=12).map(|n| [n; 32]).collect();
+        card_job(
+            &mut MockSource {
+                cards: Arc::clone(&cards),
+            },
+            &records,
+            evm(),
+            (b"123456", None),
+            &mut nonces,
+            &mut |signer| {
+                for digest in &digests {
+                    signer.btc(*digest)?;
+                    signer.evm(*digest)?;
+                }
+                Ok::<(), CardJobError>(())
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(nonces.take_changed());
+        assert_eq!(nonces.blocked_keys(), 0);
+    }
+
+    /// 2026-12-13 (A7-13, spec/10 §2, §10): a card signing approval whose key is on an `OpenPGP`
+    /// card before firmware 5.7.0 (YSA-2024-03) gets the High warning Y01 naming the card; a
+    /// 5.7.x card, a PIV Ed25519 key and a software signer get nothing; a level only rises.
+    #[test]
+    fn a_card_before_5_7_adds_the_high_warning_y01() {
+        use yw_core::approval::{
+            AccountRef, ApprovalDisplay, ApprovalDraft, ApprovalId, ApprovalKind, ApprovalOrigin,
+            ChainRef, RiskLevel, Signer, SigningPayload, SimulationBinding,
+        };
+        use yw_core::vault::EvmKeySource;
+        let draft = |signer: Signer, warnings| ApprovalDraft {
+            id: ApprovalId([1; 16]),
+            origin: ApprovalOrigin::App,
+            chain: ChainRef::Evm {
+                chain_id: 1,
+                genesis: [0; 32],
+            },
+            account: AccountRef::Evm(yw_core::evm::Address::from_bytes([0; 20])),
+            signer,
+            kind: ApprovalKind::EvmPersonalSign,
+            payload: SigningPayload::EvmPersonal(b"x".to_vec()),
+            display: ApprovalDisplay::new(
+                yw_core::lang::Lang::En,
+                "title".to_owned(),
+                Vec::new(),
+                warnings,
+            )
+            .unwrap(),
+            simulation: SimulationBinding::NotApplicable,
+        };
+        let card = Signer::Evm(EvmKeySource::Hardware(AccountIndex::ZERO));
+        let (_, mut records) = enrolled();
+        let role = super::role_of(&card, &SigningPayload::EvmPersonal(Vec::new()));
+        assert_eq!(role, Some(evm()));
+        // 5.7.4 (the emulator): unchanged.
+        let mut shown = draft(card, Vec::new());
+        assert!(super::decorate_card_firmware(&mut shown, &records, role));
+        assert_eq!(shown, draft(card, Vec::new()));
+        // 5.4.3: Y01, High, with the card and its firmware.
+        records[0].firmware = yw_core::yubikey::Firmware::new(5, 4, 3);
+        assert_eq!(super::eucleak_cards(&records, evm()).len(), 1);
+        assert!(
+            super::eucleak_cards(&records, sol()).is_empty(),
+            "PIV Ed25519"
+        );
+        assert!(super::decorate_card_firmware(&mut shown, &records, role));
+        assert_eq!(shown.display.risk, RiskLevel::High);
+        assert!(shown.display.ack_required);
+        let warning = &shown.display.warnings[0];
+        assert_eq!(warning.rule, yw_core::evm::risk::Y01);
+        assert!(
+            warning
+                .text
+                .ends_with(&format!("YubiKey #{SERIAL} firmware 5.4.3")),
+            "{}",
+            warning.text
+        );
+        // A software signer: nothing.
+        let software = Signer::Evm(EvmKeySource::Derived(AccountIndex::ZERO));
+        let mut plain = draft(software, Vec::new());
+        assert!(super::decorate_card_firmware(
+            &mut plain,
+            &records,
+            super::role_of(&software, &SigningPayload::EvmPersonal(Vec::new()))
+        ));
+        assert_eq!(plain, draft(software, Vec::new()));
+        // A Blocked request stays Blocked.
+        let blocked =
+            yw_core::evm::risk::warning(yw_core::lang::Lang::En, yw_core::evm::risk::E05, None);
+        let mut hard = draft(card, vec![blocked]);
+        assert!(super::decorate_card_firmware(&mut hard, &records, role));
+        assert_eq!(hard.display.risk, RiskLevel::Blocked);
+        assert_eq!(hard.display.warnings.len(), 2);
+    }
+
     /// A card that asks one touch per session (P0-17's reading): one tap asks it once for
     /// three inputs; the Windows source asks for each.
     #[test]
@@ -2823,9 +3171,14 @@ mod one_tap_tests {
                 cards: Arc::clone(&cards),
             };
             let source: &mut dyn super::CardSource = if tap { &mut tapped } else { &mut windows };
-            card_job(source, &records, evm(), (b"123456", None), &mut |signer| {
-                sign(signer, Sigs::Btc(3))
-            })
+            card_job(
+                source,
+                &records,
+                evm(),
+                (b"123456", None),
+                &mut yw_core::yubikey::nonce::NonceRecord::default(),
+                &mut |signer| sign(signer, Sigs::Btc(3)),
+            )
             .unwrap()
             .unwrap();
             assert_eq!(
@@ -2846,6 +3199,7 @@ mod one_tap_tests {
                 &records,
                 evm(),
                 (b"654321", None),
+                &mut yw_core::yubikey::nonce::NonceRecord::default(),
                 &mut |_| unreachable!("the job runs only after the PIN check"),
             )
             .unwrap_err();
@@ -2867,22 +3221,30 @@ mod one_tap_tests {
             let retries = cards.lock().unwrap()[0].pgp_retries;
             let mut source = TapSource::new(&cards, link);
             source.leave = Leave::On(0xA4);
-            let error =
-                card_job::<()>(&mut source, &records, evm(), (b"123456", None), &mut |_| {
-                    unreachable!("no job without the card")
-                })
-                .unwrap_err();
+            let error = card_job::<()>(
+                &mut source,
+                &records,
+                evm(),
+                (b"123456", None),
+                &mut yw_core::yubikey::nonce::NonceRecord::default(),
+                &mut |_| unreachable!("no job without the card"),
+            )
+            .unwrap_err();
             assert_eq!(error, CardJobError::Removed { pin_sent: false });
             assert!(!log(&cards).contains(&VERIFY));
             assert_eq!(cards.lock().unwrap()[0].pgp_retries, retries, "no try used");
 
             let mut source = TapSource::new(&cards, link);
             source.leave = Leave::On(VERIFY);
-            let error =
-                card_job::<()>(&mut source, &records, evm(), (b"123456", None), &mut |_| {
-                    unreachable!("no job without the PIN check")
-                })
-                .unwrap_err();
+            let error = card_job::<()>(
+                &mut source,
+                &records,
+                evm(),
+                (b"123456", None),
+                &mut yw_core::yubikey::nonce::NonceRecord::default(),
+                &mut |_| unreachable!("no job without the PIN check"),
+            )
+            .unwrap_err();
             assert_eq!(error, CardJobError::Removed { pin_sent: true });
             assert_eq!(
                 error.text_in(yw_core::lang::Lang::Ko),
@@ -2898,6 +3260,7 @@ mod one_tap_tests {
                 &records,
                 evm(),
                 (b"123456", None),
+                &mut yw_core::yubikey::nonce::NonceRecord::default(),
                 &mut |signer| {
                     runs += 1;
                     sign(signer, Sigs::Btc(2))
@@ -2955,6 +3318,7 @@ mod one_tap_tests {
                     &records,
                     role,
                     (b"123456", confirmed),
+                    &mut yw_core::yubikey::nonce::NonceRecord::default(),
                     &mut |_| unreachable!("held back"),
                 )
                 .unwrap_err();
@@ -2971,6 +3335,7 @@ mod one_tap_tests {
                 &records,
                 role,
                 (b"123456", Some(SERIAL)),
+                &mut yw_core::yubikey::nonce::NonceRecord::default(),
                 &mut |signer| sign(signer, sigs),
             )
             .unwrap()
@@ -2993,6 +3358,7 @@ mod one_tap_tests {
             &records,
             evm(),
             (b"123456", Some(SERIAL)),
+            &mut yw_core::yubikey::nonce::NonceRecord::default(),
             &mut |_| unreachable!("no job without the PIN check"),
         )
         .unwrap_err();
@@ -3007,6 +3373,7 @@ mod one_tap_tests {
             &records,
             evm(),
             (b"123456", None),
+            &mut yw_core::yubikey::nonce::NonceRecord::default(),
             &mut |signer| sign(signer, Sigs::Evm),
         )
         .unwrap()
@@ -3035,6 +3402,7 @@ mod one_tap_tests {
                 &records,
                 role,
                 (b"654321", None),
+                &mut yw_core::yubikey::nonce::NonceRecord::default(),
                 &mut |_| unreachable!("the job runs only after the PIN check"),
             )
             .unwrap_err();
@@ -3049,6 +3417,7 @@ mod one_tap_tests {
                 &records,
                 role,
                 (b"123456", None),
+                &mut yw_core::yubikey::nonce::NonceRecord::default(),
                 &mut |_| unreachable!("held back"),
             )
             .unwrap_err();
@@ -3059,6 +3428,7 @@ mod one_tap_tests {
                 &records,
                 role,
                 (b"123456", Some(SERIAL)),
+                &mut yw_core::yubikey::nonce::NonceRecord::default(),
                 &mut |signer| sign(signer, sigs),
             )
             .unwrap()
@@ -3074,6 +3444,7 @@ mod one_tap_tests {
             &records,
             evm(),
             (b"654321", None),
+            &mut yw_core::yubikey::nonce::NonceRecord::default(),
             &mut |_| unreachable!("the job runs only after the PIN check"),
         )
         .unwrap_err();
@@ -3095,9 +3466,14 @@ mod one_tap_tests {
         let (cards, records) = enrolled();
         let mut source = TapSource::new(&cards, CardLink::Nfc);
         source.stop = Some(stop.clone());
-        let error = card_job::<()>(&mut source, &records, evm(), (b"123456", None), &mut |_| {
-            unreachable!("stopped")
-        })
+        let error = card_job::<()>(
+            &mut source,
+            &records,
+            evm(),
+            (b"123456", None),
+            &mut yw_core::yubikey::nonce::NonceRecord::default(),
+            &mut |_| unreachable!("stopped"),
+        )
         .unwrap_err();
         assert_eq!(
             error,

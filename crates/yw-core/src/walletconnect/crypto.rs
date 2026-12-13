@@ -57,9 +57,9 @@ impl X25519Secret {
     ///
     /// [`KeyError::RandomnessUnavailable`].
     pub fn generate() -> Result<Self, KeyError> {
-        let mut bytes = [0_u8; 32];
-        crate::entropy::fill_random(&mut bytes)?;
-        Ok(Self(bytes))
+        // 2026-12-13 (A7-13, RNG review F-02): a checked draw (before, the raw `fill_random`).
+        let bytes = crate::entropy::random_secret::<32>()?;
+        Ok(Self(*bytes))
     }
 
     /// The stored bytes (for the encrypted session store only).

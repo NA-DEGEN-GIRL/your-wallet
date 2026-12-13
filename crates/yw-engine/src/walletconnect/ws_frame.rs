@@ -147,9 +147,8 @@ impl std::error::Error for FrameError {}
 /// A fresh frame mask from the OS RNG; `None` when the RNG failed (no frame is then sent).
 #[must_use]
 pub fn mask() -> Option<[u8; 4]> {
-    let mut mask = [0_u8; 4];
-    yw_core::entropy::fill_random(&mut mask).ok()?;
-    Some(mask)
+    // 2026-12-13 (A7-13): through the checked helper (four bytes are too short to judge one draw).
+    yw_core::entropy::random_bytes::<4>().ok()
 }
 
 /// One final client frame of `opcode` with `payload`, masked with `mask`; `None` for a control

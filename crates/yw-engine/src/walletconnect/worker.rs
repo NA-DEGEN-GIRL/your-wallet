@@ -1071,8 +1071,8 @@ impl Worker {
     fn relay_url(&self) -> Option<String> {
         let project = self.project_id.as_ref()?;
         let seed = self.client_seed.as_ref()?;
-        let mut sub = [0_u8; 32];
-        yw_core::entropy::fill_random(&mut sub).ok()?;
+        // 2026-12-13 (A7-13): a checked draw (before, the raw `fill_random`).
+        let sub = yw_core::entropy::random_bytes::<32>().ok()?;
         let jwt = yw_core::walletconnect::relay_auth_jwt(
             seed,
             &hex(&sub),

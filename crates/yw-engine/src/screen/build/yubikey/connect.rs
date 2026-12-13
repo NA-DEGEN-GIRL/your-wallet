@@ -133,6 +133,20 @@ impl Screen<'_> {
                 Tone::Warn,
             ));
         }
+        // 2026-12-13 (A7-13, spec/10 §2, §7.6): a secp256k1 key found on firmware before 5.7.0.
+        if yw_core::yubikey::eucleak_affected(scan.firmware)
+            && scan.keys.iter().any(|key| {
+                matches!(
+                    key.public,
+                    yw_core::yubikey::record::HwPublicKey::Secp256k1(_)
+                )
+            })
+        {
+            items.push(Item::Banner(
+                t::EUCLEAK_BAND.fill(lang, [&scan.firmware.to_string()]),
+                Tone::HighRisk,
+            ));
+        }
         items.push(Item::CardEnd);
         for (row, (slot, chosen)) in form.choices.iter().enumerate() {
             let Some(found) = scan.key(*slot) else {

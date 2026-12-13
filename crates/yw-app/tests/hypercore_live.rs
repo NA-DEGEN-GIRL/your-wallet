@@ -116,7 +116,7 @@ fn testnet_info_shapes_and_signer_recovery() -> TestResult {
 
     // A throwaway key from the OS CSPRNG, only in memory.
     let mut secret = [0_u8; 32];
-    yw_core::entropy::fill_random(&mut secret)?;
+    yw_core::entropy::fill_checked(&mut secret)?;
     let hex = yw_core::hex::encode(&secret);
     secret.fill(0);
     let key = ImportKey::parse(ImportSpec::Evm, &hex)?;

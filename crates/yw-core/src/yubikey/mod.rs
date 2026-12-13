@@ -37,6 +37,7 @@ pub mod connect;
 pub mod enrol;
 pub mod manage;
 pub mod mock;
+pub mod nonce;
 pub mod openpgp;
 pub mod piv;
 pub mod plan;
@@ -400,3 +401,16 @@ pub const MIN_FIRMWARE_PIV_ED25519: Firmware = Firmware::new(5, 7, 0);
 /// PIV Ed25519 key **import** as documented by Yubico ("as of 5.7.4", spec/10 §2). On
 /// 5.7.0–5.7.3 the import is attempted; a refusal becomes [`CardError::Ed25519ImportRefused`].
 pub const DOCUMENTED_FIRMWARE_PIV_ED25519_IMPORT: Firmware = Firmware::new(5, 7, 4);
+/// The first firmware without the ECDSA nonce side channel of Yubico security advisory
+/// YSA-2024-03 ("EUCLEAK"; 2026-12-13 A7-13, spec/10 §2, review fable F2): before it, an attacker
+/// who holds the card for a while, knows its PIN and has lab equipment can recover an ECDSA key
+/// (the wallet's `OpenPGP` secp256k1 keys) from electromagnetic measurements of signing. The
+/// wallet warns (High) on every signing approval and at enrolment of such a key; it does not
+/// refuse, and nothing it can check tells a leaking nonce apart (spec/10 §6.6).
+pub const EUCLEAK_FIXED_FIRMWARE: Firmware = Firmware::new(5, 7, 0);
+
+/// Whether ECDSA signing on `firmware` is exposed to YSA-2024-03 ([`EUCLEAK_FIXED_FIRMWARE`]).
+#[must_use]
+pub fn eucleak_affected(firmware: Firmware) -> bool {
+    !firmware.at_least(EUCLEAK_FIXED_FIRMWARE)
+}

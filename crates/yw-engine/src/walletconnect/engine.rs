@@ -377,10 +377,10 @@ pub fn wallet_metadata() -> Value {
     ])
 }
 
+/// `N` checked random bytes (2026-12-13 A7-13, RNG review F-02: an IV that looks stuck is refused
+/// and nothing is sent; before, the raw `fill_random`).
 fn random_bytes<const N: usize>() -> Option<[u8; N]> {
-    let mut out = [0_u8; N];
-    yw_core::entropy::fill_random(&mut out).ok()?;
-    Some(out)
+    yw_core::entropy::random_bytes::<N>().ok()
 }
 
 /// A JSON-RPC id: Unix ms × 1000 + 3 random digits (the SDK's `payloadId` shape, ≤ 2^53).

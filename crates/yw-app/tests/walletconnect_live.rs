@@ -27,7 +27,7 @@ fn url(seed: &[u8; 32], project: &str) -> String {
         .unwrap()
         .as_secs();
     let mut sub = [0_u8; 32];
-    yw_core::entropy::fill_random(&mut sub).unwrap();
+    yw_core::entropy::fill_checked(&mut sub).unwrap();
     let jwt = yw_core::walletconnect::relay_auth_jwt(
         seed,
         &yw_core::hex::encode(&sub),

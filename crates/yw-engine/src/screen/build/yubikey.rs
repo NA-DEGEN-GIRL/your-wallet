@@ -261,6 +261,18 @@ impl Screen<'_> {
                 t::FIELD_FIRMWARE.get(lang).to_owned(),
                 record.firmware.to_string(),
             ));
+            // 2026-12-13 (A7-13, spec/10 §2): an ECDSA key on firmware before 5.7.0.
+            if yw_core::yubikey::eucleak_affected(record.firmware)
+                && record
+                    .slots
+                    .iter()
+                    .any(|slot| slot.role.curve() == yw_core::yubikey::plan::Curve::Secp256k1)
+            {
+                items.push(Item::Banner(
+                    t::EUCLEAK_BAND.fill(lang, [&record.firmware.to_string()]),
+                    Tone::HighRisk,
+                ));
+            }
             items.push(Item::Field(
                 t::FIELD_SLOTS.get(lang).to_owned(),
                 t::COUNT.fill(lang, [&record.slots.len().to_string()]),
@@ -761,6 +773,18 @@ impl Screen<'_> {
         }
         self.yk_card_items(wizard, items);
         items.push(Item::CardEnd);
+        // 2026-12-13 (A7-13, spec/10 §2, §7): `OpenPGP` (secp256k1) keys planned on a card before
+        // 5.7.0 (YSA-2024-03): enrolment goes on, with the band.
+        if let Some(card) = wizard
+            .card
+            .as_ref()
+            .filter(|card| wizard.applets().0 && yw_core::yubikey::eucleak_affected(card.firmware))
+        {
+            items.push(Item::Banner(
+                t::EUCLEAK_BAND.fill(lang, [&card.firmware.to_string()]),
+                Tone::HighRisk,
+            ));
+        }
         if wizard.applets().1 {
             items.push(Item::Help(yk::YK_PIV_FIRMWARE.get(lang).to_owned()));
         }

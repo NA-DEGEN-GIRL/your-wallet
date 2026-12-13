@@ -40,7 +40,7 @@ use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{Key, Tag, XChaCha20Poly1305, XNonce};
 use zeroize::Zeroizing;
 
-use crate::entropy::{OsRandom, RandomSource};
+use crate::entropy::{OsRandom, RandomSource, random_array_with, random_secret32_with};
 
 /// The magic of a `YWK2` envelope.
 pub const MAGIC: [u8; 4] = *b"YWK2";
@@ -211,11 +211,13 @@ pub(crate) fn seal_with(
         .len()
         .checked_add(OVERHEAD)
         .ok_or(EnvelopeError::TooLarge)?;
-    let mut file_key = Zeroizing::new([0_u8; 32]);
-    rng.fill(file_key.as_mut())
-        .map_err(|_| EnvelopeError::Random)?;
-    let mut nonce = [0_u8; NONCE_LEN];
-    rng.fill(&mut nonce).map_err(|_| EnvelopeError::Random)?;
+    // 2026-12-13 (A7-13, RNG review F-01, spec/02 §1.1, §5.5): the file key and the nonce are
+    // checked draws (a stuck source is refused before the device key wraps anything); before, two
+    // raw `rng.fill` calls took any bytes, so a source stuck while it reported success gave a
+    // predictable file key and the same key and nonce for every write.
+    let file_key: Zeroizing<[u8; 32]> =
+        random_secret32_with(rng).map_err(|_| EnvelopeError::Random)?;
+    let nonce = random_array_with::<NONCE_LEN>(rng).map_err(|_| EnvelopeError::Random)?;
     let wrapped = device.wrap(kind, &file_key)?;
     let head = header(kind, &wrapped, &nonce);
     let mut out = Vec::with_capacity(total);
@@ -567,5 +569,30 @@ mod tests {
             Err(EnvelopeError::Random)
         );
         assert_eq!(device.wraps.get(), 0);
+    }
+
+    /// A source that reports success but hands out stuck bytes (2026-12-13 A7-13, RNG review
+    /// F-01): a constant or block-repeating file key, or such a nonce after a good key, gives no
+    /// envelope and the device key wraps nothing.
+    #[test]
+    fn a_stuck_source_gives_no_envelope() {
+        let good: Vec<u8> = (0..32).collect();
+        let mut stuck_key = vec![0x42_u8; 32];
+        stuck_key.extend(32..56);
+        let mut repeated_key: Vec<u8> = (0..8).cycle().take(32).collect();
+        repeated_key.extend(32..56);
+        let mut stuck_nonce = good.clone();
+        stuck_nonce.extend([0_u8; 24]);
+        let mut repeated_nonce = good;
+        repeated_nonce.extend((40..48).cycle().take(24));
+        for script in [stuck_key, repeated_key, stuck_nonce, repeated_nonce] {
+            let device = FakeDevice::new();
+            let mut rng = crate::entropy::ScriptedRandom::new(&script);
+            assert_eq!(
+                seal_with(&mut rng, SealKind::ApiKeys, b"plain", &device).map(|_| ()),
+                Err(EnvelopeError::Random)
+            );
+            assert_eq!(device.wraps.get(), 0);
+        }
     }
 }

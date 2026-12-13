@@ -53,7 +53,7 @@ use super::tx::{OutPoint, serialize};
 use super::verify::{PostSignError, verify_signed};
 use crate::approval::{AccountRef, ApprovalId, Approved, ChainRef, Signer, SigningPayload};
 use crate::bip32::path::AccountIndex;
-use crate::entropy::{OsRandom, fill_random, secp_context};
+use crate::entropy::{OsRandom, random_bytes, secp_context};
 use crate::error::VaultError;
 use crate::vault::{EvmKeySource, KeyRef, Vault};
 use crate::yubikey::CardError;
@@ -377,9 +377,8 @@ pub(crate) trait BtcKeys {
     ///
     /// [`SignError::Randomness`].
     fn aux_rand(&self) -> Result<[u8; 32], SignError> {
-        let mut aux = [0_u8; 32];
-        fill_random(&mut aux).map_err(|_| SignError::Randomness)?;
-        Ok(aux)
+        // 2026-12-13 (A7-13): checked (before, the raw `fill_random`).
+        random_bytes::<32>().map_err(|_| SignError::Randomness)
     }
 }
 
