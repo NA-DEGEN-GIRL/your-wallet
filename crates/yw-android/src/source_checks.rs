@@ -968,6 +968,38 @@ fn the_relay_socket_checks_the_host_name() {
     }
 }
 
+/// 2026-12-13 A7-15 (spec/15 §12.2 ④, §18 134): the QR scanner window hides its action bar and
+/// keeps its words clear of the system bars, as the secret windows do; before, on `sp37` the
+/// action bar and the status bar covered its title and all but the last line of its help.
+#[test]
+fn the_scanner_window_keeps_its_words_clear_of_the_bars() {
+    let files = java_sources();
+    for (file, root) in [
+        (
+            "QrScanActivity.java",
+            "FrameLayout root = new FrameLayout(this);",
+        ),
+        ("SecretActivity.java", "Root root = new Root(this);"),
+    ] {
+        let code = files
+            .iter()
+            .find(|(name, _)| name == file)
+            .map(|(_, lines)| lines.join("\n"))
+            .unwrap();
+        assert!(
+            code.contains("if (getActionBar() != null) {\ngetActionBar().hide();\n}"),
+            "{file}: the action bar is hidden"
+        );
+        let at = code.find(root);
+        assert!(at.is_some(), "{file}: {root}");
+        let at = at.unwrap();
+        assert!(
+            code[at..].contains("root.setFitsSystemWindows(true);"),
+            "{file}: the root keeps clear of the system bars"
+        );
+    }
+}
+
 /// 2026-12-11 A7-3 (spec/15 §12.2 ②, §18 68): the other-app `wc:` link Activity is turned on or
 /// off only by `Screen.setLinks` (Rust's `wc_links` frame, the panel's switch), for that one
 /// component; it reads only the intent's action and data (no extra, clip or stream), hands the link

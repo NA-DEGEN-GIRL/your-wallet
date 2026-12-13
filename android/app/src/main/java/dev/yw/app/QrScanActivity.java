@@ -95,7 +95,14 @@ public final class QrScanActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 31) {
             getWindow().setHideOverlayWindows(true);
         }
+        // 2026-12-13 A7-15 (spec/15 §12.2 ④): no action bar, and the words kept clear of the system bars, as in the secret
+        // windows. Before, the action bar (the app's name) and the status bar covered the title and all but the last line of
+        // the help, seen on the sp37 emulator.
+        if (getActionBar() != null) {
+            getActionBar().hide();
+        }
         FrameLayout root = new FrameLayout(this);
+        root.setFitsSystemWindows(true);
         root.setBackgroundColor(Color.BLACK);
         preview = new SurfaceView(this);
         preview.setSecure(true);

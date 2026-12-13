@@ -11,6 +11,8 @@
 #   lib        함수만 정의한다(점-소싱: . scripts/android-lab.ps1 lib).
 #   demo       (2026-12-12 A7-8) 시스템 UI의 데모 모드: 상태 줄을 12:00, 배터리 가득, 알림 없음으로 고정한다(스크린숏이 PC·때마다 같게).
 #   shot       (2026-12-12 A7-8) 지금 화면 하나를 -ShotFile <파일>.png로(screencap, 가로세로 절반). docs/screenshots/android의 그림은 이것과 같게 찍는다.
+#   camera     (2026-12-13 A7-15) -Poster로 띄운 에뮬레이터의 가상 장면 카메라를 SDK의 녹화 매크로 -Macro <이름>(예: Walk_to_image_room,
+#              포스터가 있는 방으로 걷기)대로 옮기거나 -Turn "<x>,<y>"(라디안, 지금 방향에서; 카메라가 열려 있을 때만)만큼 돌린다(spec/15 §16 P0-16).
 # 규칙(spec/09 §2.6): 대상은 로컬 에뮬레이터뿐이다. adb는 새 SDK의 것을 USB를 열지 않는 서버(--one-device none), 전용 포트, mDNS 끔으로만
 # 띄우고, 명령마다 자기 서버가 살아 있는지 보고 -s emulator-<포트>를 준다. 다른 장치가 하나라도 보이면 그 장치에 명령을 내지 않고 서버를
 # 끝내고 멈춘다. 인터넷 차단은 안쪽 iptables·ip6tables가 한다: lo와 10.0.2.2의 모의 서버 포트 하나만 나가고(443은 그리로 바뀐다), PC의 다른
@@ -18,7 +20,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("setup", "start", "check", "run", "adb", "stop", "selfcheck", "demo", "shot", "lib")]
+    [ValidateSet("setup", "start", "check", "run", "adb", "stop", "selfcheck", "demo", "shot", "camera", "lib")]
     [string]$Action = "check",
     [string]$Avd = "sp35",
     [string[]]$Avds = @(),
@@ -30,7 +32,10 @@ param(
     # 2026-12-11 A7-3(spec/15 §16 P0-16, spec/09 §2.6): 뒤 카메라를 가상 장면으로 하고 그 벽·탁자 포스터를 이 PNG로(QR 스캐너의 에뮬레이터 행). 비우면 AVD의 카메라 그대로.
     [string]$Poster = "",
     # 2026-12-12 A7-8: shot의 PNG 파일.
-    [string]$ShotFile = ""
+    [string]$ShotFile = "",
+    # 2026-12-13 A7-15: camera의 회전(라디안 "x,y")과 SDK 매크로의 이름(emulator\resources\macros).
+    [string]$Turn = "",
+    [string]$Macro = ""
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Continue"
@@ -54,6 +59,9 @@ $MockPort = 18443
 # 장치 검사가 멈춘다.
 $EmulatorPort = 5580
 $Serial = "emulator-$EmulatorPort"
+# 2026-12-13 A7-15(spec/15 §16 P0-16): -Poster일 때만 여는 에뮬레이터 gRPC(127.0.0.1, 토큰 인증) — 가상 장면 카메라를 돌리는
+# camera 동작만 쓴다. adb가 찾는 5555–5581 밖이다.
+$GrpcPort = 5739
 $GuestDir = "/data/local/tmp/ywlab"
 # AVD 이름(중립) = 이미지, 기기 틀. 이미지는 android-sdk-license 하나로 받는 것만(API 31 google_apis는 preview 약관이라 default).
 $LabAvds = [ordered]@{
@@ -533,6 +541,30 @@ function Save-LabShot([string]$File) {
     Write-Lab "shot $([IO.Path]::GetFileName($File)) $((Get-Item -LiteralPath $File).Length) bytes"
 }
 
+# --- 가상 장면 카메라(2026-12-13 A7-15, spec/15 §16 P0-16) ------------------------------------------------------------
+# 이 실험실이 띄운 에뮬레이터의 gRPC(127.0.0.1의 그 포트, 그 에뮬레이터의 프로세스)에만 보낸다. 토큰은 에뮬레이터가 쓴 발견 파일에서
+# 도우미가 읽어 머리글로만 보낸다(출력하지 않는다). 안쪽 망은 건드리지 않는다.
+function Invoke-SceneCamera {
+    if ($null -eq (Get-Saved "emulator")) { Stop-Lab "no lab emulator is running" }
+    $listen = @(Get-Tcp $GrpcPort)
+    if ($listen.Count -ne 1 -or $listen[0].LocalAddress -ne "127.0.0.1") { Stop-Lab "no gRPC on 127.0.0.1:$GrpcPort (start with -Poster)" }
+    $owner = Get-Process -Id $listen[0].OwningProcess -ErrorAction SilentlyContinue
+    if ($null -eq $owner -or -not $owner.Path -or -not $owner.Path.StartsWith((Join-Path $LabSdk "emulator"), [StringComparison]::OrdinalIgnoreCase)) { Stop-Lab "port $GrpcPort is not the SDK emulator's" }
+    # 에뮬레이터가 쓴 발견 파일(TEMP\avd\running\pid_<n>.ini) 가운데 이 콘솔 포트와 이 gRPC 포트의 것.
+    $discovery = @(Get-ChildItem -LiteralPath (Join-Path $env:TEMP "avd\running") -Filter "pid_*.ini" -ErrorAction SilentlyContinue | Where-Object {
+            $lines = [IO.File]::ReadAllLines($_.FullName); ($lines -contains "port.serial=$EmulatorPort") -and ($lines -contains "grpc.port=$GrpcPort") } |
+        ForEach-Object { $_.FullName })
+    if ($discovery.Count -ne 1) { Stop-Lab "no single emulator discovery file for ports $EmulatorPort and $GrpcPort" }
+    $helper = Join-Path $PSScriptRoot "android-lab\scene-camera.mjs"
+    $verb = if ($Turn) { @("turn") + $Turn.Split(",") } elseif ($Macro -match '^[A-Za-z_]{1,64}$') {
+        $file = Join-Path $LabSdk "emulator\resources\macros\$Macro"
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Stop-Lab "no SDK macro $Macro" }
+        @("macro", $file)
+    } else { Stop-Lab "camera needs -Turn x,y or -Macro <name>" }
+    $out = Invoke-Tool "scene-camera" "node.exe" (@($helper, "$GrpcPort", $discovery[0]) + $verb)
+    Write-Lab ($out -join " ")
+}
+
 # --- start / stop ------------------------------------------------------------------------------------------------
 function Start-Lab([string]$Name) {
     Initialize-Lab
@@ -550,6 +582,9 @@ function Start-Lab([string]$Name) {
     if ($Poster) {
         if (-not (Test-Path -LiteralPath $Poster -PathType Leaf)) { Stop-Lab "no poster file" }
         $arguments += @("-camera-back", "virtualscene", "-virtualscene-poster", "wall=$Poster", "-virtualscene-poster", "table=$Poster")
+        # 2026-12-13 A7-15: 창 없는 실험실이 장면의 시점을 옮길 길(camera 동작). 기본 시점에는 포스터가 들어오지 않는다(A7-3).
+        if (@(Get-Tcp $GrpcPort).Count -gt 0) { Stop-Lab "port $GrpcPort is in use" }
+        $arguments += @("-grpc", "$GrpcPort", "-grpc-use-token")
     }
     $process = Start-Process -FilePath $EmulatorExe -ArgumentList $arguments -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $LabDir "emulator.out") -RedirectStandardError (Join-Path $LabDir "emulator.err")
@@ -626,6 +661,7 @@ try {
         "stop" { Stop-LabAll }
         "demo" { Set-LabDemo }
         "shot" { Save-LabShot $ShotFile }
+        "camera" { Invoke-SceneCamera }
         "selfcheck" {
             Initialize-Lab
             $results = [ordered]@{}
