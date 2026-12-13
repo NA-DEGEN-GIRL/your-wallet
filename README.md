@@ -82,7 +82,7 @@ XChaCha20-Poly1305로 암호화합니다.
 앱에는 들어가지 않음) 두 곳에서만 허용하고(전에는 Windows 크레이트 하나), 게이트는 1,400개가 넘는 테스트와 fuzz-lite 대상
 22개, 개인정보 검사, 확장 정적 감사를 매번 실행합니다. 만들고 있는 Android판(`android/`, 2026-11-24부터)도 소스로만 배포하며
 `scripts/build-android.ps1`이 빌드합니다(고정한 JDK·NDK·Gradle·SDK, 검증한 Gradle 의존성; 아직 시험 빌드이고
-(A7-9의 마지막 커밋이 시험 빌드 띠를 끈다), 띠가 꺼진 뒤에도 주인의 Android 체크리스트를 마치기 전에는 자금에 쓰지 않습니다).
+(A7의 마지막 단계 A7-17이 시험 빌드 띠를 끈다; 2026-12-13 A7-10 전에는 "A7-9의 마지막 커밋"), 띠가 꺼진 뒤에도 주인의 Android 체크리스트를 마치기 전에는 자금에 쓰지 않습니다).
 그 도구가 없는 PC에서 게이트의 `android` 단계는 건너뜁니다.
 
 **11. YubiKey가 있다면 하드웨어 지갑처럼 (선택).** YubiKey는 없어도 되지만, 있다면 하드웨어 지갑처럼 쓸 수 있습니다.
@@ -359,7 +359,7 @@ since 2026-11-24, the JNI and memory-locking crate of the Android version in pro
 only and not part of the Windows app; before, the Windows crate alone). The gate runs more than 1,400 tests, 22
 fuzz-lite targets, a privacy scan and an extension static audit every time. The Android version in progress
 (`android/`, since 2026-11-24) is source-only too and is built by `scripts/build-android.ps1` (pinned JDK, NDK, Gradle
-and SDK, verified Gradle dependencies; still a test build (the last A7-9 commit turns the test-build band off), and not for
+and SDK, verified Gradle dependencies; still a test build (A7's last step, A7-17, turns the test-build band off; before 2026-12-13 A7-10: "the last A7-9 commit"), and not for
 funds until the owner's Android checklist is done). On a PC without those tools the gate's
 `android` step is skipped.
 

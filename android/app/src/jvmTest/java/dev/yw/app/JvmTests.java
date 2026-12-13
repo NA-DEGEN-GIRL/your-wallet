@@ -998,17 +998,22 @@ public final class JvmTests {
 
     private static void startInput() {
         // yw-android interim::tests::the_start_input pins the same bytes.
-        check(Arrays.equals(Wire.start("/data/user/0/dev.yw.app/no_backup"),
-                ascii("{\"t\":\"start\",\"dir\":\"/data/user/0/dev.yw.app/no_backup\"}")), "device folder");
+        // 2026-12-13 A7-10: with the build fact dbg.
+        check(Arrays.equals(Wire.start("/data/user/0/dev.yw.app/no_backup", false),
+                ascii("{\"t\":\"start\",\"dir\":\"/data/user/0/dev.yw.app/no_backup\",\"dbg\":false}")),
+                "device folder");
+        check(Arrays.equals(Wire.start("/data/user/0/dev.yw.app/no_backup", true),
+                ascii("{\"t\":\"start\",\"dir\":\"/data/user/0/dev.yw.app/no_backup\",\"dbg\":true}")),
+                "debuggable");
         String[] bad = {null, "", "relative/x", "/a/../b", "/a/./b", "/a b", "/a\\b", "/a\"b", "/é", "/a\u0000b"};
         for (String dir : bad) {
-            check(Wire.start(dir) == null, "refused: " + (dir == null ? "null" : dir.length()));
+            check(Wire.start(dir, false) == null, "refused: " + (dir == null ? "null" : dir.length()));
         }
         StringBuilder longest = new StringBuilder("/");
         while (longest.length() < Wire.START_MAX) {
             longest.append('a');
         }
-        check(Wire.start(longest.toString()) == null, "over START_MAX");
+        check(Wire.start(longest.toString(), false) == null, "over START_MAX");
     }
 
     private static void ioFrames() {

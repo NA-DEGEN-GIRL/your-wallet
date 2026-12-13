@@ -11,7 +11,8 @@
 //! too, `logs/`, any other name) into a new `v3`, and drops the suffix. So a process killed at any
 //! step leaves either the old wallet whole in `v3` or every wallet file in the moved folder, never
 //! a mix; a moved folder that still has its suffix is finished at the next start
-//! ([`finish_resets`], before the data folder is opened), which only ever moves kept names back,
+//! ([`finish_resets`], before the wallet opens the data folder; since 2026-12-13 A7-10 after the
+//! shell's floor check and the log, spec/15 §18 129 (7)), which only ever moves kept names back,
 //! never a wallet file, and never over a name the data folder has when it looks (the look and the
 //! `rename(2)` are two steps: `android_files`' residual).
 //!
@@ -271,7 +272,9 @@ pub fn finish<F: Files>(files: &F, data: &Path, part: &Path) -> Result<PathBuf, 
     Ok(done)
 }
 
-/// At the start, before the data folder `no_backup/v3` is opened: finishes every moved folder of
+/// At the start, before the wallet opens the data folder `no_backup/v3` (2026-12-13 A7-10: after
+/// the shell's floor check, which made the folder and its `logs/`; a `logs/` left in a moved
+/// folder then stays there, the data folder's being newer): finishes every moved folder of
 /// `no_backup` that still has its suffix (a process ended during a reset). Returns how many were
 /// finished and how many failed (they keep their suffix for the next start).
 pub fn finish_resets<F: Files>(files: &F, no_backup: &Path) -> (u32, u32) {

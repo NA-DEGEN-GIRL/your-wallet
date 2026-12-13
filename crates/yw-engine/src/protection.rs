@@ -9,11 +9,13 @@
 //!   §1, §18 92): the APK's floor is API 36 and the Android shell opens no wallet below API 37, so
 //!   the finished app only ever reads `완전`; before, the build's floor was API 29. The table is
 //!   unchanged.
-//! - [`Band::TestBuild`]: every screen of every build before the A7-9 flip (spec/15 §17;
-//!   2026-11-26: was A5, §18 51); the shell passes `test_build` from a build-time constant (yw-android
-//!   `device::TEST_BAND`: the test-build constant or a `-DeviceTest` lab build; 2026-12-13 A7-9
-//!   turned the constant off and its review the same day back on, §18 129 (3); the rule here is
-//!   unchanged).
+//! - [`Band::TestBuild`]: every screen of every build before the finished app's flip (spec/15
+//!   §17; 2026-11-26: was A5, §18 51; since 2026-12-13 A7-10 the flip is A7-17, before "A7-9");
+//!   the shell passes `test_build` from a build-time constant (yw-android `device::TEST_BAND`: the
+//!   test-build constant or a `-DeviceTest` lab build; 2026-12-13 A7-9 turned the constant off and
+//!   its review the same day back on, §18 129 (3)) or, since 2026-12-13 A7-10 (§18 129 (7)), a
+//!   build Java did not say is a release (`device::test_band`: a debuggable APK keeps the band
+//!   after the flip); the rule here is unchanged.
 //! - [`Band::WeakDevice`]: every screen when the tier is `약함` or `시험용`, or the security patch
 //!   (`Build.VERSION.SECURITY_PATCH`) is more than one year before today, or unknown (fail toward
 //!   the warning: a patch string the shell could not read never hides it). It warns and never

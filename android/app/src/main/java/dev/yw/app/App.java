@@ -1,6 +1,7 @@
 package dev.yw.app;
 
 import android.app.Application;
+import android.content.pm.ApplicationInfo;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -67,7 +68,11 @@ public final class App extends Application {
             // the API level before it opens any wallet file (below the tested level it opens none; no facts is the
             // same). Before, the facts came right after the start.
             Native.call(DeviceFacts.input(this));
-            byte[] start = Wire.start(getNoBackupFilesDir().getAbsolutePath());
+            // 2026-12-13 A7-10 (spec/15 §18 129 (7)): the installed APK's debuggable flag rides with the start input, so
+            // that Rust keeps the test-build band of a debug build after the finished app's flip (it packs the same
+            // libyw.so as the release build).
+            boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            byte[] start = Wire.start(getNoBackupFilesDir().getAbsolutePath(), debuggable);
             if (start != null) {
                 Native.call(start);
             }

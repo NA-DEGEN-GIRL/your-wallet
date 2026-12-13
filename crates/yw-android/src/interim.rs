@@ -17,6 +17,11 @@
 //! (spec/15 §5.1), where the log file starts and the storage opens. It is parsed by yw-json
 //! (strict, an object of exactly those two members) and the path must be absolute, printable
 //! ASCII, without `..` components, at most [`START_MAX`] bytes in all; anything else is unknown.
+//! (2026-12-13 A7-10, spec/15 §18 129 (7): the start input is `{"t":"start","dir":"<path>",
+//! "dbg":<bool>}` ([`start_input`]): `dbg` is the installed APK's `ApplicationInfo.FLAG_DEBUGGABLE`
+//! as `App.onCreate` read it, so that a debuggable build keeps the test-build band after the
+//! finished app's flip (`crate::device::test_band`); an input without it, or with any other
+//! member, is unknown and starts nothing. Before, exactly the two members `t` and `dir`.)
 //!
 //! 2026-11-25 A2-5: the facts input
 //! `{"t":"facts","sdk":<n>,"patch":"<YYYY-MM-DD or empty>","adb":<bool>,"adbw":<bool>}`
@@ -77,7 +82,7 @@ pub enum Interim {
     Status,
     /// [`JAVA_UNCAUGHT`].
     JavaUncaught,
-    /// Anything else: a start input ([`start_dir`]) or unknown.
+    /// Anything else: a start input ([`start_input`]) or unknown.
     Unknown,
 }
 
@@ -93,9 +98,18 @@ pub fn classify(input: &[u8]) -> Interim {
     }
 }
 
-/// The folder of a start input (module doc), `None` for any other input.
+/// What a start input says (module doc).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Start {
+    /// The data folder's parent, `getNoBackupFilesDir()`.
+    pub dir: PathBuf,
+    /// The installed APK is debuggable (`ApplicationInfo.FLAG_DEBUGGABLE`; 2026-12-13 A7-10).
+    pub debuggable: bool,
+}
+
+/// The start input's folder and build fact (module doc), `None` for any other input.
 #[must_use]
-pub fn start_dir(input: &[u8]) -> Option<PathBuf> {
+pub fn start_input(input: &[u8]) -> Option<Start> {
     if input.len() > START_MAX {
         return None;
     }
@@ -107,9 +121,10 @@ pub fn start_dir(input: &[u8]) -> Option<PathBuf> {
     };
     let value = yw_json::parse(input, &limits).ok()?;
     let object = value.as_object()?;
-    if object.len() != 2 || object.get("t")?.as_str()? != "start" {
+    if object.len() != 3 || object.get("t")?.as_str()? != "start" {
         return None;
     }
+    let debuggable = object.get("dbg")?.as_bool()?;
     let dir = object.get("dir")?.as_str()?;
     let plain = dir
         .bytes()
@@ -117,7 +132,10 @@ pub fn start_dir(input: &[u8]) -> Option<PathBuf> {
     if !plain || !dir.starts_with('/') || dir.split('/').any(|part| part == ".." || part == ".") {
         return None;
     }
-    Some(PathBuf::from(dir))
+    Some(Start {
+        dir: PathBuf::from(dir),
+        debuggable,
+    })
 }
 
 /// The largest `sdk` a facts input may carry (a sanity bound, far above any API level).
@@ -276,8 +294,8 @@ mod tests {
     use yw_engine::protection::{Accessibility, Band, DeviceFacts, PatchDate};
 
     use super::{
-        ABI, BANDS_MAX, Interim, JAVA_UNCAUGHT, MAX_INPUT, START_MAX, STATUS, STATUS_LINE,
-        bands_answer, classify, facts, is_facts, start_dir,
+        ABI, BANDS_MAX, Interim, JAVA_UNCAUGHT, MAX_INPUT, START_MAX, STATUS, STATUS_LINE, Start,
+        bands_answer, classify, facts, is_facts, start_input,
     };
 
     /// 2026-11-29 A5-1 review (spec/15 §8.3): the labels `JvmTests.a11yLabels` has Java send — a
@@ -339,39 +357,62 @@ mod tests {
     }
 
     /// The bytes `Wire.start` builds for the test device's folder (`JvmTests.startInput`).
+    /// 2026-12-13 A7-10: with the build fact `dbg`, which the input must carry.
     #[test]
     fn the_start_input() {
+        for (bytes, debuggable) in [
+            (
+                &b"{\"t\":\"start\",\"dir\":\"/data/user/0/dev.yw.app/no_backup\",\"dbg\":false}"[..],
+                false,
+            ),
+            (
+                b"{\"t\":\"start\",\"dir\":\"/data/user/0/dev.yw.app/no_backup\",\"dbg\":true}",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                start_input(bytes),
+                Some(Start {
+                    dir: Path::new("/data/user/0/dev.yw.app/no_backup").to_path_buf(),
+                    debuggable,
+                })
+            );
+        }
         assert_eq!(
-            start_dir(b"{\"t\":\"start\",\"dir\":\"/data/user/0/dev.yw.app/no_backup\"}"),
-            Some(Path::new("/data/user/0/dev.yw.app/no_backup").to_path_buf())
-        );
-        assert_eq!(
-            classify(b"{\"t\":\"start\",\"dir\":\"/d\"}"),
+            classify(b"{\"t\":\"start\",\"dir\":\"/d\",\"dbg\":false}"),
             Interim::Unknown
         );
         for bad in [
-            &b"{\"t\":\"start\",\"dir\":\"relative/x\"}"[..],
-            b"{\"t\":\"start\",\"dir\":\"/a/../b\"}",
-            b"{\"t\":\"start\",\"dir\":\"/a/./b\"}",
-            b"{\"t\":\"start\",\"dir\":\"/a b\"}",
-            b"{\"t\":\"start\",\"dir\":\"/a\\\\b\"}",
-            b"{\"t\":\"start\",\"dir\":\"/a\\u0000b\"}",
-            b"{\"t\":\"start\",\"dir\":\"/\xc3\xa9\"}",
-            b"{\"t\":\"start\",\"dir\":\"\"}",
-            b"{\"t\":\"start\",\"dir\":7}",
+            &b"{\"t\":\"start\",\"dir\":\"relative/x\",\"dbg\":false}"[..],
+            b"{\"t\":\"start\",\"dir\":\"/a/../b\",\"dbg\":false}",
+            b"{\"t\":\"start\",\"dir\":\"/a/./b\",\"dbg\":false}",
+            b"{\"t\":\"start\",\"dir\":\"/a b\",\"dbg\":false}",
+            b"{\"t\":\"start\",\"dir\":\"/a\\\\b\",\"dbg\":false}",
+            b"{\"t\":\"start\",\"dir\":\"/a\\u0000b\",\"dbg\":false}",
+            b"{\"t\":\"start\",\"dir\":\"/\xc3\xa9\",\"dbg\":false}",
+            b"{\"t\":\"start\",\"dir\":\"\",\"dbg\":false}",
+            b"{\"t\":\"start\",\"dir\":7,\"dbg\":false}",
+            b"{\"t\":\"start\",\"dbg\":false}",
             b"{\"t\":\"start\"}",
-            b"{\"t\":\"start\",\"dir\":\"/a\",\"x\":1}",
+            // 2026-12-13 A7-10: the build fact is required and a boolean.
+            b"{\"t\":\"start\",\"dir\":\"/a\"}",
+            b"{\"t\":\"start\",\"dir\":\"/a\",\"dbg\":1}",
+            b"{\"t\":\"start\",\"dir\":\"/a\",\"dbg\":\"true\"}",
+            b"{\"t\":\"start\",\"dir\":\"/a\",\"dbg\":null}",
+            b"{\"t\":\"start\",\"dir\":\"/a\",\"x\":false}",
+            b"{\"t\":\"start\",\"dir\":\"/a\",\"dbg\":false,\"x\":1}",
+            b"{\"t\":\"start\",\"dir\":\"/a\",\"dbg\":false,\"dbg\":true}",
             b"{\"t\":\"start\",\"dir\":\"/a\",\"dir\":\"/b\"}",
-            b"{\"t\":\"stop\",\"dir\":\"/a\"}",
+            b"{\"t\":\"stop\",\"dir\":\"/a\",\"dbg\":false}",
             b"[\"start\",\"/a\"]",
             STATUS,
         ] {
-            assert_eq!(start_dir(bad), None, "{}", String::from_utf8_lossy(bad));
+            assert_eq!(start_input(bad), None, "{}", String::from_utf8_lossy(bad));
         }
-        let mut long = b"{\"t\":\"start\",\"dir\":\"/".to_vec();
+        let mut long = b"{\"t\":\"start\",\"dbg\":false,\"dir\":\"/".to_vec();
         long.resize(START_MAX, b'a');
         long.extend_from_slice(b"\"}");
-        assert_eq!(start_dir(&long), None, "over START_MAX");
+        assert_eq!(start_input(&long), None, "over START_MAX");
     }
 
     #[test]

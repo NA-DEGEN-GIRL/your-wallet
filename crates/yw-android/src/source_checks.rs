@@ -1314,7 +1314,12 @@ fn the_test_build_constant_follows_the_spec_status_line() {
 /// software-key flag read `TEST_BAND`, declared once as `TEST_BUILD` or a `-DeviceTest` build; the
 /// one `protection::bands(` call passes it (no `use` brings `bands` in bare), and the shell's one
 /// `AndroidBio::new(` passes `crate::device::TEST_BAND` (the other is in `bio.rs`'s tests). Before,
-/// a literal passed to either went through every check.
+/// a literal passed to either went through every check. 2026-12-13 A7-10 (§18 129 (7)): the bands
+/// call passes `test_band()` and the shell's `AndroidBio::new(` `crate::device::software_keys()`,
+/// whose rules (`band_for`, `keys_for`) [`the_band_and_key_rules_read_the_build_fact`] pins:
+/// `TEST_BAND`, or the start input's build fact — the band for every build not known to be a
+/// release, the software key only for one known to be debuggable. The fact comes from Java as
+/// [`the_build_fact_comes_from_the_apk_flag`] pins.
 #[test]
 fn the_bands_and_the_fingerprint_key_read_the_test_band() {
     let named = |what: &str| -> Vec<(String, String)> {
@@ -1345,9 +1350,9 @@ fn the_bands_and_the_fingerprint_key_read_the_test_band() {
         named("protection::bands("),
         [(
             "device.rs".to_owned(),
-            "protection::bands(fresh.as_ref(), surface, TEST_BAND, now_unix_ms)".to_owned()
+            "protection::bands(fresh.as_ref(), surface, test_band(), now_unix_ms)".to_owned()
         )],
-        "the one bands call passes TEST_BAND"
+        "the one bands call passes test_band()"
     );
     for (file, text) in sources() {
         if file == "source_checks.rs" {
@@ -1395,7 +1400,7 @@ fn the_bands_and_the_fingerprint_key_read_the_test_band() {
                 .collect();
             assert_eq!(
                 args.last().copied(),
-                Some("crate::device::TEST_BAND,"),
+                Some("crate::device::software_keys(),"),
                 "the fingerprint platform's software-key flag: {args:?}"
             );
         }
@@ -1409,6 +1414,9 @@ fn the_bands_and_the_fingerprint_key_read_the_test_band() {
 /// asks `crate::device::supported` and returns from that branch; nothing before the branch starts
 /// the wallet (no `start_screen`, platform, worker, thread or settings read; the reset finish and
 /// the log are before it on purpose, §18 129 (1)), and `start_screen` is called once, there.
+/// 2026-12-13 A7-10 (§18 129 (7)): the reset finish is after the branch too, right before
+/// `start_screen`, and the shell's `finish_resets` is the only caller of `reset_move`'s, so a
+/// refused device moves no file (before, the finish ran first of all, on purpose).
 #[test]
 fn the_shell_refuses_below_the_floor_before_anything_starts() {
     let text = sources()
@@ -1446,6 +1454,8 @@ fn the_shell_refuses_below_the_floor_before_anything_starts() {
             "attach_browser",
             "Wallet",
             "refuse(",
+            "finish_resets",
+            "reset_move",
         ] {
             assert!(!line.contains(refused), "before the floor check: {line}");
         }
@@ -1464,8 +1474,12 @@ fn the_shell_refuses_below_the_floor_before_anything_starts() {
     );
     assert_eq!(
         &body[close + 1..],
-        ["start_screen(&folder);", "true"],
-        "the wallet starts only after the branch"
+        [
+            "finish_resets(no_backup);",
+            "start_screen(&folder);",
+            "true"
+        ],
+        "the reset finish and the wallet start only after the branch"
     );
     let calls: Vec<(String, String)> = sources()
         .into_iter()
@@ -1487,5 +1501,182 @@ fn the_shell_refuses_below_the_floor_before_anything_starts() {
             ),
         ],
         "start_screen is called once, from start"
+    );
+}
+
+/// 2026-12-13 A7-10 (spec/15 §18 129 (7)): the build fact the bands and the fingerprint platform
+/// read is the installed APK's `ApplicationInfo.FLAG_DEBUGGABLE`, read once in `App.onCreate` and
+/// handed to `Wire.start`, which writes it as the start input's `dbg`; Rust keeps it only from the
+/// parsed start input, in `jni`'s `call`, right before the shell starts (`device::note_build`,
+/// called nowhere else). So a debug APK keeps the test-build band after the finished app's flip
+/// and no other input can say the build is a release.
+#[test]
+fn the_build_fact_comes_from_the_apk_flag() {
+    let java = java_sources();
+    let named = |what: &str| -> Vec<(String, String)> {
+        java.iter()
+            .flat_map(|(file, lines)| {
+                lines
+                    .iter()
+                    .filter(|line| line.contains(what))
+                    .map(|line| (file.clone(), line.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    // Other files read the flag for their own debug-only counters and lab paths; the start's
+    // is `App.java`'s one.
+    let app_flag: Vec<(String, String)> = named("FLAG_DEBUGGABLE")
+        .into_iter()
+        .filter(|(file, _)| file == "App.java")
+        .collect();
+    assert_eq!(
+        app_flag,
+        [(
+            "App.java".to_owned(),
+            "boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;"
+                .to_owned()
+        )],
+        "the start's flag is read once"
+    );
+    assert_eq!(
+        named("Wire.start("),
+        [(
+            "App.java".to_owned(),
+            "byte[] start = Wire.start(getNoBackupFilesDir().getAbsolutePath(), debuggable);"
+                .to_owned()
+        )],
+        "the start input carries it"
+    );
+    assert_eq!(
+        named("\\\"dbg\\\""),
+        [(
+            "Wire.java".to_owned(),
+            "byte[] input = (\"{\\\"t\\\":\\\"start\\\",\\\"dir\\\":\\\"\" + dir + \"\\\",\\\"dbg\\\":\" + (debuggable ? \"true\" : \"false\") + \"}\")"
+                .to_owned()
+        )],
+        "Wire.start writes it"
+    );
+    let notes: Vec<(String, String)> = sources()
+        .into_iter()
+        .filter(|(file, _)| file != "source_checks.rs")
+        .flat_map(|(file, text)| {
+            code_lines(&text)
+                .filter(|line| line.contains("note_build("))
+                .map(|line| (file.clone(), line.to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            (
+                "device.rs".to_owned(),
+                "pub fn note_build(debuggable: bool) {".to_owned()
+            ),
+            (
+                "jni.rs".to_owned(),
+                "crate::device::note_build(start.debuggable);".to_owned()
+            ),
+        ],
+        "the build fact is kept only from the start input"
+    );
+    let jni = sources()
+        .into_iter()
+        .find(|(file, _)| file == "jni.rs")
+        .map(|(_, text)| text)
+        .unwrap();
+    let lines: Vec<&str> = code_lines(&jni).collect();
+    let at = lines
+        .iter()
+        .position(|line| *line == "crate::device::note_build(start.debuggable);")
+        .unwrap();
+    assert_eq!(
+        (lines[at - 1], lines[at + 1]),
+        (
+            "if let Some(start) = interim::start_input(&bytes) {",
+            "if crate::shell::start(&start.dir) {"
+        ),
+        "kept right before the shell starts"
+    );
+}
+
+/// 2026-12-13 A7-10 (spec/15 §18 129 (7)): the rules behind `device::test_band` and
+/// `device::software_keys` — `TEST_BAND`, or the start input's build fact: the band for every
+/// build not known to be a release, the software key only for one known to be debuggable.
+#[test]
+fn the_band_and_key_rules_read_the_build_fact() {
+    for (rule, body) in [
+        (
+            "const fn band_for(build: u8) -> bool {",
+            "TEST_BAND || build != BUILD_RELEASE",
+        ),
+        (
+            "const fn keys_for(build: u8) -> bool {",
+            "TEST_BAND || build == BUILD_DEBUGGABLE",
+        ),
+        (
+            "pub fn test_band() -> bool {",
+            "band_for(BUILD.load(Ordering::Acquire))",
+        ),
+        (
+            "pub fn software_keys() -> bool {",
+            "keys_for(BUILD.load(Ordering::Acquire))",
+        ),
+    ] {
+        let found: Vec<(String, String)> = sources()
+            .into_iter()
+            .filter(|(file, _)| file != "source_checks.rs")
+            .flat_map(|(file, text)| {
+                let lines: Vec<String> = code_lines(&text).map(str::to_owned).collect();
+                lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, line)| line.contains(rule.trim_end_matches(" {")))
+                    .map(|(at, line)| {
+                        let next = lines.get(at + 1).cloned().unwrap_or_default();
+                        (file.clone(), format!("{line} {next}"))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [("device.rs".to_owned(), format!("{rule} {body}"))],
+            "the rule {rule}"
+        );
+    }
+}
+
+/// 2026-12-13 A7-10 (spec/15 §18 129 (7)): the shell's `finish_resets` is the only caller of
+/// `reset_move::finish_resets`, and `start` calls it once (after its floor check,
+/// [`the_shell_refuses_below_the_floor_before_anything_starts`]), so a refused device moves no file.
+#[test]
+fn the_reset_finish_runs_once_after_the_floor_check() {
+    let finishes: Vec<(String, String)> = sources()
+        .into_iter()
+        .filter(|(file, _)| file != "source_checks.rs" && !file.starts_with("reset_move"))
+        .flat_map(|(file, text)| {
+            code_lines(&text)
+                .filter(|line| line.contains("finish_resets"))
+                .map(|line| (file.clone(), line.to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(
+        finishes,
+        [
+            ("shell.rs".to_owned(), "finish_resets(no_backup);".to_owned()),
+            (
+                "shell.rs".to_owned(),
+                "fn finish_resets(no_backup: &Path) {".to_owned()
+            ),
+            (
+                "shell.rs".to_owned(),
+                "let (finished, unfinished) = crate::reset_move::finish_resets(&AndroidFiles, no_backup);"
+                    .to_owned()
+            ),
+        ],
+        "the reset finish runs once, after the floor check"
     );
 }

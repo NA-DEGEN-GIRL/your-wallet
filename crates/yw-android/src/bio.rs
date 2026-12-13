@@ -17,8 +17,9 @@
 //! - Only measured Android versions ([`MEASURED_SDKS`]; owner 2026-12-02, spec/15 §18 91 (1): API
 //!   37) and a readable boot identity offer it: anything else is [`BioStatus::Unsupported`] (fail
 //!   closed). A software Keystore key is taken only in a test build ([`crate::device::TEST_BAND`]:
-//!   the emulator; since the 2026-12-13 A7-9 review also every `-DeviceTest` lab build); a release
-//!   build takes the TEE or `StrongBox` only.
+//!   the emulator; since the 2026-12-13 A7-9 review also every `-DeviceTest` lab build; since
+//!   2026-12-13 A7-10 also a debuggable APK, [`crate::device::software_keys`]); a release build
+//!   takes the TEE or `StrongBox` only.
 //!
 //! - Fingerprint approval (2026-12-04 A5-5, spec/15 §6.4): its key `yw.confirm.v1` (HMAC-SHA256,
 //!   per-use authentication, `BIOMETRIC_STRONG` only, invalidated by enrolment, unlocked device

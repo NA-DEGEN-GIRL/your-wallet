@@ -40,12 +40,14 @@ final class Wire {
     static final int START_MAX = 1024;
 
     /**
-     * The start input {"t":"start","dir":"<dir>"} (2026-11-25 A2-4b): dir is Context.getNoBackupFilesDir(), under
-     * which Rust keeps the data folder v3 (§5.1). Null unless dir is an absolute path of printable ASCII without a
-     * space, quote or backslash and without "." or ".." components, and the input fits START_MAX (the same rules as
-     * yw-android interim::start_dir); then Java does not start the wallet (fail closed).
+     * The start input {"t":"start","dir":"<dir>","dbg":<debuggable>} (2026-11-25 A2-4b): dir is
+     * Context.getNoBackupFilesDir(), under which Rust keeps the data folder v3 (§5.1). Null unless dir is an absolute
+     * path of printable ASCII without a space, quote or backslash and without "." or ".." components, and the input
+     * fits START_MAX (the same rules as yw-android interim::start_input); then Java does not start the wallet (fail
+     * closed). 2026-12-13 A7-10 (spec/15 §18 129 (7)): debuggable is the installed APK's FLAG_DEBUGGABLE, from which
+     * Rust keeps the test-build band of a debuggable build (device::test_band); before, the input had no dbg.
      */
-    static byte[] start(String dir) {
+    static byte[] start(String dir, boolean debuggable) {
         if (dir == null || !dir.startsWith("/")) {
             return null;
         }
@@ -60,7 +62,8 @@ final class Wire {
                 return null;
             }
         }
-        byte[] input = ("{\"t\":\"start\",\"dir\":\"" + dir + "\"}").getBytes(StandardCharsets.US_ASCII);
+        byte[] input = ("{\"t\":\"start\",\"dir\":\"" + dir + "\",\"dbg\":" + (debuggable ? "true" : "false") + "}")
+                .getBytes(StandardCharsets.US_ASCII);
         return input.length <= START_MAX ? input : null;
     }
 

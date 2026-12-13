@@ -8,7 +8,7 @@ where the two differ, the Korean one is the reference. The checks to do before r
 ## 0. Read this first
 
 - **Only the finished app goes on a phone.** A test build (the band "This is a test build…" at the top of every screen) never goes
-  on a real phone. The finished app is the A7-9 release, and it exists only after you have signed it as below. Before
+  on a real phone. The finished app is the A7-17 release (2026-12-13 A7-10: before, "the A7-9 release"; the A7-9 record's file is a release-shaped run, not the file to sign), and it exists only after you have signed it as below. Before
   that there is only an unsigned file.
 - **Below Android 17 (API 37) the app opens no wallet.** It installs on an Android 16 (API 36) phone but shows only one
   screen ("This app runs only on Android 17 (API 37) or later…") and makes or opens no wallet file; it does not install
@@ -54,8 +54,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1 -R
 - It ends with `yw-<version>-<code>-<commit12>-unsigned.apk` and a `.record.txt` of the same name under
   `android\app\build\outputs\yw\`. The record holds the commit, the versions, the size, **the unsigned SHA-256** and the
   sign command.
-- If you use the unsigned file made by A7-9: step 3.2 checks that its SHA-256 equals the unsigned SHA-256 in the A7-9
-  record (`docs/acceptance/`). A file you build yourself has never been shown to be byte-equal to that record
+- If you use the unsigned file made by A7-17 (before 2026-12-13 A7-10: "by A7-9"): step 3.2 checks that its SHA-256 equals
+  the unsigned SHA-256 in the A7-17 record (`docs/acceptance/`). A file you build yourself has never been shown to be byte-equal to that record
   (reproducible builds were not measured, §13) — if you built it yourself, sign it with your own record's value.
 - With a changed file the script stops: the file to hand over must name its commit.
 

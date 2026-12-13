@@ -128,7 +128,7 @@ const INPUT_READ_MAX: usize = if yw_engine::wire::INPUT_MAX > interim::START_MAX
 /// interim inputs ([`interim`]): the status request is answered with the status line, the
 /// uncaught-exception event ends the process like a panic; anything else (or more than
 /// [`interim::MAX_INPUT`] bytes, which are not read) is answered with null. The engine joins in A2-6.
-/// 2026-11-25 A2-4b: also the start input ([`interim::start_dir`], at most
+/// 2026-11-25 A2-4b: also the start input ([`interim::start_input`], at most
 /// [`interim::START_MAX`] bytes read): the shell starts on that folder ([`crate::shell::start`])
 /// and answers the status line, or null when it could not. 2026-11-25 A2-5: the uncaught-exception
 /// event writes its line (`panic_hook::java_uncaught`); the facts input ([`interim::facts`]) is
@@ -147,6 +147,10 @@ const INPUT_READ_MAX: usize = if yw_engine::wire::INPUT_MAX > interim::START_MAX
 /// [`doc_host::PAGE_TAG`]) is read up to [`doc_host::PAGE_INPUT_MAX`] bytes — only that kind: a
 /// longer input of any other first byte is still not read — and goes to the document host
 /// (`crate::shell::page_input`); `call` answers null.
+///
+/// 2026-12-13 A7-10 (spec/15 §18 129 (7)): the start input's build fact goes to
+/// [`crate::device::note_build`] before the shell starts, so the bands and the fingerprint
+/// platform know a debuggable APK from a release one.
 extern "C" fn call(jni: JniEnv, _class: JObject, input: JObject) -> JObject {
     when_loaded(core::ptr::null_mut(), || {
         let max = if first_byte(jni, input) == Some(doc_host::PAGE_TAG) {
@@ -174,8 +178,9 @@ extern "C" fn call(jni: JniEnv, _class: JObject, input: JObject) -> JObject {
             }
             Interim::JavaUncaught => crate::panic_hook::java_uncaught(),
             Interim::Unknown => {
-                if let Some(dir) = interim::start_dir(&bytes) {
-                    if crate::shell::start(&dir) {
+                if let Some(start) = interim::start_input(&bytes) {
+                    crate::device::note_build(start.debuggable);
+                    if crate::shell::start(&start.dir) {
                         // 2026-11-25 A2 device run: Java has not sent the status request since
                         // A2-6, so the fault points are read once the start input made the data
                         // folder (before, only on the status request: unreachable on the device).

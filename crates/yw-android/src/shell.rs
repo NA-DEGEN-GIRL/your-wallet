@@ -2,7 +2,7 @@
 //! broker that `next`/`ioComplete` serve, the data folder the start input names, the log file,
 //! and the memory check with `M_PURGE` around every Argon2 run.
 //!
-//! - [`start`] (the start input, `crate::interim::start_dir`): the data folder is
+//! - [`start`] (the start input, `crate::interim::start_input`): the data folder is
 //!   `<noBackupFilesDir>/v3` (spec/15 §5.1), made `0700`; the log file `v3/logs/yw.log` is
 //!   installed as the process logger (spec/15 §3.3: nothing goes to logcat). The first start
 //!   wins; a later one with another folder is refused.
@@ -175,9 +175,6 @@ pub(crate) fn start(no_backup: &Path) -> bool {
     if let Some(started) = DATA.get() {
         return *started == folder;
     }
-    // 2026-12-11 A7-4b (spec/04 §2.20, spec/15 §18 124): a reset a kill interrupted is finished
-    // before the data folder is opened (its kept names back in `v3`; never a wallet file).
-    let (finished, unfinished) = crate::reset_move::finish_resets(&AndroidFiles, no_backup);
     if AndroidFiles.ensure_dir(&folder).is_err() {
         return false;
     }
@@ -190,22 +187,16 @@ pub(crate) fn start(no_backup: &Path) -> bool {
     );
     // 2026-12-11 A7-4 (spec/15 §1 17): the version and the commit the library was built from, as
     // Windows' `app.start` (before, no field).
-    let mut fields = vec![("version", Field::Word(env!("CARGO_PKG_VERSION")))];
+    // 2026-12-13 A7-10 (spec/15 §18 129 (7)): and the start input's build fact.
+    let mut fields = vec![
+        ("version", Field::Word(env!("CARGO_PKG_VERSION"))),
+        ("build", Field::Word(crate::device::build_word())),
+    ];
     if let Some(commit) = crate::ui_host::build_commit() {
         fields.push(("commit", Field::Commit(commit)));
     }
     logging::info("app", "app.start", &fields);
     crate::device::log_at_start(now_unix_ms());
-    if finished > 0 || unfinished > 0 {
-        logging::warn(
-            "storage",
-            "reset.finished_at_start",
-            &[
-                ("finished", Field::Num(u64::from(finished))),
-                ("failed", Field::Num(u64::from(unfinished))),
-            ],
-        );
-    }
     // 2026-12-13 A7-9 (spec/15 §1, §18 92): Java sends the device facts before the start input;
     // below the tested level (or with no facts) no wallet file is opened and no worker started,
     // the one screen says why (`crate::device::Refusal`). Fail closed.
@@ -222,8 +213,29 @@ pub(crate) fn start(no_backup: &Path) -> bool {
         refuse(load_settings(&folder).settings.language);
         return true;
     }
+    // 2026-12-11 A7-4b (spec/04 §2.20, spec/15 §18 124): a reset a kill interrupted is finished
+    // before the wallet opens the data folder (its kept names back in `v3`; never a wallet file).
+    // 2026-12-13 A7-10 (§18 129 (7)): after the floor check, so a refused device moves no file;
+    // before, first of all, before the data folder and the log were made.
+    finish_resets(no_backup);
     start_screen(&folder);
     true
+}
+
+/// The interrupted resets' finish and its log line (2026-12-13 A7-10: moved out of [`start`] to
+/// run after its floor check).
+fn finish_resets(no_backup: &Path) {
+    let (finished, unfinished) = crate::reset_move::finish_resets(&AndroidFiles, no_backup);
+    if finished > 0 || unfinished > 0 {
+        logging::warn(
+            "storage",
+            "reset.finished_at_start",
+            &[
+                ("finished", Field::Num(u64::from(finished))),
+                ("failed", Field::Num(u64::from(unfinished))),
+            ],
+        );
+    }
 }
 
 /// The refusal of an unsupported device (2026-12-13 A7-9, `crate::device::Refusal`): its screen
@@ -280,7 +292,7 @@ fn fingerprint(
         queue,
         crate::bio::boot_facts,
         crate::bio::sdk,
-        crate::device::TEST_BAND,
+        crate::device::software_keys(),
     ))
 }
 

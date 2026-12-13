@@ -3,19 +3,27 @@
 //! the Java side sent (the interim facts input, `crate::interim::facts`) and the build's
 //! test-build constant.
 //!
-//! - [`TEST_BUILD`]: every build before A7-9 is a test build (spec/15 §17, §18 51; before
-//!   2026-11-26: before A5), so every screen shows the test-build band. A build-time constant,
-//!   never a setting; only the A7-9 commit that records its conditions closed (§18 51: the
-//!   independent A3–A7 security review with no open finding, the open emulator rows) changes it,
-//!   together with the status line of spec/15 §17 (yw-android source check
+//! - [`TEST_BUILD`]: every build before the finished app's flip is a test build (spec/15 §17,
+//!   §18 51; before 2026-11-26: before A5), so every screen shows the test-build band. A
+//!   build-time constant, never a setting; only the commit that records §18 51's conditions closed
+//!   (the independent A3–A7 security review with no open finding, the open emulator rows) changes
+//!   it, together with the status line of spec/15 §17 (yw-android source check
 //!   `the_test_build_constant_follows_the_spec_status_line` keeps the two together). 2026-12-13
 //!   A7-9 turned it off before those conditions held; the A7-9 review the same day turned it back
-//!   on (§18 129 (3)). The weak-device, debugging and accessibility bands stay after it: they are
-//!   about the phone, not the build.
+//!   on (§18 129 (3)); since 2026-12-13 A7-10 (§18 129 (7)) that commit is A7's last step, A7-17
+//!   (before, "the last A7-9 commit"). The weak-device, debugging and accessibility bands stay
+//!   after it: they are about the phone, not the build.
 //! - [`TEST_BAND`] (2026-12-13 A7-9 review, §18 129 (3)): what the bands and the fingerprint
 //!   platform read — [`TEST_BUILD`], and every `-DeviceTest` lab build (`--cfg yw_device_test`,
 //!   which holds the mock card and the fault points) whatever [`TEST_BUILD`] says, so a lab build
 //!   never looks like the finished app and its emulator keeps the software Keystore key.
+//! - [`test_band`] and [`software_keys`] (2026-12-13 A7-10, §18 129 (7)): a debug APK packs the
+//!   same `libyw.so` as the release one, so [`TEST_BAND`] alone would leave it without a band
+//!   after the flip. The start input carries the installed APK's `FLAG_DEBUGGABLE` as Java read it
+//!   ([`note_build`]; the first one of the process holds): the band shows for [`TEST_BAND`] or any
+//!   build not known to be a release (no start input yet, too), and the fingerprint platform takes
+//!   a software Keystore key for [`TEST_BAND`] or a build known to be debuggable (unknown: no).
+//!   Each fails to its own safe side. Before, both read [`TEST_BAND`] (2026-12-13 A7-9 review).
 //! - [`MIN_SDK`] and [`supported`] (2026-12-13 A7-9, spec/15 §1, §18 92, 주인 위임 결정
 //!   (2026-11-26) of 2026-12-11): the app runs only on the API level it was tested on. The pinned
 //!   SDK has no platform 37, so the APK's `minSdk` is its `targetSdk` (36) and the shell refuses at
@@ -36,6 +44,7 @@
 #![forbid(unsafe_code)]
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use yw_core::lang::Lang;
 use yw_engine::logging::{self, Field};
@@ -50,6 +59,59 @@ pub const TEST_BUILD: bool = true;
 /// The test-build band and the software Keystore key: [`TEST_BUILD`] or a `-DeviceTest` lab build
 /// (module doc).
 pub const TEST_BAND: bool = TEST_BUILD || cfg!(yw_device_test);
+
+/// The build fact of this process (module doc): no start input yet.
+const BUILD_UNKNOWN: u8 = 0;
+/// The installed APK is not debuggable.
+const BUILD_RELEASE: u8 = 1;
+/// The installed APK is debuggable.
+const BUILD_DEBUGGABLE: u8 = 2;
+
+/// The build fact the first start input carried (module doc).
+static BUILD: AtomicU8 = AtomicU8::new(BUILD_UNKNOWN);
+
+/// Keeps the start input's build fact (module doc); the first one of the process holds, a later
+/// one changes nothing.
+pub fn note_build(debuggable: bool) {
+    let fact = if debuggable {
+        BUILD_DEBUGGABLE
+    } else {
+        BUILD_RELEASE
+    };
+    let _ = BUILD.compare_exchange(BUILD_UNKNOWN, fact, Ordering::AcqRel, Ordering::Acquire);
+}
+
+/// The build fact's log word (`unknown`, `release` or `debuggable`).
+#[must_use]
+pub fn build_word() -> &'static str {
+    match BUILD.load(Ordering::Acquire) {
+        BUILD_RELEASE => "release",
+        BUILD_DEBUGGABLE => "debuggable",
+        _ => "unknown",
+    }
+}
+
+/// Whether the screens show the test-build band (module doc): [`TEST_BAND`], or a build not known
+/// to be a release.
+#[must_use]
+pub fn test_band() -> bool {
+    band_for(BUILD.load(Ordering::Acquire))
+}
+
+/// Whether the fingerprint platform takes a software Keystore key (module doc): [`TEST_BAND`], or
+/// a build known to be debuggable.
+#[must_use]
+pub fn software_keys() -> bool {
+    keys_for(BUILD.load(Ordering::Acquire))
+}
+
+const fn band_for(build: u8) -> bool {
+    TEST_BAND || build != BUILD_RELEASE
+}
+
+const fn keys_for(build: u8) -> bool {
+    TEST_BAND || build == BUILD_DEBUGGABLE
+}
 
 /// The lowest API level the app runs on (module doc): Android 17, the one level it was tested on
 /// (spec/15 §18 91 (1), 92).
@@ -154,7 +216,7 @@ pub fn bands_with(fresh: Option<DeviceFacts>, surface: Surface, now_unix_ms: u64
     if let Some(facts) = fresh {
         record(facts, now_unix_ms);
     }
-    protection::bands(fresh.as_ref(), surface, TEST_BAND, now_unix_ms)
+    protection::bands(fresh.as_ref(), surface, test_band(), now_unix_ms)
 }
 
 #[cfg(test)]
@@ -163,7 +225,10 @@ mod tests {
 
     use yw_core::lang::Lang;
 
-    use super::{MIN_SDK, Refusal, TEST_BAND, TEST_BUILD, bands_with, current, supported};
+    use super::{
+        BUILD_DEBUGGABLE, BUILD_RELEASE, BUILD_UNKNOWN, MIN_SDK, Refusal, TEST_BAND, TEST_BUILD,
+        band_for, bands_with, current, keys_for, supported, test_band,
+    };
 
     /// 2026-11-25T00:00:00Z.
     const NOW: u64 = 1_795_564_800_000;
@@ -183,10 +248,27 @@ mod tests {
         const { assert!(TEST_BAND || !cfg!(yw_device_test)) };
     }
 
+    /// 2026-12-13 A7-10 (spec/15 §18 129 (7)): the band shows for every build not known to be a
+    /// release, the software key only for one known to be debuggable — whatever [`TEST_BAND`]
+    /// is, and with it on for both.
+    #[test]
+    fn a_debuggable_or_unknown_build_keeps_the_band() {
+        assert!(band_for(BUILD_UNKNOWN));
+        assert!(band_for(BUILD_DEBUGGABLE));
+        assert_eq!(band_for(BUILD_RELEASE), TEST_BAND);
+        assert!(keys_for(BUILD_DEBUGGABLE));
+        assert_eq!(keys_for(BUILD_UNKNOWN), TEST_BAND);
+        assert_eq!(keys_for(BUILD_RELEASE), TEST_BAND);
+        for build in 3..=u8::MAX {
+            assert!(band_for(build), "{build}");
+            assert_eq!(keys_for(build), TEST_BAND, "{build}");
+        }
+    }
+
     /// `bands` with the test-build band first when this build shows it.
     fn with_test(bands: &[Band]) -> Vec<Band> {
         let mut all = Vec::new();
-        if TEST_BAND {
+        if test_band() {
             all.push(Band::TestBuild);
         }
         all.extend_from_slice(bands);
