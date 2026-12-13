@@ -292,7 +292,7 @@ fn fingerprint(
         queue,
         crate::bio::boot_facts,
         crate::bio::sdk,
-        crate::device::software_keys(),
+        crate::device::TEST_BAND,
     ))
 }
 

@@ -12,16 +12,16 @@
 //!   process ends like a panic (every slot wiped, then `_exit`). The one log line of that end comes
 //!   with A2-5. (2026-11-25 A2-5: it came: `app.java_uncaught`, written after the wipe.)
 //!
-//! 2026-11-25 A2-4b: the start input `{"t":"start","dir":"<path>"}` ([`start_dir`]), sent once by
-//! `App.onCreate` with `Context.getNoBackupFilesDir()`: the shell's data folder is `<path>/v3`
-//! (spec/15 §5.1), where the log file starts and the storage opens. It is parsed by yw-json
-//! (strict, an object of exactly those two members) and the path must be absolute, printable
-//! ASCII, without `..` components, at most [`START_MAX`] bytes in all; anything else is unknown.
-//! (2026-12-13 A7-10, spec/15 §18 129 (7): the start input is `{"t":"start","dir":"<path>",
-//! "dbg":<bool>}` ([`start_input`]): `dbg` is the installed APK's `ApplicationInfo.FLAG_DEBUGGABLE`
-//! as `App.onCreate` read it, so that a debuggable build keeps the test-build band after the
-//! finished app's flip (`crate::device::test_band`); an input without it, or with any other
-//! member, is unknown and starts nothing. Before, exactly the two members `t` and `dir`.)
+//! 2026-11-25 A2-4b: the start input `{"t":"start","dir":"<path>","dbg":<bool>}`
+//! ([`start_input`]), sent once by `App.onCreate` with `Context.getNoBackupFilesDir()`: the
+//! shell's data folder is `<path>/v3` (spec/15 §5.1), where the log file starts and the storage
+//! opens. It is parsed by yw-json (strict, an object of exactly those three members) and the path
+//! must be absolute, printable ASCII, without `..` components, at most [`START_MAX`] bytes in all;
+//! `dbg` must be a boolean; anything else is unknown and starts nothing. `dbg` is the installed
+//! APK's `ApplicationInfo.FLAG_DEBUGGABLE` as `App.onCreate` read it, so that a debuggable build
+//! keeps the test-build band after the finished app's flip (`crate::device::test_band`;
+//! 2026-12-13 A7-10, spec/15 §18 129 (7); before, exactly the two members `t` and `dir`, read by
+//! `start_dir`).
 //!
 //! 2026-11-25 A2-5: the facts input
 //! `{"t":"facts","sdk":<n>,"patch":"<YYYY-MM-DD or empty>","adb":<bool>,"adbw":<bool>}`

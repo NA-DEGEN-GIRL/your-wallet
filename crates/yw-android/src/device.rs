@@ -17,13 +17,17 @@
 //!   platform read — [`TEST_BUILD`], and every `-DeviceTest` lab build (`--cfg yw_device_test`,
 //!   which holds the mock card and the fault points) whatever [`TEST_BUILD`] says, so a lab build
 //!   never looks like the finished app and its emulator keeps the software Keystore key.
-//! - [`test_band`] and [`software_keys`] (2026-12-13 A7-10, §18 129 (7)): a debug APK packs the
-//!   same `libyw.so` as the release one, so [`TEST_BAND`] alone would leave it without a band
-//!   after the flip. The start input carries the installed APK's `FLAG_DEBUGGABLE` as Java read it
-//!   ([`note_build`]; the first one of the process holds): the band shows for [`TEST_BAND`] or any
-//!   build not known to be a release (no start input yet, too), and the fingerprint platform takes
-//!   a software Keystore key for [`TEST_BAND`] or a build known to be debuggable (unknown: no).
-//!   Each fails to its own safe side. Before, both read [`TEST_BAND`] (2026-12-13 A7-9 review).
+//! - [`test_band`] (2026-12-13 A7-10, §18 129 (7)): a debug APK packs the same `libyw.so` as the
+//!   release one, so [`TEST_BAND`] alone would leave it without a band after the flip. The start
+//!   input carries the installed APK's `FLAG_DEBUGGABLE` as Java read it ([`note_build`]; the
+//!   first one of the process holds, `keep_first`; the boolean becomes the fact only through
+//!   `fact_of`): the band shows for [`TEST_BAND`] or any build not known to be a release (no
+//!   start input yet, too; `band_rule`), so an unknown build fails to the band. The fingerprint
+//!   platform's software Keystore key reads [`TEST_BAND`] alone, never the build fact (2026-12-13
+//!   A7-10 review: A7-10 had it also take a build known to be debuggable, `software_keys`, which
+//!   after the flip would have let a debuggable APK on a real phone hold a software key; the
+//!   emulator lab's fingerprint rows use `-DeviceTest` builds after the flip). Before A7-10 the
+//!   band read [`TEST_BAND`] alone too (2026-12-13 A7-9 review).
 //! - [`MIN_SDK`] and [`supported`] (2026-12-13 A7-9, spec/15 §1, §18 92, 주인 위임 결정
 //!   (2026-11-26) of 2026-12-11): the app runs only on the API level it was tested on. The pinned
 //!   SDK has no platform 37, so the APK's `minSdk` is its `targetSdk` (36) and the shell refuses at
@@ -73,18 +77,34 @@ static BUILD: AtomicU8 = AtomicU8::new(BUILD_UNKNOWN);
 /// Keeps the start input's build fact (module doc); the first one of the process holds, a later
 /// one changes nothing.
 pub fn note_build(debuggable: bool) {
-    let fact = if debuggable {
+    keep_first(&BUILD, fact_of(debuggable));
+}
+
+/// The build fact of the start input's `dbg` (module doc): the one place the boolean becomes the
+/// fact (2026-12-13 A7-10 review: pinned by `device::tests` and the yw-android source check
+/// `the_band_rule_reads_the_build_fact`).
+const fn fact_of(debuggable: bool) -> u8 {
+    if debuggable {
         BUILD_DEBUGGABLE
     } else {
         BUILD_RELEASE
-    };
-    let _ = BUILD.compare_exchange(BUILD_UNKNOWN, fact, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+/// Stores `fact` in `cell` only while it holds no fact yet: the first one holds.
+fn keep_first(cell: &AtomicU8, fact: u8) {
+    let _ = cell.compare_exchange(BUILD_UNKNOWN, fact, Ordering::AcqRel, Ordering::Acquire);
 }
 
 /// The build fact's log word (`unknown`, `release` or `debuggable`).
 #[must_use]
 pub fn build_word() -> &'static str {
-    match BUILD.load(Ordering::Acquire) {
+    word_of(BUILD.load(Ordering::Acquire))
+}
+
+/// The log word of a build fact (2026-12-13 A7-10 review: a pure fn, tested).
+const fn word_of(build: u8) -> &'static str {
+    match build {
         BUILD_RELEASE => "release",
         BUILD_DEBUGGABLE => "debuggable",
         _ => "unknown",
@@ -95,22 +115,14 @@ pub fn build_word() -> &'static str {
 /// to be a release.
 #[must_use]
 pub fn test_band() -> bool {
-    band_for(BUILD.load(Ordering::Acquire))
+    band_rule(TEST_BAND, BUILD.load(Ordering::Acquire))
 }
 
-/// Whether the fingerprint platform takes a software Keystore key (module doc): [`TEST_BAND`], or
-/// a build known to be debuggable.
-#[must_use]
-pub fn software_keys() -> bool {
-    keys_for(BUILD.load(Ordering::Acquire))
-}
-
-const fn band_for(build: u8) -> bool {
-    TEST_BAND || build != BUILD_RELEASE
-}
-
-const fn keys_for(build: u8) -> bool {
-    TEST_BAND || build == BUILD_DEBUGGABLE
+/// The band rule (module doc) for a given `test_band` constant, so its tests also see the
+/// constant off (2026-12-13 A7-10 review; before, `band_for` read [`TEST_BAND`], which is on, so
+/// no test could tell a debuggable fact from a release one).
+const fn band_rule(test_band: bool, build: u8) -> bool {
+    test_band || build != BUILD_RELEASE
 }
 
 /// The lowest API level the app runs on (module doc): Android 17, the one level it was tested on
@@ -225,9 +237,11 @@ mod tests {
 
     use yw_core::lang::Lang;
 
+    use std::sync::atomic::{AtomicU8, Ordering};
+
     use super::{
         BUILD_DEBUGGABLE, BUILD_RELEASE, BUILD_UNKNOWN, MIN_SDK, Refusal, TEST_BAND, TEST_BUILD,
-        band_for, bands_with, current, keys_for, supported, test_band,
+        band_rule, bands_with, current, fact_of, keep_first, supported, test_band, word_of,
     };
 
     /// 2026-11-25T00:00:00Z.
@@ -249,19 +263,41 @@ mod tests {
     }
 
     /// 2026-12-13 A7-10 (spec/15 §18 129 (7)): the band shows for every build not known to be a
-    /// release, the software key only for one known to be debuggable — whatever [`TEST_BAND`]
-    /// is, and with it on for both.
+    /// release, with the constant on or off. Since the A7-10 review through `fact_of`, so a
+    /// start input's `dbg: true` shows the band once the constant is off and `dbg: false` does
+    /// not (before, the rule was tested on the raw facts only and an inverted mapping passed).
     #[test]
     fn a_debuggable_or_unknown_build_keeps_the_band() {
-        assert!(band_for(BUILD_UNKNOWN));
-        assert!(band_for(BUILD_DEBUGGABLE));
-        assert_eq!(band_for(BUILD_RELEASE), TEST_BAND);
-        assert!(keys_for(BUILD_DEBUGGABLE));
-        assert_eq!(keys_for(BUILD_UNKNOWN), TEST_BAND);
-        assert_eq!(keys_for(BUILD_RELEASE), TEST_BAND);
-        for build in 3..=u8::MAX {
-            assert!(band_for(build), "{build}");
-            assert_eq!(keys_for(build), TEST_BAND, "{build}");
+        assert_eq!(fact_of(true), BUILD_DEBUGGABLE);
+        assert_eq!(fact_of(false), BUILD_RELEASE);
+        for constant in [false, true] {
+            assert!(band_rule(constant, BUILD_UNKNOWN));
+            assert!(band_rule(constant, fact_of(true)));
+            assert_eq!(band_rule(constant, fact_of(false)), constant);
+            for build in 3..=u8::MAX {
+                assert!(band_rule(constant, build), "{build}");
+            }
+        }
+        assert!(test_band() || !TEST_BAND);
+        assert_eq!(word_of(fact_of(true)), "debuggable");
+        assert_eq!(word_of(fact_of(false)), "release");
+        assert_eq!(word_of(BUILD_UNKNOWN), "unknown");
+        assert_eq!(word_of(3), "unknown");
+    }
+
+    /// The first build fact of the process holds (2026-12-13 A7-10 review), on a cell of the
+    /// test's own, never the process's.
+    #[test]
+    fn the_first_build_fact_holds() {
+        for (first, later) in [(true, false), (false, true), (true, true), (false, false)] {
+            let cell = AtomicU8::new(BUILD_UNKNOWN);
+            keep_first(&cell, fact_of(first));
+            keep_first(&cell, fact_of(later));
+            assert_eq!(
+                cell.load(Ordering::Acquire),
+                fact_of(first),
+                "{first} {later}"
+            );
         }
     }
 

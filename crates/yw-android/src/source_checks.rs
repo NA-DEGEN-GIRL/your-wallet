@@ -1315,11 +1315,12 @@ fn the_test_build_constant_follows_the_spec_status_line() {
 /// one `protection::bands(` call passes it (no `use` brings `bands` in bare), and the shell's one
 /// `AndroidBio::new(` passes `crate::device::TEST_BAND` (the other is in `bio.rs`'s tests). Before,
 /// a literal passed to either went through every check. 2026-12-13 A7-10 (§18 129 (7)): the bands
-/// call passes `test_band()` and the shell's `AndroidBio::new(` `crate::device::software_keys()`,
-/// whose rules (`band_for`, `keys_for`) [`the_band_and_key_rules_read_the_build_fact`] pins:
-/// `TEST_BAND`, or the start input's build fact — the band for every build not known to be a
-/// release, the software key only for one known to be debuggable. The fact comes from Java as
-/// [`the_build_fact_comes_from_the_apk_flag`] pins.
+/// call passes `test_band()`, whose rule [`the_band_rule_reads_the_build_fact`] pins: `TEST_BAND`,
+/// or a build the start input did not say is a release. The fact comes from Java as
+/// [`the_build_fact_comes_from_the_apk_flag`] pins. The shell's `AndroidBio::new(` passes
+/// `crate::device::TEST_BAND` again since the A7-10 review the same day (A7-10 had it pass
+/// `crate::device::software_keys()`, `TEST_BAND` or a build said to be debuggable): the software
+/// key never reads the build fact.
 #[test]
 fn the_bands_and_the_fingerprint_key_read_the_test_band() {
     let named = |what: &str| -> Vec<(String, String)> {
@@ -1400,7 +1401,7 @@ fn the_bands_and_the_fingerprint_key_read_the_test_band() {
                 .collect();
             assert_eq!(
                 args.last().copied(),
-                Some("crate::device::software_keys(),"),
+                Some("crate::device::TEST_BAND,"),
                 "the fingerprint platform's software-key flag: {args:?}"
             );
         }
@@ -1601,30 +1602,53 @@ fn the_build_fact_comes_from_the_apk_flag() {
     );
 }
 
-/// 2026-12-13 A7-10 (spec/15 §18 129 (7)): the rules behind `device::test_band` and
-/// `device::software_keys` — `TEST_BAND`, or the start input's build fact: the band for every
-/// build not known to be a release, the software key only for one known to be debuggable.
+/// 2026-12-13 A7-10 (spec/15 §18 129 (7)): the rule behind `device::test_band` — `TEST_BAND`, or
+/// a build not known to be a release. Since the A7-10 review the same day also the way the start
+/// input's boolean becomes the fact (`note_build` → `keep_first(&BUILD, fact_of(debuggable))`,
+/// `fact_of` true → debuggable), whole bodies line by line, and the rule takes the constant as an
+/// argument so `device::tests` see it off (before, the two rules' first body lines only, so an
+/// inverted `note_build` passed every test and check while `TEST_BAND` was on); the software-key
+/// rule `keys_for` is gone with `software_keys` (§18 129 (7)).
 #[test]
-fn the_band_and_key_rules_read_the_build_fact() {
-    for (rule, body) in [
+fn the_band_rule_reads_the_build_fact() {
+    let rules: [(&str, &[&str]); 6] = [
         (
-            "const fn band_for(build: u8) -> bool {",
-            "TEST_BAND || build != BUILD_RELEASE",
+            "pub fn note_build(debuggable: bool) {",
+            &["keep_first(&BUILD, fact_of(debuggable));", "}"],
         ),
         (
-            "const fn keys_for(build: u8) -> bool {",
-            "TEST_BAND || build == BUILD_DEBUGGABLE",
+            "const fn fact_of(debuggable: bool) -> u8 {",
+            &[
+                "if debuggable {",
+                "BUILD_DEBUGGABLE",
+                "} else {",
+                "BUILD_RELEASE",
+                "}",
+                "}",
+            ],
+        ),
+        (
+            "fn keep_first(cell: &AtomicU8, fact: u8) {",
+            &[
+                "let _ = cell.compare_exchange(BUILD_UNKNOWN, fact, Ordering::AcqRel, Ordering::Acquire);",
+                "}",
+            ],
         ),
         (
             "pub fn test_band() -> bool {",
-            "band_for(BUILD.load(Ordering::Acquire))",
+            &["band_rule(TEST_BAND, BUILD.load(Ordering::Acquire))", "}"],
         ),
         (
-            "pub fn software_keys() -> bool {",
-            "keys_for(BUILD.load(Ordering::Acquire))",
+            "const fn band_rule(test_band: bool, build: u8) -> bool {",
+            &["test_band || build != BUILD_RELEASE", "}"],
         ),
-    ] {
-        let found: Vec<(String, String)> = sources()
+        (
+            "static BUILD: AtomicU8 = AtomicU8::new(BUILD_UNKNOWN);",
+            &[],
+        ),
+    ];
+    for (rule, body) in rules {
+        let found: Vec<(String, Vec<String>)> = sources()
             .into_iter()
             .filter(|(file, _)| file != "source_checks.rs")
             .flat_map(|(file, text)| {
@@ -1633,18 +1657,38 @@ fn the_band_and_key_rules_read_the_build_fact() {
                     .iter()
                     .enumerate()
                     .filter(|(_, line)| line.contains(rule.trim_end_matches(" {")))
-                    .map(|(at, line)| {
-                        let next = lines.get(at + 1).cloned().unwrap_or_default();
-                        (file.clone(), format!("{line} {next}"))
+                    .map(|(at, _)| {
+                        let next = lines
+                            .iter()
+                            .skip(at)
+                            .take(body.len() + 1)
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        (file.clone(), next)
                     })
                     .collect::<Vec<_>>()
             })
             .collect();
-        assert_eq!(
-            found,
-            [("device.rs".to_owned(), format!("{rule} {body}"))],
-            "the rule {rule}"
-        );
+        let mut want = vec![rule.to_owned()];
+        want.extend(body.iter().map(|line| (*line).to_owned()));
+        assert_eq!(found, [("device.rs".to_owned(), want)], "the rule {rule}");
+    }
+    for (name, value) in [
+        ("BUILD_UNKNOWN", "0"),
+        ("BUILD_RELEASE", "1"),
+        ("BUILD_DEBUGGABLE", "2"),
+    ] {
+        let declared: Vec<String> = sources()
+            .into_iter()
+            .filter(|(file, _)| file != "source_checks.rs")
+            .flat_map(|(_, text)| {
+                code_lines(&text)
+                    .filter(|line| line.contains(&format!("{name}: u8")))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(declared, [format!("const {name}: u8 = {value};")], "{name}");
     }
 }
 

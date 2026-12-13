@@ -149,8 +149,9 @@ const INPUT_READ_MAX: usize = if yw_engine::wire::INPUT_MAX > interim::START_MAX
 /// (`crate::shell::page_input`); `call` answers null.
 ///
 /// 2026-12-13 A7-10 (spec/15 §18 129 (7)): the start input's build fact goes to
-/// [`crate::device::note_build`] before the shell starts, so the bands and the fingerprint
-/// platform know a debuggable APK from a release one.
+/// [`crate::device::note_build`] before the shell starts, so the bands know a debuggable APK from
+/// a release one (A7-10 also had the fingerprint platform's software key read it; its review the
+/// same day took that back, §18 129 (7)).
 extern "C" fn call(jni: JniEnv, _class: JObject, input: JObject) -> JObject {
     when_loaded(core::ptr::null_mut(), || {
         let max = if first_byte(jni, input) == Some(doc_host::PAGE_TAG) {
