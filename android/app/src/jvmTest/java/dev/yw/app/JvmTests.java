@@ -1589,6 +1589,17 @@ public final class JvmTests {
         check(Json.parse(utf8("[".repeat(32) + "]".repeat(32))) != null, "deep enough");
         check(Json.parse(utf8("99999999999999999999")) == null, "too large");
         check("\"a\\\"b\\\\c\\u0001\"".equals(Json.quote("a\"b\\c\u0001")), "quote");
+        // 2026-12-13 A7-14 (spec/15 §18 133): escapes as strict as yw-json.
+        check(Json.parse(utf8("\"\\u\u0660\u0660\u0664\u0661\"")) == null, "non-ASCII hex digits");
+        check(Json.parse(utf8("\"\\u004G\"")) == null, "not a hex digit");
+        check(Json.parse(utf8("\"\\u12\"")) == null, "three digits");
+        check(Json.parse(utf8("\"\\uD800\"")) == null, "lone high surrogate");
+        check(Json.parse(utf8("\"\\uDC00\"")) == null, "lone low surrogate");
+        check(Json.parse(utf8("\"\\uD800\\u0041\"")) == null, "high surrogate, then no low one");
+        check(Json.parse(utf8("\"\\uD800x\"")) == null, "high surrogate, then text");
+        check(Json.parse(utf8("\"\\uDBFF\\uDBFF\"")) == null, "two high surrogates");
+        check("\uD83D\uDE00".equals(Json.parse(utf8("\"\\ud83d\\uDE00\""))), "a pair, either case");
+        check("A\u00e9".equals(Json.parse(utf8("\"\\u0041\\u00E9\""))), "plain escapes");
     }
 
     /** The same string as yw-engine tests/wire.rs MODEL_FRAME (Rust pins its bytes, Java reads them). */

@@ -215,24 +215,54 @@ final class Json {
                     out.append('\t');
                     break;
                 case 'u':
-                    if (at + 4 > text.length()) {
+                    // 2026-12-13 A7-14 (spec/15 §18 133): as strict as yw-json — exactly four ASCII hex digits,
+                    // a high surrogate only with a backslash-u low one right after it, never a lone surrogate. Before,
+                    // Character.digit took any Unicode digit and a lone surrogate went through.
+                    char first = hex4();
+                    if (Character.isLowSurrogate(first)) {
                         throw bad();
                     }
-                    int code = 0;
-                    for (int digit = 0; digit < 4; digit++) {
-                        int value = Character.digit(text.charAt(at + digit), 16);
-                        if (value < 0) {
+                    out.append(first);
+                    if (Character.isHighSurrogate(first)) {
+                        if (at + 2 > text.length() || text.charAt(at) != '\\' || text.charAt(at + 1) != 'u') {
                             throw bad();
                         }
-                        code = code * 16 + value;
+                        at += 2;
+                        char second = hex4();
+                        if (!Character.isLowSurrogate(second)) {
+                            throw bad();
+                        }
+                        out.append(second);
                     }
-                    at += 4;
-                    out.append((char) code);
                     break;
                 default:
                     throw bad();
             }
         }
+    }
+
+    /** Four ASCII hex digits at {@code at} (any case), consumed; anything else is malformed. */
+    private char hex4() {
+        if (at + 4 > text.length()) {
+            throw bad();
+        }
+        int code = 0;
+        for (int digit = 0; digit < 4; digit++) {
+            char unit = text.charAt(at + digit);
+            int value;
+            if (unit >= '0' && unit <= '9') {
+                value = unit - '0';
+            } else if (unit >= 'a' && unit <= 'f') {
+                value = unit - 'a' + 10;
+            } else if (unit >= 'A' && unit <= 'F') {
+                value = unit - 'A' + 10;
+            } else {
+                throw bad();
+            }
+            code = code * 16 + value;
+        }
+        at += 4;
+        return (char) code;
     }
 
     private Long number() {

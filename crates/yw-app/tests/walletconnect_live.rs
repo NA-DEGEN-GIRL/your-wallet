@@ -34,7 +34,8 @@ fn url(seed: &[u8; 32], project: &str) -> String {
         yw_core::walletconnect::RELAY_URL,
         now,
         86_400,
-    );
+    )
+    .unwrap();
     format!(
         "https://relay.walletconnect.org/?auth={jwt}&projectId={project}&ua=wc-2%2Frust-yourwallet-test%2Fwindows"
     )

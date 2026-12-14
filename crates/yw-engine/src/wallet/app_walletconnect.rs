@@ -36,6 +36,9 @@ pub mod text {
             / "Connection approved. See the WalletConnect session card below.";
         END_TOO_LATE = "연결 요청이 그 사이 만료되어 연결하지 않았습니다. dApp에서 다시 연결하세요."
             / "The connection request expired in the meantime, so nothing was connected. Connect again from the dApp.";
+        // 2026-12-13 A7-14 (spec/13 §3.3).
+        END_NOT_SENT = "시스템 난수를 얻지 못해 dApp에 보낼 연결 메시지를 암호화할 수 없어 연결하지 않았습니다. dApp에서 다시 연결하세요."
+            / "The system random source failed, so the connection messages for the dApp could not be encrypted and nothing was connected. Connect again from the dApp.";
         END_LOCKED = "지갑이 잠겨 있어 연결 요청을 거절했습니다(잠금 해제 창은 열지 않습니다). 잠금을 해제한 뒤 dApp에서 다시 연결하세요."
             / "The connection request was refused because the wallet is locked (no unlock window is opened). Unlock, then connect again from the dApp.";
         END_REJECTED = "연결 요청을 거절했습니다." / "Connection request rejected.";
@@ -588,6 +591,7 @@ impl Wallet {
             ProposalEnd::Connected if self.wc_front_only() => pairing_text::CONNECTED_GO_BACK,
             ProposalEnd::Connected => text::END_CONNECTED,
             ProposalEnd::TooLate => text::END_TOO_LATE,
+            ProposalEnd::NotSent => text::END_NOT_SENT,
             ProposalEnd::Locked => text::END_LOCKED,
             ProposalEnd::Refused(ProviderError::UserRejected) => text::END_REJECTED,
             ProposalEnd::Refused(ProviderError::Expired | ProviderError::TimedOut) => {

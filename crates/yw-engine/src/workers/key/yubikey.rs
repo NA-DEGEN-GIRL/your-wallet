@@ -71,6 +71,8 @@ pub enum YkJob {
         adopt: bool,
         /// The user confirmed spending the admin PIN's last try (spec/10 §9.1).
         admin_last_try: bool,
+        /// The user confirmed spending the PIV PIN's last try (spec/10 §9.1, 2026-12-13 A7-14).
+        piv_last_try: bool,
         /// The user saw the keys already in the planned slots ([`YkJob::Occupied`]) and
         /// confirmed that they are destroyed (spec/10 §7.4).
         overwrite: bool,
@@ -98,8 +100,8 @@ pub enum YkJob {
         old: Zeroizing<Vec<u8>>,
         /// New value.
         new: Zeroizing<Vec<u8>>,
-        /// The user confirmed spending the last try of the admin PIN or the PUK (whichever is
-        /// changed; spec/10 §9.1).
+        /// The user confirmed spending the last try of the admin PIN, the PUK or (2026-12-14
+        /// A7-14 review) the PIV PIN, whichever is changed (spec/10 §9.1).
         last_try: bool,
     },
     /// Identify the one inserted card (read-only; more than one is refused) for the
@@ -119,6 +121,8 @@ pub enum YkJob {
         serial: u32,
         /// The current PIV PIN.
         pin: Zeroizing<Vec<u8>>,
+        /// The user confirmed spending the PIV PIN's last try (spec/10 §9.1, 2026-12-13 A7-14).
+        last_try: bool,
     },
     /// "PIN 하나로 통일" of card `serial` (`crate::yubikey::set_pins`).
     SetPins {
@@ -128,7 +132,8 @@ pub enum YkJob {
         current: Zeroizing<Vec<u8>>,
         /// The new value (8 characters).
         new: Zeroizing<Vec<u8>>,
-        /// The last tries of the admin PIN and the PUK the user confirmed (spec/10 §9.1).
+        /// The last tries of the admin PIN, the PUK and (2026-12-14) the PIV PIN the user
+        /// confirmed (spec/10 §9.1).
         last_tries: LastTries,
     },
     /// Remove a `YubiKey` record after the password (spec/10 §7.5).
@@ -406,6 +411,7 @@ impl KeyWorker {
                 piv_pin,
                 adopt,
                 admin_last_try,
+                piv_last_try,
                 overwrite,
             } => KeyOutcome::YubiKeyEnrolled(self.yk_enrol(
                 serial,
@@ -415,6 +421,7 @@ impl KeyWorker {
                     management_key: &management_key,
                     piv_pin: &piv_pin,
                     admin_last_try,
+                    piv_last_try,
                     overwrite,
                 },
                 adopt,
@@ -482,9 +489,16 @@ impl KeyWorker {
             YkJob::Counters(target) => {
                 KeyOutcome::YubiKey(YkOutcome::Counters(target, self.yk_counters(target)))
             }
-            YkJob::ProtectManagementKey { serial, pin } => {
-                let result =
-                    crate::yubikey::protect_management_key(self.cards.as_mut(), serial, &pin);
+            YkJob::ProtectManagementKey {
+                serial,
+                pin,
+                last_try,
+            } => {
+                let result = crate::yubikey::protect_management_key(
+                    self.cards.as_mut(),
+                    serial,
+                    (&pin, last_try),
+                );
                 logging::info(
                     "key",
                     "yubikey.management_key_protect",

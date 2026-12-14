@@ -387,6 +387,7 @@ pub fn flow(cards: &mut dyn CardSource) -> Vec<(&'static str, &'static str)> {
         management_key: &yw_core::yubikey::piv::DEFAULT_MANAGEMENT_KEY,
         piv_pin: b"",
         admin_last_try: false,
+        piv_last_try: false,
         overwrite: false,
     };
     let enrolled = enrol_card_serial(
@@ -524,7 +525,7 @@ pub fn flow(cards: &mut dyn CardSource) -> Vec<(&'static str, &'static str)> {
                     piv: Some(ClearMethod::OurSlots),
                 },
                 (b"12345678", false),
-                b"123456",
+                (b"123456", false),
             )
             .map(drop),
         ),

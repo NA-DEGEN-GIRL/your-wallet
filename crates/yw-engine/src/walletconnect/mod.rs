@@ -235,12 +235,15 @@ pub fn parse_caip2(text: &str) -> Option<u64> {
     digits.parse().ok().filter(|id| *id > 0)
 }
 
-/// The synthetic dispatcher origin of a session topic.
+/// The synthetic dispatcher origin of a session topic. 2026-12-13 (A7-14, fable F4): built with
+/// [`BrowserOrigin::parse_record`]; [`BrowserOrigin::parse`], which reads every origin from a
+/// page, the pipe or the Android page bridge, refuses `.invalid` hosts, so none of them can
+/// present one.
 #[must_use]
 pub fn session_origin(topic: &[u8; 32]) -> Option<BrowserOrigin> {
     let hex = yw_core::hex::encode(topic);
     let (first, second) = hex.split_at(32);
-    BrowserOrigin::parse(&format!("https://{first}.{second}{ORIGIN_SUFFIX}"))
+    BrowserOrigin::parse_record(&format!("https://{first}.{second}{ORIGIN_SUFFIX}"))
 }
 
 /// Whether `origin` is a `WalletConnect` session origin.

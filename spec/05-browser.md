@@ -712,6 +712,7 @@ dApp 요청으로 띄운 잠금 해제 창을 `나중에`로 닫으면 `UNLOCK_P
 - `https://` + host [+ `:` port]. host는 `[a-z0-9_-]` 라벨을 `.`으로 이은 것(각 1–63자, 전체 ≤ 253, 끝 점 금지, 대문자 금지). port는 1–65535, 앞자리 0 금지, `443` 금지(브라우저 origin은 기본 포트를 생략한다).
 - `http://localhost` 또는 `http://127.0.0.1` [+ `:` port], port ≠ 80.
 - `[`(IPv6), userinfo, 경로가 있으면 거부.
+- (2026-12-13 A7-14, [15] §18 133 (2)) host의 마지막 라벨이 `invalid`(RFC 6761이 풀리지 않게 남겨 둔 이름)이면 거부한다: 지갑의 WalletConnect 합성 출처(`<토픽 앞 32자>.<뒤 32자>.walletconnect.invalid`, [13] §5)를 페이지·pipe·Android 페이지 브리지가 내밀 수 없다. 지갑 자신의 기록(meta의 EVM grant)과 합성 출처만 `BrowserOrigin::parse_record`로 읽는다(Solana·Bitcoin grant는 WalletConnect에 없으므로 `parse`). 확장의 `isSupportedPageUrl`·`isSupportedPage`도 같고 `v1-origins.golden.json`이 묶는다. 전에는 받아들였다(그런 주소에 브라우저가 믿는 인증서가 있어야 하지만, 이름만으로 막는다).
 - SIWE 도메인 비교([03](03-evm.md) D18)와 승인 창 표시는 이 값을 쓴다.
 
 ### 4.8 이벤트 전달
@@ -1051,6 +1052,7 @@ pub fn allow_set_foreground_window(pid: u32) -> bool;
 
 - yw-app은 시작하자마자(vault 잠금 해제 전, 프로세스 시작 2 s 안) 첫 인스턴스를 만든다. 두 번째 yw-app은 그 전에 단일 인스턴스 뮤텍스에서 걸러진다([04] §1.1: 사용자 SID + Medium 무결성 레이블 경계의 사설 네임스페이스 `YourWalletV3\app.<세션 ID>`, Low 무결성 프로세스나 다른 사용자는 만들 수도 열 수도 없다; 기존 창 활성화는 그 창의 프로세스가 같은 실행 파일·Medium 이상일 때만, `--background`면 조용히 종료 코드 0). 그래서 뮤텍스를 쥔 뒤의 `ERROR_ACCESS_DENIED`(`AlreadyExists`)는 다른 yw-app이 아니라 이름 점유다(아래).
 - 수락 루프: 대기 인스턴스 하나에 `ConnectNamedPipe`(overlapped, `ERROR_PIPE_CONNECTED`도 성공). 연결되면 활성 연결 수 < 4일 때 다음 대기 인스턴스를 만든다. 4개가 모두 연결 중이면 하나가 닫힐 때까지 만들지 않는다(그동안 클라이언트는 `ERROR_PIPE_BUSY`).
+- (2026-12-13 A7-14, [15] §18 133 (3)) 뒤 인스턴스(우리 인스턴스가 모두 닫혔다 다시 만드는 것 포함)는 첫 인스턴스와 소유자·DACL뿐 아니라 필수 레이블(SACL의 `SYSTEM_MANDATORY_LABEL`, `LABEL_SECURITY_INFORMATION`)까지 같아야 하고, 레이블은 없거나(= Medium) Medium 이상이어야 한다(첫 인스턴스도). 아니면 그 인스턴스를 닫고 `AlreadyExists`(E-PIPE-002)다. 전에는 소유자·DACL만 비교해, 그 사이 같은 사용자의 Low 무결성 프로세스가 같은 SDDL로 이름을 만들면 Low 레이블 파이프에 합류했다(그 뒤 Low 클라이언트도 열 수 있음).
 - 클라이언트 PID(`GetNamedPipeClientProcessId`)는 로그에만 쓴다. 같은 사용자 프로세스의 접속은 막지 않는다(§2.2).
 - 이름 점유(yw-app 쪽): 단일 인스턴스 뮤텍스([04] §1.1, 사설 네임스페이스)를 쥔 yw-app의 첫 인스턴스 생성이 `AlreadyExists`(`ERROR_ACCESS_DENIED`)면 다른 프로그램이 이 사용자의 고정 이름을 먼저 만든 것이다(Low 무결성 프로세스도 같은 사용자라면 이 이름의 파이프를 만들 수 있다). 로그 `pipe`/`server.squatted`(E-PIPE-002)와 배너 "다른 프로그램이 지갑 연결 채널을 점유하고 있습니다…"(E-PIPE-002), 상태 줄 `브라우저: 사용 불가 E-PIPE-002`. 브라우저 연동 없이 계속한다.
 - 서버 검증(yw-host 쪽, H1 위협 = 같은 사용자의 Low 무결성 프로세스가 이름을 선점): 연결 뒤 hello를 보내기 **전에** 순서대로 확인하고 하나라도 실패하면 연결을 버리고 UNAVAILABLE(요청마다 4900, 종료 3)로 간다. 서버는 hello를 한 바이트도 받지 못한다.

@@ -531,6 +531,71 @@ fn on_android_an_applet_reset_asks_the_password_first() {
     );
 }
 
+/// 2026-12-14 (A7-14 review, spec/10 §9.1, spec/15 §18 133 (7)): "`YubiKey` 비우기" (our slots, both
+/// applets) of a card with one try left of both the admin PIN and the PIV PIN. The first run
+/// stops at the admin PIN, the second (admin confirmed) at the PIV PIN, and the third, with both
+/// confirmed, clears the card; nothing was verified before. Before, each submit used up the
+/// consent it carried, so the two warnings came in turn without end.
+#[test]
+fn a_clear_at_the_last_try_of_both_pins_runs_after_two_confirmations() {
+    let (mut h, cards) = card_harness("yk-clear-last", 8_900_031);
+    let mut seen = YkSeen::default();
+    about_wallet(&mut h);
+    h.app.on_command(yk::SECTION_YUBIKEY);
+    h.pump();
+    h.app.on_command(yk::ENROL_START);
+    wizard_import(&mut h, &mut seen, true);
+    finish_result(&mut h, yk::FINISH);
+    yk_pump(&mut h, &mut seen);
+    {
+        let card = &mut cards.lock().unwrap()[0];
+        card.pgp_retries[1] = 1;
+        card.piv_retries = 1;
+        card.log.clear();
+    }
+    let run = |h: &mut Harness, seen: &mut YkSeen| {
+        h.app.on_command(yk::CLEAR_BASE);
+        h.app.on_command(yk::CLEAR_PGP_TOGGLE);
+        h.app.on_command(yk::CLEAR_PIV_TOGGLE);
+        h.app.yk_manage_set_text(
+            yw_engine::form::EditField::YkClearConfirm,
+            CLEAR_WORD.to_owned(),
+        );
+        h.app.on_command(yk::CLEAR_RUN);
+        h.submit(Purpose::YubiKey(YkPurpose::ClearAdminPin), &[ADMIN]);
+        h.submit(Purpose::YubiKey(YkPurpose::ClearPivPin), &[b"123456"]);
+        yk_pump(h, seen);
+        assert_eq!(clear_step(h), Some(ClearStep::Result));
+        let failed = match h.app.card.manage.as_ref() {
+            Some(YkManage::Clear(flow)) => flow.failure.is_some(),
+            _ => unreachable!("clear flow"),
+        };
+        finish_result(h, yk::MANAGE_DONE);
+        yk_pump(h, seen);
+        failed
+    };
+    let verified = |cards: &super::Cards| {
+        cards.lock().unwrap()[0]
+            .log
+            .iter()
+            .any(|header| header[1] == 0x20)
+    };
+    assert!(run(&mut h, &mut seen), "the admin PIN's last try");
+    assert_eq!(h.app.card.admin_last_try, Some(8_900_031));
+    assert_eq!(h.app.card.piv_last_try, None);
+    assert!(run(&mut h, &mut seen), "then the PIV PIN's");
+    assert_eq!(h.app.card.admin_last_try, Some(8_900_031), "kept");
+    assert_eq!(h.app.card.piv_last_try, Some(8_900_031));
+    assert!(!verified(&cards), "no PIN sent while a guard refused");
+    assert!(!run(&mut h, &mut seen), "both confirmed: the clear runs");
+    assert!(verified(&cards));
+    assert_eq!(h.app.card.admin_last_try, None, "used");
+    assert_eq!(h.app.card.piv_last_try, None, "used");
+    let card = &cards.lock().unwrap()[0];
+    assert_eq!(card.pgp_keys, [None, None, None]);
+    assert!(card.piv_keys.is_empty());
+}
+
 /// 2026-12-10 android-a6 phase review (spec/10 §15.2, spec/15 §18 118 (5)): W03's checked answer
 /// runs the clear only for the card and plan it was asked for (a plan widened while W03 was open
 /// asks again and nothing reaches the card), and a plan with a factory reset asks W03 also when

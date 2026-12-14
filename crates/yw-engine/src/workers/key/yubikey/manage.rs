@@ -52,6 +52,8 @@ pub enum ManageJob {
         piv_pin: Zeroizing<Vec<u8>>,
         /// The user confirmed spending the admin PIN's last try (spec/10 §9.1).
         admin_last_try: bool,
+        /// The user confirmed spending the PIV PIN's last try (spec/10 §9.1, 2026-12-13 A7-14).
+        piv_last_try: bool,
     },
 }
 
@@ -149,8 +151,14 @@ impl KeyWorker {
                 admin_pin,
                 piv_pin,
                 admin_last_try,
+                piv_last_try,
             } => {
-                let result = self.yk_clear(serial, plan, (&admin_pin, admin_last_try), &piv_pin);
+                let result = self.yk_clear(
+                    serial,
+                    plan,
+                    (&admin_pin, admin_last_try),
+                    (&piv_pin, piv_last_try),
+                );
                 logging::info(
                     "key",
                     "yubikey.clear",
@@ -325,7 +333,7 @@ impl KeyWorker {
         serial: u32,
         plan: ClearPlan,
         admin_pin: (&[u8], bool),
-        piv_pin: &[u8],
+        piv_pin: (&[u8], bool),
     ) -> Result<Cleared, YubiKeyJobError> {
         let (id, record, _) = self.yk_card(serial)?;
         // The slot map must accept the result before the card is cleared (a wallet without

@@ -386,6 +386,7 @@ fn the_mock_card_enrols_and_signs_over_both_transports() {
                 management_key: &yw_core::yubikey::piv::DEFAULT_MANAGEMENT_KEY,
                 piv_pin: b"",
                 admin_last_try: false,
+                piv_last_try: false,
                 overwrite: false,
             },
         )
@@ -938,6 +939,7 @@ fn enrolled_card() -> (
             management_key: &yw_core::yubikey::piv::DEFAULT_MANAGEMENT_KEY,
             piv_pin: b"",
             admin_last_try: false,
+            piv_last_try: false,
             overwrite: false,
         },
     )
@@ -1004,6 +1006,7 @@ fn a_tag_refuses_every_write_before_any_frame_and_usb_reaches_the_card() {
                     management_key: b"",
                     piv_pin: b"",
                     admin_last_try: false,
+                    piv_last_try: false,
                     overwrite: false,
                 },
             )
@@ -1015,7 +1018,7 @@ fn a_tag_refuses_every_write_before_any_frame_and_usb_reaches_the_card() {
                 (b"123456", b"24681357"),
                 false,
             ),
-            yw_engine::yubikey::protect_management_key(&mut cards, 7_700_021, b"123456"),
+            yw_engine::yubikey::protect_management_key(&mut cards, 7_700_021, (b"123456", false)),
             yw_engine::yubikey::set_pins(
                 &mut cards,
                 7_700_021,
@@ -1041,7 +1044,7 @@ fn a_tag_refuses_every_write_before_any_frame_and_usb_reaches_the_card() {
                     piv: Some(yw_core::yubikey::manage::ClearMethod::OurSlots),
                 },
                 (b"", false),
-                b"123456",
+                (b"123456", false),
             )
             .map(drop),
         ];

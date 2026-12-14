@@ -133,8 +133,20 @@ public final class WalletService extends Service {
                 return true;
             }
             if (code != RelayFrame.MESSAGE) {
+                // 2026-12-13 A7-14 (spec/15 §7.4, §18 133): every kind within the budget too, read only after its
+                // place was taken and given back when the main thread handled it; before, these were posted unbounded.
+                // 2026-12-14 (A7-14 review): places of their own, so page messages cannot crowd them out.
+                if (!RELAY.budget.reserveSmall()) {
+                    return true;
+                }
                 RelayFrame frame = RelayParcel.read(code, data);
-                MAIN.post(() -> RELAY.frame(this, code, frame));
+                MAIN.post(() -> {
+                    try {
+                        RELAY.frame(this, code, frame);
+                    } finally {
+                        RELAY.budget.releaseSmall();
+                    }
+                });
                 return true;
             }
             // A page message: read only within the budget, released when the main thread has handled it.

@@ -69,10 +69,28 @@ fn parse_port(text: &str) -> Option<u16> {
     text.parse::<u16>().ok().filter(|port| *port != 0)
 }
 
+/// Whether `host`'s last label is `invalid`, the name RFC 6761 §6.4 reserves to never resolve:
+/// no real page has such an origin; the wallet's own synthetic origins (`WalletConnect` sessions,
+/// `<topic>.walletconnect.invalid`) use it.
+fn reserved_invalid(host: &str) -> bool {
+    host.rsplit('.').next() == Some("invalid")
+}
+
 impl BrowserOrigin {
-    /// Parses a serialized origin by the spec/05 §4.7 rules.
+    /// Parses a serialized origin by the spec/05 §4.7 rules: the origin of a page, the pipe or
+    /// the Android page bridge. 2026-12-13 (A7-14, fable F4): a host under the reserved `.invalid`
+    /// name is refused, so nothing from outside ever presents the wallet's synthetic
+    /// `WalletConnect` session origins; before, such an origin was accepted like any other.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
+        Self::parse_record(text).filter(|origin| !reserved_invalid(origin.host()))
+    }
+
+    /// [`Self::parse`] that also takes an https host under `.invalid`: only for the wallet's own
+    /// records (its sealed grants) and its synthetic origins, never for an origin from outside
+    /// (2026-12-13 A7-14).
+    #[must_use]
+    pub fn parse_record(text: &str) -> Option<Self> {
         if text.len() > MAX_ORIGIN_BYTES || !text.is_ascii() {
             return None;
         }
@@ -181,6 +199,34 @@ mod tests {
             assert_eq!(origin.host(), host, "{text}");
             assert_eq!(origin.effective_port(), port, "{text}");
         }
+    }
+
+    /// 2026-12-13 (A7-14, fable F4): an origin under the reserved `.invalid` name never comes
+    /// from outside; only the wallet's own records read it.
+    #[test]
+    fn reserved_invalid_hosts_are_records_only() {
+        let session = format!(
+            "https://{}.{}.walletconnect.invalid",
+            "a".repeat(32),
+            "b".repeat(32)
+        );
+        for text in [
+            session.as_str(),
+            "https://invalid",
+            "https://x.invalid:8443",
+            "https://walletconnect.invalid",
+        ] {
+            assert!(BrowserOrigin::parse(text).is_none(), "{text}");
+            assert_eq!(BrowserOrigin::parse_record(text).unwrap().as_str(), text);
+        }
+        for text in [
+            "https://invalid.example",
+            "https://a.invalidx",
+            "https://invalid-x",
+        ] {
+            assert!(BrowserOrigin::parse(text).is_some(), "{text}");
+        }
+        assert!(BrowserOrigin::parse_record("http://x.invalid").is_none());
     }
 
     #[test]

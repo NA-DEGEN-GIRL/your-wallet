@@ -1008,7 +1008,10 @@ impl Wallet {
         let Some(serial) = self.clear_flow().map(|flow| flow.serial) else {
             return;
         };
-        let admin_last_try = !admin_pin.is_empty() && self.yk_take_last_try(serial);
+        // Read, not used up: the consents stay until a job runs past both guards
+        // (`yk_settle_last_tries`, 2026-12-14 A7-14 review).
+        let admin_last_try = !admin_pin.is_empty() && self.card.admin_last_try == Some(serial);
+        let piv_last_try = !piv_pin.is_empty() && self.card.piv_last_try == Some(serial);
         let Some(flow) = self.clear_flow() else {
             return;
         };
@@ -1020,6 +1023,7 @@ impl Wallet {
             admin_pin,
             piv_pin,
             admin_last_try,
+            piv_last_try,
         };
         logging::info("app", "yubikey.clear_start", &[]);
         self.key(KeyJob::YubiKey(YkJob::Manage(job)));
@@ -1252,9 +1256,11 @@ impl Wallet {
     }
 
     fn on_cleared(&mut self, serial: u32, result: Result<Cleared, YubiKeyJobError>) {
-        if let Err(YubiKeyJobError::Card(error)) = &result {
-            self.yk_note_last_try(serial, *error);
-        }
+        let error = match &result {
+            Err(YubiKeyJobError::Card(error)) => Some(*error),
+            _ => None,
+        };
+        self.yk_settle_last_tries(serial, error);
         let lang = self.settings.language;
         let Some(flow) = self.clear_flow().filter(|flow| flow.serial == serial) else {
             return;

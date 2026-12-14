@@ -280,13 +280,16 @@ pub fn exchange(
         }
         answer = transmit(transport, &again)?;
     }
-    let mut data = Zeroizing::new(Vec::new());
+    // 2026-12-13 (A7-14, fable I9): the whole response fits the capacity taken here and the
+    // length is checked before each part is added, so the buffer never grows and leaves no
+    // unwiped copy behind (before, a chained response could reallocate it).
+    let mut data = Zeroizing::new(Vec::with_capacity(MAX_RESPONSE));
     let mut rounds = 0_usize;
     loop {
-        data.extend_from_slice(&answer.data);
-        if data.len() > MAX_RESPONSE {
+        if data.len().saturating_add(answer.data.len()) > MAX_RESPONSE {
             return Err(CardError::Malformed);
         }
+        data.extend_from_slice(&answer.data);
         if answer.sw & 0xFF00 != 0x6100 {
             return Ok(Response {
                 data,

@@ -101,8 +101,18 @@ fn json_string(text: &str) -> String {
 /// The relay auth JWT signed with the client key `seed` (Ed25519 secret seed): `iss` = did:key of
 /// its public key, `sub` = a random per-connection nonce (hex), `aud` = the relay URL,
 /// `iat` = now (Unix seconds), `exp` = `iat + ttl_s`.
+///
+/// 2026-12-13 (A7-14, codex-rng F-07): the signature is checked against the key's own public
+/// key (`verify_strict`) before the JWT is used, as every signature of the wallet's keys is
+/// (spec/13 §4); `None` when it does not verify. Before, it was used unchecked.
 #[must_use]
-pub fn relay_auth_jwt(seed: &[u8; 32], sub: &str, aud: &str, iat: u64, ttl_s: u64) -> String {
+pub fn relay_auth_jwt(
+    seed: &[u8; 32],
+    sub: &str,
+    aud: &str,
+    iat: u64,
+    ttl_s: u64,
+) -> Option<String> {
     let key = SigningKey::from_bytes(seed);
     let iss = did_key(&key.verifying_key().to_bytes());
     let header = base64url_encode(br#"{"alg":"EdDSA","typ":"JWT"}"#);
@@ -115,10 +125,22 @@ pub fn relay_auth_jwt(seed: &[u8; 32], sub: &str, aud: &str, iat: u64, ttl_s: u6
     );
     let signing_input = format!("{header}.{}", base64url_encode(payload.as_bytes()));
     let signature = key.sign(signing_input.as_bytes());
-    format!(
+    signed_jwt(&key.verifying_key(), &signing_input, &signature)
+}
+
+/// `signing_input.signature` once `signature` verifies for `public` over `signing_input`.
+pub(crate) fn signed_jwt(
+    public: &ed25519_dalek::VerifyingKey,
+    signing_input: &str,
+    signature: &ed25519_dalek::Signature,
+) -> Option<String> {
+    public
+        .verify_strict(signing_input.as_bytes(), signature)
+        .ok()?;
+    Some(format!(
         "{signing_input}.{}",
         base64url_encode(&signature.to_bytes())
-    )
+    ))
 }
 
 /// The Ed25519 public key of a client seed.

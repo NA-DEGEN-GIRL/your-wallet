@@ -366,19 +366,37 @@ impl AppData {
     }
 }
 
-fn find_nested(bytes: &[u8], tag: u16) -> Option<&[u8]> {
-    for element in tlv::parse_all(bytes).ok()? {
+/// How deep [`find_nested`] goes into the constructed DOs of `6E` (a card nests them one or two
+/// levels: `6E` → `73` → `C4`).
+const MAX_NESTING: usize = 4;
+
+/// The value of `tag` in `bytes` or the constructed DOs inside it. 2026-12-13 (A7-14, fable F6):
+/// nesting deeper than [`MAX_NESTING`] is [`CardError::Malformed`]; before, the recursion had no
+/// bound, so a hostile card, reader or NFC tag could nest thousands of levels before the card was
+/// identified.
+fn find_nested(bytes: &[u8], tag: u16) -> Result<Option<&[u8]>, CardError> {
+    find_nested_at(bytes, tag, 0)
+}
+
+fn find_nested_at(bytes: &[u8], tag: u16, depth: usize) -> Result<Option<&[u8]>, CardError> {
+    if depth > MAX_NESTING {
+        return Err(CardError::Malformed);
+    }
+    let Ok(elements) = tlv::parse_all(bytes) else {
+        return Ok(None);
+    };
+    for element in elements {
         if element.tag == tag {
-            return Some(element.value);
+            return Ok(Some(element.value));
         }
         // Constructed tags that contain the DOs: 73 (discretionary data objects), 65, 7F74.
         if matches!(element.tag, 0x73 | 0x65 | 0x7F74)
-            && let Some(found) = find_nested(element.value, tag)
+            && let Some(found) = find_nested_at(element.value, tag, depth.saturating_add(1))?
         {
-            return Some(found);
+            return Ok(Some(found));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Parses `GET DATA 6E`.
@@ -391,20 +409,20 @@ pub fn parse_app_data(response: &[u8]) -> Result<AppData, CardError> {
         // Some firmware returns the content without the outer 6E.
         tlv::parse_all(response).map(|_| response)
     })?;
-    let aid = find_nested(body, 0x4F).ok_or(CardError::Malformed)?;
+    let aid = find_nested(body, 0x4F)?.ok_or(CardError::Malformed)?;
     let serial = serial_from_aid(aid)?;
     let spec_version = (
         *aid.get(6).ok_or(CardError::Malformed)?,
         *aid.get(7).ok_or(CardError::Malformed)?,
     );
-    let status = find_nested(body, 0xC4).ok_or(CardError::Malformed)?;
+    let status = find_nested(body, 0xC4)?.ok_or(CardError::Malformed)?;
     if status.len() < 7 {
         return Err(CardError::Malformed);
     }
-    let attribute = |tag| {
-        find_nested(body, tag)
+    let attribute = |tag| -> Result<Vec<u8>, CardError> {
+        Ok(find_nested(body, tag)?
             .map(<[u8]>::to_vec)
-            .unwrap_or_default()
+            .unwrap_or_default())
     };
     Ok(AppData {
         aid: aid.to_vec(),
@@ -416,8 +434,8 @@ pub fn parse_app_data(response: &[u8]) -> Result<AppData, CardError> {
             *status.get(5).ok_or(CardError::Malformed)?,
             *status.get(6).ok_or(CardError::Malformed)?,
         ],
-        attributes: [attribute(0xC1), attribute(0xC2), attribute(0xC3)],
-        key_information: attribute(0xDE),
+        attributes: [attribute(0xC1)?, attribute(0xC2)?, attribute(0xC3)?],
+        key_information: attribute(0xDE)?,
     })
 }
 
@@ -761,6 +779,58 @@ impl<'t> OpenPgp<'t> {
 #[allow(clippy::indexing_slicing, reason = "test assertions on fixed frames")]
 mod tests {
     use super::*;
+
+    /// 2026-12-13 (A7-14, fable F6): the DOs of `6E` are found through a few levels of
+    /// constructed DOs, and nesting past [`MAX_NESTING`] is malformed (no unbounded recursion on
+    /// what a card, reader or NFC tag sends before it is identified).
+    #[test]
+    fn app_data_nesting_is_bounded() {
+        let wrap = |tag: u8, inner: Vec<u8>| {
+            let mut out = vec![tag, u8::try_from(inner.len()).unwrap()];
+            out.extend(inner);
+            out
+        };
+        let mut aid = AID.to_vec();
+        aid.extend([0x03, 0x04, 0x00, 0x06, 0x01, 0x23, 0x45, 0x67, 0x00, 0x00]);
+        let mut dos = wrap(0x4F, aid);
+        dos.extend(wrap(0xC4, vec![0x00, 0x7F, 0x7F, 0x7F, 0x03, 0x00, 0x03]));
+        let nested = |levels: usize| {
+            let mut body = dos.clone();
+            for _ in 0..levels {
+                body = wrap(0x73, body);
+            }
+            wrap(0x6E, body)
+        };
+        let app = parse_app_data(&nested(2)).unwrap();
+        assert_eq!(app.serial, 1_234_567);
+        assert_eq!(app.retries, [3, 0, 3]);
+        assert!(parse_app_data(&nested(MAX_NESTING)).is_ok());
+        assert_eq!(
+            parse_app_data(&nested(MAX_NESTING + 1)),
+            Err(CardError::Malformed)
+        );
+        // Thousands of levels (the length bytes would not fit; nest empty 73s instead): refused.
+        let mut deep = Vec::new();
+        for _ in 0..2_000 {
+            deep = [
+                vec![0x73, 0x82],
+                u16::try_from(deep.len()).unwrap().to_be_bytes().to_vec(),
+                deep,
+            ]
+            .concat();
+        }
+        assert_eq!(
+            parse_app_data(&wrap_long(0x6E, &deep)),
+            Err(CardError::Malformed)
+        );
+    }
+
+    fn wrap_long(tag: u8, inner: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag, 0x82];
+        out.extend(u16::try_from(inner.len()).unwrap().to_be_bytes());
+        out.extend(inner);
+        out
+    }
 
     #[test]
     fn builders_match_spec_bytes() {

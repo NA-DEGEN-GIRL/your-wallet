@@ -2147,7 +2147,8 @@
     }
     if (url.protocol === "https:") {
       return url.hostname.length <= 253
-        && url.hostname.split(".").every((label) => /^[a-z0-9_-]{1,63}$/u.test(label));
+        && url.hostname.split(".").every((label) => /^[a-z0-9_-]{1,63}$/u.test(label))
+        && url.hostname.split(".").pop() !== "invalid";
     }
     return url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
   }

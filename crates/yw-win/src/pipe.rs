@@ -39,7 +39,8 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
     DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetSecurityDescriptorControl,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+    LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
@@ -671,7 +672,7 @@ pub struct AceSummary {
     pub sid: String,
 }
 
-/// Owner and DACL of the waiting pipe instance, from `GetSecurityInfo` (R-P2).
+/// Owner, DACL and mandatory label of the waiting pipe instance, from `GetSecurityInfo` (R-P2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecuritySummary {
     /// The owner SID string.
@@ -680,6 +681,23 @@ pub struct SecuritySummary {
     pub dacl_protected: bool,
     /// The DACL entries in order.
     pub aces: Vec<AceSummary>,
+    /// The SID string (`S-1-16-<level>`) of the mandatory label in the SACL, `None` without one
+    /// (the object is then Medium). 2026-12-13 (A7-14, fable F5): read with the DACL, so a later
+    /// instance that joined a pipe a lower-integrity process created (a Low label) no longer
+    /// matches the first; before, only owner and DACL were compared.
+    pub label: Option<String>,
+}
+
+impl SecuritySummary {
+    /// The label is absent (Medium) or at least Medium: no process below Medium created the pipe.
+    #[must_use]
+    pub fn label_trusted(&self) -> bool {
+        self.label.as_deref().is_none_or(|sid| {
+            sid.strip_prefix("S-1-16-")
+                .and_then(|rid| rid.parse::<u32>().ok())
+                .is_some_and(crate::security::integrity_trusted)
+        })
+    }
 }
 
 enum Connect {
@@ -730,8 +748,12 @@ impl Server {
                 ServerError::Os(error)
             }
         })?;
-        // The first instance created the pipe, so its security is ours (read back once).
+        // The first instance created the pipe, so its security is ours (read back once); a label
+        // below Medium is not (2026-12-13 A7-14).
         let expected = query_security(first.raw(), true).map_err(ServerError::Os)?;
+        if !expected.label_trusted() {
+            return Err(ServerError::AlreadyExists);
+        }
         Ok(Self {
             name,
             security,
@@ -798,8 +820,10 @@ impl Server {
         }
     }
 
-    /// Creates a non-first instance and checks that it belongs to this server's pipe: its owner
-    /// and DACL (shared by all instances of a pipe) must equal the first instance's. Without the
+    /// Creates a non-first instance and checks that it belongs to this server's pipe: its owner,
+    /// DACL and mandatory label (shared by all instances of a pipe) must equal the first
+    /// instance's, and the label must be absent or at least Medium (2026-12-13 A7-14, fable F5;
+    /// before, owner and DACL only). Without the
     /// check, an instance created after all of ours had closed could join a pipe another user
     /// created under the same name in between. A mismatching instance is closed here.
     fn create_later(&self) -> Result<OwnedHandle, ServerError> {
@@ -811,7 +835,7 @@ impl Server {
             }
         })?;
         match query_security(instance.raw(), true) {
-            Ok(summary) if summary == self.expected => Ok(instance),
+            Ok(summary) if summary == self.expected && summary.label_trusted() => Ok(instance),
             Ok(_) => Err(ServerError::AlreadyExists),
             Err(error) => Err(ServerError::Os(error)),
         }
@@ -902,25 +926,27 @@ impl Server {
     }
 }
 
-/// `GetSecurityInfo(handle, SE_KERNEL_OBJECT, OWNER [| DACL])` + `GetSecurityDescriptorControl`.
-/// Without `with_dacl` only the owner is read (`dacl_protected` is then `false`, `aces` empty).
+/// `GetSecurityInfo(handle, SE_KERNEL_OBJECT, OWNER [| DACL | LABEL])` +
+/// `GetSecurityDescriptorControl`. Without `with_dacl` only the owner is read (`dacl_protected`
+/// is then `false`, `aces` empty, `label` `None`).
 fn query_security(handle: HANDLE, with_dacl: bool) -> Result<SecuritySummary, WinError> {
     let mut owner: PSID = core::ptr::null_mut();
     let mut dacl: *mut ACL = core::ptr::null_mut();
+    let mut sacl: *mut ACL = core::ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = core::ptr::null_mut();
     let info = if with_dacl {
-        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION
     } else {
         OWNER_SECURITY_INFORMATION
     };
-    let dacl_out: *mut *mut ACL = if with_dacl {
-        &raw mut dacl
+    let (dacl_out, sacl_out): (*mut *mut ACL, *mut *mut ACL) = if with_dacl {
+        (&raw mut dacl, &raw mut sacl)
     } else {
-        core::ptr::null_mut()
+        (core::ptr::null_mut(), core::ptr::null_mut())
     };
     // SAFETY: `handle` is a live pipe handle owned by the caller; every requested out pointer is
-    // writable (the DACL one is null when the DACL is not requested); group and SACL are not
-    // requested.
+    // writable (the DACL and SACL ones are null when they are not requested); the group is not
+    // requested. Reading the label needs only READ_CONTROL.
     let status = unsafe {
         GetSecurityInfo(
             handle,
@@ -929,7 +955,7 @@ fn query_security(handle: HANDLE, with_dacl: bool) -> Result<SecuritySummary, Wi
             &raw mut owner,
             core::ptr::null_mut(),
             dacl_out,
-            core::ptr::null_mut(),
+            sacl_out,
             &raw mut descriptor,
         )
     };
@@ -957,10 +983,20 @@ fn query_security(handle: HANDLE, with_dacl: bool) -> Result<SecuritySummary, Wi
         // SAFETY: `dacl` points into `descriptor`, which is alive.
         unsafe { read_aces(dacl) }?
     };
+    let label = if sacl.is_null() {
+        None
+    } else {
+        // SAFETY: `sacl` points into `descriptor`, which is alive.
+        unsafe { read_aces(sacl) }?
+            .into_iter()
+            .find(|ace| ace.ace_type == crate::security::MANDATORY_LABEL_ACE_TYPE)
+            .map(|ace| ace.sid)
+    };
     Ok(SecuritySummary {
         owner,
         dacl_protected: with_dacl && control & SE_DACL_PROTECTED != 0,
         aces,
+        label,
     })
 }
 
@@ -1002,8 +1038,11 @@ unsafe fn read_aces(dacl: *const ACL) -> Result<Vec<AceSummary>, WinError> {
         } else {
             0
         };
-        // Types 0–3 (allowed, denied, audit, alarm) share the {header, mask, SID} layout.
-        let sid = if header.AceType <= 3 && ace_len > sid_offset {
+        // Types 0–3 (allowed, denied, audit, alarm) and the mandatory label share the
+        // {header, mask, SID} layout.
+        let plain =
+            header.AceType <= 3 || header.AceType == crate::security::MANDATORY_LABEL_ACE_TYPE;
+        let sid = if plain && ace_len > sid_offset {
             // SAFETY: For these ACE types a SID starts at `SidStart`, inside the ACE.
             unsafe { sid_to_string(ace.cast::<u8>().wrapping_add(sid_offset).cast()) }?
         } else {
@@ -1061,6 +1100,39 @@ mod tests {
         assert!(server.listening.is_none());
         drop(squatter);
         // The name is free again: the server recreates a verified instance.
+        assert!(server.create_later().is_ok());
+        Ok(())
+    }
+
+    /// 2026-12-13 (A7-14, fable F5): a pipe whose mandatory label is below Medium (as one a
+    /// Low-integrity process of the same user would create) is never joined: the same owner and
+    /// DACL no longer suffice, neither for a later instance nor for the first.
+    #[test]
+    fn a_pipe_labelled_below_medium_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let sid = crate::current_user_sid_string()?;
+        let low = format!("{}S:(ML;;NW;;;LW)", user_only_sddl(&sid));
+        assert!(matches!(
+            Server::create(&unique_name(), &low),
+            Err(ServerError::AlreadyExists)
+        ));
+        let name = unique_name();
+        let mut server = Server::create(&name, &user_only_sddl(&sid))?;
+        assert_eq!(
+            server.expected.label, None,
+            "a Medium process's pipe has no label"
+        );
+        assert!(server.expected.label_trusted());
+        server.listening = None;
+        let wide = super::to_wide(&name, "CreateNamedPipeW")?;
+        let squatter =
+            super::create_instance(&wide, &super::SecurityDescriptor::from_sddl(&low)?, true)?;
+        let summary = super::query_security(squatter.raw(), true)?;
+        assert_eq!(summary.owner, server.expected.owner);
+        assert_eq!(summary.aces, server.expected.aces);
+        assert_eq!(summary.label.as_deref(), Some("S-1-16-4096"));
+        assert!(!summary.label_trusted());
+        assert!(matches!(server.accept(), Err(ServerError::AlreadyExists)));
+        drop(squatter);
         assert!(server.create_later().is_ok());
         Ok(())
     }
