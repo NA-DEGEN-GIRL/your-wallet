@@ -202,6 +202,62 @@ impl NonceRecord {
         core::mem::take(&mut self.changed)
     }
 
+    /// Marks the record changed again (2026-12-14 A7-13 review: the key worker's seal failed, so
+    /// the next job tries again).
+    pub fn mark_unsaved(&mut self) {
+        self.changed = true;
+    }
+
+    /// Lays `sealed` (a record read from meta) under this one (2026-12-14 A7-13 review, spec/10
+    /// §6.6): a key blocked in either stays blocked, a key only `sealed` has is added as the least
+    /// recently used, and a key's pairs are `sealed`'s missing here followed by this one's (the
+    /// newest [`MAX_PER_KEY`] kept). Nothing this record holds is lost, so a meta reloaded in the
+    /// middle of a session (or a seal that failed) never takes a block back. Changed when anything
+    /// was added.
+    pub fn merge(&mut self, sealed: &Self) {
+        let mut added = Vec::new();
+        for theirs in &sealed.keys {
+            let Some(ours) = self.keys.iter_mut().find(|entry| entry.key == theirs.key) else {
+                added.push(theirs.clone());
+                continue;
+            };
+            if theirs.blocked && !ours.blocked {
+                ours.blocked = true;
+                self.changed = true;
+            }
+            let mut seen: Vec<[u8; ENTRY_LEN]> = theirs
+                .seen
+                .iter()
+                .filter(|pair| !ours.seen.contains(pair))
+                .copied()
+                .collect();
+            if seen.is_empty() {
+                continue;
+            }
+            seen.extend_from_slice(&ours.seen);
+            let excess = seen.len().saturating_sub(MAX_PER_KEY);
+            seen.drain(..excess);
+            if seen != ours.seen {
+                ours.seen = seen;
+                self.changed = true;
+            }
+        }
+        if added.is_empty() {
+            return;
+        }
+        self.changed = true;
+        added.append(&mut self.keys);
+        self.keys = added;
+        while self.keys.len() > MAX_KEYS {
+            match self.keys.iter().position(|entry| !entry.blocked) {
+                Some(at) => {
+                    self.keys.remove(at);
+                }
+                None => return,
+            }
+        }
+    }
+
     /// Whether nothing is remembered.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -364,6 +420,44 @@ mod tests {
         }
         assert_eq!(many.keys.len(), MAX_KEYS);
         assert!(many.blocked(&key(1)));
+    }
+
+    /// 2026-12-14 (A7-13 review): a sealed record laid under the one in memory keeps every block
+    /// and pair of both; the record in memory never loses one.
+    #[test]
+    fn a_merge_keeps_every_block_and_pair() {
+        let mut memory = NonceRecord::default();
+        memory.check(&key(1), &[7; 32], &[1; 32]).unwrap();
+        assert!(memory.check(&key(1), &[7; 32], &[2; 32]).is_err());
+        memory.check(&key(2), &[8; 32], &[1; 32]).unwrap();
+        let mut sealed = NonceRecord::default();
+        sealed.check(&key(2), &[9; 32], &[1; 32]).unwrap();
+        sealed.check(&key(3), &[5; 32], &[1; 32]).unwrap();
+        assert!(sealed.check(&key(3), &[5; 32], &[2; 32]).is_err());
+        let _ = memory.take_changed();
+        // A stale copy (the record before the block) takes nothing back.
+        let stale = NonceRecord::default();
+        memory.merge(&stale);
+        assert!(!memory.take_changed());
+        assert!(memory.blocked(&key(1)));
+        memory.merge(&sealed);
+        assert!(memory.take_changed());
+        assert!(memory.blocked(&key(1)) && memory.blocked(&key(3)));
+        assert!(!memory.blocked(&key(2)));
+        // Key 2 has both pairs: r 9 over another digest is a repeat now, r 8 too.
+        assert_eq!(
+            memory.clone().check(&key(2), &[9; 32], &[3; 32]),
+            Err(NonceRepeated)
+        );
+        assert_eq!(
+            memory.clone().check(&key(2), &[8; 32], &[3; 32]),
+            Err(NonceRepeated)
+        );
+        // Merging the same again changes nothing.
+        memory.merge(&sealed);
+        assert!(!memory.take_changed());
+        memory.mark_unsaved();
+        assert!(memory.take_changed());
     }
 
     #[test]

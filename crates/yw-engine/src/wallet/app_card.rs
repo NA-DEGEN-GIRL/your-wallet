@@ -1783,6 +1783,15 @@ impl Wallet {
         }
     }
 
+    /// A `SignChainMessageCard` signature repeated its key's nonce (2026-12-14 A7-13 review,
+    /// spec/10 §6.6): the key is blocked now; the header band says so (the site got -32603 with no
+    /// text of its own). Before, the app said nothing until the key's next card job.
+    pub(crate) fn card_nonce_repeated(&mut self) {
+        let text = CardJobError::NonceRepeated.text_in(self.settings.language);
+        self.banner(None, text);
+        self.refresh();
+    }
+
     /// The worker returned an unused approval after a refused PIN check: while the step is
     /// within its bound and the error allows it, the PIN window opens again (the failure outcome
     /// that follows is then not shown); otherwise the approval is dropped and the failure is

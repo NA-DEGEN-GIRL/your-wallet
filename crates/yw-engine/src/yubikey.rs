@@ -421,62 +421,102 @@ pub fn check_pin(
 
 /// Signs `digest` with `YubiKey` EVM account `index` on the first inserted card that holds it
 /// (`yubikey::sign::sign_evm`: serial and public key checked before the PIN is sent, low-s,
-/// recovery id against the recorded key).
+/// recovery id against the recorded key). Since 2026-12-14 (A7-13 review, spec/10 §6.6) checked
+/// against `nonces` like every card signature ([`CardSigner::Sessions`]): a blocked key sends no
+/// frame and a repeated nonce is never returned.
 ///
 /// # Errors
 ///
-/// [`CardJobError::NoCard`], [`CardJobError::Card`] (PIN, touch, wrong card, bad signature).
+/// [`CardJobError::NoCard`], [`CardJobError::Card`] (PIN, touch, wrong card, bad signature),
+/// [`CardJobError::NonceRepeated`].
 pub fn sign_evm_digest(
     source: &mut dyn CardSource,
     records: &[HwKeyRecord],
     index: AccountIndex,
     pin: &[u8],
     digest: [u8; 32],
+    nonces: &mut NonceRecord,
 ) -> Result<(u8, [u8; 64]), CardJobError> {
     let role = KeyRole::Evm { index, btc: None };
-    on_card(source, records, role, &mut |transport, key| {
-        sign_evm_checked(transport, MODE, key, pin, digest)
-    })
+    refuse_blocked(records, role, nonces)?;
+    CardSigner::Sessions {
+        source,
+        records,
+        role,
+        pin,
+        nonces,
+    }
+    .evm(digest)
 }
 
 /// Signs the Solana `message` bytes with `YubiKey` Solana account `index` (PIV Ed25519,
 /// `yubikey::sign::sign_sol`: serial and slot key checked first, `verify_strict` against the
-/// recorded key).
+/// recorded key); checked against `nonces` like [`sign_evm_digest`] (2026-12-14).
 ///
 /// # Errors
 ///
-/// [`CardJobError::NoCard`], [`CardJobError::Card`].
+/// [`CardJobError::NoCard`], [`CardJobError::Card`], [`CardJobError::NonceRepeated`].
 pub fn sign_sol_message(
     source: &mut dyn CardSource,
     records: &[HwKeyRecord],
     index: AccountIndex,
     pin: &[u8],
     message: &[u8],
+    nonces: &mut NonceRecord,
 ) -> Result<[u8; 64], CardJobError> {
-    on_card(
+    let role = KeyRole::Sol { index };
+    refuse_blocked(records, role, nonces)?;
+    CardSigner::Sessions {
         source,
         records,
-        KeyRole::Sol { index },
-        &mut |transport, key| yw_core::yubikey::sign::sign_sol(transport, MODE, key, pin, message),
-    )
+        role,
+        pin,
+        nonces,
+    }
+    .sol(message)
 }
 
 /// Signs one Bitcoin sighash with the `YubiKey` key of `role` (`yubikey::sign::sign_btc`: DER,
-/// low-s, verified against the recorded key).
+/// low-s, verified against the recorded key); checked against `nonces` like
+/// [`sign_evm_digest`] (2026-12-14).
 ///
 /// # Errors
 ///
-/// [`CardJobError::NoCard`], [`CardJobError::Card`].
+/// [`CardJobError::NoCard`], [`CardJobError::Card`], [`CardJobError::NonceRepeated`].
 pub fn sign_btc_sighash(
     source: &mut dyn CardSource,
     records: &[HwKeyRecord],
     role: KeyRole,
     pin: &[u8],
     sighash: [u8; 32],
+    nonces: &mut NonceRecord,
 ) -> Result<Vec<u8>, CardJobError> {
-    on_card(source, records, role, &mut |transport, key| {
-        yw_core::yubikey::sign::sign_btc_checked(transport, MODE, key, pin, sighash)
-    })
+    refuse_blocked(records, role, nonces)?;
+    CardSigner::Sessions {
+        source,
+        records,
+        role,
+        pin,
+        nonces,
+    }
+    .btc(sighash)
+}
+
+/// A key blocked for a repeated nonce is refused before the card is asked (no frame, no PIN;
+/// 2026-12-13 A7-13, spec/10 §6.6): [`card_job`] and the single signatures above.
+fn refuse_blocked(
+    records: &[HwKeyRecord],
+    role: KeyRole,
+    nonces: &NonceRecord,
+) -> Result<(), CardJobError> {
+    if role_publics(records, role)
+        .iter()
+        .any(|public| nonces.blocked(public))
+    {
+        crate::logging::warn("key", "card.nonce_blocked", &[]);
+        return Err(CardJobError::NonceRepeated);
+    }
+    Ok(())
 }
 
 /// Where the signatures of one card signing job go ([`card_job`], 2026-12-08 A6-2, spec/10 §9.2).
@@ -734,13 +774,7 @@ pub fn card_job<T>(
 ) -> Result<T, CardJobError> {
     // 2026-12-13 (A7-13, spec/10 §6.6): a key blocked for a repeated nonce is refused before the
     // card is asked (no frame, no PIN), on every source.
-    if role_publics(records, role)
-        .iter()
-        .any(|public| nonces.blocked(public))
-    {
-        crate::logging::warn("key", "card.nonce_blocked", &[]);
-        return Err(CardJobError::NonceRepeated);
-    }
+    refuse_blocked(records, role, nonces)?;
     if !source.one_tap() {
         check_pin(source, records, role, pin)?;
         return Ok(job(&mut CardSigner::Sessions {
@@ -992,6 +1026,16 @@ pub fn decorate_card_firmware(
     let mut warnings = draft.display.warnings.clone();
     if warnings.len() >= MAX_DISPLAY_WARNINGS {
         yw_core::evm::risk::sort_warnings(&mut warnings);
+        // 2026-12-14 (A7-13 review): the least severe warning that is not the `WalletConnect`
+        // one (family C, added just before, spec/13 §7: never shown without it) gives way;
+        // before, the least severe of all, usually that C04.
+        let Some(at) = warnings
+            .iter()
+            .rposition(|warning| warning.rule.family() != b'C')
+        else {
+            return false;
+        };
+        warnings.remove(at);
         warnings.truncate(MAX_DISPLAY_WARNINGS - 1);
     }
     warnings.push(yw_core::evm::risk::warning(
@@ -3006,10 +3050,16 @@ mod one_tap_tests {
     fn a_repeated_card_nonce_is_refused_and_blocks_the_key() {
         use yw_core::yubikey::nonce::NonceRecord;
         for tap in [None, Some(CardLink::Nfc), Some(CardLink::Contact)] {
-            for btc in [false, true] {
+            // 2026-12-14 (A7-13 review): PIV Ed25519 (Solana) too, a card repeating `R`.
+            for sigs in [Sigs::Evm, Sigs::Btc(1), Sigs::Sol] {
                 let (cards, records) = enrolled();
                 cards.lock().unwrap()[0].repeat_nonce = true;
                 let mut nonces = NonceRecord::default();
+                let role = if matches!(sigs, Sigs::Sol) {
+                    sol()
+                } else {
+                    evm()
+                };
                 let run = |nonces: &mut NonceRecord, digests: &[[u8; 32]]| {
                     let mut windows = MockSource {
                         cards: Arc::clone(&cards),
@@ -3022,15 +3072,21 @@ mod one_tap_tests {
                     card_job(
                         source,
                         &records,
-                        evm(),
+                        role,
                         (b"123456", None),
                         nonces,
                         &mut |signer| {
                             for digest in digests {
-                                if btc {
-                                    signer.btc(*digest)?;
-                                } else {
-                                    signer.evm(*digest)?;
+                                match sigs {
+                                    Sigs::Btc(_) => {
+                                        signer.btc(*digest)?;
+                                    }
+                                    Sigs::Evm => {
+                                        signer.evm(*digest)?;
+                                    }
+                                    Sigs::Sol => {
+                                        signer.sol(digest)?;
+                                    }
                                 }
                             }
                             Ok::<(), CardJobError>(())
@@ -3042,7 +3098,7 @@ mod one_tap_tests {
                 assert_eq!(
                     run(&mut nonces, &[[2; 32]]).unwrap(),
                     Err(CardJobError::NonceRepeated),
-                    "{tap:?} btc {btc}"
+                    "{tap:?} {sigs:?}"
                 );
                 assert!(nonces.take_changed());
                 cards.lock().unwrap()[0].log.clear();
@@ -3157,6 +3213,90 @@ mod one_tap_tests {
         assert!(super::decorate_card_firmware(&mut hard, &records, role));
         assert_eq!(hard.display.risk, RiskLevel::Blocked);
         assert_eq!(hard.display.warnings.len(), 2);
+        // 2026-12-14 (A7-13 review): a full list of a `WalletConnect` request keeps its C04
+        // (spec/13 §7) and gets Y01; a less severe other warning gives way.
+        let lang = yw_core::lang::Lang::En;
+        let mut full: Vec<_> = (0..yw_core::approval::MAX_DISPLAY_WARNINGS - 1)
+            .map(|n| {
+                yw_core::evm::risk::warning(lang, yw_core::evm::risk::E30, Some(&format!("{n}")))
+            })
+            .collect();
+        full.push(yw_core::evm::risk::warning(
+            lang,
+            yw_core::evm::risk::C04,
+            None,
+        ));
+        let mut wc = draft(card, full);
+        assert!(super::decorate_card_firmware(&mut wc, &records, role));
+        let rules: Vec<_> = wc.display.warnings.iter().map(|w| w.rule).collect();
+        assert_eq!(rules.len(), yw_core::approval::MAX_DISPLAY_WARNINGS);
+        assert!(
+            rules.contains(&yw_core::evm::risk::C04),
+            "the Verify warning stays"
+        );
+        assert!(rules.contains(&yw_core::evm::risk::Y01));
+    }
+
+    /// 2026-12-14 (A7-13 review, spec/10 §6.6): the single card signatures (tests and the
+    /// `-DeviceTest` loopback) are checked against the nonce record too: a repeat is never
+    /// returned and a blocked key sends no frame; EVM, Bitcoin and Solana (PIV Ed25519).
+    #[test]
+    fn single_card_signatures_check_the_nonce_record() {
+        use yw_core::yubikey::nonce::NonceRecord;
+        let (cards, records) = enrolled();
+        cards.lock().unwrap()[0].repeat_nonce = true;
+        let mut source = MockSource {
+            cards: Arc::clone(&cards),
+        };
+        let mut nonces = NonceRecord::default();
+        let pin = b"123456";
+        super::sign_evm_digest(
+            &mut source,
+            &records,
+            AccountIndex::ZERO,
+            pin,
+            [1; 32],
+            &mut nonces,
+        )
+        .unwrap();
+        assert_eq!(
+            super::sign_evm_digest(
+                &mut source,
+                &records,
+                AccountIndex::ZERO,
+                pin,
+                [2; 32],
+                &mut nonces
+            ),
+            Err(CardJobError::NonceRepeated)
+        );
+        cards.lock().unwrap()[0].log.clear();
+        assert_eq!(
+            super::sign_btc_sighash(&mut source, &records, evm(), pin, [3; 32], &mut nonces),
+            Err(CardJobError::NonceRepeated)
+        );
+        assert!(log(&cards).is_empty(), "no frame for a blocked key");
+        super::sign_sol_message(
+            &mut source,
+            &records,
+            AccountIndex::ZERO,
+            pin,
+            b"one",
+            &mut nonces,
+        )
+        .unwrap();
+        assert_eq!(
+            super::sign_sol_message(
+                &mut source,
+                &records,
+                AccountIndex::ZERO,
+                pin,
+                b"two",
+                &mut nonces
+            ),
+            Err(CardJobError::NonceRepeated)
+        );
+        assert_eq!(nonces.blocked_keys(), 2);
     }
 
     /// A card that asks one touch per session (P0-17's reading): one tap asks it once for

@@ -58,8 +58,10 @@ impl RandomSource for OsRandom {
 }
 
 /// Refuses a draw that starts like the draw before it (2026-12-13 A7-13, spec/02 §1.1): a source
-/// that reports success but hands out the same stream again (a state that does not move, a
-/// restored snapshot) would otherwise repeat a key or nonce in two places. It keeps one 64-bit
+/// that reports success but hands out the same stream again on two consecutive draws in a live
+/// process (a state that does not move between them) would otherwise repeat a key or nonce in two
+/// places. It cannot see a restored VM or process snapshot, which restores the guard with it
+/// (2026-12-14 A7-13 review: before, this said it caught one). It keeps one 64-bit
 /// fingerprint, `SHA-256("yw.rng.repeat.v1" ‖ first 12 bytes)`, never the bytes themselves, and
 /// compares only draws of at least [`REPEAT_MIN_LEN`] bytes, so an honest source trips it with
 /// probability 2^-64 at most per draw.

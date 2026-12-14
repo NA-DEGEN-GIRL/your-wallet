@@ -118,6 +118,8 @@ pub struct MockCard {
     pub corrupt_signature: bool,
     /// Sign every `OpenPGP` ECDSA digest with one fixed nonce (2026-12-13 A7-13, spec/10 §6.6):
     /// a faulty card whose signatures are valid but share `r`, for the nonce record's tests.
+    /// Since 2026-12-14 (A7-13 review) also every PIV Ed25519 message with one fixed `R` (valid
+    /// signatures that pass `verify_strict`).
     pub repeat_nonce: bool,
     /// Refuse Ed25519 PIV import (`6A80`), as a 5.7.0–5.7.3 card might.
     pub refuse_ed25519_import: bool,
@@ -227,6 +229,40 @@ fn fixed_nonce_signature(
         *slot = *byte;
     }
     Some(out)
+}
+
+/// A valid Ed25519 signature `R ‖ S` of `message` by the key of `seed` with the fixed nonce
+/// `r = 0x11…11` ([`MockCard::repeat_nonce`], 2026-12-14 A7-13 review): `R = rB`,
+/// `S = r + H(R ‖ A ‖ M)·a`, every message the same `R` (RFC 8032 derives `r` from the message).
+fn fixed_nonce_ed25519(seed: &[u8; 32], message: &[u8]) -> [u8; 64] {
+    use curve25519_dalek::{EdwardsPoint, Scalar};
+    use sha2::{Digest, Sha512};
+    // A test emulator's own key: not wiped, like the seed it holds.
+    let expanded = Sha512::digest(seed);
+    let mut lower = [0_u8; 32];
+    for (slot, byte) in lower.iter_mut().zip(expanded.iter()) {
+        *slot = *byte;
+    }
+    let secret = Scalar::from_bytes_mod_order(curve25519_dalek::scalar::clamp_integer(lower));
+    let public = EdwardsPoint::mul_base(&secret).compress().to_bytes();
+    let nonce = Scalar::from_bytes_mod_order([0x11; 32]);
+    let big_r = EdwardsPoint::mul_base(&nonce).compress().to_bytes();
+    let mut wide = [0_u8; 64];
+    let hash = Sha512::new()
+        .chain_update(big_r)
+        .chain_update(public)
+        .chain_update(message)
+        .finalize();
+    for (slot, byte) in wide.iter_mut().zip(hash.iter()) {
+        *slot = *byte;
+    }
+    let challenge = Scalar::from_bytes_mod_order_wide(&wide);
+    let s = nonce + challenge * secret;
+    let mut out = [0_u8; 64];
+    for (slot, byte) in out.iter_mut().zip(big_r.iter().chain(s.to_bytes().iter())) {
+        *slot = *byte;
+    }
+    out
 }
 
 fn sw(code: u16) -> Vec<u8> {
@@ -887,10 +923,14 @@ impl MockCard {
         if key.touch_policy != 0x01 && !self.touch() {
             return sw(0x6982);
         }
-        let mut signature = ed25519_dalek::SigningKey::from_bytes(&key.seed)
-            .sign(message)
-            .to_bytes()
-            .to_vec();
+        let mut signature = if self.repeat_nonce {
+            fixed_nonce_ed25519(&key.seed, message).to_vec()
+        } else {
+            ed25519_dalek::SigningKey::from_bytes(&key.seed)
+                .sign(message)
+                .to_bytes()
+                .to_vec()
+        };
         if self.corrupt_signature
             && let Some(byte) = signature.get_mut(3)
         {

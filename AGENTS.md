@@ -328,6 +328,7 @@ The Solana dApp transaction series (`git log --grep=sol-dapp`, steps 1–8) is a
   | M | message-signing blocks | `sol/msgsign.rs`, `btc/msgsign.rs` |
   | C | WalletConnect | `crates/yw-engine/src/walletconnect/mod.rs` |
   | H | HyperCore | `hypercore/display.rs` (the app's own transfers), `evm/risk/mod.rs` (dApp Hyperliquid typed data) |
+  | Y | YubiKey card firmware (EUCLEAK, 2026-12-13 A7-13) | `crates/yw-engine/src/yubikey.rs` `decorate_card_firmware` |
 
 - `ack_required` is derived only from the level: High means checkbox + 2 s hold. Use `Blocked` only for requests that must never be signed.
 - **Document the rule in its spec table:**
@@ -336,6 +337,7 @@ The Solana dApp transaction series (`git log --grep=sol-dapp`, steps 1–8) is a
   - spec/08 §17.3 (M03, M06: Bitcoin)
   - spec/11 §7 (H)
   - spec/13 §7 (C)
+  - spec/10 §10 (Y)
 
 ### Add or change a main-window control
 - **The control id** goes in the screen module's `ids` (`crates/yw-app/src/ui/screens_*.rs`; since 2026-11-22 S4d E0c the hidden-account and side-file ids are `ui/screens_hidden.rs`/`ui/screens_sidecar.rs`, before the `ids` of `app_hidden`/`app_sidecar`) and its `FIXED` list (a new module's list is registered in `ui::command_ids::fixed()`; `app_rpc_import::ids` defines no ids of its own, its card's ids are core ids in `screens::ids::FIXED`), or in a row range of `ui::command_ids::ranges()` (`ranges_and_fixed_ids_are_disjoint` must stay green).
@@ -419,7 +421,7 @@ If a task seems to require breaking one of these, stop and ask the owner.
 - **Every password change rotates the DEK** (spec/02 §4.4): no file the old password opens may ever hold the new DEK. The old DEK lives only in the transient `PrevDek` block (payload tag 7) of new-password files until meta, journal, every `.prev` and the E-VLT-006 set-aside copies are re-sealed; an interrupted rotation resumes on the next unlock or sidecar save. A sidecar this build cannot read refuses the change, and an unconfirmable `Rewrap` locks the session.
 - **Memory:** only the DEK (and BIP39 passphrase) stays in a `VirtualLock` slot while unlocked. Everything else is derived per operation and zeroized.
 - **RNG** is OS CSPRNG, fail-closed, and every draw goes through yw-core `entropy`'s checked helpers (a stuck or repeated draw is refused, 2026-12-13 A7-13, spec/02 §1.1). Secret comparisons are constant-time.
-- **Card signatures** (2026-12-13 A7-13, spec/10 §2, §6.6): a card signature that repeats its key's nonce over another content is never released and blocks that key (meta `hw_card_nonces`); a signing approval whose card key is on firmware before 5.7.0 (YSA-2024-03) carries the High warning Y01. Never weaken either.
+- **Card signatures** (2026-12-13 A7-13, spec/10 §2, §6.6): a card signature that repeats its key's nonce over another content is never released and blocks that key (meta `hw_card_nonces`); a signing approval whose card key is on firmware before 5.7.0 (YSA-2024-03) carries the High warning Y01. Since the 2026-12-14 A7-13 review an alt session reads the sealed record (read only), a mid-session meta reload merges it (`NonceRecord::merge`), the single signatures `sign_evm_digest`/`sign_sol_message`/`sign_btc_sighash` take the record too, a card wallet's `LoadMeta` answers `HardwareKeys` before the meta (so approvals queued while locked get Y01), and a chain message's first repeat is said (`KeyOutcome::CardNonceRepeated`). Never weaken either.
 - **Data folder:** protected DACL plus a Medium integrity label. Reparse points are rejected. Writes are atomic: temp → flush → `MoveFileExW` write-through.
 
 ---

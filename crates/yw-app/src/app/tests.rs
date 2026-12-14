@@ -7043,9 +7043,16 @@ fn yubikey_connect_without_words_from_the_first_run_screen() {
     };
     let evm_index = AccountIndex::new(900).unwrap();
     let digest = [0x5A; 32];
-    let (parity, compact) =
-        yw_engine::yubikey::sign_evm_digest(&mut source, &records, evm_index, b"123456", digest)
-            .unwrap();
+    let mut nonces = yw_core::yubikey::nonce::NonceRecord::default();
+    let (parity, compact) = yw_engine::yubikey::sign_evm_digest(
+        &mut source,
+        &records,
+        evm_index,
+        b"123456",
+        digest,
+        &mut nonces,
+    )
+    .unwrap();
     assert_eq!(
         yw_core::evm::sign::recover_address(digest, parity, &compact),
         yw_core::yubikey::plan::evm_address(&card_role(KeyRole::Evm {
@@ -7058,9 +7065,24 @@ fn yubikey_connect_without_words_from_the_first_run_screen() {
         network: yw_core::zec::ZecNetwork::Mainnet,
         index: 900,
     };
-    yw_engine::yubikey::sign_btc_sighash(&mut source, &records, zec, b"123456", [9; 32]).unwrap();
-    yw_engine::yubikey::sign_sol_message(&mut source, &records, evm_index, b"123456", b"connected")
-        .unwrap();
+    yw_engine::yubikey::sign_btc_sighash(
+        &mut source,
+        &records,
+        zec,
+        b"123456",
+        [9; 32],
+        &mut nonces,
+    )
+    .unwrap();
+    yw_engine::yubikey::sign_sol_message(
+        &mut source,
+        &records,
+        evm_index,
+        b"123456",
+        b"connected",
+        &mut nonces,
+    )
+    .unwrap();
     assert!(!cards.lock().unwrap()[0].saw_write());
 
     // spec/10 §15.2: clearing a key without recovery words is never called recoverable; it
