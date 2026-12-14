@@ -72,6 +72,10 @@ const WALK_MAX: usize = 1_024;
 /// samples that must match.
 const ALIGN_RADIUS: f64 = 4.0;
 const ALIGN_SCORE_MIN: u32 = 22;
+/// The alignment search's last position index on each axis: positions `−radius + n·step` for
+/// `n` in `0..=ALIGN_STEPS` up to `radius`, so at most 25 × 25 by construction (2026-12-14 A7-15
+/// review: before, a float loop `while offset <= radius`, which a non-finite radius never ended).
+const ALIGN_STEPS: u32 = 24;
 /// The smallest and largest code size (versions 1 and 40).
 const SIZE_MIN: usize = 21;
 const SIZE_MAX: usize = 177;
@@ -436,11 +440,15 @@ fn find_alignment(bits: &Bits, transform: &Transform, size: usize) -> Option<Poi
     }
     let radius = module * ALIGN_RADIUS;
     let step = (module / 3.0).max(0.5);
+    if !radius.is_finite() || !step.is_finite() {
+        return None;
+    }
+    let offsets = (0..=ALIGN_STEPS)
+        .map(|n| f64::from(n).mul_add(step, -radius))
+        .take_while(|&offset| offset <= radius);
     let mut best: Option<(u32, f64, Point)> = None;
-    let mut oy = -radius;
-    while oy <= radius {
-        let mut ox = -radius;
-        while ox <= radius {
+    for oy in offsets.clone() {
+        for ox in offsets.clone() {
             let p = Point {
                 x: expected.x + ox,
                 y: expected.y + oy,
@@ -466,9 +474,7 @@ fn find_alignment(bits: &Bits, transform: &Transform, size: usize) -> Option<Poi
             if better {
                 best = Some((score, distance, p));
             }
-            ox += step;
         }
-        oy += step;
     }
     let (score, _, found) = best?;
     (score >= ALIGN_SCORE_MIN
@@ -498,4 +504,26 @@ fn rings_cross_check(bits: &Bits, center: Point, (x, y): (f64, f64), module: f64
         && (inner_right - module).abs() < tolerance
         && outer_left > module - tolerance
         && outer_right > module - tolerance
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bits, Transform, Zeroizing, find_alignment};
+
+    /// 2026-12-14 A7-15 review: the alignment search ends for any module size its transform gives,
+    /// an infinite radius included (before, a float loop that `−∞ + step` never left).
+    #[test]
+    fn the_alignment_search_ends_for_any_module_size() {
+        let bits = Bits {
+            width: 8,
+            height: 8,
+            dark: Zeroizing::new(vec![false; 64]),
+        };
+        // size 7: the alignment centre is module 0.5, so the scale stays finite there while
+        // four modules of it (the radius) overflow to +∞.
+        for scale in [5e307, 1e300, 1e9] {
+            let transform = Transform([scale, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, 1.0]);
+            assert!(find_alignment(&bits, &transform, 7).is_none());
+        }
+    }
 }

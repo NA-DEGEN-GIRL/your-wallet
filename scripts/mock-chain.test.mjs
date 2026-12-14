@@ -1140,7 +1140,7 @@ test("the lab's adb action refuses a reboot and checks the cut-off around every 
   ];
   const temp = await mkdtemp(path.join(os.tmpdir(), "yw-lab-"));
   try {
-    const shell = path.join(process.env.SystemRoot ?? "C:\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const shell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     const script = ". $env:YW_LAB_SCRIPT lib -ToolRoot $env:YW_LAB_TOOLS; foreach ($case in (ConvertFrom-Json $env:YW_LAB_CASES)) { [string](Test-LabAdbArgs @($case | Select-Object -Skip 1)) }";
     const out = execFileSync(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], {
       encoding: "utf8", env: { ...process.env, YW_LAB_SCRIPT: path.join(root, "scripts", "android-lab.ps1"), YW_LAB_TOOLS: temp, YW_LAB_CASES: JSON.stringify(cases) },
@@ -1170,7 +1170,7 @@ test("the lab reads an adb server's device list over the wire and finds its own 
   const closed = await new Promise((resolve) => { const probe = net.createServer(); probe.listen(0, "127.0.0.1", () => { const free = probe.address().port; probe.close(() => resolve(free)); }); });
   const temp = await mkdtemp(path.join(os.tmpdir(), "yw-lab-"));
   try {
-    const shell = path.join(process.env.SystemRoot ?? "C:\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const shell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     const script = ". $env:YW_LAB_SCRIPT lib -ToolRoot $env:YW_LAB_TOOLS; foreach ($port in @($env:YW_LAB_PORT) * 5 + @($env:YW_LAB_CLOSED)) { $seen = Get-AdbServerDevices ([int]$port); \"$($seen.Ok)|$(Test-LabSerialListed $seen.Lines)|$(@($seen.Lines).Count)\" }";
     const { stdout } = await promisify(execFile)(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], {
       encoding: "utf8", env: { ...process.env, YW_LAB_SCRIPT: path.join(root, "scripts", "android-lab.ps1"), YW_LAB_TOOLS: temp, YW_LAB_PORT: String(port), YW_LAB_CLOSED: String(closed) },
