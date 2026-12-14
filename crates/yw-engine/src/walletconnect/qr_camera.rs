@@ -20,7 +20,7 @@
 use qrcodegen::{QrCode, QrCodeEcc};
 use yw_core::secret::Zeroizing;
 
-use super::qr_decode::decode_luma_text;
+use super::qr_decode::{Gray, decode, decode_luma_text, first_pass_only, second_pass_only};
 
 /// A pairing link of the usual length (the Reown documentation's example with an expiry and the
 /// methods a dApp adds; public, its key opens nothing).
@@ -201,6 +201,10 @@ fn code(ecc: QrCodeEcc) -> QrCode {
 /// more that blur is read. The reader is the screenshot reader of spec/13 §6, unchanged (Windows
 /// reads with it too): the scanner keeps reading frames until one is read, and its help asks for
 /// the phone held square to the code and close enough that the code fills the frame.
+/// 2026-12-14 (A7-15, spec/15 §18 134 (가)): those were the first pass's limits; the second pass
+/// ([`p0_16_the_second_pass_reads_what_the_first_does_not`]) reads a keystone of up to about 20 %
+/// at about 4.5 pixels a module and 30 % at 6–8, and the emulator's poster
+/// (spec/15 §16 P0-16); the blur limit stays.
 #[test]
 fn p0_16_camera_frames_are_read() {
     let keystone = [
@@ -329,4 +333,294 @@ fn p0_16_unreadable_frames_give_nothing() {
     // A luma plane of the wrong size is refused (and wiped).
     assert!(decode_luma_text(640, 480, Zeroizing::new(vec![0; 640 * 480 - 1])).is_none());
     assert!(decode_luma_text(0, 0, Zeroizing::new(Vec::new())).is_none());
+}
+
+// ----- the second pass (2026-12-14 A7-15, spec/15 §16 P0-16, §18 134 (가)) ---------------------
+
+/// A code of `side` pixels centred in a `width × height` frame, seen from the side: its right edge
+/// `keystone` times the side shorter (both ends), `stretch` times as wide as tall, turned by `turn`
+/// degrees about its centre (the emulator's poster is seen so: the scene camera stands to one side
+/// of the wall, and the sensor frame is turned against the screen).
+fn seen(width: usize, height: usize, side: f64, keystone: f64, stretch: f64, turn: f64) -> Shot {
+    let (cx, cy) = (width as f64 / 2.0, height as f64 / 2.0);
+    let (half_x, half_y) = (side * stretch / 2.0, side / 2.0);
+    let near = side * keystone / 2.0;
+    let corners = [
+        (-half_x, -half_y),
+        (half_x, -half_y + near),
+        (half_x, half_y - near),
+        (-half_x, half_y),
+    ];
+    let (sin, cos) = turn.to_radians().sin_cos();
+    Shot {
+        quad: corners.map(|(x, y)| (cx + x * cos - y * sin, cy + x * sin + y * cos)),
+        ..Shot::square(width, height, side)
+    }
+}
+
+fn gray(qr: &QrCode, shot: &Shot) -> Gray {
+    Gray::new(shot.width, shot.height, frame(qr, shot)).unwrap()
+}
+
+/// Frames like the emulator's (spec/15 §16 P0-16: the virtual scene's poster, version 10 at level L
+/// and 11 at M, seen from the side, stretched, turned, blurred, with noise and uneven light), each
+/// one the first pass does not read — so each case pins the second pass — and the reader reads.
+/// The measured limits (2026-12-14, recorded, not pinned): a right edge up to about 20 % shorter at
+/// about 4.5 pixels a module and 30 % at 6–8 (the first pass: about 12 %); a frame stretched 1.6 : 1
+/// along one axis is read upright and, turned, about half the time (the first pass: never); the blur
+/// limit of [`p0_16_camera_frames_are_read`] stays.
+#[test]
+fn p0_16_the_second_pass_reads_what_the_first_does_not() {
+    let wide = |keystone, stretch, turn| seen(1280, 720, 500.0, keystone, stretch, turn);
+    let cases: Vec<(&str, Shot)> = vec![
+        ("1280 × 720 keystone 16 %", wide(0.16, 1.0, 0.0)),
+        ("1280 × 720 keystone 30 %", wide(0.3, 1.0, 0.0)),
+        (
+            "1280 × 720 keystone 25 %, blur 2",
+            Shot {
+                blur: 2,
+                ..wide(0.25, 1.0, 0.0)
+            },
+        ),
+        ("1280 × 720 keystone 20 %, turned 90°", wide(0.2, 1.0, 90.0)),
+        (
+            "1280 × 720 keystone 20 %, turned 200°",
+            wide(0.2, 1.0, 200.0),
+        ),
+        (
+            "1280 × 720 keystone 18 %, stretched 0.8, turned 12°",
+            wide(0.18, 0.8, 12.0),
+        ),
+        (
+            "1280 × 720 keystone 20 %, all together",
+            Shot {
+                blur: 1,
+                dark: 60.0,
+                light: 190.0,
+                noise: 12.0,
+                falloff: 0.3,
+                ..wide(0.2, 0.9, -8.0)
+            },
+        ),
+        (
+            "1280 × 720 small, keystone 25 %",
+            seen(1280, 720, 380.0, 0.25, 1.0, 30.0),
+        ),
+        // As the emulator's preview draws the poster (spec/15 §16 P0-16, 2026-12-14): about 1.75
+        // times as tall as wide, its finders foreshortened, its sides of different pixel lengths.
+        (
+            "1280 × 720 tall 1.75 : 1, keystone 8 %",
+            seen(1280, 720, 640.0, 0.08, 0.57, 0.0),
+        ),
+        (
+            "1280 × 720 tall 1.75 : 1, keystone 8 %, turned 20°",
+            seen(1280, 720, 560.0, 0.08, 0.57, 20.0),
+        ),
+        (
+            "1280 × 720 tall 1.67 : 1, keystone 12 %, blur 1",
+            Shot {
+                blur: 1,
+                ..seen(1280, 720, 620.0, 0.12, 0.6, 0.0)
+            },
+        ),
+        (
+            "1280 × 720 wide 1.6 : 1, keystone 10 %",
+            seen(1280, 720, 420.0, 0.1, 1.6, 0.0),
+        ),
+        (
+            "640 × 480 keystone 16 %",
+            seen(640, 480, 300.0, 0.16, 1.0, 0.0),
+        ),
+        (
+            "640 × 480 keystone 20 %, blur 1",
+            Shot {
+                blur: 1,
+                ..seen(640, 480, 300.0, 0.2, 1.0, 0.0)
+            },
+        ),
+    ];
+    let mut failed = Vec::new();
+    for ecc in [QrCodeEcc::Low, QrCodeEcc::Medium] {
+        let qr = code(ecc);
+        assert!((10..=11).contains(&qr.version().value()));
+        for (name, shot) in &cases {
+            let gray = gray(&qr, shot);
+            let first = first_pass_only(&gray);
+            let read = decode(&gray);
+            if first.is_some() || read.as_deref().map(Vec::as_slice) != Some(LINK.as_bytes()) {
+                failed.push(format!(
+                    "{name} ({ecc:?}): first pass {}, read {}",
+                    first.is_some(),
+                    read.is_some()
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// Draws a finder pattern (7 × 7 modules of `module` pixels, top-left corner at `(x, y)`) into a
+/// luma plane of `width` pixels a row.
+fn finder(plane: &mut [u8], width: usize, (x, y): (usize, usize), module: usize) {
+    for my in 0..7 {
+        for mx in 0..7 {
+            let ring = mx.min(my).min(6 - mx).min(6 - my);
+            let value = if ring == 1 { 230 } else { 20 };
+            for py in 0..module {
+                for px in 0..module {
+                    plane[(y + my * module + py) * width + x + mx * module + px] = value;
+                }
+            }
+        }
+    }
+}
+
+/// The second pass gives nothing where there is no code: a blank or noisy frame, three finder
+/// patterns in a right angle with nothing between them (a triple whose format never reads) and
+/// the same with data-like noise between them, and a code too blurred.
+#[test]
+fn p0_16_the_second_pass_gives_nothing_without_a_code() {
+    let (width, height) = (640, 480);
+    let blank = Gray::new(width, height, vec![200; width * height]).unwrap();
+    assert!(second_pass_only(&blank).is_none());
+    let mut seed = 0x2545_f491_u32;
+    let mut noisy = vec![0_u8; width * height];
+    for value in &mut noisy {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *value = (seed >> 24) as u8;
+    }
+    assert!(second_pass_only(&Gray::new(width, height, noisy.clone()).unwrap()).is_none());
+    for between in [false, true] {
+        let mut plane = if between {
+            noisy.clone()
+        } else {
+            vec![230; width * height]
+        };
+        for corner in [(100, 60), (100 + 50 * 6, 60), (100, 60 + 50 * 6)] {
+            finder(&mut plane, width, corner, 6);
+        }
+        let decoys = Gray::new(width, height, plane).unwrap();
+        assert!(
+            second_pass_only(&decoys).is_none(),
+            "decoys, data between: {between}"
+        );
+        assert!(decode(&decoys).is_none());
+    }
+    let qr = code(QrCodeEcc::Medium);
+    let blurred = gray(
+        &qr,
+        &Shot {
+            blur: 6,
+            ..seen(640, 480, 280.0, 0.2, 1.0, 0.0)
+        },
+    );
+    assert!(second_pass_only(&blurred).is_none(), "too blurred");
+}
+
+/// Iterations: `YW_FUZZ_RUNS` when set to a positive number (the short smoke run of
+/// `scripts/check.ps1`), otherwise 1,000,000 (spec/09 §2.4).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the iteration count of a test tool; yw-engine itself never reads the environment"
+)]
+fn fuzz_runs() -> u32 {
+    std::env::var("YW_FUZZ_RUNS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|&runs| runs > 0)
+        .unwrap_or(1_000_000)
+}
+
+/// spec/09 §2.4 target `qr_second_pass` (2026-12-14 A7-15): the second pass on untrusted frames —
+/// codes of versions 1–11 stretched 0.5–1.7 : 1 and seen through random quadrilaterals (also folded
+/// and out of the frame),
+/// blurred, noisy, with random rectangles painted over them and finder patterns scattered on them,
+/// on frames of random size. Invariants: no panic; a read is exactly the code's text (never other
+/// bytes); the whole reader reads at least what the second pass reads; some frames are read.
+/// One frame for every 500 runs (each is a whole image): 41 in the gate's smoke run.
+#[test]
+#[ignore = "fuzz-lite (spec/09 §2.4): run with --ignored"]
+fn fuzz_lite_qr_second_pass() {
+    let texts = [
+        "wc:fuzz@2?relay-protocol=irn",
+        "HELLO 123",
+        &LINK[..120],
+        LINK,
+    ];
+    let codes: Vec<(QrCode, &str)> = texts
+        .iter()
+        .map(|text| (QrCode::encode_text(text, QrCodeEcc::Medium).unwrap(), *text))
+        .collect();
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move || {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    };
+    let mut unit = move || (next() >> 11) as f64 / (1_u64 << 53) as f64;
+    let (mut frames, mut read) = (0_u32, 0_u32);
+    for _ in 0..=fuzz_runs() / 500 {
+        let (qr, text) = &codes[(unit() * codes.len() as f64) as usize % codes.len()];
+        let width = 160 + (unit() * 360.0) as usize;
+        let height = 120 + (unit() * 280.0) as usize;
+        let side = width.min(height) as f64 * (0.4 + unit() * 0.7);
+        let jitter = unit() * 0.4;
+        let stretch = 0.5 + unit() * 1.2;
+        let mut shot = seen(width, height, side, 0.0, stretch, unit() * 360.0);
+        for corner in &mut shot.quad {
+            corner.0 += (unit() - 0.5) * 2.0 * jitter * side;
+            corner.1 += (unit() - 0.5) * 2.0 * jitter * side;
+        }
+        shot.blur = (unit() * 3.0) as usize;
+        shot.noise = unit() * 40.0;
+        let mut plane = frame(qr, &shot);
+        for _ in 0..(unit() * 4.0) as usize {
+            let (x, y) = (
+                (unit() * width as f64) as usize,
+                (unit() * height as f64) as usize,
+            );
+            let (w, h) = ((unit() * 60.0) as usize, (unit() * 60.0) as usize);
+            let value = (unit() * 255.0) as u8;
+            for py in y..(y + h).min(height) {
+                for px in x..(x + w).min(width) {
+                    plane[py * width + px] = value;
+                }
+            }
+        }
+        for _ in 0..(unit() * 3.0) as usize {
+            let module = 1 + (unit() * 6.0) as usize;
+            if width > module * 7 && height > module * 7 {
+                let x = (unit() * (width - module * 7) as f64) as usize;
+                let y = (unit() * (height - module * 7) as f64) as usize;
+                finder(&mut plane, width, (x, y), module);
+            }
+        }
+        let gray = Gray::new(width, height, plane).unwrap();
+        frames += 1;
+        let second = second_pass_only(&gray);
+        if let Some(bytes) = &second {
+            assert_eq!(
+                bytes.as_slice(),
+                text.as_bytes(),
+                "the second pass read other bytes"
+            );
+            read += 1;
+        }
+        let whole = decode(&gray);
+        if let Some(bytes) = &whole {
+            assert_eq!(
+                bytes.as_slice(),
+                text.as_bytes(),
+                "the reader read other bytes"
+            );
+        }
+        assert!(
+            second.is_none() || whole.is_some(),
+            "the reader lost a second-pass read"
+        );
+    }
+    assert!(frames > 0);
+    // A long run must read some frames through the second pass (the smoke run is too short to ask).
+    assert!(fuzz_runs() < 100_000 || read > 0, "no frame was read");
 }

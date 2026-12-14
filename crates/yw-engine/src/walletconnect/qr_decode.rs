@@ -9,6 +9,12 @@
 //! (ECI headers skipped). Kanji and structured append are not supported (a `wc:` URI is byte
 //! mode).
 //!
+//! 2026-12-14 (A7-15, spec/15 §16 P0-16, §18 134 (가)): when that first pass reads nothing, a
+//! second pass for camera frames ([`second`]: more finder candidates and triples, a perspective-aware
+//! bottom-right corner, the alignment pattern confirmed by cross-check, sizes filtered by the format
+//! and version BCH) tries again; the first pass is unchanged. Before, the reader was the first pass
+//! alone, which did not read the emulator's camera frames.
+//!
 //! The module layout (function patterns, zig-zag order, masks, block tables) is the mirror of
 //! `qrcodegen` 1.8.0 (`draw_function_patterns`, `draw_codewords`, `apply_mask`,
 //! `add_ecc_and_interleave`, `ECC_CODEWORDS_PER_BLOCK`, `NUM_ERROR_CORRECTION_BLOCKS`), which the
@@ -16,6 +22,8 @@
 #![deny(clippy::indexing_slicing)]
 
 use yw_core::secret::Zeroizing;
+
+mod second;
 
 /// Largest image the decoder looks at (pixels).
 pub const MAX_PIXELS: usize = 64 * 1_024 * 1_024;
@@ -456,6 +464,32 @@ fn cross_runs(
 }
 
 fn find_candidates(bits: &Bits) -> Vec<Candidate> {
+    find_candidates_with(bits, FIRST_SCAN)
+}
+
+/// What a finder-candidate scan keeps (2026-12-14 A7-15, spec/15 §18 134 (가)): the first pass's
+/// [`FIRST_SCAN`] is the scan as it was before (12 candidates, any width, the column's run total
+/// within half the row's); the second pass's [`second::SCAN`] keeps more, skips the narrow
+/// patterns a camera frame's noise makes (they filled the 256 places before a finder lower in the
+/// frame was reached) and takes a finder foreshortened along one axis (a code seen at an angle).
+#[derive(Clone, Copy)]
+struct Scan {
+    /// The most often seen candidates kept.
+    keep: usize,
+    /// The narrowest pattern looked at (pixels across its row's five runs).
+    min_total: usize,
+    /// How far the column's run total may differ from the row's, as a fraction of the row's.
+    skew: f64,
+}
+
+const FIRST_SCAN: Scan = Scan {
+    keep: 12,
+    min_total: 0,
+    skew: 0.5,
+};
+
+/// The finder candidates of [`find_candidates`] under `scan`.
+fn find_candidates_with(bits: &Bits, scan: Scan) -> Vec<Candidate> {
     let mut candidates: Vec<Candidate> = Vec::new();
     let row_step = if bits.height > 1_500 { 2 } else { 1 };
     let mut runs: Vec<(bool, usize, usize)> = Vec::new(); // (dark, start, length)
@@ -481,6 +515,9 @@ fn find_candidates(bits: &Bits) -> Vec<Candidate> {
                 continue;
             };
             let total: usize = lengths.iter().sum();
+            if total < scan.min_total {
+                continue;
+            }
             let max_run = total * 2;
             let cx = r2.1 + r2.2 / 2;
             // Vertical cross-check, then the horizontal one through the refined centre.
@@ -488,7 +525,7 @@ fn find_candidates(bits: &Bits) -> Vec<Candidate> {
                 continue;
             };
             let vertical_total: usize = vertical.iter().sum();
-            if fl(vertical_total.abs_diff(total)) > 0.5 * fl(total) {
+            if fl(vertical_total.abs_diff(total)) > scan.skew * fl(total) {
                 continue;
             }
             let Some(cy) = index_of(fl(y) + dy + 0.5, bits.height) else {
@@ -523,7 +560,7 @@ fn find_candidates(bits: &Bits) -> Vec<Candidate> {
         }
     }
     candidates.sort_by_key(|candidate| core::cmp::Reverse(candidate.count));
-    candidates.truncate(12);
+    candidates.truncate(scan.keep);
     candidates
 }
 
@@ -1425,18 +1462,48 @@ fn try_bits(bits: &Bits) -> Option<Zeroizing<Vec<u8>>> {
 
 /// Decodes the first readable QR code in `gray`: the payload bytes (wiped on drop; 2026-12-11 A7-3
 /// review, before a plain `Vec`).
+///
+/// 2026-12-14 (A7-15, spec/15 §16 P0-16, §18 134 (가)): when the first pass (the four tries of
+/// [`first_pass`], unchanged) reads nothing, the second pass ([`second`], for camera frames) tries
+/// the two thresholded images again; every image the first pass reads gives the same result after
+/// the same work. Before, the reader ended with the first pass.
 #[must_use]
 pub fn decode(gray: &Gray) -> Option<Zeroizing<Vec<u8>>> {
+    match first_pass(gray) {
+        Ok(bytes) => Some(bytes),
+        Err((local, global)) => second::decode(&[&local, &global]),
+    }
+}
+
+/// The first pass (the whole reader before 2026-12-14): the global threshold, the local one, then
+/// both inverted. The payload, or the two thresholded images for the second pass.
+fn first_pass(gray: &Gray) -> Result<Zeroizing<Vec<u8>>, (Bits, Bits)> {
     let global = binarize_global(gray);
     if let Some(bytes) = try_bits(&global) {
-        return Some(bytes);
+        return Ok(bytes);
     }
     let local = binarize_local(gray);
     if let Some(bytes) = try_bits(&local) {
-        return Some(bytes);
+        return Ok(bytes);
     }
     // Light-on-dark codes (dark-mode pages).
-    try_bits(&global.inverted()).or_else(|| try_bits(&local.inverted()))
+    try_bits(&global.inverted())
+        .or_else(|| try_bits(&local.inverted()))
+        .ok_or((local, global))
+}
+
+/// The first pass alone, for the tests that pin which frames only the second pass reads.
+#[cfg(test)]
+pub(super) fn first_pass_only(gray: &Gray) -> Option<Zeroizing<Vec<u8>>> {
+    first_pass(gray).ok()
+}
+
+/// The second pass alone (on the first pass's two thresholded images), for its tests and its
+/// fuzz-lite, which drive it whatever the first pass reads.
+#[cfg(test)]
+pub(super) fn second_pass_only(gray: &Gray) -> Option<Zeroizing<Vec<u8>>> {
+    let (global, local) = (binarize_global(gray), binarize_local(gray));
+    second::decode(&[&local, &global])
 }
 
 /// [`decode`] of BGRA pixels, as UTF-8 text.
