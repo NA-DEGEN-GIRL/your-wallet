@@ -530,6 +530,12 @@ pub struct SolUi {
     /// it failed, so it is tracked without automatic re-sends ([`text::STATUS_RESEND_PAUSED`]).
     /// Kept by the lock.
     pub dapp_seen: HashSet<[u8; 64]>,
+    /// Records whose bytes may be on the network from a send before this loop state
+    /// (2026-12-14 A7-12 review, spec/07 §20.8): a round's [`LoopState::maybe_sent`], and every
+    /// dApp record of an earlier run; a loop state rebuilt from the journal (lock, URL change)
+    /// starts with it, so a later preflight refusal never answers -32603 for bytes an earlier
+    /// send may still land. Kept by the lock.
+    pub dapp_sent: HashSet<[u8; 64]>,
     /// Last sent transfer.
     pub sent: Option<(SolCluster, [u8; 64])>,
     /// The inputs and sender of the last sent transfer, for "다시 보내기" after `Expired` /
@@ -2053,6 +2059,7 @@ impl Wallet {
             .dapp_failed
             .retain(|signature, _| !ended(signature));
         self.sol.dapp_seen.retain(|signature| !ended(signature));
+        self.sol.dapp_sent.retain(|signature| !ended(signature));
         self.sol
             .tracking
             .retain(|signature, _| pending.iter().any(|(known, _)| known == signature));
@@ -2061,11 +2068,17 @@ impl Wallet {
                 continue;
             }
             let mut state = SolTrackState::default();
+            let earlier_run = dapp && !self.sol.dapp_seen.contains(&signature);
             if let Some(code) = self.sol.dapp_failed.get(&signature) {
                 state.state.stop_rebroadcast = true;
                 state.state.preflight_err = Some(*code);
-            } else if dapp && !self.sol.dapp_seen.contains(&signature) {
+            } else if earlier_run {
                 state.state.stop_rebroadcast = true;
+            }
+            // 2026-12-14 (A7-12 review): bytes an earlier send may have put on the network.
+            if dapp && (earlier_run || self.sol.dapp_sent.contains(&signature)) {
+                self.sol.dapp_sent.insert(signature);
+                state.state.maybe_sent = true;
             }
             self.sol.tracking.insert(signature, state);
         }
@@ -2211,6 +2224,10 @@ impl Wallet {
             now.saturating_add(SOL_POLL_INTERVAL_MS)
         };
         state.state = result.state;
+        // 2026-12-14 (A7-12 review): kept past a rebuilt loop state (`SolUi::dapp_sent`).
+        if result.state.maybe_sent {
+            self.sol.dapp_sent.insert(result.signature);
+        }
         match result.genesis_ok {
             Some(true) => state.genesis_checked = true,
             Some(false) => state.halt = Some(SolHalt::ClusterMismatch),

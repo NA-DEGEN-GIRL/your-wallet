@@ -323,9 +323,23 @@ fn spot_to_perp_max_never_exceeds_the_balance() {
     assert!(app.hypercore.form.error.is_some(), "above the balance");
 }
 
+/// Ends every queued or shown approval as rejected (the next review may queue again).
+fn reject_all(app: &mut App) {
+    use yw_engine::testkit::WalletTestExt;
+    while !app.evm.queue.is_empty() {
+        let before = app.evm.queue.len();
+        app.wallet
+            .finish_approval(yw_engine::approval::QueueOutcome::Rejected);
+        if app.evm.queue.len() == before {
+            let _ = app.evm.queue.shutdown();
+        }
+    }
+}
+
 /// 2026-12-13 (A7-12, spec/11 §4, review F-05): every action nonce is above the last one this
 /// wallet issued, whatever the clock says, and is kept in the meta for the next run; a meta that
-/// lost it still never repeats one in this run.
+/// lost it still never repeats one in this run. (2026-12-14, A7-12 review: each review's
+/// approval is rejected before the next, which an open action refuses.)
 #[test]
 fn action_nonces_always_rise() {
     let mut app = app();
@@ -336,9 +350,72 @@ fn action_nonces_always_rise() {
         app.hc_review();
         assert_eq!(app.hypercore.last_nonce, expected);
         assert_eq!(app.meta.as_ref().unwrap().hc_last_nonce, expected);
+        reject_all(&mut app);
     }
     app.meta.as_mut().unwrap().hc_last_nonce = 0;
     form(&mut app, HcFormKind::Withdraw, OWN, "50");
     app.hc_review();
     assert_eq!(app.hypercore.last_nonce, ahead + 3);
+}
+
+/// 2026-12-14 (A7-12 review, spec/11 §5): while an action of the account waits for its
+/// approval, signature or answer, its funds may be spent already: `최대` fills nothing and the
+/// amount check refuses another review until it ends (and its answer drops the balances until
+/// the reload). Before, a second review in that time used the balances read before the first.
+#[test]
+fn an_open_action_leaves_no_balance_to_spend() {
+    let mut app = app();
+    let good = app.hypercore.balances.clone();
+    form(&mut app, HcFormKind::Withdraw, OWN, "50");
+    assert!(app.hc_can_review());
+    app.hc_review();
+    let nonce = app.hypercore.last_nonce;
+    assert!(!app.evm.queue.is_empty(), "queued for approval");
+    let refused = |app: &mut App| {
+        form(app, HcFormKind::Withdraw, OWN, "");
+        assert!(app.hc_form_available().is_none());
+        app.hc_fill_max();
+        assert_eq!(app.hypercore.form.amount_text, "");
+        form(app, HcFormKind::Withdraw, OWN, "50");
+        assert_eq!(
+            app.hypercore.form.error.as_deref(),
+            Some(text::ACTION_OPEN.get(app.settings.language))
+        );
+        assert!(!app.hc_can_review());
+    };
+    refused(&mut app);
+    // Rejected: the balances are a base again.
+    reject_all(&mut app);
+    form(&mut app, HcFormKind::Withdraw, OWN, "50");
+    assert!(app.hypercore.form.error.is_none());
+    assert!(app.hc_form_available().is_some());
+    // Approved and being signed or posted: refused again until its answer.
+    for status in [HcStatus::Signing, HcStatus::Submitting] {
+        app.hypercore.activity = vec![HcActivity {
+            network: HcNetwork::Mainnet,
+            nonce,
+            account: address(OWN),
+            kind: HcKind::Withdraw,
+            amount: "50 USDC".to_owned(),
+            to: Some(address(OWN)),
+            status,
+        }];
+        refused(&mut app);
+    }
+    app.hc_rpc_event(yw_engine::hypercore::HcEvent::Submitted {
+        network: HcNetwork::Mainnet,
+        nonce,
+        result: Ok(yw_core::hypercore::HcExchangeReply::Ok),
+    });
+    assert!(
+        app.hc_form_available().is_none(),
+        "dropped until the reload"
+    );
+    // Another account's open action leaves this one's balances alone.
+    app.hypercore.balances = good;
+    app.hypercore.activity[0].account = address(OTHER);
+    app.hypercore.activity[0].status = HcStatus::Submitting;
+    form(&mut app, HcFormKind::Withdraw, OWN, "50");
+    assert!(app.hypercore.form.error.is_none());
+    assert!(app.hc_form_available().is_some());
 }

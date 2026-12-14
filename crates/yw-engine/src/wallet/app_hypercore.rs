@@ -62,6 +62,10 @@ pub mod text {
         SELECT_ACCOUNT = "계정을 선택하세요" / "Select an account";
         LOAD_FAILED = "HyperCore 잔액을 불러오지 못했습니다 — 위의 '새로고침'을 누르세요"
             / "Could not load the HyperCore balances — press 'Refresh' above";
+        /// 2026-12-14 (A7-12 review, spec/11 §5): an action of the account is waiting for its
+        /// approval, signature or answer, so the balances are no base for another one.
+        ACTION_OPEN = "진행 중인 HyperCore 작업이 끝난 뒤 잔액을 다시 불러와 검사합니다"
+            / "The balances are checked again once the HyperCore action in progress ends";
         NO_SPOT_META = "토큰 정보(spotMeta)를 확인할 수 없습니다"
             / "The token information (spotMeta) cannot be checked";
         NOT_LINKED = "이 토큰은 HyperEVM에 연결되어 있지 않습니다"
@@ -556,8 +560,36 @@ impl Wallet {
         (*net == self.hc_network() && *owner == account).then_some(balances)
     }
 
-    /// Available units of the form's source balance and its decimals.
+    /// Whether an action of the selected account on the card network is queued or shown for
+    /// approval, being signed or posted (2026-12-14, A7-12 review, spec/11 §5): its funds may
+    /// already be spent, so the balances read before it are no base for `최대` or the amount
+    /// check until it ends (and its answer drops them, `HcEvent::Submitted`).
+    #[must_use]
+    pub(crate) fn hc_action_open(&self) -> bool {
+        let Some((account, ..)) = self.selected_account() else {
+            return false;
+        };
+        let network = self.hc_network();
+        self.evm
+            .queue
+            .find(|item| {
+                matches!(item, QueuedItem::HyperCore(hc)
+                    if hc.account == account && hc.action.network == network)
+            })
+            .is_some()
+            || self.hypercore.activity.iter().any(|row| {
+                row.network == network
+                    && row.account == account
+                    && matches!(row.status, HcStatus::Signing | HcStatus::Submitting)
+            })
+    }
+
+    /// Available units of the form's source balance and its decimals (none while an action of
+    /// the account is open, [`Self::hc_action_open`]).
     fn hc_available(&self, kind: HcFormKind, asset: HcAsset, to_perp: bool) -> Option<(U256, u8)> {
+        if self.hc_action_open() {
+            return None;
+        }
         let balances = self.hc_balances()?;
         let spot = |index: u32, decimals: u8| {
             balances
@@ -644,6 +676,9 @@ impl Wallet {
         let (sender, ..) = self
             .selected_account()
             .ok_or_else(|| err(text::SELECT_ACCOUNT))?;
+        if self.hc_action_open() {
+            return Err(err(text::ACTION_OPEN));
+        }
         if self.hc_balances().is_none() {
             return Err(if self.hypercore.loading {
                 err(text::LOADING)
@@ -1026,6 +1061,9 @@ impl Wallet {
                 self.hc_set_status(action.network, action.nonce, status);
             }
         }
+        if matches!(self.screen, Screen::HyperCore) {
+            self.hc_validate();
+        }
         self.refresh();
         true
     }
@@ -1039,6 +1077,9 @@ impl Wallet {
             self.hypercore.card_ticket = None;
         }
         self.hc_set_status(action.network, action.nonce, HcStatus::NotSignedCancelled);
+        if matches!(self.screen, Screen::HyperCore) {
+            self.hc_validate();
+        }
         true
     }
 
@@ -1055,6 +1096,10 @@ impl Wallet {
                 Field::Word(crate::wallet::app_evm::outcome_name(outcome)),
             )],
         );
+        // 2026-12-14 (A7-12 review): an action that ended unapproved frees the balances.
+        if matches!(self.screen, Screen::HyperCore) {
+            self.hc_validate();
+        }
         self.refresh();
     }
 

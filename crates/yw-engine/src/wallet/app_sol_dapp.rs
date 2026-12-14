@@ -174,11 +174,29 @@ pub fn sol_send_answer(public: &[u8; 32], tx_id: &[u8; 64]) -> Value {
 /// user that a payment failed which then landed. A preflight error after such an anomaly is no
 /// failure either.
 ///
+/// 2026-12-14 (A7-12 review, spec/07 §20.8): a round that found the transaction landed or
+/// failed on chain answers the id whatever its loop state still says (before, a record whose
+/// site had been told it failed kept its preflight error, and a later approval of the same bytes
+/// whose round found them confirmed was answered -32603); and a preflight refusal fails the
+/// answer only while no earlier send of these bytes may be on the network
+/// ([`LoopState::maybe_sent`], which a record of an earlier run and one whose earlier round was
+/// accepted carry): before, a re-send refused after an accepted first send answered -32603 for
+/// bytes that could still land.
+///
 /// [`SolUi::dapp_failed`]: crate::wallet::app_sol::SolUi::dapp_failed
+/// [`LoopState::maybe_sent`]: yw_core::sol::broadcast::LoopState::maybe_sent
 #[must_use]
 pub fn sol_round_failed(result: &TrackResult) -> bool {
-    (result.state.preflight_err.is_some() && result.state.stop_rebroadcast && !result.state.anomaly)
-        || matches!(result.outcome, Ok(Outcome::Expired))
+    match result.outcome {
+        Ok(Outcome::Expired) => true,
+        Ok(Outcome::Landed { .. } | Outcome::FailedOnChain { .. }) => false,
+        Ok(Outcome::Pending { .. }) | Err(_) => {
+            result.state.preflight_err.is_some()
+                && result.state.stop_rebroadcast
+                && !result.state.anomaly
+                && !result.state.maybe_sent
+        }
+    }
 }
 
 /// The S10 title of a journaled dApp send (spec/07 §20.9): "사이트 거래 진행 중 · origin" while
@@ -605,7 +623,7 @@ impl Wallet {
                     ),
                 ],
             );
-            self.sol_dapp_seen(summary.tx_id);
+            self.sol_dapp_seen(summary.tx_id, summary.reused);
             if unlocked && !summary.reused {
                 // Signed just now after the pre-sign genesis check.
                 self.sol
@@ -693,7 +711,18 @@ impl Wallet {
     /// spec/07 §20.8): its automatic re-sends are this run's to decide, so a record of an earlier
     /// run that this approval names again leaves its pause — unless its site was told it failed
     /// (`SolUi::dapp_failed`), whose stop stays.
-    fn sol_dapp_seen(&mut self, tx_id: [u8; 64]) {
+    ///
+    /// 2026-12-14 (A7-12 review): a `reused` record this run had not seen before is one of an
+    /// earlier run, whose sends may be on the network: its loop state says so
+    /// (`LoopState::maybe_sent`, `SolUi::dapp_sent`), so a refusal of its re-send never fails
+    /// the answer.
+    fn sol_dapp_seen(&mut self, tx_id: [u8; 64], reused: bool) {
+        if reused && self.sol.dapp_seen.insert(tx_id) {
+            self.sol.dapp_sent.insert(tx_id);
+            if let Some(state) = self.sol.tracking.get_mut(&tx_id) {
+                state.state.maybe_sent = true;
+            }
+        }
         self.sol.dapp_seen.insert(tx_id);
         if !self.sol.dapp_failed.contains_key(&tx_id)
             && let Some(state) = self.sol.tracking.get_mut(&tx_id)
@@ -818,6 +847,15 @@ mod tests {
     #[test]
     fn only_a_round_that_ends_the_sends_fails_the_answer() {
         let pending = Ok(Outcome::Pending { notice: false });
+        let stopped = LoopState {
+            preflight_err: Some(9),
+            stop_rebroadcast: true,
+            ..LoopState::default()
+        };
+        let out = LoopState {
+            maybe_sent: true,
+            ..stopped
+        };
         for (state, genesis, outcome, failed) in [
             (LoopState::default(), Some(true), pending, false),
             (LoopState::default(), None, Err(ErrorCode::Rpc002), false),
@@ -842,25 +880,14 @@ mod tests {
             (LoopState::default(), None, Ok(Outcome::Expired), true),
             (
                 LoopState {
-                    preflight_err: Some(9),
-                    stop_rebroadcast: true,
                     anomaly: true,
-                    ..LoopState::default()
+                    ..stopped
                 },
                 None,
                 pending,
                 false,
             ),
-            (
-                LoopState {
-                    preflight_err: Some(9),
-                    stop_rebroadcast: true,
-                    ..LoopState::default()
-                },
-                None,
-                pending,
-                true,
-            ),
+            (stopped, None, pending, true),
             (
                 LoopState {
                     anomaly: true,
@@ -870,6 +897,18 @@ mod tests {
                 pending,
                 false,
             ),
+            // 2026-12-14 (A7-12 review): a confirmed transaction is never a failure for its
+            // site, whatever stop its loop state still carries.
+            (stopped, None, Ok(Outcome::Landed { slot: 9 }), false),
+            (
+                stopped,
+                None,
+                Ok(Outcome::FailedOnChain { slot: 9, err: 9 }),
+                false,
+            ),
+            // A refusal after a send that may be on the network: the result is unknown.
+            (out, None, pending, false),
+            (out, None, Ok(Outcome::Expired), true),
         ] {
             assert_eq!(
                 sol_round_failed(&round(state, genesis, outcome)),
