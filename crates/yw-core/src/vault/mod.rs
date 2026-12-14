@@ -168,10 +168,11 @@ pub trait VaultStorage: Send {
     fn quarantine(&mut self, kind: FileKind, now_unix: u64) -> Result<(), StorageError>;
     /// The other copies of a sidecar (`Meta`/`Journal`) in the folder that the app keeps for
     /// restoring by hand: the set-aside `<name>.corrupt-<t>` and `<name>.prev.corrupt-<t>`
-    /// (spec/02 §6.3 E-VLT-006), and a `<name>.prev` left without a main file. A DEK rotation
-    /// re-seals the ones that open under the previous DEK (spec/02 §4.4 step 3, 2026-11-13), so
-    /// a copy restored after a password change still opens. The names are the storage's own;
-    /// the default (a storage without such copies) has none.
+    /// (spec/02 §6.3 E-VLT-006), and a `<name>.prev` left without a main file (since 2026-12-14,
+    /// A7-16 review, also the `<name>.restore.tmp` of a restore cut short, spec/02 §6.2). A DEK
+    /// rotation re-seals the ones that open under the previous DEK (spec/02 §4.4 step 3,
+    /// 2026-11-13), so a copy restored after a password change still opens. The names are the
+    /// storage's own; the default (a storage without such copies) has none.
     ///
     /// # Errors
     ///

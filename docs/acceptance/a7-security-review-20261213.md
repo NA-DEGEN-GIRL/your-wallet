@@ -48,7 +48,7 @@
 
 | 지적 | 등급 | 판정 | 이 트리에서 확인한 것 |
 |---|---|---|---|
-| F1 `restore_prev`가 바꿀 사본이 디스크에 서기 전에 본 사이드카를 옮겼다 | 중간/낮음 | **고침(이 단계)** | **A7-11–A7-14 어느 단계의 목록에도 없었고 `539076ab..HEAD`에서 고쳐지지 않았다**(이 단계가 코드에서 확인). 이제 `.prev` 바이트를 `<name>.restore.tmp`에 쓰고 폴더까지 flush한 뒤 본 파일을 옮기고 자리를 바꾼다; 열기가 끊긴 되돌리기를 마치거나(본 파일 없음) 끝나지 않은 사본을 지우며(본 파일 있음), 그 사이 새 본 파일을 만드는 커밋을 거부하고, 옮기기가 실패하면 사본을 곧 지운다([02] §6.2). 시험 `file_storage::tests::{restore_prev_writes_the_copy_before_the_main_file_moves, a_restore_cut_short_is_finished_by_the_next_open, a_copy_left_with_its_main_file_is_dropped}`. 보고서의 둘째 제안('본 파일 없음 + `.prev`를 E-VLT-006으로')은 고르지 않음: [02] §4.4 3은 본 파일 없는 `.prev`를 일부러 '없음'으로 읽고 사본으로 다시 봉인한다(비밀번호 변경의 시험이 그것을 고정) — 이제 그 상태는 되돌리기의 중단에서 생기지 않는다 |
+| F1 `restore_prev`가 바꿀 사본이 디스크에 서기 전에 본 사이드카를 옮겼다 | 중간/낮음 | **고침(이 단계)** | **A7-11–A7-14 어느 단계의 목록에도 없었고 `539076ab..HEAD`에서 고쳐지지 않았다**(이 단계가 코드에서 확인). 이제 `.prev` 바이트를 `<name>.restore.tmp`에 쓰고 폴더까지 flush한 뒤 본 파일을 옮기고 자리를 바꾼다; 열기가 끊긴 되돌리기를 마치거나(본 파일 없음) 끝나지 않은 사본을 지우며(본 파일 있음), 그 사이 새 본 파일을 만드는 커밋을 거부하고, 옮기기가 실패하면 본 파일이 아직 제자리일 때만 사본을 곧 지운다([02] §6.2). 이 단계의 검토가 찾은 구멍도 고쳤다: 첫 고침(`4091739c`)은 본 파일의 이름 바꾸기가 되고 그 뒤의 폴더 flush만 실패해도 사본을 지워 F1의 상태를 남겼다 — 이제 그때 사본을 남기고, 본 파일이 이미 없는 되돌리기는 `<name>.tmp`를 거쳐 바로 교체하며(반쯤 쓴 사본이 본 파일이 되지 않게), 본 파일 없이 기다리는 사본은 비밀번호 변경이 다시 봉인한다(`copies`). 시험 `file_storage::tests::{restore_prev_writes_the_copy_before_the_main_file_moves, a_restore_cut_short_is_finished_by_the_next_open, a_copy_left_with_its_main_file_is_dropped, a_failed_flush_after_the_main_file_moved_keeps_the_copy, a_restore_with_no_main_file_writes_through_its_tmp}`. 보고서의 둘째 제안('본 파일 없음 + `.prev`를 E-VLT-006으로')은 고르지 않음: [02] §4.4 3은 본 파일 없는 `.prev`를 일부러 '없음'으로 읽고 사본으로 다시 봉인한다(비밀번호 변경의 시험이 그것을 고정) — 이제 그 상태는 되돌리기의 중단에서 생기지 않는다 |
 | F2 EUCLEAK 펌웨어(5.7.0 미만)의 secp256k1 카드 서명에 경고가 없었다 | 낮음 | 고침 `e6959910`, `29debe24` | 고위험 규칙 `Y01`(차단 아님, 승인 창의 체크·2초 누르기), 붙이지 못하면 E-UI-001; 잠금 해제의 `LoadMeta`가 카드 기록을 meta 앞에 답한다(`hardware_before_meta`). 남음: FIPS 계열의 다른 문턱, 등록 직후의 짧은 틈(§18 132 (5), (7)(ㄱ)) |
 | F3 거짓 RPC가 무제한 ERC-20 `approve`를 NFT 승인(주의)으로 보이게 했다 | 낮음 | 고침 `b5f1dda1` | 두 읽기를 모두 판정하고 높은 쪽; 레지스트리 토큰은 E13, 토큰 읽기의 2^128 이상·최댓값은 E14. RPC가 위험 등급을 낮추지 못한다. 시험 `f3_a_lying_rpc_cannot_lower_an_unlimited_approve` |
 | F4 실제 연결이 WalletConnect 합성 출처(`.walletconnect.invalid`)를 쓸 수 있었다 | 낮음 | 고침 `333ef43c` | `BrowserOrigin::parse`가 마지막 라벨 `invalid`를 거부(소문자 라벨만, 빈 라벨 거부라 끝 점·대문자로 비켜 가지 못함); `parse_record`는 meta의 EVM grant와 합성 출처 두 곳만 부른다(이 단계가 `git grep`으로 확인). 확장·골든도 같다 |
@@ -81,7 +81,8 @@
 ## 2. 새 검토(`539076ab..HEAD`과 보고서가 깊이 보지 않은 A3–A7 면)
 
 고친 커밋의 차이(spec·docs 밖의 107개 파일)는 다음을 다시 읽었다. 열린 것은 위 F1(어느 고침 단계에도 없던 지적) 하나였고, 이
-단계에서 고쳤다.
+단계에서 고쳤다(그 고침에 남았던 실패 경로 — 본 파일이 옮겨진 뒤의 폴더 flush 실패 — 와 기다리는 사본의 DEK 회전은 이 단계의
+검토가 찾아 같은 날 고쳤다, 위 F1 줄).
 
 - **난수**(`entropy`): 실패와 고착 판정 모두 출력을 지운다; 4바이트 추출은 판정 밖이지만 OS 오류는 그대로 실패; 가드는
   지문 64비트만 두고 바이트를 두지 않는다. 대체 원천·재시도 없음.

@@ -104,9 +104,12 @@ impl<F: Files> FileStorage<F> {
     /// Ends a [`Self::restore_prev`] a crash or a failed step cut short (2026-12-14 A7-16, fable
     /// F1): with the main file there, its `<name>.restore.tmp` is an unfinished copy (the main
     /// file had not moved yet) and is removed; with no main file the copy was whole and flushed
-    /// before the main file moved aside, so it takes the main file's place. Before, a restore cut
-    /// short after the quarantine left no main file, the next unlock read that as no file, and
-    /// the fresh file's second save rotated over the good `.prev`.
+    /// before the main file moved aside, so it takes the main file's place (since the review of
+    /// the same day a `<name>.restore.tmp` is only written while the main file is there,
+    /// [`Self::restore_without_main`] writing through `<name>.tmp`, and a password change while it
+    /// waits re-seals it, [`VaultStorage::copies`]). Before, a restore cut short after the
+    /// quarantine left no main file, the next unlock read that as no file, and the fresh file's
+    /// second save rotated over the good `.prev`.
     fn finish_restore(&self, kind: FileKind) -> Result<(), StorageError> {
         let staged = with_suffix(&self.dir, kind, RESTORE_TMP);
         if !self.files.exists(&staged) {
@@ -160,7 +163,9 @@ impl<F: Files> FileStorage<F> {
     /// failed step leaves the folder with no main file and only the `.prev` (which the next unlock
     /// read as "no file", and whose fresh file's second save rotated over that `.prev`). Before,
     /// the main file moved first and the copy was written to `<name>.tmp`, an orphan the next open
-    /// removed.
+    /// removed. Since the review of the same day the copy is kept when the step that failed left
+    /// the main file moved (its rename landed, the folder flush after it failed), and a restore
+    /// with no main file at all writes through `<name>.tmp` ([`Self::restore_without_main`]).
     ///
     /// # Errors
     ///
@@ -173,7 +178,11 @@ impl<F: Files> FileStorage<F> {
         let prev = self
             .read(&with_suffix(&self.dir, kind, ".prev"), kind)?
             .ok_or(StorageError::NotFound)?;
+        let main = self.path(kind);
         let staged = with_suffix(&self.dir, kind, RESTORE_TMP);
+        if !self.files.exists(&main) {
+            return self.restore_without_main(kind, &prev);
+        }
         self.remove_if_present(&staged)?;
         self.files
             .write_new_synced(&staged, &prev)
@@ -186,17 +195,44 @@ impl<F: Files> FileStorage<F> {
         let quarantined = match quarantined {
             Ok(quarantined) => quarantined,
             Err(error) => {
-                // The main file did not move: the copy must not outlive this call, or a later
-                // fresh start (main file aside) would have the next open put it back.
-                let _ = self.files.remove_file(&staged);
+                // Only a main file still in place did not move: then the copy must not outlive
+                // this call (a later fresh start would have the next open put it back). With the
+                // main file gone (its rename landed and the folder flush after it failed, review
+                // of 2026-12-14) the whole, flushed copy stands for it and the next open puts it
+                // in place; before, it was removed there too and only the `.prev` was left.
+                if self.files.exists(&main) {
+                    let _ = self.files.remove_file(&staged);
+                }
                 return Err(error);
             }
         };
-        self.files
-            .replace(&staged, &self.path(kind))
-            .map_err(storage_error)?;
+        self.files.replace(&staged, &main).map_err(storage_error)?;
         self.files.flush_dir(&self.dir).map_err(storage_error)?;
         Ok(quarantined)
+    }
+
+    /// [`Self::restore_prev`] with no main file to move aside (2026-12-14, A7-16 review: a click
+    /// repeated after a move that failed half-way): the copy goes in place through `<name>.tmp`,
+    /// an orphan the next open removes, never through `<name>.restore.tmp`, which the next open
+    /// would put in place even half-written. A copy still waiting is removed only once the main
+    /// file is there (if that removal is cut short, the next open drops it beside its main file).
+    fn restore_without_main(
+        &mut self,
+        kind: FileKind,
+        prev: &[u8],
+    ) -> Result<Option<String>, StorageError> {
+        let tmp = with_suffix(&self.dir, kind, ".tmp");
+        self.remove_if_present(&tmp)?;
+        self.files
+            .write_new_synced(&tmp, prev)
+            .map_err(storage_error)?;
+        if let Err(error) = self.files.replace(&tmp, &self.path(kind)) {
+            let _ = self.files.remove_file(&tmp);
+            return Err(storage_error(error));
+        }
+        self.files.flush_dir(&self.dir).map_err(storage_error)?;
+        self.remove_if_present(&with_suffix(&self.dir, kind, RESTORE_TMP))?;
+        Ok(None)
     }
 
     /// Moves the main file, when there is one, aside as `<name>.corrupt-<now_unix>` (never
@@ -344,10 +380,17 @@ impl<F: Files> FileStorage<F> {
         Ok(())
     }
 
-    /// The path of a copy named by [`VaultStorage::copies`]; any other name is refused.
+    /// The path of a copy named by [`VaultStorage::copies`]; any other name is refused, and so is
+    /// `<name>.restore.tmp` while its main file is there (then it is no waiting copy).
     fn copy_path(&self, kind: FileKind, name: &str) -> Result<PathBuf, StorageError> {
         let lone_prev = format!("{}.prev", file_name(kind));
-        if kind == FileKind::Vault || !(is_set_aside(kind, name) || name == lone_prev) {
+        let waiting = format!("{}{RESTORE_TMP}", file_name(kind));
+        if kind == FileKind::Vault
+            || !(is_set_aside(kind, name) || name == lone_prev || name == waiting)
+        {
+            return Err(StorageError::NotFound);
+        }
+        if name == waiting && self.files.exists(&self.path(kind)) {
             return Err(StorageError::NotFound);
         }
         Ok(self.dir.join(name))
@@ -382,6 +425,11 @@ impl<F: Files> VaultStorage for FileStorage<F> {
     /// The set-aside `<name>.corrupt-<t>` / `<name>.prev.corrupt-<t>` files of a sidecar, and
     /// `<name>.prev` when there is no main file (2026-11-13, spec/02 §4.4 step 3). Links are left
     /// out (never followed, review L8), and so are names that are not Unicode.
+    ///
+    /// 2026-12-14 (A7-16 review): with no main file, also the `<name>.restore.tmp` a restore cut
+    /// short left (it stands for the main file until the next open puts it in place), so a
+    /// password change in the same run re-seals it too. Before, it kept the retired DEK and the
+    /// next open put a main file in place that no longer opened (E-VLT-006 again).
     fn copies(&self, kind: FileKind) -> Result<Vec<String>, StorageError> {
         if kind == FileKind::Vault {
             return Ok(Vec::new());
@@ -396,12 +444,13 @@ impl<F: Files> VaultStorage for FileStorage<F> {
             }
         }
         names.sort();
-        let prev = with_suffix(&self.dir, kind, ".prev");
-        if !self.files.exists(&self.path(kind))
-            && self.files.is_file(&prev)
-            && self.files.reject_link(&prev).is_ok()
-        {
-            names.push(format!("{}.prev", file_name(kind)));
+        if !self.files.exists(&self.path(kind)) {
+            for suffix in [".prev", RESTORE_TMP] {
+                let path = with_suffix(&self.dir, kind, suffix);
+                if self.files.is_file(&path) && self.files.reject_link(&path).is_ok() {
+                    names.push(format!("{}{suffix}", file_name(kind)));
+                }
+            }
         }
         Ok(names)
     }
@@ -497,6 +546,9 @@ mod tests {
         /// The file name whose `replace` (as its source) or `rename` (as its source) fails once
         /// (2026-12-14 A7-16: a restore cut short).
         fail_move: Option<String>,
+        /// `Some(n)`: the next `n` folder flushes pass and the one after fails once (2026-12-14,
+        /// A7-16 review: the flush right after the main file moved aside).
+        fail_flush: Option<u32>,
     }
 
     /// One in-memory folder; clones share it.
@@ -606,7 +658,17 @@ mod tests {
         }
 
         fn flush_dir(&self, dir: &Path) -> Result<(), FsError> {
-            self.with("flush_dir", &[dir], |_| Ok(()))
+            self.with("flush_dir", &[dir], |state| match state.fail_flush {
+                Some(0) => {
+                    state.fail_flush = None;
+                    Err(FsError::Os(1117))
+                }
+                Some(left) => {
+                    state.fail_flush = Some(left.saturating_sub(1));
+                    Ok(())
+                }
+                None => Ok(()),
+            })
         }
 
         fn remove_file(&self, path: &Path) -> Result<(), FsError> {
@@ -929,6 +991,7 @@ mod tests {
             files.take_log(),
             [
                 "read meta.ywm.prev",
+                "exists meta.ywm",
                 "remove meta.ywm.restore.tmp",
                 "write meta.ywm.restore.tmp",
                 "flush_dir wallet",
@@ -1035,5 +1098,125 @@ mod tests {
             files.names(),
             ["meta.ywm.corrupt-9", "meta.ywm.prev.corrupt-9"]
         );
+    }
+
+    /// 2026-12-14 (A7-16 review): the main file's rename lands and the folder flush right after it
+    /// fails. The copy stands for the moved main file: it is kept (before, it was removed and only
+    /// the `.prev` was left, the F1 state), no new main file is made over it, a password change in
+    /// that run re-seals it (it is one of the `copies`), and the next open puts it in place.
+    #[test]
+    fn a_failed_flush_after_the_main_file_moved_keeps_the_copy() {
+        let files = damaged_meta();
+        let mut storage = FileStorage::open(files.clone(), &dir()).unwrap();
+        files.take_log();
+        files.0.lock().unwrap().fail_flush = Some(1);
+        assert_eq!(
+            storage.restore_prev(FileKind::Meta, 7),
+            Err(StorageError::Io(1117))
+        );
+        assert_eq!(
+            files.take_log(),
+            [
+                "read meta.ywm.prev",
+                "exists meta.ywm",
+                "remove meta.ywm.restore.tmp",
+                "write meta.ywm.restore.tmp",
+                "flush_dir wallet",
+                "exists meta.ywm",
+                "rename meta.ywm -> meta.ywm.corrupt-7",
+                "flush_dir wallet",
+                "exists meta.ywm",
+            ]
+        );
+        assert_eq!(
+            files.names(),
+            [
+                "meta.ywm.corrupt-7",
+                "meta.ywm.prev",
+                "meta.ywm.restore.tmp"
+            ]
+        );
+        assert_eq!(
+            storage.commit(FileKind::Meta, None, &meta(5)),
+            Err(StorageError::AlreadyExists)
+        );
+        assert_eq!(
+            storage.copies(FileKind::Meta),
+            Ok(vec![
+                "meta.ywm.corrupt-7".to_owned(),
+                "meta.ywm.prev".to_owned(),
+                "meta.ywm.restore.tmp".to_owned(),
+            ])
+        );
+        assert_eq!(
+            storage.load_copy(FileKind::Meta, "meta.ywm.restore.tmp"),
+            Ok(Some(meta(1)))
+        );
+        let mut resealed = meta(1);
+        resealed.push(0xAA);
+        storage
+            .replace_copy(FileKind::Meta, "meta.ywm.restore.tmp", &resealed)
+            .unwrap();
+        drop(storage);
+
+        let mut reopened = FileStorage::open(files.clone(), &dir()).unwrap();
+        assert_eq!(reopened.load(FileKind::Meta), Ok(Some(resealed.clone())));
+        assert_eq!(
+            files.names(),
+            ["meta.ywm", "meta.ywm.corrupt-7", "meta.ywm.prev"]
+        );
+        // With its main file there a copy of that name is no waiting copy: never listed or written.
+        files.put(
+            &dir().join("meta.ywm.restore.tmp"),
+            Entry::File(b"half".to_vec()),
+        );
+        assert_eq!(
+            reopened.copies(FileKind::Meta),
+            Ok(vec!["meta.ywm.corrupt-7".to_owned()])
+        );
+        assert_eq!(
+            reopened.replace_copy(FileKind::Meta, "meta.ywm.restore.tmp", &meta(1)),
+            Err(StorageError::NotFound)
+        );
+        assert_eq!(reopened.load(FileKind::Meta), Ok(Some(resealed)));
+    }
+
+    /// 2026-12-14 (A7-16 review): with no main file to move aside the copy goes in place through
+    /// `<name>.tmp` (an orphan the next open removes), never through `<name>.restore.tmp`, which
+    /// the next open would put in place even half-written; a copy still waiting is removed only
+    /// after the main file is there.
+    #[test]
+    fn a_restore_with_no_main_file_writes_through_its_tmp() {
+        let files = MemFiles::default();
+        files.put(&dir().join("meta.ywm.prev"), Entry::File(meta(1)));
+        let mut storage = FileStorage::open(files.clone(), &dir()).unwrap();
+        files.0.lock().unwrap().fail_move = Some("meta.ywm.tmp".to_owned());
+        assert_eq!(
+            storage.restore_prev(FileKind::Meta, 7),
+            Err(StorageError::Io(5))
+        );
+        assert_eq!(
+            files.names(),
+            ["meta.ywm.prev"],
+            "nothing half-written left"
+        );
+
+        files.put(&dir().join("meta.ywm.restore.tmp"), Entry::File(meta(1)));
+        files.take_log();
+        assert_eq!(storage.restore_prev(FileKind::Meta, 8), Ok(None));
+        assert_eq!(
+            files.take_log(),
+            [
+                "read meta.ywm.prev",
+                "exists meta.ywm",
+                "remove meta.ywm.tmp",
+                "write meta.ywm.tmp",
+                "replace meta.ywm.tmp -> meta.ywm",
+                "flush_dir wallet",
+                "remove meta.ywm.restore.tmp",
+            ]
+        );
+        assert_eq!(files.names(), ["meta.ywm", "meta.ywm.prev"]);
+        assert_eq!(storage.load(FileKind::Meta), Ok(Some(meta(1))));
     }
 }
