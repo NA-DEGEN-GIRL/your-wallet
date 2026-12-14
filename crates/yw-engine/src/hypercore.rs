@@ -257,6 +257,34 @@ pub fn api_units(text: &str, decimals: u8) -> Option<U256> {
     parse_units(&normalized, decimals).ok()
 }
 
+/// Smallest units at `decimals` of `total − hold` (two API decimals of one spot balance), what
+/// may leave it: the difference is taken at the texts' own precision and truncated once, never
+/// rounded up, and is zero when `hold` is not below `total` (spec/11 §5).
+///
+/// 2026-12-13 (A7-12, review F06): before, each text was truncated to `decimals` first and then
+/// subtracted, so a hold with digits past `decimals` was cut and the result could exceed the
+/// balance (`10.00000000 − 0.00000125` at 6 decimals gave `9.999999`, not `9.999998`). `None`
+/// (nothing may leave) when either text does not read or needs more than 19 digits past
+/// `decimals`; before, an unreadable hold counted as zero.
+#[must_use]
+pub fn api_available(total: &str, hold: &str, decimals: u8) -> Option<U256> {
+    let digits = |text: &str| {
+        text.split_once('.')
+            .map_or(0, |(_, fraction)| fraction.len())
+    };
+    let extra = digits(total)
+        .max(digits(hold))
+        .saturating_sub(usize::from(decimals));
+    let extra = u32::try_from(extra).ok().filter(|extra| *extra <= 19)?;
+    let native = decimals.checked_add(u8::try_from(extra).ok()?)?;
+    let total = api_units(total, native)?;
+    let hold = api_units(hold, native)?;
+    let left = total.checked_sub(hold).unwrap_or(U256::ZERO);
+    let scale = core::num::NonZeroU64::new(10_u64.checked_pow(extra)?)?;
+    let (units, _) = left.div_rem_u64(scale);
+    Some(units)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -361,5 +389,31 @@ mod tests {
         assert_eq!(units("0.0", 18).as_deref(), Some("0"));
         assert_eq!(units("-1.5", 6).as_deref(), Some("0"));
         assert_eq!(units("abc", 6), None);
+    }
+
+    /// 2026-12-13 (A7-12, review F06): `total − hold` at the texts' precision, cut once: never
+    /// above the balance; a hold at or above the total leaves zero; an unreadable text leaves
+    /// nothing to spend.
+    #[test]
+    fn api_available_never_rounds_up() {
+        let left = |total: &str, hold: &str, decimals: u8| {
+            super::api_available(total, hold, decimals).map(|v| v.to_string())
+        };
+        assert_eq!(
+            left("10.00000000", "0.00000125", 6).as_deref(),
+            Some("9999998")
+        );
+        assert_eq!(left("10.0", "0.0", 6).as_deref(), Some("10000000"));
+        assert_eq!(left("1.23456789", "0.0", 8).as_deref(), Some("123456789"));
+        assert_eq!(left("1.5", "2", 6).as_deref(), Some("0"));
+        assert_eq!(left("1.5", "-0.5", 6).as_deref(), Some("1500000"));
+        assert_eq!(left("1.5", "abc", 6), None);
+        assert_eq!(left("abc", "0", 6), None);
+        let long = format!("1.{}", "0".repeat(30));
+        assert_eq!(
+            left(&long, "0", 6),
+            None,
+            "more than 19 digits past the action's"
+        );
     }
 }

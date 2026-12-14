@@ -439,3 +439,102 @@ fn the_zcash_tab_without_an_rpc_address_does_not_redraw_on_every_tick() {
     });
     assert!(renders(&mut wallet) >= 1, "the refresh press lays out");
 }
+
+/// 2026-12-13 (A7-12, spec/12 §10.1, review F04): signed bytes go to the node only on the
+/// answer of their own `Disclose` commit (`ZecKeyOutcome::Journal`). Another committed answer
+/// about the same record (`Applied`, an `Expired` one included) never sends them, a record that
+/// ended drops the waiting send, and a failed commit drops it too (before, it stayed, and any
+/// later answer about the txid released it).
+#[test]
+fn a_zcash_send_goes_only_on_its_own_disclose_answer() {
+    use yw_core::journal::zec::ZecTxState;
+    use yw_engine::testkit::WalletTestExt as _;
+    use yw_engine::workers::journal::zec::{ZecKeyOutcome, ZecSignedSummary};
+    use yw_engine::workers::rpc::RpcJob;
+    let clock = Arc::new(TestClock(AtomicU64::new(1_000_000)));
+    let mut settings = Settings::default();
+    settings.zcash.enabled = true;
+    settings.zcash.network = ZecNetwork::Testnet;
+    let mut apikeys = ApiKeys::default();
+    apikeys.set_rpc(
+        yw_engine::network::NetworkId::Zcash(ZecNetwork::Testnet),
+        &yw_platform::http::HttpsUrl::parse("https://zec.example.test/").unwrap(),
+    );
+    let mut wallet = Wallet::new(
+        Box::new(NoFiles),
+        Services {
+            llm: Arc::new(|_endpoint| None),
+            walletconnect: None,
+            ua_platform: "test",
+            seen_all: false,
+            biometrics: false,
+            session_localhost: false,
+            in_app_browser: false,
+            card_tap: false,
+            card_nfc: None,
+            loopback_ai: true,
+        },
+        true,
+        settings,
+        apikeys,
+        clock,
+        1_000_000,
+    );
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    let (rpc, jobs) = std::sync::mpsc::channel();
+    wallet.set_rpc_tx(rpc);
+    let sends = |jobs: &std::sync::mpsc::Receiver<RpcJob>| {
+        jobs.try_iter()
+            .filter(|job| matches!(job, RpcJob::Zec(_)))
+            .count()
+    };
+    let signed = |wallet: &mut Wallet, txid: u8| {
+        wallet.zec_key_outcome(ZecKeyOutcome::Signed(Ok(ZecSignedSummary {
+            network: ZecNetwork::Testnet,
+            raw: vec![0x05, 0x00],
+            txid: [txid; 32],
+        })));
+    };
+    // The record expired before its mark was committed: nothing goes, then or later.
+    signed(&mut wallet, 0x44);
+    wallet.zec_key_outcome(ZecKeyOutcome::Applied {
+        txid: [0x44; 32],
+        state: Some(ZecTxState::Expired),
+    });
+    wallet.zec_key_outcome(ZecKeyOutcome::Journal {
+        txid: [0x44; 32],
+        state: None,
+    });
+    assert_eq!(sends(&jobs), 0, "an ended record's bytes never go");
+    // Another transition of a waiting send's record, or another record's mark: no send.
+    signed(&mut wallet, 0x55);
+    wallet.zec_key_outcome(ZecKeyOutcome::Applied {
+        txid: [0x55; 32],
+        state: Some(ZecTxState::Signed),
+    });
+    wallet.zec_key_outcome(ZecKeyOutcome::Journal {
+        txid: [0x66; 32],
+        state: Some(ZecTxState::Signed),
+    });
+    assert_eq!(sends(&jobs), 0);
+    // A failed commit drops the waiting send.
+    wallet.zec_key_outcome(ZecKeyOutcome::JournalFailed { txid: [0x55; 32] });
+    wallet.zec_key_outcome(ZecKeyOutcome::Journal {
+        txid: [0x55; 32],
+        state: Some(ZecTxState::Signed),
+    });
+    assert_eq!(sends(&jobs), 0, "a failed mark sends nothing");
+    // Its own committed mark: sent once.
+    signed(&mut wallet, 0x77);
+    wallet.zec_key_outcome(ZecKeyOutcome::Journal {
+        txid: [0x77; 32],
+        state: Some(ZecTxState::Signed),
+    });
+    wallet.zec_key_outcome(ZecKeyOutcome::Journal {
+        txid: [0x77; 32],
+        state: None,
+    });
+    assert_eq!(sends(&jobs), 1);
+}

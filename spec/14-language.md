@@ -3827,6 +3827,7 @@
 | NO_RPC_WORKER | RPC 작업자를 사용할 수 없습니다 | The RPC worker is not available |
 | SELECT_ACCOUNT | 계정을 선택하세요 | Select an account |
 | LOAD_FAILED | HyperCore 잔액을 불러오지 못했습니다 — 위의 '새로고침'을 누르세요 | Could not load the HyperCore balances — press 'Refresh' above |
+| ACTION_OPEN | 진행 중인 HyperCore 작업이 끝난 뒤 잔액을 다시 불러와 검사합니다 | The balances are checked again once the HyperCore action in progress ends |
 | NO_SPOT_META | 토큰 정보(spotMeta)를 확인할 수 없습니다 | The token information (spotMeta) cannot be checked |
 | NOT_LINKED | 이 토큰은 HyperEVM에 연결되어 있지 않습니다 | This token is not linked to HyperEVM |
 | PICK_TOKEN | HyperEVM으로 옮길 토큰을 고르세요 | Choose the token to move to HyperEVM |
@@ -4006,6 +4007,7 @@
 | STATUS_PROCESSING | 처리 중 (confirmed 대기) | Processing (waiting for confirmed) |
 | STATUS_CONFIRMING | 전송 확인 중 | Confirming the send |
 | STATUS_RESEND_STOPPED | 재전송 중지: {0} | resending stopped: {0} |
+| STATUS_RESEND_PAUSED | 자동 재전송 멈춤: 이전 실행에서 서명한 사이트 거래 | automatic resending paused: a site transaction signed in an earlier run |
 | STATUS_ANOMALY | RPC가 다른 서명을 반환함(RpcAnomaly) | the RPC returned another signature (RpcAnomaly) |
 | STATUS_QUERY_FAILED | 조회 실패 {0} | lookup failed {0} |
 | STATUS_LANDED | 성공 | Succeeded |

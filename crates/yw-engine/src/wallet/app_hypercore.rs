@@ -29,7 +29,7 @@ use crate::cmd::Row;
 use crate::events::{KeyJob, MessageSignFailure, MessageSigned, SignTicket};
 use crate::flow::evm::form::{AddressNote, check_recipient};
 use crate::form::EditField;
-use crate::hypercore::{HcBalances, HcEndpoint, HcEvent, HcRpcJob, api_units};
+use crate::hypercore::{HcBalances, HcEndpoint, HcEvent, HcRpcJob, api_available, api_units};
 use crate::logging::{self, Field};
 use crate::wallet::app_evm::{QueuedItem, SendAsset};
 use crate::wallet::{AppMode, Screen, Wallet};
@@ -62,6 +62,10 @@ pub mod text {
         SELECT_ACCOUNT = "계정을 선택하세요" / "Select an account";
         LOAD_FAILED = "HyperCore 잔액을 불러오지 못했습니다 — 위의 '새로고침'을 누르세요"
             / "Could not load the HyperCore balances — press 'Refresh' above";
+        /// 2026-12-14 (A7-12 review, spec/11 §5): an action of the account is waiting for its
+        /// approval, signature or answer, so the balances are no base for another one.
+        ACTION_OPEN = "진행 중인 HyperCore 작업이 끝난 뒤 잔액을 다시 불러와 검사합니다"
+            / "The balances are checked again once the HyperCore action in progress ends";
         NO_SPOT_META = "토큰 정보(spotMeta)를 확인할 수 없습니다"
             / "The token information (spotMeta) cannot be checked";
         NOT_LINKED = "이 토큰은 HyperEVM에 연결되어 있지 않습니다"
@@ -255,6 +259,10 @@ pub struct HcUi {
     pub settings_message: Option<String>,
     /// The S10 card was unfolded with `펼치기 ▸` (this run only, 2026-11-10).
     pub unfolded: bool,
+    /// The last action nonce this run issued (2026-12-13 A7-12, spec/11 §4, review F-05), with
+    /// the meta's [`crate::meta::Meta::hc_last_nonce`] the floor of the next: kept by the lock,
+    /// so a session without a written meta (the alternate passphrase's) never repeats one either.
+    pub last_nonce: u64,
 }
 
 impl HcUi {
@@ -436,7 +444,14 @@ impl Wallet {
                             self.hypercore.error = None;
                         }
                     }
-                    Err(text) => self.hypercore.error = Some(text),
+                    // 2026-12-13 (A7-12, spec/11 §5, review F05): a failed refresh drops the
+                    // balances, so `최대` and the amount check use none until a load succeeds
+                    // (before, the last good answer stayed under the error band and could fill
+                    // `최대` and pass the check after it had changed).
+                    Err(text) => {
+                        self.hypercore.balances = None;
+                        self.hypercore.error = Some(text);
+                    }
                 }
                 if matches!(self.screen, Screen::HyperCore) {
                     self.hc_validate();
@@ -456,7 +471,13 @@ impl Wallet {
                     Err(text) => HcStatus::Unknown(text),
                 };
                 self.hc_set_status(network, nonce, status);
+                // 2026-12-13 (A7-12, review F05): the balances before an action that may have
+                // moved funds are no base for the next one: dropped until the reload answers.
+                self.hypercore.balances = None;
                 self.hc_refresh();
+                if matches!(self.screen, Screen::HyperCore) {
+                    self.hc_validate();
+                }
                 self.refresh();
             }
         }
@@ -539,19 +560,46 @@ impl Wallet {
         (*net == self.hc_network() && *owner == account).then_some(balances)
     }
 
-    /// Available units of the form's source balance and its decimals.
+    /// Whether an action of the selected account on the card network is queued or shown for
+    /// approval, being signed or posted (2026-12-14, A7-12 review, spec/11 §5): its funds may
+    /// already be spent, so the balances read before it are no base for `최대` or the amount
+    /// check until it ends (and its answer drops them, `HcEvent::Submitted`).
+    #[must_use]
+    pub(crate) fn hc_action_open(&self) -> bool {
+        let Some((account, ..)) = self.selected_account() else {
+            return false;
+        };
+        let network = self.hc_network();
+        self.evm
+            .queue
+            .find(|item| {
+                matches!(item, QueuedItem::HyperCore(hc)
+                    if hc.account == account && hc.action.network == network)
+            })
+            .is_some()
+            || self.hypercore.activity.iter().any(|row| {
+                row.network == network
+                    && row.account == account
+                    && matches!(row.status, HcStatus::Signing | HcStatus::Submitting)
+            })
+    }
+
+    /// Available units of the form's source balance and its decimals (none while an action of
+    /// the account is open, [`Self::hc_action_open`]).
     fn hc_available(&self, kind: HcFormKind, asset: HcAsset, to_perp: bool) -> Option<(U256, u8)> {
+        if self.hc_action_open() {
+            return None;
+        }
         let balances = self.hc_balances()?;
         let spot = |index: u32, decimals: u8| {
             balances
                 .spot
                 .iter()
                 .find(|balance| balance.token == index)
-                .and_then(|balance| {
-                    let total = api_units(&balance.total, decimals)?;
-                    let hold = api_units(&balance.hold, decimals).unwrap_or(U256::ZERO);
-                    Some(total.checked_sub(hold).unwrap_or(U256::ZERO))
-                })
+                // 2026-12-13 (A7-12, review F06): `total − hold` at the texts' own precision,
+                // then truncated once (before, each was cut to `decimals` first, which could
+                // round the result up; and an unreadable hold counted as none).
+                .and_then(|balance| api_available(&balance.total, &balance.hold, decimals))
                 .unwrap_or(U256::ZERO)
         };
         let perp = || api_units(&balances.perp.withdrawable, USD_DECIMALS);
@@ -628,6 +676,9 @@ impl Wallet {
         let (sender, ..) = self
             .selected_account()
             .ok_or_else(|| err(text::SELECT_ACCOUNT))?;
+        if self.hc_action_open() {
+            return Err(err(text::ACTION_OPEN));
+        }
         if self.hc_balances().is_none() {
             return Err(if self.hypercore.loading {
                 err(text::LOADING)
@@ -822,7 +873,22 @@ impl Wallet {
             && self.evm_selected_card_gate().is_none()
     }
 
-    /// `검토`: queue the approval (the nonce is the current wall-clock ms).
+    /// The next action nonce (spec/11 §4): the wall-clock ms, but always above the last one this
+    /// wallet issued (this run's, or the meta's from an earlier run). 2026-12-13 (A7-12, review
+    /// F-05): before, the wall clock alone, so a clock set back (or two reviews in one ms) could
+    /// sign one nonce twice and the activity row of the first take the second's answer.
+    #[must_use]
+    pub(crate) fn hc_next_nonce(&self) -> u64 {
+        let last = self
+            .meta
+            .as_ref()
+            .map_or(0, |meta| meta.hc_last_nonce)
+            .max(self.hypercore.last_nonce);
+        self.clock.now_unix_ms().max(last.saturating_add(1))
+    }
+
+    /// `검토`: queue the approval (the nonce is [`Self::hc_next_nonce`], 2026-12-13; before, the
+    /// current wall-clock ms).
     pub fn hc_review(&mut self) {
         self.hc_validate();
         if !self.hc_can_review() {
@@ -835,12 +901,19 @@ impl Wallet {
         let Some((account, signer, _)) = self.selected_account() else {
             return;
         };
-        let action = HcAction::new(self.hc_network(), self.clock.now_unix_ms(), payload);
+        let nonce = self.hc_next_nonce();
+        let action = HcAction::new(self.hc_network(), nonce, payload);
         if action.validate().is_err() {
             self.hypercore.form.error =
                 Some(text::BAD_ACTION.get(self.settings.language).to_owned());
             self.refresh();
             return;
+        }
+        // The nonce is spent now, approved or not: the next one is above it.
+        self.hypercore.last_nonce = nonce;
+        if let Some(meta) = self.meta.as_mut() {
+            meta.hc_last_nonce = nonce;
+            self.save_meta();
         }
         let item = HcApprovalItem {
             action,
@@ -988,6 +1061,9 @@ impl Wallet {
                 self.hc_set_status(action.network, action.nonce, status);
             }
         }
+        if matches!(self.screen, Screen::HyperCore) {
+            self.hc_validate();
+        }
         self.refresh();
         true
     }
@@ -1001,6 +1077,9 @@ impl Wallet {
             self.hypercore.card_ticket = None;
         }
         self.hc_set_status(action.network, action.nonce, HcStatus::NotSignedCancelled);
+        if matches!(self.screen, Screen::HyperCore) {
+            self.hc_validate();
+        }
         true
     }
 
@@ -1017,6 +1096,10 @@ impl Wallet {
                 Field::Word(crate::wallet::app_evm::outcome_name(outcome)),
             )],
         );
+        // 2026-12-14 (A7-12 review): an action that ended unapproved frees the balances.
+        if matches!(self.screen, Screen::HyperCore) {
+            self.hc_validate();
+        }
         self.refresh();
     }
 

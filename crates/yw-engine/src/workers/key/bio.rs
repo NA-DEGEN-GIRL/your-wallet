@@ -498,6 +498,10 @@ pub enum BioOutcome {
     ConfirmSet(Result<bool, BioRefusal>),
     /// `yw.confirm.v1` was deleted (`false`: it could not be).
     ConfirmDeleted(bool),
+    /// A password change failed after fingerprint unlock went first (its file and key deleted,
+    /// or a delete that failed and refused the change): fingerprint unlock is off (2026-12-13
+    /// A7-12, spec/15 §6.3, review F07). A change that succeeded says so in its own outcome.
+    DroppedForPassword,
 }
 
 /// What the worker holds while a prompt is up.
@@ -1876,11 +1880,34 @@ mod tests {
                 new: bytes("another bio test password"),
             })
         };
+        // 2026-12-13 (A7-12, review F07): and says fingerprint unlock is off (fail closed:
+        // the delete may have taken part of it).
         assert!(matches!(
             change(&mut worker).as_slice(),
-            [KeyOutcome::PasswordChanged(Err(VaultError::Storage(_)))]
+            [
+                KeyOutcome::PasswordChanged(Err(VaultError::Storage(_))),
+                KeyOutcome::Bio(BioOutcome::DroppedForPassword)
+            ]
         ));
         fake.with(|state| state.delete_fails = false);
+        // A wrong current password: the file and the key went first, and the answer says so
+        // (before, only the change's failure, so the meta still said on).
+        let wrong = worker.handle(KeyJob::ChangePassword {
+            old: bytes("wrong password!!"),
+            new: bytes("another bio test password"),
+        });
+        assert!(matches!(
+            wrong.as_slice(),
+            [
+                KeyOutcome::PasswordChanged(Err(VaultError::UnlockFailed)),
+                KeyOutcome::Bio(BioOutcome::DroppedForPassword)
+            ]
+        ));
+        assert!(fake.with(|state| state.file.is_none() && state.key.is_none()));
+        assert_eq!(
+            arm(&mut worker, &fake, KeyLevel::Tee),
+            BioOutcome::Enabled(Ok(()))
+        );
         assert!(matches!(
             change(&mut worker).as_slice(),
             [KeyOutcome::PasswordChanged(Ok(_))]

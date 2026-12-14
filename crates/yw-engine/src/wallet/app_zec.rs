@@ -1148,39 +1148,20 @@ impl Wallet {
                     );
                 }
             },
-            ZecKeyOutcome::Journal { txid, state } => {
-                // Only after the `Disclose` commit (or a record disclosed already) is the
-                // transaction handed to the node (spec/12 §10.1).
-                if self
-                    .zec
-                    .pending_send
-                    .as_ref()
-                    .is_some_and(|pending| pending.txid == txid)
-                    && let Some(pending) = self.zec.pending_send.take()
-                {
-                    self.zec_send(pending.network, pending.raw, pending.txid);
-                }
-                if matches!(
-                    state,
-                    Some(
-                        ZecTxState::Confirmed
-                            | ZecTxState::Expired
-                            | ZecTxState::Discarded
-                            | ZecTxState::InputsSpent
-                    )
-                ) {
-                    self.zec.busy = false;
-                }
-            }
+            ZecKeyOutcome::Journal { txid, state } => self.zec_journal_answer(txid, state, true),
+            ZecKeyOutcome::Applied { txid, state } => self.zec_journal_answer(txid, state, false),
             ZecKeyOutcome::JournalFailed { txid } => {
-                // The disclose mark did not reach the disk: nothing is sent. `pending_send`
-                // stays; the next refresh marks the record again and sends after that commit.
+                // The disclose mark did not reach the disk: nothing is sent, and the waiting send
+                // goes (2026-12-13 A7-12, review F04; before, it stayed and any later answer
+                // about `txid` released it). The next refresh finds the record not disclosed,
+                // asks for the mark again and sends only after that commit.
                 if self
                     .zec
                     .pending_send
                     .as_ref()
                     .is_some_and(|pending| pending.txid == txid)
                 {
+                    self.zec.pending_send = None;
                     self.zec.send_info = None;
                     self.zec.send_error =
                         Some(text::JOURNAL_FAILED.get(self.settings.language).to_owned());
@@ -1188,6 +1169,41 @@ impl Wallet {
             }
         }
         self.refresh();
+    }
+
+    /// A committed journal answer about `txid` (`disclosed`: [`ZecKeyOutcome::Journal`], its own
+    /// `Disclose` on disk for a record that may still confirm; otherwise
+    /// [`ZecKeyOutcome::Applied`]).
+    fn zec_journal_answer(&mut self, txid: [u8; 32], state: Option<ZecTxState>, disclosed: bool) {
+        let terminal = matches!(
+            state,
+            Some(
+                ZecTxState::Confirmed
+                    | ZecTxState::Expired
+                    | ZecTxState::Discarded
+                    | ZecTxState::InputsSpent
+            )
+        );
+        let ours = self
+            .zec
+            .pending_send
+            .as_ref()
+            .is_some_and(|pending| pending.txid == txid);
+        // Only the answer of its own `Disclose` commit hands the transaction to the node (spec/12
+        // §10.1). 2026-12-13 (A7-12, review F04): before, any committed answer about `txid` did —
+        // an `Expired` of the same record included — so bytes whose mark never reached the disk
+        // could go out. A record that ended drops the waiting send (a refresh makes a new one
+        // when a record still needs it).
+        if ours && disclosed {
+            if let Some(pending) = self.zec.pending_send.take() {
+                self.zec_send(pending.network, pending.raw, pending.txid);
+            }
+        } else if ours && terminal {
+            self.zec.pending_send = None;
+        }
+        if terminal {
+            self.zec.busy = false;
+        }
     }
 
     fn zec_send(&mut self, network: ZecNetwork, raw: Vec<u8>, txid: [u8; 32]) {

@@ -376,6 +376,15 @@ impl Wallet {
             BioOutcome::ConfirmPrompting { .. } => {}
             BioOutcome::Confirm { id, end } => self.on_confirm_end(id, end),
             BioOutcome::ConfirmSet(result) => self.on_confirm_set(result, now),
+            // 2026-12-13 (A7-12, spec/15 §6.3, review F07): a failed password change took the
+            // file and key too, so the meta and the screen follow, as after a change that
+            // succeeded; the lock screen asks again what it can offer.
+            BioOutcome::DroppedForPassword => {
+                self.bio_password_changed();
+                self.save_meta();
+                self.bio_ask();
+                self.refresh();
+            }
             BioOutcome::ConfirmDeleted(deleted) => {
                 if !deleted {
                     self.info = Some(text::CONFIRM_DELETE_FAILED.get(lang).to_owned());

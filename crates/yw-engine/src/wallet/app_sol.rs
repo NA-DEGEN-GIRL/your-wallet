@@ -6,7 +6,7 @@
 //! to `yw-key`.
 
 use core::fmt::Write as _;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use yw_core::approval::Approved;
 use yw_core::bip32::path::AccountIndex;
@@ -204,6 +204,9 @@ pub mod text {
         STATUS_PROCESSING = "처리 중 (confirmed 대기)" / "Processing (waiting for confirmed)";
         STATUS_CONFIRMING = "전송 확인 중" / "Confirming the send";
         STATUS_RESEND_STOPPED(1) = "재전송 중지: {0}" / "resending stopped: {0}";
+        /// 2026-12-13 (A7-12, spec/07 §20.8): a site's send of an earlier run is not re-sent.
+        STATUS_RESEND_PAUSED = "자동 재전송 멈춤: 이전 실행에서 서명한 사이트 거래"
+            / "automatic resending paused: a site transaction signed in an earlier run";
         STATUS_ANOMALY = "RPC가 다른 서명을 반환함(RpcAnomaly)"
             / "the RPC returned another signature (RpcAnomaly)";
         STATUS_QUERY_FAILED(1) = "조회 실패 {0}" / "lookup failed {0}";
@@ -516,6 +519,23 @@ pub struct SolUi {
     pub dapp_presign: crate::wallet::app_sol_dapp::PresignMap,
     /// Broadcast loop per signature.
     pub tracking: HashMap<[u8; 64], SolTrackState>,
+    /// dApp sends whose site was told -32603 `BroadcastFailed` after a deterministic preflight
+    /// error, with that error's code (2026-12-13 A7-12, spec/07 §20.8, review F03): their
+    /// automatic re-sends stay stopped for the rest of this run — across locks, unlocks and URL
+    /// changes, which rebuild [`Self::tracking`] — so a failure answer never coexists with a
+    /// re-send. Kept by the lock (no secret: transaction ids only).
+    pub dapp_failed: HashMap<[u8; 64], u16>,
+    /// dApp records signed in this run (2026-12-13 A7-12; also one approved again in this run):
+    /// a `Pending` dApp record not here is one of an earlier run, whose site may have been told
+    /// it failed, so it is tracked without automatic re-sends ([`text::STATUS_RESEND_PAUSED`]).
+    /// Kept by the lock.
+    pub dapp_seen: HashSet<[u8; 64]>,
+    /// Records whose bytes may be on the network from a send before this loop state
+    /// (2026-12-14 A7-12 review, spec/07 §20.8): a round's [`LoopState::maybe_sent`], and every
+    /// dApp record of an earlier run; a loop state rebuilt from the journal (lock, URL change)
+    /// starts with it, so a later preflight refusal never answers -32603 for bytes an earlier
+    /// send may still land. Kept by the lock.
+    pub dapp_sent: HashSet<[u8; 64]>,
     /// Last sent transfer.
     pub sent: Option<(SolCluster, [u8; 64])>,
     /// The inputs and sender of the last sent transfer, for "다시 보내기" after `Expired` /
@@ -2016,18 +2036,51 @@ impl Wallet {
     // ----- broadcast loop -------------------------------------------------------------------
 
     /// Starts tracking every `Pending` record of the journal (after unlock / journal change).
+    ///
+    /// 2026-12-13 (A7-12, spec/07 §20.8, review F03): a dApp record whose site was told it
+    /// failed ([`SolUi::dapp_failed`]) starts with its re-sends stopped and its preflight error,
+    /// and a dApp record of an earlier run ([`SolUi::dapp_seen`]) without automatic re-sends
+    /// (only the status, height and history lookups, so its end is still found). Before, every
+    /// resumed record was sent again before its first status lookup.
     pub fn sol_schedule_tracking(&mut self) {
-        let pending: Vec<[u8; 64]> = self
-            .sol_records()
+        let records = self.sol_records();
+        let pending: Vec<([u8; 64], bool)> = records
             .iter()
             .filter(|record| record.state == SolTxState::Pending)
-            .map(SolRecord::signature)
+            .map(|record| (record.signature(), record.dapp.is_some()))
             .collect();
+        // A record that ended leaves the run's lists (they only grow with this run's sends).
+        let ended = |signature: &[u8; 64]| {
+            records.iter().any(|record| {
+                record.signature() == *signature && record.state != SolTxState::Pending
+            })
+        };
+        self.sol
+            .dapp_failed
+            .retain(|signature, _| !ended(signature));
+        self.sol.dapp_seen.retain(|signature| !ended(signature));
+        self.sol.dapp_sent.retain(|signature| !ended(signature));
         self.sol
             .tracking
-            .retain(|signature, _| pending.contains(signature));
-        for signature in pending {
-            self.sol.tracking.entry(signature).or_default();
+            .retain(|signature, _| pending.iter().any(|(known, _)| known == signature));
+        for (signature, dapp) in pending {
+            if self.sol.tracking.contains_key(&signature) {
+                continue;
+            }
+            let mut state = SolTrackState::default();
+            let earlier_run = dapp && !self.sol.dapp_seen.contains(&signature);
+            if let Some(code) = self.sol.dapp_failed.get(&signature) {
+                state.state.stop_rebroadcast = true;
+                state.state.preflight_err = Some(*code);
+            } else if earlier_run {
+                state.state.stop_rebroadcast = true;
+            }
+            // 2026-12-14 (A7-12 review): bytes an earlier send may have put on the network.
+            if dapp && (earlier_run || self.sol.dapp_sent.contains(&signature)) {
+                self.sol.dapp_sent.insert(signature);
+                state.state.maybe_sent = true;
+            }
+            self.sol.tracking.insert(signature, state);
         }
     }
 
@@ -2171,6 +2224,10 @@ impl Wallet {
             now.saturating_add(SOL_POLL_INTERVAL_MS)
         };
         state.state = result.state;
+        // 2026-12-14 (A7-12 review): kept past a rebuilt loop state (`SolUi::dapp_sent`).
+        if result.state.maybe_sent {
+            self.sol.dapp_sent.insert(result.signature);
+        }
         match result.genesis_ok {
             Some(true) => state.genesis_checked = true,
             Some(false) => state.halt = Some(SolHalt::ClusterMismatch),
@@ -2240,6 +2297,8 @@ impl Wallet {
                             " — {}",
                             text::STATUS_RESEND_STOPPED.fill(lang, [reason])
                         );
+                    } else if state.state.stop_rebroadcast {
+                        let _ = write!(out, " — {}", text::STATUS_RESEND_PAUSED.get(lang));
                     }
                     if state.state.anomaly {
                         let _ = write!(out, " — {}", text::STATUS_ANOMALY.get(lang));

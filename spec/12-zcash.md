@@ -198,7 +198,7 @@ v5(ZIP 225), 일반 부분만. 모든 정수는 little-endian:
 1. [검토] → 새로고침(§2.1 연결 검사, UTXO, 추적)을 다시 한 결과로 계획한다.
 2. 받는 주소 파싱 → 금액 → `tx_consensus` → `plan_send` → 승인 대기열.
 3. 승인 → `consume` → key worker: 저널 검사(§12.2: 손상 ZEC 기록 없음, 이 계정의 확정될 수 있는 기록 없음, 공간) → 서명(§8) → **서명 후 검증**(§10.2) → `Signed` 기록 커밋. 쓰기에 실패하면 서명을 버린다(디스크에 실제로 써졌는지 다시 읽어 확인).
-4. UI: `Disclose`(공개 표시) 커밋 → 그 뒤에만 `sendrawtransaction`. 커밋에 실패하면(`ZecKeyOutcome::JournalFailed`) 보내지 않고 "거래 기록을 저장하지 못해 아직 보내지 않았습니다 …" / "The transaction record could not be saved, so it was not sent yet …"를 보이며, 다음 새로고침이 공개 표시를 다시 커밋한 뒤 보낸다.
+4. UI: `Disclose`(공개 표시) 커밋 → 그 뒤에만 `sendrawtransaction`. 커밋에 실패하면(`ZecKeyOutcome::JournalFailed`) 보내지 않고 "거래 기록을 저장하지 못해 아직 보내지 않았습니다 …" / "The transaction record could not be saved, so it was not sent yet …"를 보이며 기다리던 전송을 버리고, 다음 새로고침이 공개 표시를 다시 커밋한 뒤 보낸다. 2026-12-13(A7-12, 검토 F04)부터 전송을 푸는 답은 **그 거래 자신의 `Disclose` 커밋 답**(`ZecKeyOutcome::Journal`) 하나뿐이다: key worker는 `Disclose`를 커밋한 뒤 디스크의 그 기록이 공개 표시되어 있고 아직 확정될 수 있을 때(종결 아님)만 `Journal`로 답하고, 다른 전이와 아무것도 풀지 않는 `Disclose`(기록 없음·종결·표시 없음)는 `ZecKeyOutcome::Applied`로 답한다. UI는 `Applied`로는 절대 보내지 않고, 기다리던 거래의 기록이 종결되면(`Expired` 등) 그 전송을 버린다(필요하면 새로고침이 다시 만든다). 2026-12-13 전에는 같은 txid에 대한 아무 커밋 답이나 기다리던 전송을 풀었으므로, 공개 표시 커밋이 실패한 뒤 같은 기록의 `Expired` 커밋 답이 표시가 디스크에 없는 바이트를 노드에 넘길 수 있었고, 실패한 커밋 뒤에도 기다리던 전송이 남았다.
 5. 결과: 수락 → `Broadcast`; `-25`/`-26` → `Rejected`(공개됨: 만료까지 입력 예약); 결과 모름 → 상태 그대로, 다음 새로고침이 노드에 없으면 같은 바이트를 다시 보낸다.
 
 ### 10.2 서명 후 검증 (`zec::sign::verify_signed`, 모두 필수)

@@ -249,3 +249,173 @@ fn forms_show_the_available_amount_and_the_load_state() {
     );
     assert!(control(&items, ids::MAX).is_some_and(|ctl| !ctl.enabled));
 }
+
+/// 2026-12-13 (A7-12, spec/11 §5, review F05): a failed refresh leaves no balance to spend:
+/// `최대` fills nothing and the amount check says the load failed until a load succeeds; a
+/// submitted action drops the balances too until the reload answers. Before, the last good
+/// answer stayed under the error band and `최대` filled it.
+#[test]
+fn a_failed_refresh_leaves_no_balance_to_spend() {
+    use yw_engine::hypercore::HcEvent;
+    let mut app = app();
+    let good = app.hypercore.balances.clone().unwrap().2;
+    form(&mut app, HcFormKind::Withdraw, OWN, "");
+    assert!(app.hc_form_available().is_some());
+    let loaded = |app: &mut App, balances: Result<HcBalances, String>| {
+        app.hypercore.loading = true;
+        let job = app.hypercore.job;
+        app.hc_rpc_event(HcEvent::Loaded {
+            job,
+            network: HcNetwork::Mainnet,
+            account: address(OWN),
+            meta: None,
+            balances,
+        });
+    };
+    loaded(
+        &mut app,
+        Err("Hyperliquid API에 연결할 수 없습니다".to_owned()),
+    );
+    assert!(app.hc_form_available().is_none());
+    app.hc_fill_max();
+    assert_eq!(app.hypercore.form.amount_text, "");
+    form(&mut app, HcFormKind::Withdraw, OWN, "50");
+    let error = app.hypercore.form.error.clone().unwrap();
+    assert!(error.contains("불러오지 못했습니다"), "{error}");
+    assert!(!app.hc_can_review());
+    loaded(&mut app, Ok(good));
+    form(&mut app, HcFormKind::Withdraw, OWN, "50");
+    assert!(app.hypercore.form.error.is_none());
+    // A submitted action: the balances it was planned on are gone until the reload answers.
+    app.hc_rpc_event(HcEvent::Submitted {
+        network: HcNetwork::Mainnet,
+        nonce: 1,
+        result: Ok(yw_core::hypercore::HcExchangeReply::Ok),
+    });
+    assert!(app.hypercore.balances.is_none());
+    assert!(app.hc_form_available().is_none());
+}
+
+/// 2026-12-13 (A7-12, spec/11 §5, review F06): spot → perp `최대` is `total − hold` at the
+/// balance's own precision, cut once to the six decimals of the action, and the amount check
+/// uses the same value (before, both were cut first: `10.00000000 − 0.00000125` gave
+/// `9.999999`, more than the `9.99999875` there).
+#[test]
+fn spot_to_perp_max_never_exceeds_the_balance() {
+    let mut app = app();
+    if let Some((_, _, balances)) = app.hypercore.balances.as_mut() {
+        balances.spot.push(HcSpotBalance {
+            coin: "USDC".to_owned(),
+            token: 0,
+            total: "10.00000000".to_owned(),
+            hold: "0.00000125".to_owned(),
+        });
+    }
+    form(&mut app, HcFormKind::ClassTransfer, "", "");
+    assert_eq!(
+        app.hc_form_available(),
+        Some(("9.999998".to_owned(), "USDC".to_owned()))
+    );
+    app.hc_fill_max();
+    assert_eq!(app.hypercore.form.amount_text, "9.999998");
+    assert!(app.hypercore.form.error.is_none());
+    form(&mut app, HcFormKind::ClassTransfer, "", "9.999999");
+    assert!(app.hypercore.form.error.is_some(), "above the balance");
+}
+
+/// Ends every queued or shown approval as rejected (the next review may queue again).
+fn reject_all(app: &mut App) {
+    use yw_engine::testkit::WalletTestExt;
+    while !app.evm.queue.is_empty() {
+        let before = app.evm.queue.len();
+        app.wallet
+            .finish_approval(yw_engine::approval::QueueOutcome::Rejected);
+        if app.evm.queue.len() == before {
+            let _ = app.evm.queue.shutdown();
+        }
+    }
+}
+
+/// 2026-12-13 (A7-12, spec/11 §4, review F-05): every action nonce is above the last one this
+/// wallet issued, whatever the clock says, and is kept in the meta for the next run; a meta that
+/// lost it still never repeats one in this run. (2026-12-14, A7-12 review: each review's
+/// approval is rejected before the next, which an open action refuses.)
+#[test]
+fn action_nonces_always_rise() {
+    let mut app = app();
+    let ahead = 4_000_000_000_000_u64;
+    app.meta.as_mut().unwrap().hc_last_nonce = ahead;
+    for expected in [ahead + 1, ahead + 2] {
+        form(&mut app, HcFormKind::Withdraw, OWN, "50");
+        app.hc_review();
+        assert_eq!(app.hypercore.last_nonce, expected);
+        assert_eq!(app.meta.as_ref().unwrap().hc_last_nonce, expected);
+        reject_all(&mut app);
+    }
+    app.meta.as_mut().unwrap().hc_last_nonce = 0;
+    form(&mut app, HcFormKind::Withdraw, OWN, "50");
+    app.hc_review();
+    assert_eq!(app.hypercore.last_nonce, ahead + 3);
+}
+
+/// 2026-12-14 (A7-12 review, spec/11 §5): while an action of the account waits for its
+/// approval, signature or answer, its funds may be spent already: `최대` fills nothing and the
+/// amount check refuses another review until it ends (and its answer drops the balances until
+/// the reload). Before, a second review in that time used the balances read before the first.
+#[test]
+fn an_open_action_leaves_no_balance_to_spend() {
+    let mut app = app();
+    let good = app.hypercore.balances.clone();
+    form(&mut app, HcFormKind::Withdraw, OWN, "50");
+    assert!(app.hc_can_review());
+    app.hc_review();
+    let nonce = app.hypercore.last_nonce;
+    assert!(!app.evm.queue.is_empty(), "queued for approval");
+    let refused = |app: &mut App| {
+        form(app, HcFormKind::Withdraw, OWN, "");
+        assert!(app.hc_form_available().is_none());
+        app.hc_fill_max();
+        assert_eq!(app.hypercore.form.amount_text, "");
+        form(app, HcFormKind::Withdraw, OWN, "50");
+        assert_eq!(
+            app.hypercore.form.error.as_deref(),
+            Some(text::ACTION_OPEN.get(app.settings.language))
+        );
+        assert!(!app.hc_can_review());
+    };
+    refused(&mut app);
+    // Rejected: the balances are a base again.
+    reject_all(&mut app);
+    form(&mut app, HcFormKind::Withdraw, OWN, "50");
+    assert!(app.hypercore.form.error.is_none());
+    assert!(app.hc_form_available().is_some());
+    // Approved and being signed or posted: refused again until its answer.
+    for status in [HcStatus::Signing, HcStatus::Submitting] {
+        app.hypercore.activity = vec![HcActivity {
+            network: HcNetwork::Mainnet,
+            nonce,
+            account: address(OWN),
+            kind: HcKind::Withdraw,
+            amount: "50 USDC".to_owned(),
+            to: Some(address(OWN)),
+            status,
+        }];
+        refused(&mut app);
+    }
+    app.hc_rpc_event(yw_engine::hypercore::HcEvent::Submitted {
+        network: HcNetwork::Mainnet,
+        nonce,
+        result: Ok(yw_core::hypercore::HcExchangeReply::Ok),
+    });
+    assert!(
+        app.hc_form_available().is_none(),
+        "dropped until the reload"
+    );
+    // Another account's open action leaves this one's balances alone.
+    app.hypercore.balances = good;
+    app.hypercore.activity[0].account = address(OTHER);
+    app.hypercore.activity[0].status = HcStatus::Submitting;
+    form(&mut app, HcFormKind::Withdraw, OWN, "50");
+    assert!(app.hypercore.form.error.is_none());
+    assert!(app.hc_form_available().is_some());
+}

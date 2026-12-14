@@ -107,6 +107,10 @@ pub struct PendingTx {
 
 /// In-memory loop state of one pending record (rebuilt after restart).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent observations of the loop, each read on its own (spec/07 §14.2, §20.8)"
+)]
 pub struct LoopState {
     /// Monotonic ms of the last re-send/height round.
     pub last_round_ms: Option<u64>,
@@ -118,6 +122,13 @@ pub struct LoopState {
     pub preflight_err: Option<u16>,
     /// Last status was `processed`.
     pub processing: bool,
+    /// A send of these bytes in this loop's life was not refused in preflight (accepted, with
+    /// this signature or another, or no clear answer): they may be on the network and can land
+    /// until the blockhash expires. Never cleared, not by [`Self::send_now`] either.
+    /// 2026-12-14 (A7-12 review, spec/07 §20.8): a dApp send whose later re-send is refused in
+    /// preflight is no failure for its site when this is set (before, it answered -32603 though
+    /// an earlier accepted copy could still land).
+    pub maybe_sent: bool,
 }
 
 impl LoopState {
@@ -256,12 +267,18 @@ pub fn note_round(state: &mut LoopState, send: Option<SendResult>, asked: bool, 
         state.last_round_ms = Some(now_ms);
     }
     match send {
-        Some(SendResult::Accepted { matches: false }) => state.anomaly = true,
+        Some(SendResult::Accepted { matches: false }) => {
+            state.anomaly = true;
+            state.maybe_sent = true;
+        }
         Some(SendResult::Deterministic(code)) => {
             state.stop_rebroadcast = true;
             state.preflight_err = Some(code);
         }
-        Some(SendResult::Accepted { matches: true } | SendResult::Transient) | None => {}
+        Some(SendResult::Accepted { matches: true } | SendResult::Transient) => {
+            state.maybe_sent = true;
+        }
+        None => {}
     }
 }
 
@@ -481,7 +498,7 @@ mod tests {
         let mut other = LoopState::default();
         round.send = Some(SendResult::Accepted { matches: false });
         let _ = decide(&TX, &mut other, &round, &at(0, 0));
-        assert!(other.anomaly && !other.stop_rebroadcast);
+        assert!(other.anomaly && !other.stop_rebroadcast && other.maybe_sent);
         // Transient errors keep re-sending, every 2.5 s.
         let mut transient = LoopState::default();
         assert!(plan(&transient, SigStatus::NotFound, 0).send);
@@ -495,5 +512,25 @@ mod tests {
         assert_eq!(early.last_round_ms, Some(4_000));
         assert!(early.stop_rebroadcast);
         assert_eq!(early.preflight_err, Some(2));
+        assert!(
+            !early.maybe_sent,
+            "refused in preflight: never on the network"
+        );
+        // 2026-12-14 (A7-12 review): a send that may have gone out stays so, past a later
+        // refusal and a user's send-now.
+        let mut out = LoopState::default();
+        note_round(&mut out, Some(SendResult::Transient), true, 0);
+        assert!(out.maybe_sent);
+        note_round(&mut out, Some(SendResult::Deterministic(1)), true, 3_000);
+        out.send_now();
+        assert!(out.maybe_sent);
+        let mut accepted = LoopState::default();
+        note_round(
+            &mut accepted,
+            Some(SendResult::Accepted { matches: true }),
+            true,
+            0,
+        );
+        assert!(accepted.maybe_sent && !accepted.anomaly);
     }
 }
