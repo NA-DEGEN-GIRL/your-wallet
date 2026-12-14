@@ -5,7 +5,7 @@
 //!
 //! - The kind (and so both AADs) comes from the file name: `vault.ywv`, `meta.ywm`, `journal.ywj`,
 //!   `apikeys.ks`, `bio.ywb` (2026-12-04 A5-4), alone or followed by `.` (`.prev`, `.tmp`, `.prev.tmp`, `.copy.tmp`,
-//!   `.corrupt-<t>`). A rename keeps the kind, so a quarantined copy still opens as its kind. Any
+//!   `.corrupt-<t>`, since 2026-12-14 A7-16 `.restore.tmp`). A rename keeps the kind, so a quarantined copy still opens as its kind. Any
 //!   other name is refused for reading and writing ([`NOT_SEALED`]): nothing else may pass
 //!   through this type unsealed (settings and logs use the plain `Files`).
 //! - Each write seals with a fresh file key ([`envelope::seal`]); each read unwraps again.

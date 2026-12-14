@@ -51,6 +51,12 @@ const fn max_size(kind: FileKind) -> u64 {
 /// Temporary file of [`VaultStorage::replace_copy`] (removed as an orphan on open).
 const COPY_TMP: &str = ".copy.tmp";
 
+/// The `.prev` bytes [`FileStorage::restore_prev`] puts in place of the main file, written and
+/// flushed before the main file moves aside (2026-12-14 A7-16, fable F1). On open it is removed
+/// while the main file is there and put in its place while it is not
+/// ([`FileStorage::finish_restore`]).
+const RESTORE_TMP: &str = ".restore.tmp";
+
 /// The storage error of a file error: the values yw-app's `store` gave before 2026-11-25 (a
 /// refused link is `Io(0x1126)`, an OS error keeps its code, a std I/O error its Win32 number).
 const fn storage_error(error: FsError) -> StorageError {
@@ -90,8 +96,30 @@ impl<F: Files> FileStorage<F> {
             storage.remove_if_present(&with_suffix(dir, kind, ".tmp"))?;
             storage.remove_if_present(&with_suffix(dir, kind, ".prev.tmp"))?;
             storage.remove_if_present(&with_suffix(dir, kind, COPY_TMP))?;
+            storage.finish_restore(kind)?;
         }
         Ok(storage)
+    }
+
+    /// Ends a [`Self::restore_prev`] a crash or a failed step cut short (2026-12-14 A7-16, fable
+    /// F1): with the main file there, its `<name>.restore.tmp` is an unfinished copy (the main
+    /// file had not moved yet) and is removed; with no main file the copy was whole and flushed
+    /// before the main file moved aside, so it takes the main file's place. Before, a restore cut
+    /// short after the quarantine left no main file, the next unlock read that as no file, and
+    /// the fresh file's second save rotated over the good `.prev`.
+    fn finish_restore(&self, kind: FileKind) -> Result<(), StorageError> {
+        let staged = with_suffix(&self.dir, kind, RESTORE_TMP);
+        if !self.files.exists(&staged) {
+            return Ok(());
+        }
+        self.files.reject_link(&staged).map_err(storage_error)?;
+        let main = self.path(kind);
+        self.files.reject_link(&main).map_err(storage_error)?;
+        if self.files.exists(&main) {
+            return self.remove_if_present(&staged);
+        }
+        self.files.replace(&staged, &main).map_err(storage_error)?;
+        self.files.flush_dir(&self.dir).map_err(storage_error)
     }
 
     /// Path of the main file.
@@ -126,6 +154,14 @@ impl<F: Files> FileStorage<F> {
     /// (E-VLT-006 "이전 사본 사용" for sidecars; the key worker has opened and decoded `.prev`
     /// first). Returns the name the main file was moved to (`None`: there was none).
     ///
+    /// 2026-12-14 (A7-16, fable F1, spec/02 §6.2): the copy goes to `<name>.restore.tmp` and is
+    /// flushed, with the folder, before the main file moves aside, and a restore cut short after
+    /// that is finished by the next [`Self::open`] ([`Self::finish_restore`]), so no crash or
+    /// failed step leaves the folder with no main file and only the `.prev` (which the next unlock
+    /// read as "no file", and whose fresh file's second save rotated over that `.prev`). Before,
+    /// the main file moved first and the copy was written to `<name>.tmp`, an orphan the next open
+    /// removed.
+    ///
     /// # Errors
     ///
     /// [`StorageError`].
@@ -137,26 +173,50 @@ impl<F: Files> FileStorage<F> {
         let prev = self
             .read(&with_suffix(&self.dir, kind, ".prev"), kind)?
             .ok_or(StorageError::NotFound)?;
-        let quarantined = self.quarantine_main(kind, now_unix)?;
-        let tmp = with_suffix(&self.dir, kind, ".tmp");
-        self.remove_if_present(&tmp)?;
+        let staged = with_suffix(&self.dir, kind, RESTORE_TMP);
+        self.remove_if_present(&staged)?;
         self.files
-            .write_new_synced(&tmp, &prev)
+            .write_new_synced(&staged, &prev)
             .map_err(storage_error)?;
+        let quarantined = self
+            .files
+            .flush_dir(&self.dir)
+            .map_err(storage_error)
+            .and_then(|()| self.move_main_aside(kind, now_unix));
+        let quarantined = match quarantined {
+            Ok(quarantined) => quarantined,
+            Err(error) => {
+                // The main file did not move: the copy must not outlive this call, or a later
+                // fresh start (main file aside) would have the next open put it back.
+                let _ = self.files.remove_file(&staged);
+                return Err(error);
+            }
+        };
         self.files
-            .replace(&tmp, &self.path(kind))
+            .replace(&staged, &self.path(kind))
             .map_err(storage_error)?;
         self.files.flush_dir(&self.dir).map_err(storage_error)?;
         Ok(quarantined)
     }
 
     /// Moves the main file, when there is one, aside as `<name>.corrupt-<now_unix>` (never
-    /// overwriting) and returns that name.
+    /// overwriting) and returns that name. 2026-12-14 (A7-16): a `<name>.restore.tmp` an earlier
+    /// [`Self::restore_prev`] left behind is removed first, so a file set aside for a fresh start
+    /// is never followed by an old copy at the next open.
     ///
     /// # Errors
     ///
     /// [`StorageError`].
     pub fn quarantine_main(
+        &mut self,
+        kind: FileKind,
+        now_unix: u64,
+    ) -> Result<Option<String>, StorageError> {
+        self.remove_if_present(&with_suffix(&self.dir, kind, RESTORE_TMP))?;
+        self.move_main_aside(kind, now_unix)
+    }
+
+    fn move_main_aside(
         &mut self,
         kind: FileKind,
         now_unix: u64,
@@ -228,6 +288,15 @@ impl<F: Files> FileStorage<F> {
         self.precheck(kind)?;
         let current = self.load(kind)?;
         match (expected_generation, &current) {
+            // 2026-12-14 (A7-16, fable F1): a restore whose last step failed in this open stands
+            // for the main file until the next open puts it in place: no new file is made over it.
+            (None, None)
+                if self
+                    .files
+                    .exists(&with_suffix(&self.dir, kind, RESTORE_TMP)) =>
+            {
+                return Err(StorageError::AlreadyExists);
+            }
             (None, None) => {}
             (None, Some(_)) => return Err(StorageError::AlreadyExists),
             (Some(_), None) => return Err(StorageError::GenerationConflict),
@@ -425,6 +494,9 @@ mod tests {
     struct State {
         entries: BTreeMap<PathBuf, Entry>,
         log: Vec<String>,
+        /// The file name whose `replace` (as its source) or `rename` (as its source) fails once
+        /// (2026-12-14 A7-16: a restore cut short).
+        fail_move: Option<String>,
     }
 
     /// One in-memory folder; clones share it.
@@ -508,6 +580,10 @@ mod tests {
 
         fn replace(&self, from: &Path, to: &Path) -> Result<(), FsError> {
             self.with("replace", &[from, to], |state| {
+                if state.fail_move.as_deref() == Some(name(from).as_str()) {
+                    state.fail_move = None;
+                    return Err(FsError::Os(5));
+                }
                 let entry = state.entries.remove(from).ok_or(FsError::NotFound)?;
                 state.entries.insert(to.to_path_buf(), entry);
                 Ok(())
@@ -516,6 +592,10 @@ mod tests {
 
         fn rename_no_replace(&self, from: &Path, to: &Path) -> Result<(), FsError> {
             self.with("rename", &[from, to], |state| {
+                if state.fail_move.as_deref() == Some(name(from).as_str()) {
+                    state.fail_move = None;
+                    return Err(FsError::Os(5));
+                }
                 if state.entries.contains_key(to) {
                     return Err(FsError::Os(183));
                 }
@@ -598,6 +678,7 @@ mod tests {
             for suffix in [".tmp", ".prev.tmp", ".copy.tmp"] {
                 open.push(format!("remove {base}{suffix}"));
             }
+            open.push(format!("exists {base}.restore.tmp"));
         }
         assert_eq!(files.take_log(), open);
         assert!(files.names().is_empty(), "the orphan is gone");
@@ -611,6 +692,7 @@ mod tests {
                 "reject_link meta.ywm.prev",
                 "flush_dir wallet",
                 "read meta.ywm",
+                "exists meta.ywm.restore.tmp",
                 "remove meta.ywm.tmp",
                 "write meta.ywm.tmp",
                 "replace meta.ywm.tmp -> meta.ywm",
@@ -821,6 +903,137 @@ mod tests {
                 "meta.ywm.corrupt-6".to_owned(),
                 "meta.ywm.prev".to_owned()
             ])
+        );
+    }
+
+    /// A damaged `meta.ywm` (generation 2's bytes cut) over a good `.prev` (generation 1).
+    fn damaged_meta() -> MemFiles {
+        let files = MemFiles::default();
+        files.put(&dir().join("meta.ywm"), Entry::File(b"damaged".to_vec()));
+        files.put(&dir().join("meta.ywm.prev"), Entry::File(meta(1)));
+        files
+    }
+
+    /// 2026-12-14 (A7-16, fable F1, spec/02 §6.2): `restore_prev` writes and flushes the copy
+    /// before the main file moves aside, then puts it in place.
+    #[test]
+    fn restore_prev_writes_the_copy_before_the_main_file_moves() {
+        let files = damaged_meta();
+        let mut storage = FileStorage::open(files.clone(), &dir()).unwrap();
+        files.take_log();
+        assert_eq!(
+            storage.restore_prev(FileKind::Meta, 7),
+            Ok(Some("meta.ywm.corrupt-7".to_owned()))
+        );
+        assert_eq!(
+            files.take_log(),
+            [
+                "read meta.ywm.prev",
+                "remove meta.ywm.restore.tmp",
+                "write meta.ywm.restore.tmp",
+                "flush_dir wallet",
+                "exists meta.ywm",
+                "rename meta.ywm -> meta.ywm.corrupt-7",
+                "flush_dir wallet",
+                "replace meta.ywm.restore.tmp -> meta.ywm",
+                "flush_dir wallet",
+            ]
+        );
+        assert_eq!(
+            files.names(),
+            ["meta.ywm", "meta.ywm.corrupt-7", "meta.ywm.prev"]
+        );
+        assert_eq!(generation_of(&files, "meta.ywm"), Some(1));
+        assert_eq!(
+            files.get(&dir().join("meta.ywm.corrupt-7")),
+            Some(Entry::File(b"damaged".to_vec()))
+        );
+    }
+
+    /// 2026-12-14 (A7-16, fable F1): a restore cut short after the main file moved aside (its last
+    /// replace failed, or the process ended there) leaves the whole copy; no new main file is made
+    /// over it in that open, and the next open puts it in place. Before, the copy was a `.tmp`
+    /// orphan the next open removed: the next unlock read no meta and the fresh file's second save
+    /// rotated over the good `.prev`.
+    #[test]
+    fn a_restore_cut_short_is_finished_by_the_next_open() {
+        let files = damaged_meta();
+        let mut storage = FileStorage::open(files.clone(), &dir()).unwrap();
+        files.0.lock().unwrap().fail_move = Some("meta.ywm.restore.tmp".to_owned());
+        assert_eq!(
+            storage.restore_prev(FileKind::Meta, 7),
+            Err(StorageError::Io(5))
+        );
+        assert_eq!(
+            files.names(),
+            [
+                "meta.ywm.corrupt-7",
+                "meta.ywm.prev",
+                "meta.ywm.restore.tmp"
+            ]
+        );
+        assert_eq!(storage.load(FileKind::Meta), Ok(None));
+        assert_eq!(
+            storage.commit(FileKind::Meta, None, &meta(5)),
+            Err(StorageError::AlreadyExists),
+            "no new file over a restore that waits"
+        );
+        drop(storage);
+        let reopened = FileStorage::open(files.clone(), &dir()).unwrap();
+        assert_eq!(reopened.load(FileKind::Meta), Ok(Some(meta(1))));
+        assert_eq!(
+            files.names(),
+            ["meta.ywm", "meta.ywm.corrupt-7", "meta.ywm.prev"]
+        );
+    }
+
+    /// 2026-12-14 (A7-16): a copy whose main file never moved is an unfinished write: the next open
+    /// removes it and leaves the main file; a move aside that fails takes the copy away at once, so
+    /// a later fresh start cannot be followed by it; the fresh start removes any left copy first.
+    #[test]
+    fn a_copy_left_with_its_main_file_is_dropped() {
+        let files = damaged_meta();
+        files.put(
+            &dir().join("meta.ywm.restore.tmp"),
+            Entry::File(b"half".to_vec()),
+        );
+        let mut storage = FileStorage::open(files.clone(), &dir()).unwrap();
+        assert_eq!(
+            files.names(),
+            ["meta.ywm", "meta.ywm.prev"],
+            "removed, main file kept"
+        );
+
+        files.0.lock().unwrap().fail_move = Some("meta.ywm".to_owned());
+        assert_eq!(
+            storage.restore_prev(FileKind::Meta, 8),
+            Err(StorageError::Io(5))
+        );
+        assert_eq!(files.names(), ["meta.ywm", "meta.ywm.prev"]);
+        assert_eq!(
+            files.get(&dir().join("meta.ywm")),
+            Some(Entry::File(b"damaged".to_vec()))
+        );
+
+        files.put(&dir().join("meta.ywm.restore.tmp"), Entry::File(meta(1)));
+        assert_eq!(
+            storage.quarantine_main(FileKind::Meta, 9),
+            Ok(Some("meta.ywm.corrupt-9".to_owned()))
+        );
+        assert_eq!(
+            storage.set_prev_aside(FileKind::Meta, 9),
+            Ok(Some("meta.ywm.prev.corrupt-9".to_owned()))
+        );
+        drop(storage);
+        let reopened = FileStorage::open(files.clone(), &dir()).unwrap();
+        assert_eq!(
+            reopened.load(FileKind::Meta),
+            Ok(None),
+            "a fresh start stays fresh"
+        );
+        assert_eq!(
+            files.names(),
+            ["meta.ywm.corrupt-9", "meta.ywm.prev.corrupt-9"]
         );
     }
 }
