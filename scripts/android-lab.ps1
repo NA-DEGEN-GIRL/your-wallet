@@ -11,14 +11,18 @@
 #   lib        함수만 정의한다(점-소싱: . scripts/android-lab.ps1 lib).
 #   demo       (2026-12-12 A7-8) 시스템 UI의 데모 모드: 상태 줄을 12:00, 배터리 가득, 알림 없음으로 고정한다(스크린숏이 PC·때마다 같게).
 #   shot       (2026-12-12 A7-8) 지금 화면 하나를 -ShotFile <파일>.png로(screencap, 가로세로 절반). docs/screenshots/android의 그림은 이것과 같게 찍는다.
+#   camera     (2026-12-13 A7-15) -Poster로 띄운 에뮬레이터의 가상 장면 카메라를 SDK의 녹화 매크로 -Macro <이름>(예: Walk_to_image_room,
+#              포스터가 있는 방으로 걷기)대로 옮기거나 -Turn "<x>,<y>"(라디안, 지금 방향에서; 카메라가 열려 있을 때만)만큼 돌린다(spec/15 §16 P0-16).
 # 규칙(spec/09 §2.6): 대상은 로컬 에뮬레이터뿐이다. adb는 새 SDK의 것을 USB를 열지 않는 서버(--one-device none), 전용 포트, mDNS 끔으로만
 # 띄우고, 명령마다 자기 서버가 살아 있는지 보고 -s emulator-<포트>를 준다. 다른 장치가 하나라도 보이면 그 장치에 명령을 내지 않고 서버를
-# 끝내고 멈춘다. 인터넷 차단은 안쪽 iptables·ip6tables가 한다: lo와 10.0.2.2의 모의 서버 포트 하나만 나가고(443은 그리로 바뀐다), PC의 다른
+# 끝내고 멈춘다. 기본 adb 서버(5037)는 끄지도 켜지도 다시 켜지도 않는다(2026-12-14 A7-15: 다른 세션이 그것으로 폰을 쓴다; 전에는
+# 실험실이 그것을 끝냈다): 실험실 에뮬레이터는 그 서버가 찾지 않는 포트에서 돌고, 그 서버가 그것을 보이면 실험실 에뮬레이터를 끝내고
+# 멈춘다. 인터넷 차단은 안쪽 iptables·ip6tables가 한다: lo와 10.0.2.2의 모의 서버 포트 하나만 나가고(443은 그리로 바뀐다), PC의 다른
 # 포트(프록시 포함)·DNS(10.0.2.3)·IPv6는 나가지 않는다. 비밀은 다루지 않는다: 키와 CA는 도구 폴더에만 있고 PC의 저장소에는 넣지 않는다.
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("setup", "start", "check", "run", "adb", "stop", "selfcheck", "demo", "shot", "lib")]
+    [ValidateSet("setup", "start", "check", "run", "adb", "stop", "selfcheck", "demo", "shot", "camera", "lib")]
     [string]$Action = "check",
     [string]$Avd = "sp35",
     [string[]]$Avds = @(),
@@ -30,7 +34,10 @@ param(
     # 2026-12-11 A7-3(spec/15 §16 P0-16, spec/09 §2.6): 뒤 카메라를 가상 장면으로 하고 그 벽·탁자 포스터를 이 PNG로(QR 스캐너의 에뮬레이터 행). 비우면 AVD의 카메라 그대로.
     [string]$Poster = "",
     # 2026-12-12 A7-8: shot의 PNG 파일.
-    [string]$ShotFile = ""
+    [string]$ShotFile = "",
+    # 2026-12-13 A7-15: camera의 회전(라디안 "x,y")과 SDK 매크로의 이름(emulator\resources\macros).
+    [string]$Turn = "",
+    [string]$Macro = ""
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Continue"
@@ -48,12 +55,16 @@ $AdbExe = Join-Path $LabSdk "platform-tools\adb.exe"
 $EmulatorExe = Join-Path $LabSdk "emulator\emulator.exe"
 $ServerPort = 5737
 $MockPort = 18443
-# 2026-12-12 A7-6(spec/09 §2.6): 5580(전에는 5600). adb 서버는 5555부터 ADB_LOCAL_TRANSPORT_MAX_PORT까지의 에뮬레이터를 찾으므로
-# 그 끝을 이 에뮬레이터의 adb 포트(5581)로 두어, 5582 위에서 도는 남의 에뮬레이터(2026-12-12 다른 프로젝트의 5590)는 서버에
-# 보이지 않는다 — 전에는 끝이 5683이라 그것이 보여 장치 검사가 실험실을 멈췄다(A7-5). 5554–5580의 다른 에뮬레이터는 여전히 보이고
-# 장치 검사가 멈춘다.
-$EmulatorPort = 5580
+# 2026-12-14 A7-15(spec/09 §2.6): 콘솔 5600, adb 5601. adb 서버는 5555부터 ADB_LOCAL_TRANSPORT_MAX_PORT(기본 5585)까지의 에뮬레이터를
+# 스스로 찾는다. 기본 서버(5037, 남의 것일 수 있다)가 찾는 5554–5585 밖이라 그 서버에는 이 에뮬레이터가 보이지 않고, 실험실 서버는
+# 아무 포트도 찾지 않으며(끝 0) 에뮬레이터가 시작하며 알려 오는 자기(ANDROID_ADB_SERVER_PORT의 서버)만 안다 — 5554–5585의 남의
+# 에뮬레이터도 실험실 서버에 보이지 않는다. 전에는 5580(2026-12-12 A7-6, 실험실 서버의 찾기 끝을 5581로) — 기본 서버가 찾는 자리라
+# 실험실이 시작마다 기본 서버를 끝냈다 — 그 전에는 5600(끝 5683, 5590의 남의 에뮬레이터가 보였다).
+$EmulatorPort = 5600
 $Serial = "emulator-$EmulatorPort"
+# 2026-12-13 A7-15(spec/15 §16 P0-16): -Poster일 때만 여는 에뮬레이터 gRPC(127.0.0.1, 토큰 인증) — 가상 장면 카메라를 돌리는
+# camera 동작만 쓴다. 기본 adb 서버가 찾는 5555–5585 밖이다.
+$GrpcPort = 5739
 $GuestDir = "/data/local/tmp/ywlab"
 # AVD 이름(중립) = 이미지, 기기 틀. 이미지는 android-sdk-license 하나로 받는 것만(API 31 google_apis는 preview 약관이라 default).
 $LabAvds = [ordered]@{
@@ -77,7 +88,8 @@ $env:ANDROID_HOME = $LabSdk
 $env:ANDROID_USER_HOME = Join-Path $LabTools "android-home"
 $env:ANDROID_AVD_HOME = Join-Path $LabTools "android-home\avd"
 $env:ANDROID_ADB_SERVER_PORT = "$ServerPort"
-$env:ADB_LOCAL_TRANSPORT_MAX_PORT = "5581"
+# 2026-12-14 A7-15: 0 = 에뮬레이터 포트를 찾지 않는다(5555보다 작은 끝; 전에는 5581).
+$env:ADB_LOCAL_TRANSPORT_MAX_PORT = "0"
 $env:ADB_MDNS = "0"
 $env:ADB_MDNS_AUTO_CONNECT = "0"
 $env:ADB_USB = "0"
@@ -115,9 +127,55 @@ function Assert-AdbServer {
     $server = Get-Saved "adb"
     if ($null -eq $server) { Stop-Lab "the lab's own adb server is not running (start it with 'start'); no command was sent" }
 }
-# 모든 장치 줄이 이 에뮬레이터여야 한다. 아니면 아무 명령도 내지 않고 서버를 끝내고 멈춘다.
+# 2026-12-14 A7-15(spec/09 §2.6): 한 adb 서버의 장치 목록을 adb 프로그램 없이 adb의 통신(host:devices)으로만 읽는다 — adb 프로그램은
+# 서버가 없으면 하나를 띄우므로. 읽기만 한다(그 서버를 끄거나 켜거나 다시 켜지 않는다). 읽으면 Ok와 줄들, 아니면 Ok가 $false.
+function Read-AdbBytes([System.IO.Stream]$Stream, [int]$Count) {
+    $buffer = New-Object byte[] $Count
+    $at = 0
+    while ($at -lt $Count) {
+        $read = $Stream.Read($buffer, $at, $Count - $at)
+        if ($read -le 0) { return $null }
+        $at += $read
+    }
+    return , $buffer
+}
+function Get-AdbServerDevices([int]$Port) {
+    $none = [pscustomobject]@{ Ok = $false; Lines = @() }
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        if (-not $client.ConnectAsync("127.0.0.1", $Port).Wait(5000)) { return $none }
+        $client.ReceiveTimeout = 5000
+        $client.SendTimeout = 5000
+        $stream = $client.GetStream()
+        $request = [Text.Encoding]::ASCII.GetBytes("000chost:devices")
+        $stream.Write($request, 0, $request.Length)
+        $head = Read-AdbBytes $stream 8
+        if ($null -eq $head -or [Text.Encoding]::ASCII.GetString($head, 0, 4) -ne "OKAY") { return $none }
+        $size = [Text.Encoding]::ASCII.GetString($head, 4, 4)
+        if ($size -notmatch '^[0-9a-fA-F]{4}$') { return $none }
+        $body = Read-AdbBytes $stream ([Convert]::ToInt32($size, 16))
+        if ($null -eq $body) { return $none }
+        return [pscustomobject]@{ Ok = $true; Lines = @([Text.Encoding]::ASCII.GetString($body).Split("`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }) }
+    } catch { return $none } finally { $client.Dispose() }
+}
+# 목록의 줄 가운데 실험실 에뮬레이터(emulator-<콘솔 포트> 또는 루프백:<adb 포트>)가 있는지.
+function Test-LabSerialListed([string[]]$Lines) {
+    $adbPort = $EmulatorPort + 1
+    return (@($Lines | Where-Object { $_ -match "^(emulator-$EmulatorPort|(127\.0\.0\.1|localhost|\[::1\]):$adbPort)\s" }).Count -gt 0)
+}
+# 기본 서버(5037)가 떠 있으면 그 목록에 실험실 에뮬레이터가 없어야 한다. 있거나 목록을 읽지 못하면 그 서버는 그대로 두고 실험실
+# 에뮬레이터·모의 서버·실험실 서버를 끝내고 멈춘다.
+function Assert-DefaultServerBlind {
+    if (@(Get-Tcp 5037).Count -eq 0) { return }
+    $seen = Get-AdbServerDevices 5037
+    if (-not $seen.Ok) { Stop-LabAll; Stop-Lab "the default adb server (5037) did not answer its device list; the lab emulator was stopped and that server was left alone" }
+    if (Test-LabSerialListed $seen.Lines) { Stop-LabAll; Stop-Lab "the default adb server (5037) lists the lab emulator; the lab emulator was stopped and that server was left alone" }
+}
+# 모든 장치 줄이 이 에뮬레이터여야 한다. 아니면 아무 명령도 내지 않고 서버를 끝내고 멈춘다. 기본 서버가 실험실 에뮬레이터를
+# 보이면 실험실 에뮬레이터를 끝내고 멈춘다(2026-12-14 A7-15).
 function Assert-Devices([switch]$Booting) {
     Assert-AdbServer
+    Assert-DefaultServerBlind
     $lines = @(Invoke-AdbExe @("devices") | Select-Object -Skip 1 | Where-Object { $_.Trim() -ne "" })
     $foreign = @($lines | Where-Object { $_ -notmatch "^$Serial\s" })
     if ($foreign.Count -gt 0) {
@@ -135,9 +193,8 @@ function Invoke-Adb([string[]]$AdbArgs) {
 function Invoke-Guest([string]$Script) { return Invoke-Adb @("shell", $Script) }
 function Start-AdbServer {
     if ($null -ne (Get-Saved "adb")) { return }
-    # 제한 없는 기본 서버(5037)는 USB의 폰을 열고 에뮬레이터도 잡는다: 있으면 먼저 끝낸다.
-    if (@(Get-Tcp 5037).Count -gt 0) { [void](Invoke-AdbExe @('-P', '5037', 'kill-server')) }
-    if (@(Get-Tcp 5037).Count -gt 0) { Stop-Lab "another adb server listens on the default port" }
+    # 2026-12-14 A7-15: 기본 서버(5037)는 건드리지 않는다(다른 세션이 USB의 폰을 그것으로 쓴다). 전에는 여기서 끝냈다
+    # ('-P 5037 kill-server'); 이제는 실험실 에뮬레이터가 그 서버가 찾지 않는 포트에 있고 Assert-Devices가 그 서버의 목록을 본다.
     if (@(Get-Tcp $ServerPort).Count -gt 0) { Stop-Lab "port $ServerPort is in use by something the lab did not start" }
     [void](Invoke-AdbExe @('--one-device', 'none', 'start-server'))
     $listen = @(Get-Tcp $ServerPort)
@@ -533,6 +590,30 @@ function Save-LabShot([string]$File) {
     Write-Lab "shot $([IO.Path]::GetFileName($File)) $((Get-Item -LiteralPath $File).Length) bytes"
 }
 
+# --- 가상 장면 카메라(2026-12-13 A7-15, spec/15 §16 P0-16) ------------------------------------------------------------
+# 이 실험실이 띄운 에뮬레이터의 gRPC(127.0.0.1의 그 포트, 그 에뮬레이터의 프로세스)에만 보낸다. 토큰은 에뮬레이터가 쓴 발견 파일에서
+# 도우미가 읽어 머리글로만 보낸다(출력하지 않는다). 안쪽 망은 건드리지 않는다.
+function Invoke-SceneCamera {
+    if ($null -eq (Get-Saved "emulator")) { Stop-Lab "no lab emulator is running" }
+    $listen = @(Get-Tcp $GrpcPort)
+    if ($listen.Count -ne 1 -or $listen[0].LocalAddress -ne "127.0.0.1") { Stop-Lab "no gRPC on 127.0.0.1:$GrpcPort (start with -Poster)" }
+    $owner = Get-Process -Id $listen[0].OwningProcess -ErrorAction SilentlyContinue
+    if ($null -eq $owner -or -not $owner.Path -or -not $owner.Path.StartsWith((Join-Path $LabSdk "emulator"), [StringComparison]::OrdinalIgnoreCase)) { Stop-Lab "port $GrpcPort is not the SDK emulator's" }
+    # 에뮬레이터가 쓴 발견 파일(TEMP\avd\running\pid_<n>.ini) 가운데 이 콘솔 포트와 이 gRPC 포트의 것.
+    $discovery = @(Get-ChildItem -LiteralPath (Join-Path $env:TEMP "avd\running") -Filter "pid_*.ini" -ErrorAction SilentlyContinue | Where-Object {
+            $lines = [IO.File]::ReadAllLines($_.FullName); ($lines -contains "port.serial=$EmulatorPort") -and ($lines -contains "grpc.port=$GrpcPort") } |
+        ForEach-Object { $_.FullName })
+    if ($discovery.Count -ne 1) { Stop-Lab "no single emulator discovery file for ports $EmulatorPort and $GrpcPort" }
+    $helper = Join-Path $PSScriptRoot "android-lab\scene-camera.mjs"
+    $verb = if ($Turn) { @("turn") + $Turn.Split(",") } elseif ($Macro -match '^[A-Za-z_]{1,64}$') {
+        $file = Join-Path $LabSdk "emulator\resources\macros\$Macro"
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Stop-Lab "no SDK macro $Macro" }
+        @("macro", $file)
+    } else { Stop-Lab "camera needs -Turn x,y or -Macro <name>" }
+    $out = Invoke-Tool "scene-camera" "node.exe" (@($helper, "$GrpcPort", $discovery[0]) + $verb)
+    Write-Lab ($out -join " ")
+}
+
 # --- start / stop ------------------------------------------------------------------------------------------------
 function Start-Lab([string]$Name) {
     Initialize-Lab
@@ -550,6 +631,9 @@ function Start-Lab([string]$Name) {
     if ($Poster) {
         if (-not (Test-Path -LiteralPath $Poster -PathType Leaf)) { Stop-Lab "no poster file" }
         $arguments += @("-camera-back", "virtualscene", "-virtualscene-poster", "wall=$Poster", "-virtualscene-poster", "table=$Poster")
+        # 2026-12-13 A7-15: 창 없는 실험실이 장면의 시점을 옮길 길(camera 동작). 기본 시점에는 포스터가 들어오지 않는다(A7-3).
+        if (@(Get-Tcp $GrpcPort).Count -gt 0) { Stop-Lab "port $GrpcPort is in use" }
+        $arguments += @("-grpc", "$GrpcPort", "-grpc-use-token")
     }
     $process = Start-Process -FilePath $EmulatorExe -ArgumentList $arguments -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $LabDir "emulator.out") -RedirectStandardError (Join-Path $LabDir "emulator.err")
@@ -626,6 +710,7 @@ try {
         "stop" { Stop-LabAll }
         "demo" { Set-LabDemo }
         "shot" { Save-LabShot $ShotFile }
+        "camera" { Invoke-SceneCamera }
         "selfcheck" {
             Initialize-Lab
             $results = [ordered]@{}
