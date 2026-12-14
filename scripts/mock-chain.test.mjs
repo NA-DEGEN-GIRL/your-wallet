@@ -1,6 +1,6 @@
 // scripts/mock-chain.test.mjs — the local mock chain server and the emulator lab's source rules (spec/09 §2.6, spec/15 §18 56).
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { base58Decode, base58Encode, blake2b, hex, keccak256, onCurve, rlpDecode, rlpEncode, segwitScript, sha256, wcOpen, wcSeal, wcSessionKey, x25519Pair } from "./lib/mock-crypto.mjs";
 import {
   ALL_HOSTS, APP_HOST, BIND, BTC, ECRECOVER, LAB_FILE, LAB_PAGE, TEST_DAPP_FILES, BTC_FUNDED, EVM_GENESIS, FIXED_HOSTS, GUEST, LEAF_HOSTS, MOCK_HOST, SOL_GENESIS, UNTRUSTED_HOST, WRONG_HOST, ZEC,
@@ -1076,7 +1077,11 @@ test("the lab script uses the SDK's adb with the one-device server, a private po
   const script = await read("scripts/android-lab.ps1");
   assert.ok(script.startsWith("﻿"));
   const code = script.replace(/<#[\s\S]*?#>/gu, "").split(/\r?\n/u).filter((line) => !/^\s*#/u.test(line)).join("\n");
-  for (const needed of [/--one-device', 'none', 'start-server/u, /ADB_MDNS\s*=\s*"0"/u, /ADB_MDNS_AUTO_CONNECT\s*=\s*"0"/u, /ADB_USB\s*=\s*"0"/u, /'-P', '5037', 'kill-server'/u]) assert.match(code, needed);
+  for (const needed of [/--one-device', 'none', 'start-server/u, /ADB_MDNS\s*=\s*"0"/u, /ADB_MDNS_AUTO_CONNECT\s*=\s*"0"/u, /ADB_USB\s*=\s*"0"/u]) assert.match(code, needed);
+  // 2026-12-14 A7-15 (spec/09 §2.6): the default adb server (5037) is never stopped, started or restarted (another session
+  // uses a phone through it): no adb command names its port, and its device list is read with the wire protocol only.
+  assert.doesNotMatch(code, /'-P'|-P\s+5037|ANDROID_ADB_SERVER_PORT\s*=\s*"5037"/u);
+  assert.match(code, /Get-AdbServerDevices 5037/u);
   // Every adb start goes through Invoke-Adb (serial checked) or the two server commands.
   assert.equal((code.match(/&\s+\$AdbExe/gu) ?? []).length, 1, "one adb call site");
   assert.doesNotMatch(code, /\badb\s+(?:connect|pair|mdns|tcpip|usb)\b|'(?:connect|pair|mdns|tcpip|usb|disconnect)'/u);
@@ -1088,11 +1093,13 @@ test("the lab script uses the SDK's adb with the one-device server, a private po
   }
   const port = /\$ServerPort\s*=\s*(\d+)/u.exec(code);
   const scan = /ADB_LOCAL_TRANSPORT_MAX_PORT\s*=\s*"(\d+)"/u.exec(code);
-  assert.ok(Number(port[1]) > Number(scan[1]) && Number(port[1]) !== 5_037, "the server port is outside adb's emulator scan");
-  // 2026-12-12 A7-6 (spec/09 §2.6): the scan ends at the lab emulator's own adb port, so an emulator above it (another
-  // project's on 5590) is not seen by the lab's server.
+  assert.ok(Number(port[1]) > 5_585 && Number(port[1]) !== 5_037, "the server port is outside adb's emulator scan");
+  // 2026-12-14 A7-15 (spec/09 §2.6): the lab's server scans no emulator port (an end below 5555), so no other emulator is seen
+  // by it, and the lab emulator's console and adb ports lie above the default server's scan (5554-5585), so the default
+  // server does not see it. Before (2026-12-12 A7-6), the scan ended at the lab emulator's adb port 5581, inside that range.
   const emulator = /\$EmulatorPort\s*=\s*(\d+)/u.exec(code);
-  assert.equal(Number(scan[1]), Number(emulator[1]) + 1, "adb's emulator scan ends at the lab emulator's adb port");
+  assert.ok(Number(scan[1]) < 5_555, "the lab's server scans no emulator port");
+  assert.ok(Number(emulator[1]) > 5_585 && Number(emulator[1]) % 2 === 0, "the lab emulator is outside the default server's scan");
   // The app is started only right after the cut-off proof.
   const start = code.indexOf("'am', 'start'");
   assert.ok(start > 0 && code.lastIndexOf("Assert-CutOff", start) > code.lastIndexOf("\nfunction ", start), "am start only after Assert-CutOff in the same function");
@@ -1140,4 +1147,38 @@ test("the lab's adb action refuses a reboot and checks the cut-off around every 
     }).split(/\r?\n/u).filter((line) => line !== "");
     assert.deepEqual(out, cases.map(([expected]) => (expected ? "True" : "False")), JSON.stringify(cases.map((one, i) => [one.slice(1).join(" "), out[i]])));
   } finally { await rm(temp, { recursive: true, force: true }); }
+});
+
+// 2026-12-14 A7-15 (spec/09 §2.6): the lab reads the default adb server's device list over adb's wire protocol only (here a fake
+// server on a free port), never with the adb program (which would start a server), and finds its own emulator there by the
+// console serial or the loopback adb port; an answer it cannot read, or no server, is "not read" (the lab then stops its emulator).
+test("the lab reads an adb server's device list over the wire and finds its own emulator in it", async () => {
+  if (process.platform !== "win32") return;
+  const answers = ["emulator-5554\tdevice\n", "emulator-5600\tdevice\nPHONE1\tunauthorized\n", "127.0.0.1:5601\toffline\n", "", null];
+  const requests = [];
+  let next = 0;
+  const server = net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", (data) => {
+      requests.push(data.toString("latin1"));
+      const body = answers[next++];
+      socket.end(body === null ? "FAIL0004nope" : `OKAY${body.length.toString(16).padStart(4, "0")}${body}`);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const closed = await new Promise((resolve) => { const probe = net.createServer(); probe.listen(0, "127.0.0.1", () => { const free = probe.address().port; probe.close(() => resolve(free)); }); });
+  const temp = await mkdtemp(path.join(os.tmpdir(), "yw-lab-"));
+  try {
+    const shell = path.join(process.env.SystemRoot ?? "C:\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const script = ". $env:YW_LAB_SCRIPT lib -ToolRoot $env:YW_LAB_TOOLS; foreach ($port in @($env:YW_LAB_PORT) * 5 + @($env:YW_LAB_CLOSED)) { $seen = Get-AdbServerDevices ([int]$port); \"$($seen.Ok)|$(Test-LabSerialListed $seen.Lines)|$(@($seen.Lines).Count)\" }";
+    const { stdout } = await promisify(execFile)(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], {
+      encoding: "utf8", env: { ...process.env, YW_LAB_SCRIPT: path.join(root, "scripts", "android-lab.ps1"), YW_LAB_TOOLS: temp, YW_LAB_PORT: String(port), YW_LAB_CLOSED: String(closed) },
+    });
+    assert.deepEqual(stdout.split(/\r?\n/u).filter((line) => line !== ""), ["True|False|1", "True|True|2", "True|True|1", "True|False|0", "False|False|0", "False|False|0"]);
+    assert.deepEqual(requests, Array(5).fill("000chost:devices"));
+  } finally {
+    server.close();
+    await rm(temp, { recursive: true, force: true });
+  }
 });

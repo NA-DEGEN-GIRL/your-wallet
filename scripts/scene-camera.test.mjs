@@ -44,7 +44,7 @@ test("a macro file gives its physical-model events with their delays, and nothin
 });
 
 test("the token is read only for the asked gRPC port", () => {
-  const ini = "port.serial=5580\r\ngrpc.port=5739\r\ngrpc.token=abc=def\r\n";
+  const ini = "port.serial=5600\r\ngrpc.port=5739\r\ngrpc.token=abc=def\r\n";
   assert.equal(tokenOf(ini, 5739), "abc=def");
   assert.equal(tokenOf(ini, 8554), null);
   assert.equal(tokenOf("grpc.port=5739\n", 5739), null);
