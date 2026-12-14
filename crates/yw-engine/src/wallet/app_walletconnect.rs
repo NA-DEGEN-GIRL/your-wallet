@@ -468,8 +468,8 @@ impl Wallet {
         let meta = self.meta.as_mut()?;
         let mut store = WcStore::from_value(meta.chain_sites.walletconnect.as_ref());
         if store.client_seed.is_none() && !self.settings.walletconnect_project.is_empty() {
-            let mut seed = yw_core::secret::Zeroizing::new([0_u8; 32]);
-            yw_core::entropy::fill_random(seed.as_mut()).ok()?;
+            // 2026-12-13 (A7-13, RNG review F-02): a checked draw (before, the raw `fill_random`).
+            let seed = yw_core::entropy::random_secret::<32>().ok()?;
             store.client_seed = Some(seed);
             meta.chain_sites.walletconnect = Some(store.to_value());
             self.save_meta();

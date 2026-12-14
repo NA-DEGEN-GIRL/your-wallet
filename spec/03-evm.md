@@ -961,8 +961,9 @@ SIWE 표시 필드: 도메인, 주소, 설명(statement), URI, 체인 ID, nonce,
 pub struct Warning { pub rule: RuleId, pub level: RiskLevel, pub text: String }   // 경고별 체크 없음(D16)
 pub struct RuleId(pub u16);   // 상위 바이트 = 'E'(0x45)·'T'(0x54)·'P'(0x50)·'S'(0x53) EVM, 'M'(0x4D) 메시지 서명(SOL·BTC, [07] §19.2·[08] §17), 'W'(0x57) SIWS([07] §19.4),
                               // 'H'(0x48) HyperCore([11] §6), 'C'(0x43) WalletConnect([13]), 'X'(0x58) Solana dApp 거래([07] §20.6, 2026-11-12),
-                              // 'L'(0x4C) SOL 보내기([07] §13.3), 'B'(0x42) BTC([08] §10), 'Z'(0x5A) ZEC([12]); 하위 = 번호.
-                              // 중앙 표 `evm/risk/rules.rs`: E·T·P·S·M·W·H·C·X. L·B·Z는 각 체인 모듈의 상수
+                              // 'L'(0x4C) SOL 보내기([07] §13.3), 'B'(0x42) BTC([08] §10), 'Z'(0x5A) ZEC([12]),
+                              // 'Y'(0x59) YubiKey 카드(모든 체인, [10] §10, 2026-12-13 A7-13); 하위 = 번호.
+                              // 중앙 표 `evm/risk/rules.rs`: E·T·P·S·M·W·H·C·X·Y. L·B·Z는 각 체인 모듈의 상수
 ```
 
 | 등급 | 승인 조작([04](04-app-ui.md) §3.4) |

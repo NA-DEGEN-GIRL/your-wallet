@@ -487,6 +487,14 @@ fn random_nonce() -> Result<[u8; NONCE_LEN], ClipError> {
             status.cast_unsigned(),
         )));
     }
+    // 2026-12-13 (A7-13, spec/02 §1.1): the stuck-draw rule of yw-core's `entropy::looks_stuck`
+    // (yw-win has no yw-core): all 16 bytes equal, or both 8-byte halves equal, is refused like a
+    // failed draw. The one RNG call outside yw-core's `entropy` (source check
+    // `every_random_draw_is_checked`).
+    let first = nonce[0];
+    if nonce.iter().all(|byte| *byte == first) || nonce[..8] == nonce[8..] {
+        return Err(ClipError::Os(WinError::new("BCryptGenRandom", 0)));
+    }
     Ok(nonce)
 }
 

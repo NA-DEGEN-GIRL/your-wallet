@@ -81,6 +81,15 @@ pub struct KeyWorker {
     bio_ticket: u64,
     /// The fingerprint prompt that is up (spec/15 §6.2; wiped and cancelled by [`Self::lock`]).
     bio_pending: Option<bio::BioPending>,
+    /// The card signature nonce record (2026-12-13 A7-13, spec/10 §6.6): loaded with meta,
+    /// checked by every card signing job ([`crate::yubikey::card_job`]), sealed in meta
+    /// (`hw_card_nonces`) after each job that changed it and laid over every meta the wallet saves
+    /// (this worker's copy is the only writer), cleared by [`Self::lock`].
+    card_nonces: yw_core::yubikey::nonce::NonceRecord,
+    /// [`Self::card_nonces`] was read from this unlock's meta: until then (and after a lock) it is
+    /// neither sealed nor laid over a meta the wallet saves, so an empty record never replaces a
+    /// sealed one.
+    card_nonces_loaded: bool,
 }
 
 impl core::fmt::Debug for KeyWorker {
@@ -704,6 +713,8 @@ impl KeyWorker {
             epoch: 0,
             bio_ticket: 0,
             bio_pending: None,
+            card_nonces: yw_core::yubikey::nonce::NonceRecord::default(),
+            card_nonces_loaded: false,
         }
     }
 
@@ -825,6 +836,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some(approved) = approved.take() else {
                     return Vec::new();
@@ -897,6 +909,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some(approved) = approved.take() else {
                     return Vec::new();
@@ -948,6 +961,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some(approved) = approved.take() else {
                     return Vec::new();
@@ -1032,6 +1046,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some((approved, job)) = taken.take() else {
                     return Vec::new();
@@ -1138,6 +1153,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some(approved) = approved.take() else {
                     return Vec::new();
@@ -1209,6 +1225,7 @@ impl KeyWorker {
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some(approved) = approved.take() else {
                     return Vec::new();
@@ -1269,14 +1286,22 @@ impl KeyWorker {
             return vec![signed(Err(false))];
         };
         let mut approved = Some(approved);
+        // 2026-12-14 (A7-13 review, spec/10 §6.6): a card failure of a signature, kept so that a
+        // repeated nonce is said in the app (the result's `Err(false)` carries no reason).
+        let mut failure = None;
         let ran = crate::yubikey::card_job(
             self.cards.as_mut(),
             &records,
             role,
             pin,
+            &mut self.card_nonces,
             &mut |signer: &mut crate::yubikey::CardSigner<'_>| {
                 let Some(approved) = approved.take() else {
                     return Vec::new();
+                };
+                let mut kept = |error: crate::yubikey::CardJobError| {
+                    failure = Some(error);
+                    yw_core::yubikey::CardError::Internal
                 };
                 let result = match role {
                     KeyRole::Sol { .. }
@@ -1284,20 +1309,14 @@ impl KeyWorker {
                     {
                         // One card signature (touch) per transaction (spec/10 §6.4).
                         yw_core::sol::dapp::sign_txs_card(*approved, &mut |message: &[u8]| {
-                            signer
-                                .sol(message)
-                                .map_err(|_| yw_core::yubikey::CardError::Internal)
+                            signer.sol(message).map_err(&mut kept)
                         })
                         .map(ChainSignature::SolTxs)
                         .map_err(|_| false)
                     }
                     KeyRole::Sol { .. } => yw_core::sol::msgsign::sign_message_card(
                         *approved,
-                        &mut |message: &[u8]| {
-                            signer
-                                .sol(message)
-                                .map_err(|_| yw_core::yubikey::CardError::Internal)
-                        },
+                        &mut |message: &[u8]| signer.sol(message).map_err(&mut kept),
                     )
                     .map(ChainSignature::Sol)
                     .map_err(|_| false),
@@ -1306,11 +1325,7 @@ impl KeyWorker {
                     {
                         yw_core::btc::msgsign::sign_message_card(
                             *approved,
-                            &mut |sighash: [u8; 32]| {
-                                signer
-                                    .btc(sighash)
-                                    .map_err(|_| yw_core::yubikey::CardError::Internal)
-                            },
+                            &mut |sighash: [u8; 32]| signer.btc(sighash).map_err(&mut kept),
                         )
                         .map(ChainSignature::Btc)
                         .map_err(|_| false)
@@ -1320,10 +1335,14 @@ impl KeyWorker {
                 vec![signed(result)]
             },
         );
-        card_outcomes(ran, approved, |_| {
+        let mut outcomes = card_outcomes(ran, approved, |_| {
             logging::info("key", "card.pin_check_failed", &[]);
             signed(Err(false))
-        })
+        });
+        if failure == Some(crate::yubikey::CardJobError::NonceRepeated) {
+            outcomes.push(KeyOutcome::CardNonceRepeated);
+        }
+        outcomes
     }
 
     fn vault(&mut self) -> Result<&mut Vault, VaultError> {
@@ -1362,6 +1381,8 @@ impl KeyWorker {
         self.pending_mnemonic = None;
         self.journal.clear();
         self.bio_lock();
+        self.card_nonces = yw_core::yubikey::nonce::NonceRecord::default();
+        self.card_nonces_loaded = false;
         if let Some(vault) = self.vault.as_mut() {
             vault.lock();
         }
@@ -1719,6 +1740,38 @@ impl KeyWorker {
         }
     }
 
+    /// The card nonce record at a meta load (spec/10 §6.6).
+    fn load_card_nonces(&mut self, alt: bool, document: &mut Meta) -> Result<(), VaultError> {
+        let lang = self.lang;
+        // 2026-12-13 (A7-13, spec/10 §6.6): the sealed nonce record of this wallet. Since
+        // 2026-12-14 (A7-13 review) an alt session reads it from the wallet's own meta, read only
+        // (it writes nothing there; its blocks stay in memory until the lock), and a reload in the
+        // middle of a session lays the sealed record under the one in memory instead of replacing
+        // it, so a block found in this session (or one whose seal failed) is never taken back.
+        // Before, an alt session started with an empty record and every reload replaced it.
+        let sealed = if alt {
+            Self::read_meta(self.vault()?, lang)
+                .ok()
+                .map(|(main, _)| main.card_nonces)
+        } else {
+            Some(core::mem::take(&mut document.card_nonces))
+        };
+        if let Some(sealed) = sealed {
+            if self.card_nonces_loaded {
+                self.card_nonces.merge(&sealed);
+            } else {
+                self.card_nonces = sealed;
+                self.card_nonces_loaded = true;
+            }
+        }
+        if !alt {
+            let mut copy = self.card_nonces.clone();
+            let _ = copy.take_changed();
+            document.card_nonces = copy;
+        }
+        Ok(())
+    }
+
     fn load_meta(&mut self) -> Result<MetaLoaded, VaultError> {
         let alt = self.is_alt();
         let lang = self.lang;
@@ -1731,6 +1784,7 @@ impl KeyWorker {
         // itself refuses only a file that failed to open; T-META-FAILED keeps the UI's copy away).
         self.meta_unreadable = read.is_err();
         let (mut document, prefs_reset) = read?;
+        self.load_card_nonces(alt, &mut document)?;
         let vault = self.vault()?;
         let keys = vault.imported_keys()?;
         let mut mismatch = false;
@@ -1937,9 +1991,81 @@ impl KeyWorker {
     }
 
     /// Runs one non-control job; journal jobs can report several outcomes (signing result,
-    /// journal view, moved activity).
-    #[expect(clippy::too_many_lines, reason = "one arm per multi-outcome job")]
+    /// journal view, moved activity). Since 2026-12-13 (A7-13, spec/10 §6.6) the card nonce record
+    /// a job changed is sealed before its outcomes leave the worker ([`Self::persist_card_nonces`]).
     pub fn handle(&mut self, job: KeyJob) -> Vec<KeyOutcome> {
+        let load = matches!(job, KeyJob::LoadMeta);
+        let mut outcomes = self.handle_job(job);
+        if load {
+            self.hardware_before_meta(&mut outcomes);
+        }
+        self.persist_card_nonces();
+        outcomes
+    }
+
+    /// A meta load of a wallet with enrolled cards answers their slot maps first, as
+    /// `HardwareKeys` would (2026-12-14 A7-13 review, spec/10 §10): the wallet then knows every
+    /// card's firmware in the entry that moves the approvals queued while it was locked, and an
+    /// approval signed on a card before 5.7.0 is never shown without Y01. Before, the records came
+    /// only with the `HardwareKeys` job queued after the meta's answer, and a queued approval was
+    /// shown before them with no Y01. A wallet with no card answers the meta alone, as before.
+    fn hardware_before_meta(&mut self, outcomes: &mut Vec<KeyOutcome>) {
+        if !matches!(outcomes.as_slice(), [KeyOutcome::Meta(Ok(_))]) {
+            return;
+        }
+        let Ok(keys) = self.vault().and_then(|vault| vault.hardware_keys()) else {
+            return;
+        };
+        if !keys.is_empty() {
+            outcomes.insert(0, KeyOutcome::HardwareKeys(Ok(keys)));
+        }
+    }
+
+    /// Seals the card nonce record in meta when a job changed it (2026-12-13 A7-13, spec/10 §6.6,
+    /// spec/02 §5.3 `hw_card_nonces`): read, set, write, as [`Self::meta_bio_unknown`]. Not in an
+    /// alt session (nothing is stored) nor over a meta this build could not read; a failed write
+    /// is logged and the record stays in memory, laid over the next meta the wallet saves.
+    fn persist_card_nonces(&mut self) {
+        if !self.card_nonces.take_changed()
+            || !self.card_nonces_loaded
+            || self.is_alt()
+            || self.meta_unreadable
+        {
+            return;
+        }
+        let lang = self.lang;
+        let record = self.card_nonces.clone();
+        let written = (|| {
+            let vault = self.vault.as_mut().ok_or(VaultError::InvalidState)?;
+            let (mut document, _) = Self::read_meta(vault, lang)?;
+            document.card_nonces = record;
+            vault
+                .save_sidecar(FileKind::Meta, &document.to_json())
+                .map(|_| ())
+        })();
+        match written {
+            Ok(()) => logging::info(
+                "key",
+                "card.nonces_saved",
+                &[(
+                    "blocked",
+                    Field::Num(u64::try_from(self.card_nonces.blocked_keys()).unwrap_or(0)),
+                )],
+            ),
+            Err(error) => {
+                // 2026-12-14 (A7-13 review): the next job tries again.
+                self.card_nonces.mark_unsaved();
+                logging::warn(
+                    "key",
+                    "card.nonces_save_failed",
+                    &[("code", Field::Code(crate::errors::vault_code(error)))],
+                );
+            }
+        }
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one arm per multi-outcome job")]
+    fn handle_job(&mut self, job: KeyJob) -> Vec<KeyOutcome> {
         let alt = self.is_alt();
         match job {
             KeyJob::SetLanguage(lang) => {
@@ -2320,8 +2446,17 @@ impl KeyWorker {
                     return Err(VaultError::SidecarUnsupported(FileKind::Meta));
                 }
                 let mut document = *meta;
+                let lang = self.lang;
                 let vault = self.vault.as_mut().ok_or(VaultError::InvalidState)?;
                 self.journal.merge_overlay(vault, &mut document);
+                // 2026-12-13 (A7-13, spec/10 §6.6): this worker's nonce record, never the copy
+                // the wallet loaded (it never changes it); before this unlock's load, the sealed
+                // one (a meta that cannot be read refuses the save), so a block is never lost.
+                document.card_nonces = if self.card_nonces_loaded {
+                    self.card_nonces.clone()
+                } else {
+                    Self::read_meta(vault, lang)?.0.card_nonces
+                };
                 vault
                     .save_sidecar(FileKind::Meta, &document.to_json())
                     .map(|_| ())
@@ -2989,6 +3124,171 @@ pub(crate) mod tests {
         assert!(matches!(
             worker.vault.as_ref().map(yw_core::vault::Vault::status),
             Some(VaultStatus::Locked)
+        ));
+    }
+
+    /// 2026-12-13 (A7-13, spec/10 §6.6, spec/02 §5.3): the card nonce record a job changed is
+    /// sealed in meta before the job's outcomes leave; a meta the wallet saves later, which still
+    /// holds the copy it loaded, never takes it back; a lock clears it and the next unlock reads
+    /// the sealed record, so a key blocked for a repeated nonce stays blocked across sessions.
+    #[test]
+    fn the_card_nonce_record_is_sealed_and_survives_a_lock() {
+        use yw_core::secret::Zeroizing;
+        use yw_core::yubikey::record::HwPublicKey;
+
+        let (mut worker, _store, stale) = unlocked_worker("card-nonces");
+        assert!(stale.card_nonces.is_empty());
+        let key = HwPublicKey::Secp256k1([0x02; 33]);
+        worker.card_nonces.check(&key, &[7; 32], &[1; 32]).unwrap();
+        assert!(worker.card_nonces.check(&key, &[7; 32], &[2; 32]).is_err());
+        // Any job seals it (here a language change, which writes nothing else).
+        worker.handle(KeyJob::SetLanguage(yw_core::lang::Lang::Ko));
+        assert!(!worker.card_nonces.take_changed(), "sealed");
+        // The wallet's stale copy is overlaid.
+        assert!(matches!(
+            worker
+                .handle(KeyJob::SaveMeta {
+                    meta: Box::new(stale.clone())
+                })
+                .pop(),
+            Some(KeyOutcome::MetaSaved(Ok(())))
+        ));
+        worker.lock();
+        assert!(worker.card_nonces.is_empty(), "a lock clears the record");
+        let _ = worker.handle(KeyJob::Unlock {
+            password: Zeroizing::new(LOCK_SAVE_PASSWORD.as_bytes().to_vec()),
+        });
+        // A save before this unlock's load keeps the sealed record, not the document's.
+        assert!(matches!(
+            worker
+                .handle(KeyJob::SaveMeta {
+                    meta: Box::new(stale.clone())
+                })
+                .pop(),
+            Some(KeyOutcome::MetaSaved(Ok(())))
+        ));
+        let Some(KeyOutcome::Meta(Ok(loaded))) = worker.handle(KeyJob::LoadMeta).pop() else {
+            unreachable!("meta after the unlock");
+        };
+        assert!(loaded.meta.card_nonces.blocked(&key));
+        assert!(worker.card_nonces.blocked(&key));
+        // 2026-12-14 (A7-13 review): a block only in memory (its seal failed, or an alt session)
+        // outlives a meta reload in the middle of the session.
+        let other = HwPublicKey::Secp256k1([0x03; 33]);
+        worker
+            .card_nonces
+            .check(&other, &[7; 32], &[1; 32])
+            .unwrap();
+        assert!(
+            worker
+                .card_nonces
+                .check(&other, &[7; 32], &[2; 32])
+                .is_err()
+        );
+        let _ = worker.card_nonces.take_changed();
+        let Some(KeyOutcome::Meta(Ok(reloaded))) = worker.handle(KeyJob::LoadMeta).pop() else {
+            unreachable!("meta reload");
+        };
+        assert!(worker.card_nonces.blocked(&other) && worker.card_nonces.blocked(&key));
+        assert!(reloaded.meta.card_nonces.blocked(&other));
+    }
+
+    /// 2026-12-14 (A7-13 review, spec/10 §6.6): an alt (BIP39-passphrase) session reads the
+    /// wallet's sealed nonce record, read only: a key blocked in the main session is blocked
+    /// there, a block found there outlives a meta reload, and nothing is written to the meta.
+    #[test]
+    fn an_alt_session_knows_the_sealed_card_nonce_blocks() {
+        use yw_core::secret::Zeroizing;
+        use yw_core::yubikey::record::HwPublicKey;
+
+        let store = testing::MemStore::default();
+        let deps = super::platform::KeyDeps {
+            platform: Box::new(testing::MemPlatform(store.clone())),
+            clock: Box::new(testing::FixedClock),
+            cards: Box::new(crate::yubikey::NoReaders),
+        };
+        let mut worker = KeyWorker::new(&testing::temp_name("card-nonces-alt"), deps);
+        let about = format!("{} about", ["abandon"; 11].join(" "));
+        let bytes = |text: &str| Zeroizing::new(text.as_bytes().to_vec());
+        worker.handle(KeyJob::Load);
+        worker.handle(KeyJob::PreviewImport {
+            password: Some(bytes(LOCK_SAVE_PASSWORD)),
+            phrase: bytes(&about),
+            passphrase: Some(bytes("the passphrase")),
+        });
+        assert!(matches!(
+            worker.handle(KeyJob::CommitImport).first(),
+            Some(KeyOutcome::Imported(Ok(())))
+        ));
+        let _ = worker.handle(KeyJob::LoadMeta);
+        let key = HwPublicKey::Secp256k1([0x02; 33]);
+        worker.card_nonces.check(&key, &[7; 32], &[1; 32]).unwrap();
+        assert!(worker.card_nonces.check(&key, &[7; 32], &[2; 32]).is_err());
+        worker.handle(KeyJob::SetLanguage(yw_core::lang::Lang::Ko));
+        worker.lock();
+        let _ = worker.handle(KeyJob::Unlock {
+            password: bytes(LOCK_SAVE_PASSWORD),
+        });
+        let _ = worker.handle(KeyJob::EnterPassphrase {
+            passphrase: bytes("another passphrase"),
+        });
+        assert!(matches!(
+            worker.handle(KeyJob::AcceptMismatch).pop(),
+            Some(KeyOutcome::Status(Ok(
+                yw_core::vault::VaultStatus::Unlocked {
+                    alt_passphrase: true
+                }
+            )))
+        ));
+        let before = store.main_of(yw_core::vault::FileKind::Meta);
+        let Some(KeyOutcome::Meta(Ok(alt))) = worker.handle(KeyJob::LoadMeta).pop() else {
+            unreachable!("alt meta");
+        };
+        assert!(
+            alt.meta.card_nonces.is_empty(),
+            "the alt meta shows nothing"
+        );
+        assert!(worker.card_nonces.blocked(&key), "the main session's block");
+        let other = HwPublicKey::Secp256k1([0x03; 33]);
+        worker
+            .card_nonces
+            .check(&other, &[7; 32], &[1; 32])
+            .unwrap();
+        assert!(
+            worker
+                .card_nonces
+                .check(&other, &[7; 32], &[2; 32])
+                .is_err()
+        );
+        worker.handle(KeyJob::SetLanguage(yw_core::lang::Lang::Ko));
+        let _ = worker.handle(KeyJob::LoadMeta);
+        assert!(worker.card_nonces.blocked(&other) && worker.card_nonces.blocked(&key));
+        assert_eq!(
+            store.main_of(yw_core::vault::FileKind::Meta),
+            before,
+            "nothing written"
+        );
+    }
+
+    /// 2026-12-14 (A7-13 review, spec/10 §10): a meta load of a wallet with enrolled cards answers
+    /// their slot maps (with the firmware Y01 needs) before the meta, so the wallet has them when
+    /// the meta's answer moves the approvals queued while it was locked.
+    #[test]
+    fn a_card_wallet_answers_its_cards_before_its_meta() {
+        let (mut worker, _cards, _dir, _) =
+            yubikey_wallet(testing::temp_name("cards-first"), testing::deps());
+        let outcomes = worker.handle(KeyJob::LoadMeta);
+        assert_eq!(outcomes.len(), 2);
+        assert!(matches!(
+            outcomes.first(),
+            Some(KeyOutcome::HardwareKeys(Ok(keys))) if !keys.is_empty()
+        ));
+        assert!(matches!(outcomes.last(), Some(KeyOutcome::Meta(Ok(_)))));
+        // A wallet with no card: the meta alone, as before.
+        let (mut plain, _store, _) = unlocked_worker("no-cards-first");
+        assert!(matches!(
+            plain.handle(KeyJob::LoadMeta).as_slice(),
+            [KeyOutcome::Meta(Ok(_))]
         ));
     }
 
@@ -3887,6 +4187,30 @@ pub(crate) mod tests {
             if tap.is_some() { 2 } else { 0 },
             "card sessions"
         );
+        // 2026-12-14 (A7-13 review, spec/10 §6.6): a card repeating its Ed25519 `R` over the
+        // three transactions: nothing signed goes out, and the job says the key is blocked
+        // (the result alone carries no reason); the key's next job asks no card.
+        for card in cards.lock().unwrap().iter_mut() {
+            card.repeat_nonce = true;
+        }
+        let repeated = card(&mut worker, 4, "123456");
+        assert!(
+            matches!(
+                repeated.as_slice(),
+                [
+                    KeyOutcome::SignedChainMessage(ChainMessageSigned {
+                        result: Err(false),
+                        ..
+                    }),
+                    KeyOutcome::CardNonceRepeated,
+                ]
+            ),
+            "{repeated:?}"
+        );
+        let before = touches(&cards);
+        let blocked = card(&mut worker, 5, "123456");
+        assert!(matches!(blocked[0], KeyOutcome::CardUnused(_, _)));
+        assert_eq!(touches(&cards), before, "no card asked for a blocked key");
     }
 
     /// spec/07 §20.8, spec/10 §6.4: `SignSolDappCard` signs an approved dApp send of `YubiKey`

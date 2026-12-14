@@ -252,11 +252,8 @@ pub type IdSource = Box<dyn FnMut() -> Option<[u8; 32]> + Send>;
 /// The OS CSPRNG as an [`IdSource`].
 #[must_use]
 pub fn os_ids() -> IdSource {
-    Box::new(|| {
-        let mut bytes = [0_u8; 32];
-        yw_core::entropy::fill_random(&mut bytes).ok()?;
-        Some(bytes)
-    })
+    // 2026-12-13 (A7-13): checked draws (before, the raw `fill_random`).
+    Box::new(|| yw_core::entropy::random_bytes::<32>().ok())
 }
 
 /// Fixed configuration of a router.

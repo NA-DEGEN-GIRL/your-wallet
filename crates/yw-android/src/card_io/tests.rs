@@ -426,8 +426,15 @@ fn the_mock_card_enrols_and_signs_over_both_transports() {
             !other_program_signs(&card),
             "nothing verified after the check"
         );
-        let (_, signature) =
-            sign_evm_digest(&mut cards, &records, AccountIndex::ZERO, b"123456", [5; 32]).unwrap();
+        let (_, signature) = sign_evm_digest(
+            &mut cards,
+            &records,
+            AccountIndex::ZERO,
+            b"123456",
+            [5; 32],
+            &mut yw_core::yubikey::nonce::NonceRecord::default(),
+        )
+        .unwrap();
         assert_ne!(signature, [0; 64]);
         assert!(
             !other_program_signs(&card),
@@ -440,6 +447,7 @@ fn the_mock_card_enrols_and_signs_over_both_transports() {
             AccountIndex::ZERO,
             b"123456",
             &message,
+            &mut yw_core::yubikey::nonce::NonceRecord::default(),
         )
         .unwrap();
         assert!(!card.lock().unwrap().saw_write(), "signing writes nothing");
@@ -1101,6 +1109,7 @@ fn a_card_job_is_one_wait_and_one_session_with_verify_before_the_signature() {
                 &records,
                 role,
                 (b"123456", None),
+                &mut yw_core::yubikey::nonce::NonceRecord::default(),
                 &mut |signer| match role {
                     KeyRole::Sol { .. } => signer.sol(b"one tap").map(drop),
                     _ => signer.evm([3; 32]).map(drop),

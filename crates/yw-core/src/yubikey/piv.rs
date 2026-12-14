@@ -220,8 +220,9 @@ impl MgmtKey {
     ///
     /// [`CardError::Internal`] when the OS generator fails.
     pub fn random(algorithm: MgmtAlgorithm) -> Result<Self, CardError> {
+        // 2026-12-13 (A7-13, RNG review F-02): a checked draw (before, the raw `fill_random`).
         let mut key = Zeroizing::new(vec![0_u8; algorithm.key_len()]);
-        crate::entropy::fill_random(&mut key).map_err(|_| CardError::Internal)?;
+        crate::entropy::fill_checked(&mut key).map_err(|_| CardError::Internal)?;
         Self::new(algorithm, &key)
     }
 

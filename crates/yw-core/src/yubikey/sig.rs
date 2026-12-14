@@ -105,6 +105,14 @@ pub fn btc_der<C: Verification>(
     Ok(der.to_vec())
 }
 
+/// The `r` of a strict DER ECDSA signature (a [`btc_der`] result), for the nonce record
+/// (2026-12-13 A7-13, spec/10 §6.6, `super::nonce`); `None` for anything that is not strict DER.
+#[must_use]
+pub fn der_r(der: &[u8]) -> Option<[u8; 32]> {
+    let compact = Signature::from_der(der).ok()?.serialize_compact();
+    compact.get(..32)?.try_into().ok()
+}
+
 /// Verifies an Ed25519 card signature over `message` for `public` (strict: canonical `S`, no
 /// small-order key).
 ///

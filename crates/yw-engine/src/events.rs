@@ -983,6 +983,10 @@ pub enum KeyOutcome {
     /// failure outcome, with the reason, so the app may ask for the PIN again while the card step
     /// is still valid.
     CardUnused(Box<Approved>, crate::yubikey::CardJobError),
+    /// A `SignChainMessageCard` job's card signature repeated a nonce (spec/10 §6.6; 2026-12-14
+    /// A7-13 review): its result (`Err(false)`) carries no reason, so this follows it and the app
+    /// says that the key is blocked.
+    CardNonceRepeated,
     /// Terminal journal records moved to activity (spec/03 §5.4).
     ActivityMoved(Vec<(NetworkId, ActivityEntry)>),
     /// Solana public keys.

@@ -2020,6 +2020,7 @@ impl Wallet {
             KeyOutcome::KeyStartCommitted(Err(VaultError::InvalidState))
             | KeyOutcome::CardUnused(..) => {}
             KeyOutcome::HardwareKeys(result) => self.on_hardware_keys(result),
+            KeyOutcome::CardNonceRepeated => self.card_nonce_repeated(),
             KeyOutcome::KeyStartCommitted(Err(error)) => {
                 self.keys.start = crate::wallet::app_keys::KeyStartFlow::default();
                 self.start_failed_banner(error);

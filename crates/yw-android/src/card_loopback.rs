@@ -406,17 +406,39 @@ pub fn flow(cards: &mut dyn CardSource) -> Vec<(&'static str, &'static str)> {
     };
     steps.push(("enrol", "ok"));
     let records = vec![enrolled.record];
+    // 2026-12-14 (A7-13 review): the single signatures take the nonce record (spec/10 §6.6).
+    let mut nonces = yw_core::yubikey::nonce::NonceRecord::default();
     steps.push((
         "sign_evm",
-        word(sign_evm_digest(cards, &records, AccountIndex::ZERO, PIN, [5; 32]).map(drop)),
+        word(
+            sign_evm_digest(
+                cards,
+                &records,
+                AccountIndex::ZERO,
+                PIN,
+                [5; 32],
+                &mut nonces,
+            )
+            .map(drop),
+        ),
     ));
     steps.push((
         "sign_sol",
-        word(sign_sol_message(cards, &records, AccountIndex::ZERO, b"123456", &[7; 200]).map(drop)),
+        word(
+            sign_sol_message(
+                cards,
+                &records,
+                AccountIndex::ZERO,
+                b"123456",
+                &[7; 200],
+                &mut nonces,
+            )
+            .map(drop),
+        ),
     ));
     steps.push((
         "sign_btc_zec",
-        word(sign_btc_sighash(cards, &records, evm, PIN, [6; 32]).map(drop)),
+        word(sign_btc_sighash(cards, &records, evm, PIN, [6; 32], &mut nonces).map(drop)),
     ));
     steps.push((
         "check",

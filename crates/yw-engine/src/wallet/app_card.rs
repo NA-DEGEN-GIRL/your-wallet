@@ -658,7 +658,8 @@ const fn retryable(error: CardJobError) -> bool {
         | CardJobError::Removed { .. }
         | CardJobError::PinLastTry { .. }
         | CardJobError::WrongPinLast { .. } => true,
-        CardJobError::Enrol(_) => false,
+        // 2026-12-13 A7-13 (spec/10 §6.6): a key blocked for a repeated nonce stays blocked.
+        CardJobError::Enrol(_) | CardJobError::NonceRepeated => false,
     }
 }
 
@@ -1782,12 +1783,27 @@ impl Wallet {
         }
     }
 
+    /// A `SignChainMessageCard` signature repeated its key's nonce (2026-12-14 A7-13 review,
+    /// spec/10 §6.6): the key is blocked now; the header band says so (the site got -32603 with no
+    /// text of its own). Before, the app said nothing until the key's next card job.
+    pub(crate) fn card_nonce_repeated(&mut self) {
+        let text = CardJobError::NonceRepeated.text_in(self.settings.language);
+        self.banner(None, text);
+        self.refresh();
+    }
+
     /// The worker returned an unused approval after a refused PIN check: while the step is
     /// within its bound and the error allows it, the PIN window opens again (the failure outcome
     /// that follows is then not shown); otherwise the approval is dropped and the failure is
     /// shown as usual.
     fn card_unused(&mut self, approved: Box<Approved>, error: CardJobError) {
         let now = self.clock.now_ms();
+        // 2026-12-13 A7-13 (spec/10 §6.6): a key blocked for a repeated nonce is said in the
+        // header band on every path (a site's message answer carries no text of its own).
+        if error == CardJobError::NonceRepeated {
+            let text = error.text_in(self.settings.language);
+            self.banner(None, text);
+        }
         let Some(step) = self.card.step.as_mut() else {
             return;
         };
@@ -1807,6 +1823,7 @@ impl Wallet {
                     CardJobError::Removed { pin_sent: true } => "removed_pin_sent",
                     CardJobError::PinLastTry { .. } => "pin_last_try",
                     CardJobError::WrongPinLast { .. } => "wrong_pin_last",
+                    CardJobError::NonceRepeated => "nonce_repeated",
                 }),
             )],
         );

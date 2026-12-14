@@ -572,6 +572,73 @@ pub(crate) mod tests {
         assert!(offenders.is_empty(), "{offenders:?}");
     }
 
+    /// Every random draw of every crate goes through yw-core's checked helpers (2026-12-13 A7-13,
+    /// spec/02 §1.1, RNG review F-01/F-02): in every `.rs` under `crates/` (`src` and `tests`, test
+    /// code included, comment lines not), `getrandom::` is named only by `yw-core/src/entropy/
+    /// mod.rs`, a `RandomSource` is filled (`rng.fill(`, `OsRandom.fill(`) only in yw-core's
+    /// `entropy` folder, `fill_random(` (the raw helper, gone) nowhere, `BCryptGenRandom(` only by
+    /// yw-win's clipboard marker (yw-win has no yw-core; it applies the same stuck rule), and no
+    /// other OS random call (`ProcessPrng`, `RtlGenRandom`, `getentropy`, `/dev/urandom`, libc
+    /// `getrandom`) anywhere.
+    #[test]
+    fn every_random_draw_is_checked() {
+        let crates = crates_dir();
+        let mut sources = Vec::new();
+        for entry in std::fs::read_dir(&crates).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.join("Cargo.toml").is_file() {
+                continue;
+            }
+            for sub in ["src", "tests"] {
+                if path.join(sub).is_dir() {
+                    all_sources(&path.join(sub), &mut sources);
+                }
+            }
+        }
+        assert!(sources.len() > 300, "{}", sources.len());
+        let unix = |path: &Path| {
+            path.strip_prefix(&crates)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+        let mut offenders = Vec::new();
+        for (path, text) in &sources {
+            let name = unix(path);
+            for (number, line) in text.lines().enumerate() {
+                let code = line.trim_start();
+                if code.starts_with("//") {
+                    continue;
+                }
+                let refused = if code.contains(concat!("get", "random::")) {
+                    name != "yw-core/src/entropy/mod.rs"
+                } else if code.contains(concat!("rng", ".fill("))
+                    || code.contains(concat!("OsRandom", ".fill("))
+                {
+                    !name.starts_with("yw-core/src/entropy/")
+                } else if code.contains(concat!("BCryptGen", "Random(")) {
+                    name != "yw-win/src/clipboard.rs"
+                } else {
+                    [
+                        concat!("fill_", "random("),
+                        concat!("Process", "Prng"),
+                        concat!("RtlGen", "Random"),
+                        concat!("SystemFunction", "036"),
+                        concat!("get", "entropy("),
+                        concat!("/dev/", "urandom"),
+                        concat!("libc::", "getrandom"),
+                    ]
+                    .iter()
+                    .any(|word| code.contains(word))
+                };
+                if refused {
+                    offenders.push(format!("{name}:{}", number + 1));
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "{offenders:?}");
+    }
+
     /// Only `main.rs` gives the key worker the machine's PC/SC readers (2026-11-17 S2 review,
     /// AGENTS rule 3): in every source, test code included (`src` and `tests` of yw-app and,
     /// once it exists, yw-engine), `WinKeyPlatform::deps(…)` is called only by `main.rs` and

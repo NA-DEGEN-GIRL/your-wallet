@@ -203,6 +203,7 @@
 | C02 | 고위험 | WalletConnect Verify 결과 사이트가 주장한 주소와 실제 주소가 다릅니다 — 피싱일 수 있습니다 | WalletConnect Verify reports that the site's real address differs from the claimed one — this may be phishing |
 | C03 | 고위험 | WalletConnect Verify가 이 사이트를 알려진 사기 사이트로 표시했습니다 | WalletConnect Verify flagged this site as a known scam site |
 | C04 | 정보 | WalletConnect 요청 — Verify 서버는 사이트가 주장한 주소와 일치한다고 알렸지만, 브라우저 밖에서 도는 dApp은 이 결과를 꾸밀 수 있습니다 | WalletConnect request — the Verify server reported a match with the claimed address, but a dApp running outside a browser can fake this result |
+| Y01 | 고위험 | 이 키를 가진 YubiKey의 펌웨어가 5.7.0보다 낮습니다(Yubico YSA-2024-03, EUCLEAK) — 카드를 잠시 손에 넣고 PIN을 아는 공격자가 전문 장비로 서명을 관찰해 개인 키를 알아낼 수 있습니다. 카드를 남에게 맡기지 말고, 큰 금액은 펌웨어 5.7 이상 카드나 다른 키로 옮기세요 | A YubiKey holding this key runs firmware below 5.7.0 (Yubico YSA-2024-03, EUCLEAK) — an attacker who holds the card for a while and knows its PIN can recover the private key by observing signing with lab equipment. Do not leave the card with others, and move large amounts to a card with firmware 5.7 or later or to another key |
 
 <!-- catalogue: yw_core::approval::message::text -->
 
@@ -3213,6 +3214,7 @@
 | CONNECT_RUNNING_KEEP | YubiKey를 빼지 마세요. 카드에는 아무것도 쓰지 않습니다. | Do not remove the YubiKey. Nothing is written to the card. |
 | SCANNING | 연결한 YubiKey를 읽는 중… (PIN 없음, 쓰기 없음) | Reading the connected YubiKey… (no PIN, no writes) |
 | SERIAL_FIRMWARE | {0} (펌웨어 {1}) | {0} (firmware {1}) |
+| EUCLEAK_BAND | 이 YubiKey의 펌웨어({0})는 5.7.0보다 낮습니다(Yubico YSA-2024-03, EUCLEAK). 카드를 잠시 손에 넣고 PIN을 아는 공격자가 전문 장비로 서명을 관찰해 이 카드의 secp256k1 키(EVM·Bitcoin·Zcash)를 알아낼 수 있습니다. 쓸 수는 있지만 이 키로 서명할 때마다 승인 창에 고위험 경고가 나옵니다. 큰 금액에는 펌웨어 5.7 이상인 YubiKey를 쓰세요. | This YubiKey's firmware ({0}) is below 5.7.0 (Yubico YSA-2024-03, EUCLEAK). An attacker who holds the card for a while and knows its PIN can recover this card's secp256k1 keys (EVM, Bitcoin, Zcash) by observing signing with lab equipment. You can use it, but every signing approval with such a key shows a high-risk warning. For large amounts use a YubiKey with firmware 5.7 or later. |
 | NO_READABLE_KEYS | PIN 없이 읽을 수 있는 키(OpenPGP SIG·AUT의 secp256k1, PIV의 Ed25519)가 없습니다. 키가 든 YubiKey인지 확인하세요. | There are no keys readable without a PIN (secp256k1 in OpenPGP SIG/AUT, Ed25519 in PIV). Check that the YubiKey holds keys. |
 | LABEL_THIS_KEY | 이 키는 | This key is |
 | NETWORK_LINE | 네트워크: {0} | Network: {0} |
@@ -4507,6 +4509,8 @@
 | TAP_LOST | YubiKey가 PIN을 받기 전에 떨어졌습니다. PIN 시도는 쓰이지 않았습니다. PIN을 다시 입력하고 끝날 때까지 대고 있으세요. | The YubiKey left before it got the PIN. No PIN try was used. Enter the PIN again and hold the key until it is done. |
 | TAP_LOST_PIN | YubiKey가 PIN을 확인하는 중에 떨어졌습니다. PIN 시도 1회가 쓰였을 수 있습니다. PIN을 다시 입력하고 끝날 때까지 대고 있으세요. | The YubiKey left while checking the PIN. One PIN try may have been used. Enter the PIN again and hold the key until it is done. |
 | TAP_LAST_TRY | 이 YubiKey의 PIN은 남은 시도가 1회입니다 — 한 번 더 틀리면 PIN이 잠깁니다. PIN은 보내지 않았습니다. 맞는 PIN인지 확인하고 다시 입력하면 그때 보냅니다. | This YubiKey's PIN has 1 try left — one more mistake locks the PIN. The PIN was not sent. Check it and enter it again; it is sent then. |
+| NONCE_REPEATED | 이 YubiKey 키가 서로 다른 내용에 같은 서명 난수(r)를 썼습니다. 이 서명을 내보내면 개인 키가 드러날 수 있어 내보내지 않았고, 이 키의 YubiKey 서명은 이제 막혔습니다. 복구 단어가 있으면 그 단어로 연 지갑에서 이 키의 자산을 새 주소로 옮기세요. | This YubiKey key used the same signature nonce (r) for two different contents. Releasing this signature could reveal the private key, so it was not released, and YubiKey signing with this key is now blocked. If you have its recovery words, move this key's funds to a new address from a wallet opened with them. |
+| EUCLEAK_CARD | YubiKey #{0} 펌웨어 {1} | YubiKey #{0} firmware {1} |
 | BLOCKED_PUK_RESET | PIV PUK이 잠겼습니다. 이제 PIV PIN이 잠기면 PIV 초기화(Solana 키 삭제) 말고는 방법이 없으니 PIV PIN을 잊지 마세요. | The PIV PUK is locked. If the PIV PIN now locks, only a PIV reset (erases the Solana keys) is left, so do not forget the PIV PIN. |
 
 <!-- catalogue: yw_engine::zec::rpc::text -->

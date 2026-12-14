@@ -479,7 +479,7 @@ sighash = TaggedHash("TapSighash", sig_msg),  TaggedHash(t, m) = SHA256(SHA256(t
 - `sig = ctx.sign_ecdsa_low_r(Message::from_digest(sighash), sk)`. libsecp256k1 RFC6979 결정적 nonce이고 r의 첫 비트가 0이 될 때까지 extra entropy로 다시 계산한다. libsecp256k1 결과는 항상 low-S다.
 - 증인 = `[sig.serialize_der() || 0x01, pubkey33]`(P2WPKH·P2SH-P2WPKH). DER은 70바이트 이하이므로 서명 항목은 71바이트 이하다. P2PKH는 같은 서명 항목과 계정 공개키(33 또는 65바이트)를 scriptSig에 push한다.
 - 서명 직후 `verify_ecdsa(msg, &sig, &pk)`를 반드시 수행한다(§11.2에서 다시 한다).
-- **Schnorr (P2TR).** `sign_schnorr_with_aux_rand(sighash, &tweaked_keypair, &aux)`, `aux`는 서명마다 OS CSPRNG 32바이트(`fill_random`, BIP340 보조 난수). 서명 직후 출력 키로 `verify_schnorr`를 하고, tweak한 키의 x좌표가 계정이 파생한 P2TR 프로그램과 같지 않으면 `KeyMismatch`. 증인은 64바이트 서명 하나(hash type 바이트 없음).
+- **Schnorr (P2TR).** `sign_schnorr_with_aux_rand(sighash, &tweaked_keypair, &aux)`, `aux`는 서명마다 OS CSPRNG 32바이트(검사한 추출 `entropy::random_bytes`, [02] §1.1; 2026-12-13 A7-13 전에는 `fill_random`, BIP340 보조 난수). 서명 직후 출력 키로 `verify_schnorr`를 하고, tweak한 키의 x좌표가 계정이 파생한 P2TR 프로그램과 같지 않으면 `KeyMismatch`. 증인은 64바이트 서명 하나(hash type 바이트 없음).
 
 ## 7. 거래 구성
 

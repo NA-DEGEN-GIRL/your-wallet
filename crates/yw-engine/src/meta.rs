@@ -166,6 +166,14 @@ pub const OTHER_DEVICE_KEY: &str = "android_other_device";
 /// readable one, and a nonce used twice is refused by Hyperliquid, never run twice). Kept unread
 /// (as an unknown key) by earlier versions.
 pub const HC_LAST_NONCE_KEY: &str = "hypercore_last_nonce";
+/// The optional top-level key of the card signature nonce record (2026-12-13 A7-13, spec/02 §5.3,
+/// spec/10 §6.6; `yw_core::yubikey::nonce::NonceRecord`): per card public key, the hashed `r`
+/// and digest of the last 256 card signatures and whether the key is blocked for a repeated
+/// nonce. Both platforms; written only when not empty, by the key worker only (it lays its copy
+/// over every meta the wallet saves). Any value this build does not write rejects the document
+/// like every security key, so a meta that says blocked can never be read as not blocked. Kept
+/// unread (as an unknown key) by earlier versions.
+pub const HW_CARD_NONCES_KEY: &str = "hw_card_nonces";
 
 /// The most accounts [`OTHER_DEVICE_KEY`] holds (2026-12-12 A7-7).
 pub const MAX_OTHER_DEVICE: usize = 256;
@@ -1070,6 +1078,9 @@ pub struct Meta {
     /// `hypercore_last_nonce` (optional key, 2026-12-13 A7-12, spec/11 §4): the last `HyperCore`
     /// action nonce issued ([`HC_LAST_NONCE_KEY`]; 0 when none).
     pub hc_last_nonce: u64,
+    /// `hw_card_nonces` (optional key, 2026-12-13 A7-13, spec/10 §6.6): the card signature nonce
+    /// record ([`HW_CARD_NONCES_KEY`]; written by the key worker only, `Debug` counts only).
+    pub card_nonces: yw_core::yubikey::nonce::NonceRecord,
     /// Top-level keys this version does not know (a newer minor version's), in file order; written
     /// back after the known keys while the plaintext stays within 8 MiB (spec/04 §6.6).
     pub unknown: Vec<(String, Value)>,
@@ -1129,6 +1140,7 @@ impl Default for Meta {
             browser_notice_unread: None,
             other_device: OtherDevice::default(),
             hc_last_nonce: 0,
+            card_nonces: yw_core::yubikey::nonce::NonceRecord::default(),
             unknown: Vec::new(),
         }
     }
@@ -1710,6 +1722,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
                 && *key != BROWSER_NOTICE_KEY
                 && *key != OTHER_DEVICE_KEY
                 && *key != HC_LAST_NONCE_KEY
+                && *key != HW_CARD_NONCES_KEY
         })
         .map(|(key, value)| (key.to_owned(), value.clone()))
         .collect();
@@ -1877,6 +1890,11 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         .unwrap_or_default();
     // 2026-12-13 A7-12 (spec/11 §4): a value this build cannot read is 0 (key doc).
     let hc_last_nonce = object.get(HC_LAST_NONCE_KEY).and_then(u64_of).unwrap_or(0);
+    // 2026-12-13 A7-13 (spec/10 §6.6): strict, a security key.
+    let card_nonces = match object.get(HW_CARD_NONCES_KEY) {
+        None => yw_core::yubikey::nonce::NonceRecord::default(),
+        Some(value) => yw_core::yubikey::nonce::NonceRecord::from_json(value).ok_or(MetaError)?,
+    };
     // A view preference: an invalid value falls back to the default like `prefs`.
     let (token_view, token_view_reset) = match object.get(TOKEN_VIEW_KEY) {
         None => (TokenView::default(), false),
@@ -1941,6 +1959,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         browser_notice_unread,
         other_device,
         hc_last_nonce,
+        card_nonces,
         unknown,
     };
     // Names of accounts the document no longer has go (an earlier build removed the account).
@@ -2156,6 +2175,9 @@ impl Meta {
         }
         if self.hc_last_nonce != 0 {
             members.push((HC_LAST_NONCE_KEY, json_u64(self.hc_last_nonce)));
+        }
+        if let Some(nonces) = self.card_nonces.to_json() {
+            members.push((HW_CARD_NONCES_KEY, nonces));
         }
         members
     }

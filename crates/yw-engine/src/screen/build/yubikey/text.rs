@@ -280,6 +280,9 @@ yw_core::texts! {
     SCANNING = "연결한 YubiKey를 읽는 중… (PIN 없음, 쓰기 없음)" / "Reading the connected YubiKey… (no PIN, no writes)";
     /// `{0}` the card, `{1}` firmware.
     SERIAL_FIRMWARE(2) = "{0} (펌웨어 {1})" / "{0} (firmware {1})";
+    /// `{0}` the firmware (2026-12-13 A7-13, spec/10 §2: YSA-2024-03 for the card's ECDSA keys).
+    EUCLEAK_BAND(1) = "이 YubiKey의 펌웨어({0})는 5.7.0보다 낮습니다(Yubico YSA-2024-03, EUCLEAK). 카드를 잠시 손에 넣고 PIN을 아는 공격자가 전문 장비로 서명을 관찰해 이 카드의 secp256k1 키(EVM·Bitcoin·Zcash)를 알아낼 수 있습니다. 쓸 수는 있지만 이 키로 서명할 때마다 승인 창에 고위험 경고가 나옵니다. 큰 금액에는 펌웨어 5.7 이상인 YubiKey를 쓰세요."
+        / "This YubiKey's firmware ({0}) is below 5.7.0 (Yubico YSA-2024-03, EUCLEAK). An attacker who holds the card for a while and knows its PIN can recover this card's secp256k1 keys (EVM, Bitcoin, Zcash) by observing signing with lab equipment. You can use it, but every signing approval with such a key shows a high-risk warning. For large amounts use a YubiKey with firmware 5.7 or later.";
     NO_READABLE_KEYS = "PIN 없이 읽을 수 있는 키(OpenPGP SIG·AUT의 secp256k1, PIV의 Ed25519)가 없습니다. 키가 든 YubiKey인지 확인하세요."
         / "There are no keys readable without a PIN (secp256k1 in OpenPGP SIG/AUT, Ed25519 in PIV). Check that the YubiKey holds keys.";
     LABEL_THIS_KEY = "이 키는" / "This key is";

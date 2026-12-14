@@ -112,8 +112,8 @@ pub mod os {
 ///
 /// [`HttpError::Os`] ([`os::RANDOM`]) when the RNG failed.
 pub fn upgrade_key() -> Result<String, HttpError> {
-    let mut nonce = [0_u8; 16];
-    yw_core::entropy::fill_random(&mut nonce).map_err(|_| HttpError::Os(os::RANDOM))?;
+    // 2026-12-13 (A7-13): a checked draw (before, the raw `fill_random`).
+    let nonce = yw_core::entropy::random_bytes::<16>().map_err(|_| HttpError::Os(os::RANDOM))?;
     Ok(yw_core::codec::base64::encode(&nonce))
 }
 
