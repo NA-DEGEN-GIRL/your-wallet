@@ -55,8 +55,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1 -R
   `android\app\build\outputs\yw\`. The record holds the commit, the versions, the size, **the unsigned SHA-256** and the
   sign command.
 - If you use the unsigned file made by A7-17 (before 2026-12-13 A7-10: "by A7-9"): step 3.2 checks that its SHA-256 equals
-  the unsigned SHA-256 in the A7-17 record (`docs/acceptance/`). A file you build yourself has never been shown to be byte-equal to that record
-  (reproducible builds were not measured, §13) — if you built it yourself, sign it with your own record's value.
+  the unsigned SHA-256 in the A7-17 record (`docs/acceptance/a7-final-20261215.md`: commit `18d9b4b4`, unsigned SHA-256
+  `dc5a72e379c37a4d1397105431e6071aa24a871bbcbdd9268fa7ce2365e4e4b4`). A file you build yourself has never been shown to be byte-equal
+  to that record (2026-12-15 A7-17: two builds on the same PC were equal; builds on another PC were not measured, §13) — if you built it
+  yourself, sign it with your own record's value.
 - With a changed file the script stops: the file to hand over must name its commit.
 
 ## 3. Make the signing key (once) and sign

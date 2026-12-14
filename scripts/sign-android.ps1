@@ -2,7 +2,7 @@
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-android.ps1 -Apk <서명 전 APK> -Sha256 <기록된 SHA-256>
 #        [-KeyDir <키 폴더>] [-Out <서명한 APK>] [-ToolRoot <폴더>]
 #   -Apk     build-android.ps1 -Release가 만든 정렬된 서명 전 APK(android\app\build\outputs\yw\yw-<판>-<번호>-<커밋>-unsigned.apk).
-#   -Sha256  그 기록(같은 이름의 .record.txt, 끝난 앱은 docs/acceptance의 A7-9 기록)에 적힌 서명 전 SHA-256. 다른 파일은 거부한다.
+#   -Sha256  그 기록(같은 이름의 .record.txt, 끝난 앱은 docs/acceptance의 A7-17 기록 a7-final-20261215.md; 2026-12-15 전에는 A7-9 기록)에 적힌 서명 전 SHA-256. 다른 파일은 거부한다.
 #   -KeyDir  make-android-key.ps1이 만든 키 폴더(없으면 %LOCALAPPDATA%\signing-keys\android). 그 옆 release.cert-sha256.txt의
 #            인증서만 받는다.
 #   -Throwaway  시험 전용(에이전트의 버릴 시험 키): 임시 폴더(TEMP) 아래의 키만(2026-12-12 A7-8 검토)과 돌린 표준 입력의 암호를 받는다.
