@@ -17,8 +17,10 @@ android {
         minSdk = 36
         targetSdk = 36
         // 2026-12-13 A7-9 (spec/15 §14.2): YYYYMMDDnn, the build day and that day's build 01-99, strictly greater for
-        // every update (check-android-deps.mjs manifest). Before, 1.
-        versionCode = 2026121301
+        // every update (check-android-deps.mjs manifest). Before, 1. 2026-12-14 A7-17 (spec/15 §14.2, §18 136): the finished
+        // build is 2026121401, above the A7-9 release-shaped run's 2026121301 (not the file to sign), so that file never
+        // stands at the finished build's code.
+        versionCode = 2026121401
         versionName = '0.3.0'
     }
     buildTypes {

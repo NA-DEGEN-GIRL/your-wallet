@@ -359,7 +359,7 @@ since 2026-11-24, the JNI and memory-locking crate of the Android version in pro
 only and not part of the Windows app; before, the Windows crate alone). The gate runs more than 1,400 tests, 22
 fuzz-lite targets, a privacy scan and an extension static audit every time. The Android version in progress
 (`android/`, since 2026-11-24) is source-only too and is built by `scripts/build-android.ps1` (pinned JDK, NDK, Gradle
-and SDK, verified Gradle dependencies; still a test build (A7's last step, A7-17, turns the test-build band off; before 2026-12-13 A7-10: "the last A7-9 commit"), and not for
+and SDK, verified Gradle dependencies; the test-build band is off since A7's last step, A7-17, on 2026-12-14 (a debuggable build keeps it; before 2026-12-14: "still a test build"), and not for
 funds until the owner's Android checklist is done). On a PC without those tools the gate's
 `android` step is skipped.
 

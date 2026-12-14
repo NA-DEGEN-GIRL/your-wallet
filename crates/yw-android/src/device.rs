@@ -3,16 +3,19 @@
 //! the Java side sent (the interim facts input, `crate::interim::facts`) and the build's
 //! test-build constant.
 //!
-//! - [`TEST_BUILD`]: every build before the finished app's flip is a test build (spec/15 §17,
-//!   §18 51; before 2026-11-26: before A5), so every screen shows the test-build band. A
+//! - [`TEST_BUILD`]: every build before the finished app's flip was a test build (spec/15 §17,
+//!   §18 51; before 2026-11-26: before A5), so every screen showed the test-build band. A
 //!   build-time constant, never a setting; only the commit that records §18 51's conditions closed
 //!   (the independent A3–A7 security review with no open finding, the open emulator rows) changes
 //!   it, together with the status line of spec/15 §17 (yw-android source check
 //!   `the_test_build_constant_follows_the_spec_status_line` keeps the two together). 2026-12-13
 //!   A7-9 turned it off before those conditions held; the A7-9 review the same day turned it back
 //!   on (§18 129 (3)); since 2026-12-13 A7-10 (§18 129 (7)) that commit is A7's last step, A7-17
-//!   (before, "the last A7-9 commit"). The weak-device, debugging and accessibility bands stay
-//!   after it: they are about the phone, not the build.
+//!   (before, "the last A7-9 commit"). 2026-12-14 A7-17 (§18 136): `false` — §18 51's conditions
+//!   are recorded closed (A7-15's rows, §18 134; A7-16's final security review with no open
+//!   finding, §18 135). The weak-device, debugging and accessibility bands stay after it: they are
+//!   about the phone, not the build; a debuggable APK and a `-DeviceTest` build keep the
+//!   test-build band ([`test_band`], [`TEST_BAND`]).
 //! - [`TEST_BAND`] (2026-12-13 A7-9 review, §18 129 (3)): what the bands and the fingerprint
 //!   platform read — [`TEST_BUILD`], and every `-DeviceTest` lab build (`--cfg yw_device_test`,
 //!   which holds the mock card and the fault points) whatever [`TEST_BUILD`] says, so a lab build
@@ -57,8 +60,8 @@ use yw_engine::screen::model::Item;
 use yw_engine::wire::{Input, Life, decode_input, encode_model};
 use yw_json::{Number, Object, Value};
 
-/// Every build before the A7-9 flip is a test build (module doc).
-pub const TEST_BUILD: bool = true;
+/// Every build before the A7-17 flip was a test build; the finished build is not (module doc).
+pub const TEST_BUILD: bool = false;
 
 /// The test-build band and the software Keystore key: [`TEST_BUILD`] or a `-DeviceTest` lab build
 /// (module doc).
@@ -247,13 +250,15 @@ mod tests {
     /// 2026-11-25T00:00:00Z.
     const NOW: u64 = 1_795_564_800_000;
 
-    /// spec/15 §17, §18 51: every build before the A7-9 flip shows the test-build band; that flip
-    /// changes this test with the constant and the status line. 2026-12-13 A7-9 had flipped it
-    /// (`the_finished_build_is_not_a_test_build`) before its conditions held; the A7-9 review the
-    /// same day turned it back (§18 129 (3)).
+    /// spec/15 §17, §18 51, 136: the finished build is not a test build; only a `-DeviceTest` lab
+    /// build keeps `TEST_BAND` (and a debuggable APK the band, through `test_band`). 2026-12-13
+    /// A7-9 had flipped it under this name before its conditions held; the A7-9 review the same
+    /// day turned it back (§18 129 (3), `builds_before_the_a7_9_flip_are_test_builds`); 2026-12-14
+    /// A7-17 flipped it with §18 51's conditions recorded closed.
     #[test]
-    fn builds_before_the_a7_9_flip_are_test_builds() {
-        const { assert!(TEST_BUILD && TEST_BAND) };
+    fn the_finished_build_is_not_a_test_build() {
+        const { assert!(!TEST_BUILD) };
+        const { assert!(!TEST_BAND || cfg!(yw_device_test)) };
     }
 
     /// A `-DeviceTest` lab build always shows the band (2026-12-13 A7-9 review, §18 129 (3)).
