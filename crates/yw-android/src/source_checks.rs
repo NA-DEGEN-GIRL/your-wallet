@@ -1778,8 +1778,6 @@ fn configuration_replays_the_attached_screen_and_hid_and_focus_use_the_device_fa
         .unwrap();
     for required in [
         "super.onConfigurationChanged(config);",
-        "screen.endHold();",
-        "Screen.relayout(this);",
         "screen.relayout(model);",
         "if (Screen.cardWaiting())",
         "CardRaise.blocksKey(device != null && device.isExternal() && !device.isVirtual()",
@@ -1789,11 +1787,21 @@ fn configuration_replays_the_attached_screen_and_hid_and_focus_use_the_device_fa
         assert!(change.contains(required), "{required}");
     }
     assert!(!change.contains("UiWire.rendered"));
+    // S22: end the hold before relayout and forward ResetHold.end's frame to Rust.
+    let (config, _) = change.split_once("\n}").unwrap();
+    let (_, after_end) = config.split_once("screen.endHold();").unwrap();
+    assert!(after_end.contains("Screen.relayout(this);"));
+    let view = code("ScreenView.java");
+    assert!(view.contains(concat!(
+        "void endHold() {\nbyte[] input = hold.end(rev);\nholdPlace = null;\n",
+        "if (input != null) {\nsink.hold(input);\n}\n}"
+    )));
+    assert!(main.contains("public void hold(byte[] input) {\nScreen.send(input);\n}"));
     assert!(
         code("Screen.java")
             .contains("if (shown == activity && model != null) {\nactivity.relayout(model);")
     );
-    assert!(code("ScreenView.java").contains("draw(model, new HashMap<>(edits));"));
+    assert!(view.contains("draw(model, new HashMap<>(edits));"));
     let scanner = code("QrScanActivity.java");
     assert!(scanner.contains("QrFrame.continuousFocus(modes, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,\nCaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)"));
     assert!(scanner.contains("request.set(CaptureRequest.CONTROL_AF_MODE, focus);"));

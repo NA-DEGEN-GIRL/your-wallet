@@ -1691,6 +1691,10 @@ public final class JvmTests {
         }
         hold.down(7, 0, screen, finger);
         check(Arrays.equals(hold.end(7), UiWire.hold(7, false)) && hold.end(7) == null, "focus loss ends once");
+        // A configuration change after a progress redraw ends the hold on the current revision.
+        hold.down(8, 0, screen, finger);
+        check(Arrays.equals(hold.end(9), utf8("{\"t\":\"hold\",\"rev\":9,\"down\":false}")), "configuration ends hold");
+        check(!hold.held() && hold.end(9) == null && hold.event(9, ResetHold.UP, true) == null, "one release");
     }
 
     private static void qrModules() {

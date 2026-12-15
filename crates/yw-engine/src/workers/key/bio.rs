@@ -1985,6 +1985,19 @@ mod tests {
             )))]
         ));
         assert!(fake.with(|state| state.file.is_some() && state.key.is_some()));
+        // Even a failed move closes the old vault. Only Load may reopen what remains.
+        let unlock = || KeyJob::Unlock {
+            password: bytes(PASSWORD),
+        };
+        assert!(matches!(
+            refused.handle(unlock()).as_slice(),
+            [KeyOutcome::Status(Err(VaultError::InvalidState))]
+        ));
+        refused.handle(KeyJob::Load);
+        assert!(matches!(
+            refused.handle(unlock()).as_slice(),
+            [KeyOutcome::Status(Ok(VaultStatus::Unlocked { .. }))]
+        ));
         // A delete that fails: refused before anything moves.
         let (mut worker, fake) = worker();
         assert_eq!(
@@ -1997,6 +2010,7 @@ mod tests {
             [KeyOutcome::WalletReset(Err(ResetError::Folder(_)))]
         ));
         assert_eq!(fake.with(|state| state.moved), Some(0));
+        assert!(worker.vault.is_none());
         // It goes: the file and the key first, then the move. 2026-12-04 (A5-5 review):
         // fingerprint approval's key goes too, so the new wallet's first approval is not
         // "unknown" (a refused reset above kept it).

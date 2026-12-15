@@ -2008,7 +2008,24 @@ impl KeyWorker {
     /// a job changed is sealed before its outcomes leave the worker ([`Self::persist_card_nonces`]).
     pub fn handle(&mut self, job: KeyJob) -> Vec<KeyOutcome> {
         let load = matches!(job, KeyJob::LoadMeta);
+        let pending = self.vault.as_ref().is_some_and(Vault::has_deferred_meta);
         let mut outcomes = self.handle_job(job);
+        // 2026-12-16 (spec/02 §5.3): an internal commit can discard the snapshot
+        // during the job (even inside unlock's resumed rotation) or at the nonce
+        // flush below. A newer full save or an explicit replacement ends it by design.
+        let mut retry_owed = match outcomes.first() {
+            Some(KeyOutcome::MetaDeferred) => true,
+            Some(
+                KeyOutcome::MetaSaved(Ok(()))
+                | KeyOutcome::PasswordChanged(Ok(_))
+                | KeyOutcome::SidecarResolved {
+                    kind: FileKind::Meta,
+                    result: Ok(_),
+                    ..
+                },
+            ) => false,
+            _ => pending,
+        };
         // Before returning an unlocked state to the UI, so even the first LoadMeta's
         // reconciliation cannot overwrite the pending document. Alt sessions never write.
         // 2026-12-16 (§5.3): failure used to replace the successful status and
@@ -2021,15 +2038,23 @@ impl KeyWorker {
                 } | VaultStatus::BackupPending))
             )
         }) && let Some(vault) = &mut self.vault
-            && vault.retry_deferred_meta(&sidecar_readable).is_err()
+            && vault.has_deferred_meta()
         {
-            logging::warn("key", "meta.deferred_dropped", &[]);
-            outcomes.push(KeyOutcome::MetaDeferredDropped);
+            retry_owed = vault.retry_deferred_meta(&sidecar_readable).is_err();
         }
         if load {
             self.hardware_before_meta(&mut outcomes);
         }
         self.persist_card_nonces();
+        if retry_owed
+            && self
+                .vault
+                .as_ref()
+                .is_some_and(|vault| !vault.has_deferred_meta())
+        {
+            logging::warn("key", "meta.deferred_dropped", &[]);
+            outcomes.push(KeyOutcome::MetaDeferredDropped);
+        }
         outcomes
     }
 
@@ -2573,6 +2598,9 @@ impl KeyWorker {
                 let resets = self.platform.resets_wallet();
                 let bio_gone = !resets || self.bio_before_reset();
                 self.lock();
+                // 2026-12-16 (spec/04 §2.20): keeping the locked vault on failure
+                // let Unlock race the fresh Load after a partial move.
+                self.vault = None;
                 let result = if bio_gone {
                     self.platform
                         .move_wallet_files(&self.dir, &stamp, include_settings, lang)
@@ -2581,9 +2609,6 @@ impl KeyWorker {
                         yw_core::error::StorageError::Io(0),
                     ))
                 };
-                if result.is_ok() {
-                    self.vault = None;
-                }
                 KeyOutcome::WalletReset(result)
             }
             KeyJob::YubiKey(job) => self.yubikey_job(job),
@@ -3251,9 +3276,10 @@ pub(crate) mod tests {
         assert_eq!(store.main_of(FileKind::Meta), previous);
         worker.handle(KeyJob::Load);
         assert!(worker.vault().unwrap().has_deferred_meta());
-        let _ = worker.handle(KeyJob::Unlock {
+        let answers = worker.handle(KeyJob::Unlock {
             password: Zeroizing::new(LOCK_SAVE_PASSWORD.as_bytes().to_vec()),
         });
+        assert!(matches!(answers.as_slice(), [KeyOutcome::Status(Ok(_))]));
         assert_ne!(store.main_of(FileKind::Meta), previous);
         assert!(!worker.vault().unwrap().has_deferred_meta());
         let Some(KeyOutcome::Meta(Ok(loaded))) = worker.handle(KeyJob::LoadMeta).pop() else {
@@ -3337,18 +3363,108 @@ pub(crate) mod tests {
 
     #[test]
     fn worker_meta_writes_supersede_a_deferred_save_before_lock() {
+        use crate::workers::journal::btc::BtcMetaOp;
         use yw_core::yubikey::record::HwPublicKey;
-        let (mut worker, store, meta) = unlocked_worker("supersede");
+
+        let (mut worker, store, mut meta) = unlocked_worker("supersede");
         defer(&mut worker, &store, &meta);
         worker.meta_bio_unknown();
         assert!(!worker.vault().unwrap().has_deferred_meta());
+
+        meta.evm_accounts[0].label = "Pending".into();
+        defer(&mut worker, &store, &meta);
+        let answers = worker.handle(KeyJob::BtcMeta {
+            op: BtcMetaOp::Create {
+                network: BtcNetwork::Mainnet,
+            },
+        });
+        assert!(matches!(
+            answers.as_slice(),
+            [KeyOutcome::BtcMeta(Ok(_)), KeyOutcome::MetaDeferredDropped]
+        ));
+        assert!(!worker.vault().unwrap().has_deferred_meta());
+
+        // Nonces are committed after the job's own outcomes have been built.
         defer(&mut worker, &store, &meta);
         worker
             .card_nonces
             .check(&HwPublicKey::Secp256k1([2; 33]), &[7; 32], &[1; 32])
             .unwrap();
-        worker.persist_card_nonces();
+        let flush = || KeyJob::SetLanguage(yw_core::lang::Lang::Ko);
+        store.refuse_next_meta(super::platform::DEVICE_LOCKED);
+        assert!(worker.handle(flush()).is_empty());
+        assert!(worker.vault().unwrap().has_deferred_meta());
+        let (answers, lines) = crate::logging::capture(|| worker.handle(flush()));
+        assert!(matches!(
+            answers.as_slice(),
+            [KeyOutcome::MetaDeferredDropped]
+        ));
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("meta.deferred_dropped"))
+                .count(),
+            1
+        );
         assert!(!worker.vault().unwrap().has_deferred_meta());
+        assert!(worker.handle(flush()).is_empty());
+        let Some(KeyOutcome::Meta(Ok(loaded))) = worker.handle(KeyJob::LoadMeta).pop() else {
+            unreachable!("committed meta");
+        };
+        assert_ne!(loaded.meta.evm_accounts[0].label, "Pending");
+        assert!(!loaded.meta.card_nonces.is_empty());
+
+        // A newer complete document supersedes the snapshot without a loss warning.
+        defer(&mut worker, &store, &loaded.meta);
+        assert!(matches!(
+            worker
+                .handle(KeyJob::SaveMeta { meta: loaded.meta })
+                .as_slice(),
+            [KeyOutcome::MetaSaved(Ok(()))]
+        ));
+        assert!(!worker.vault().unwrap().has_deferred_meta());
+    }
+
+    #[test]
+    fn resumed_rotation_reports_a_deferred_save_dropped_before_the_unlock_retry() {
+        use yw_core::secret::Zeroizing;
+        use yw_core::vault::{PasswordChange, VaultStatus};
+
+        let (mut worker, store, meta) = unlocked_worker("deferred-rotation");
+        let bytes = |text: &str| Zeroizing::new(text.as_bytes().to_vec());
+        let new = "another synthetic password";
+        store.refuse_next_meta(super::platform::DEVICE_LOCKED);
+        assert!(matches!(
+            worker
+                .handle(KeyJob::ChangePassword {
+                    old: bytes(LOCK_SAVE_PASSWORD),
+                    new: bytes(new),
+                })
+                .as_slice(),
+            [KeyOutcome::PasswordChanged(Ok(
+                PasswordChange::PrevNotRefreshed
+            ))]
+        ));
+        // A snapshot under the new DEK, while the old meta still needs re-sealing.
+        worker.vault().unwrap().defer_meta(&meta.to_json()).unwrap();
+        worker.lock();
+        worker.handle(KeyJob::Load);
+        let answers = worker.handle(KeyJob::Unlock {
+            password: bytes(new),
+        });
+        assert!(matches!(
+            answers.as_slice(),
+            [
+                KeyOutcome::Status(Ok(VaultStatus::Unlocked {
+                    alt_passphrase: false
+                })),
+                KeyOutcome::MetaDeferredDropped
+            ]
+        ));
+        assert!(matches!(
+            worker.handle(KeyJob::LoadMeta).as_slice(),
+            [KeyOutcome::Meta(Ok(_))]
+        ));
     }
 
     #[test]

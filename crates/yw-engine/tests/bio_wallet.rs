@@ -916,6 +916,19 @@ fn the_nfc_signing_switch_follows_the_sealed_meta_while_unlocked() {
 }
 
 #[test]
+fn a_deferred_save_dropped_mid_session_replaces_the_retry_line_immediately() {
+    let mut app = wallet(true);
+    unlocked(&mut app);
+    answer(&mut app, KeyOutcome::MetaDeferred);
+    assert!(drawn(&app).contains("저장을 미뤘습니다"));
+    answer(&mut app, KeyOutcome::MetaDeferredDropped);
+    let model = drawn(&app);
+    assert!(model.contains("사본을 버렸습니다"));
+    assert!(!model.contains("저장을 미뤘습니다"));
+    assert!(app.info.is_none());
+}
+
+#[test]
 fn deferred_save_notice_survives_unlock_and_the_meta_recovery_choice() {
     for damaged in [false, true] {
         let mut app = wallet(true);

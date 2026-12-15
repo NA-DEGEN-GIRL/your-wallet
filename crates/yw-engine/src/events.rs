@@ -951,7 +951,7 @@ pub enum KeyOutcome {
     MetaSaved(Result<(), VaultError>),
     /// A device-locked meta write is sealed in this worker for the next unlock.
     MetaDeferred,
-    /// The sealed retry failed. The normal unlock and meta load still proceed.
+    /// The retry failed or an internal meta commit discarded its snapshot.
     MetaDeferredDropped,
     /// The E-VLT-006 choice of `kind` ran: what moved, or why nothing (or not all) did.
     SidecarResolved {
