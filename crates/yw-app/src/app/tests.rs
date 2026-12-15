@@ -8876,3 +8876,52 @@ fn review2_one_tap_w12_does_not_poll_counters() {
     });
     assert!(app.key_queue.is_empty());
 }
+
+#[test]
+fn review2_hidden_assets_are_tagged_in_live_and_archived_activity() {
+    let (mut app, dir) = token_app("token-history");
+    let mut record = evm::record(0);
+    let mut tx = record.tx().unwrap();
+    tx.to = yw_core::evm::address::parse_address(SCAM).unwrap();
+    tx.chain_id = app.settings.evm_chain_id;
+    tx.data = yw_core::evm::abi::SEL_TRANSFER.to_vec();
+    tx.data.resize(68, 0);
+    record.chain_id = tx.chain_id;
+    record.raw = tx.encode_signed(0, &[1; 32], &[2; 32]);
+    app.evm.journal = Some(yw_engine::events::JournalView {
+        records: vec![record],
+        ..Default::default()
+    });
+    assert!(
+        app.meta
+            .as_mut()
+            .unwrap()
+            .token_view
+            .set_hidden("eip155:11155111", SCAM, true)
+    );
+    assert!(app.activity_rows()[0].head.contains("숨긴 토큰"));
+    app.meta.as_mut().unwrap().prefs.tab = Tab::Sol;
+    let network = app.sol_token_network();
+    let mint = yw_core::sol::template::spl_entries(app.sol_cluster())
+        .next()
+        .unwrap()
+        .mint
+        .to_base58();
+    let meta = app.meta.as_mut().unwrap();
+    meta.upsert_activity(
+        &network,
+        &yw_engine::meta::ActivityEntry {
+            account: String::new(),
+            tx_id: "test".to_owned(),
+            title: "SPL".to_owned(),
+            asset: mint.clone(),
+            amount: "1".to_owned(),
+            counterparty: String::new(),
+            status: "succeeded".to_owned(),
+            time_unix_ms: 1,
+        },
+    );
+    assert!(meta.token_view.set_hidden(&network, &mint, true));
+    assert!(has_text(&app.items(), "SPL · [숨긴 토큰]"));
+    let _ = std::fs::remove_dir_all(dir);
+}

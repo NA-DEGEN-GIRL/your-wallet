@@ -1342,3 +1342,21 @@ fn a_press_reads_only_its_drawn_credential_fields() {
     );
     assert!(recorder.0.borrow().is_empty(), "{:?}", recorder.0.borrow());
 }
+
+#[test]
+fn review2_book_checks_request_the_next_model() {
+    for check in [BookPress::Favorite(None), BookPress::Verified(None)] {
+        let mut wallet = book_form_wallet();
+        let _ = wallet.draw(&Facts);
+        let act = Act::Press(Press::Book(check));
+        let slot = slot_of(&wallet, act);
+        assert_eq!(wallet.on_input(press(1, slot), &Facts), InputOutcome::Done);
+        assert!(take_all(&mut wallet).contains(&Effect::Render));
+        let _ = wallet.draw(&Facts);
+        let slot = slot_of(&wallet, act);
+        assert_eq!(
+            wallet.drawn().unwrap().slot(slot).unwrap().checked,
+            Some(true)
+        );
+    }
+}

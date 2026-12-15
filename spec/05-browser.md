@@ -404,6 +404,8 @@ spec.md §6에 따라 유지한다. 이동·정리는 [01](01-repo-build.md) §4
 (2026-12-05 A4-5, [15] §7.2·§13·§18 102) **Android 페이지 브리지**: `check --extension-root extension --repo-root .`(게이트의 `audit-ext`)는 확장 다음에 Android 페이지 브리지를 본다 — `android/bridge/bridge.js`와 그것으로 만든 자산(`scripts/android-bridge.mjs`: bridge.js의 include 줄 셋을 `shared.js`·`content-core.js`·`provider-main.js`의 바이트로 바꾼 IIFE 하나, APK의 `assets/yw-bridge.js`) 둘 다에 위의 금지 패턴(eval, `Function`, 동적·정적 import, `fetch` 등 네트워크 API, `innerHTML` 등, 문자열 타이머, URL 리터럴)을 적용하고, 자산이 192 KiB 이하이며 세 파일의 설치 함수 이름을 모두 가짐을 본다. `android/`(빌드 출력·Gradle 폴더 제외) 안에서 `bridge.js` 말고 다른 스크립트·페이지 파일(`.js .mjs .cjs .jsx .ts .html .htm .xhtml .svg`)이 있거나, 어떤 파일이 확장 파일의 설치 함수 이름(두 번째 사본의 표시)을 가지면 실패한다. 링크는 실패다. (2026-12-05 A4-5 검토, [15] §18 102 (11)) 건너뛰는 것은 정확한 경로 `android/build`·`android/app/build`·`android/.gradle`·`android/.kotlin`뿐이다(전에는 어느 깊이든 이름이 `build`·`.gradle`·`.cxx`·`.idea`인 폴더라, 예컨대 `android/app/src/debug/assets/build/`의 사본이 빠져나갔다); 스크립트·페이지 목록은 APK 검사와 같은 `SCRIPT_FILE`(위에 `.tsx .mts .cts .wasm`을 더함)이고; 사본은 설치 함수 이름 말고도 각 확장 파일의 견본 줄(세 파일에 한 번만 나오는 60자 이상의 줄, 파일마다 고르게 24개까지; 8개 아래면 감사 실패) 하나로도 찾는다 — 감싸는 함수 이름을 바꾼 사본이나 일부만 옮긴 사본도 실패다. 게이트의 단계 줄이 `--repo-root .`을 넘기는지는 `audit-extension.test.mjs`가 `scripts/check.ps1`을 읽어 고정한다.
 
 ### 2.12 호환 모드 (D22: MetaMask·Rabby처럼 보이기)
+
+(2026-12-15: 팝업 캐시는 저장에 성공한 모드만 기록한다. 실패하면 해당 선택을 마지막 저장값으로 돌리고, 저장값을 모르면 꺼짐으로 돌린다. 전에는 다른 모드 저장 때 실패한 값도 캐시에 들어갔다.)
 목적: MetaMask(또는 Rabby)만 지원하는 dApp에서도 연결·SIWE 로그인·서명이 Your Wallet으로 오게 한다. 모드는 표시 방식만 바꾼다. 메서드 표·권한·승인 창·origin 도출·비밀 경계(§1)와 레거시 API(`enable`·`send`·`sendAsync`, §2.5)는 모드와 무관하게 같다.
 
 | 모드(`compatMode`) | 팝업 표시 | `isMetaMask` | `isRabby` | `_metamask` | EIP-6963 `info.name` / `rdns` | `window.ethereum` | 다른 확장 알림 가로채기 |

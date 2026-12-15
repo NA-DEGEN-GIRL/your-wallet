@@ -16,7 +16,7 @@ const BESU_SIGNED: &str = "02f86e048203338301284d8301d97c828ae094000000000000000
 /// A signed record of the shared Besu transaction with `flags` (2026-11-23, spec/15 §11.4 S4d E1:
 /// a copy of the inline test helper `app_evm::tests::record`, which moved to yw-engine as a
 /// private test item; `cfg(test)` does not cross crates).
-fn record(flags: u8) -> yw_core::journal::evm::EvmRecord {
+pub(super) fn record(flags: u8) -> yw_core::journal::evm::EvmRecord {
     let sender = yw_core::evm::address::parse_address("0xFE3B557E8Fb62b89F4916B721be55cEb828dBd73")
         .unwrap_or(yw_core::evm::address::Address::from_bytes([0; 20]));
     let mut record = yw_core::journal::evm::EvmRecord::new_signed(

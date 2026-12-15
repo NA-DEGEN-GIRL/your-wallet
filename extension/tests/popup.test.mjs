@@ -371,6 +371,25 @@ test("PO4 popup.js renders at once from the last known modes and status, then re
     assert.equal(elements.get("sol-warning").hidden, false);
     assert.deepEqual(JSON.parse(store.get(popup.MODES_CACHE_KEY)), { evm: "rabby", sol: "phantom", btc: "unisat" });
 
+    // A failed Solana change must not ride into the cache on a Bitcoin save.
+    const choose = async (group, value) => {
+      const inputs = elements.get(group).children.map((card) => card.children[0]);
+      for (const input of inputs) {
+        input.checked = input.value === value;
+      }
+      for (const listener of inputs.find((input) => input.checked).listeners.get("change")) {
+        listener();
+      }
+      await settle();
+    };
+    const save = chrome.storage.local.set;
+    chrome.storage.local.set = async () => { throw new Error("failed"); };
+    await choose("sol-modes", "off");
+    chrome.storage.local.set = save;
+    await choose("btc-modes", "off");
+    assert.deepEqual(JSON.parse(store.get(popup.MODES_CACHE_KEY)), { evm: "rabby", sol: "phantom", btc: "off" });
+    assert.equal(checked("sol-modes"), "phantom");
+
     // The live status replaces last time's and is remembered for the next popup.
     for (const listener of ports[0].messageListeners) {
       listener({ namespace: "your-wallet", version: 1, kind: "status", native: "unavailable" });
@@ -379,6 +398,19 @@ test("PO4 popup.js renders at once from the last known modes and status, then re
     assert.equal(text("status-detail"), popup.STATUS_VIEWS.ko.unavailable.detail);
     assert.equal(store.get(popup.STATUS_CACHE_KEY), "unavailable");
     assert.equal(ports[0].disconnected, true);
+
+    // On a cold start with no readable storage, a failed write restores the safe default.
+    store.delete(popup.MODES_CACHE_KEY);
+    chrome.storage.local.get = async () => { throw new Error("read failed"); };
+    chrome.storage.local.set = async () => { throw new Error("write failed"); };
+    await import("../src/popup.js?po4-cold");
+    await settle();
+    for (const listener of ports[1].messageListeners) {
+      listener({ namespace: "your-wallet", version: 1, kind: "status", native: "unavailable" });
+    }
+    await choose("sol-modes", "phantom");
+    assert.equal(checked("sol-modes"), "off");
+    assert.equal(store.has(popup.MODES_CACHE_KEY), false);
   } finally {
     delete globalThis.document;
     delete globalThis.chrome;

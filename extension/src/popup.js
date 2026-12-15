@@ -159,7 +159,10 @@ function showSaved(kind, key) {
 // What the cards show now, and which groups the user changed in this popup (a late storage read
 // never overwrites a choice made meanwhile).
 const shown = { evm: null, sol: null, btc: null };
+// 2026-12-15: optimistic selections never enter another group's saved snapshot.
+const persisted = { evm: null, sol: null, btc: null };
 const touched = new Set();
+const pending = new Map();
 
 // Every fixed text, the cards, the status and the saved lines in the current language.
 function applyLanguage() {
@@ -193,8 +196,8 @@ function applyLanguage() {
 }
 
 function rememberModes() {
-  if (KINDS.every((kind) => shown[kind] !== null)) {
-    cacheSet(popup.MODES_CACHE_KEY, popup.serializeModes(shown));
+  if (KINDS.every((kind) => persisted[kind] !== null)) {
+    cacheSet(popup.MODES_CACHE_KEY, popup.serializeModes(persisted));
   }
 }
 
@@ -203,15 +206,27 @@ async function saveMode(mode, kind = "evm") {
   if (update === null) {
     return;
   }
-  touched.add(kind);
+  pending.set(kind, update);
   shown[kind] = mode;
   showWarning(kind, mode);
   try {
     await chrome.storage.local.set(update);
-    showSaved(kind, "saved");
+    touched.add(kind);
+    persisted[kind] = mode;
     rememberModes();
+    if (pending.get(kind) === update) {
+      showSaved(kind, "saved");
+    }
   } catch (_error) {
-    showSaved(kind, "saveFailed");
+    if (pending.get(kind) === update) {
+      shown[kind] = persisted[kind] ?? "off";
+      renderGroup(kind, shown[kind]);
+      showSaved(kind, "saveFailed");
+    }
+  } finally {
+    if (pending.get(kind) === update) {
+      pending.delete(kind);
+    }
   }
 }
 
@@ -274,6 +289,7 @@ async function main() {
   if (cachedModes !== null) {
     for (const kind of KINDS) {
       shown[kind] = cachedModes[kind];
+      persisted[kind] = cachedModes[kind];
     }
   }
   applyLanguage();
@@ -286,7 +302,10 @@ async function main() {
     applyLanguage();
   }
   for (const kind of KINDS) {
-    if (!touched.has(kind) && shown[kind] !== modes[kind]) {
+    if (!failed && !touched.has(kind)) {
+      persisted[kind] = modes[kind];
+    }
+    if (!pending.has(kind) && !touched.has(kind) && shown[kind] !== modes[kind]) {
       shown[kind] = modes[kind];
       renderGroup(kind, modes[kind]);
     }

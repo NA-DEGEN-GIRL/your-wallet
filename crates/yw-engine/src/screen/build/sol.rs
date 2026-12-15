@@ -629,6 +629,8 @@ impl Screen<'_> {
         let mut shown = 0_usize;
         let mut prompt_drawn = false;
         let counterparties = self.sol_activity_counterparties();
+        // 2026-12-15: apply the current preference without changing a saved title.
+        let hidden_tag = crate::wallet::app_evm::text::HIDDEN_TOKEN_TAG.get(lang);
         for record in self.sol_records() {
             if record.cluster != cluster {
                 continue;
@@ -636,7 +638,7 @@ impl Screen<'_> {
             let core = record.core();
             // A dApp send (journal version 3) has no transfer of its own: its signer and the
             // site (spec/07 §20.9).
-            let (from, title) = match (core, record.dapp.as_ref()) {
+            let (from, mut title) = match (core, record.dapp.as_ref()) {
                 (Some(core), _) => (
                     self.sol_label(&core.from.to_base58()),
                     yw_core::sol::display::transfer_title_in(lang, record.cluster, &core),
@@ -647,6 +649,12 @@ impl Screen<'_> {
                 ),
                 (None, None) => (String::new(), String::new()),
             };
+            if let Some(transfer) = core
+                && let SolAsset::Spl(entry) = transfer.asset
+                && self.sol_token_hidden(entry)
+            {
+                title.push_str(hidden_tag);
+            }
             // The status at the end of the first line (2026-11-12: a line of its own before).
             items.push(Item::Text(format!(
                 "{} · {} · {} · {}",
@@ -667,8 +675,16 @@ impl Screen<'_> {
                 if shown >= crate::wallet::app_sol::SOL_MAX_ACTIVITY_ROWS {
                     break;
                 }
+                let tag = if meta
+                    .token_view
+                    .is_hidden(cluster.network_id(), &entry.asset)
+                {
+                    hidden_tag
+                } else {
+                    ""
+                };
                 items.push(Item::Text(format!(
-                    "{} · {} · {} · {}",
+                    "{} · {} · {}{tag} · {}",
                     local_time(&self.facts(), entry.time_unix_ms),
                     self.sol_label(&entry.account),
                     entry.title,

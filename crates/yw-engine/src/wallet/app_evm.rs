@@ -3091,10 +3091,21 @@ impl Wallet {
             } else {
                 String::new()
             };
+            let tx = shown.tx();
+            // 2026-12-15: use the same asset classification as archived activity.
+            let hidden = tx.as_ref().is_some_and(|tx| {
+                self.evm_token_hidden(chain_id, &tx.to)
+                    && yw_core::journal::evm::transfer_summary(tx).0 != "native"
+            });
+            let tag = if hidden {
+                text::HIDDEN_TOKEN_TAG.get(self.settings.language)
+            } else {
+                ""
+            };
             rows.push(ActivityRowView {
                 time_unix_ms: shown.created_unix_ms,
                 head: format!(
-                    "{} · {}{nonce}",
+                    "{} · {}{nonce}{tag}",
                     self.account_label(&shown.account.to_lower_hex()),
                     shown.label,
                 ),
@@ -3102,7 +3113,7 @@ impl Wallet {
                 hash,
                 open: open.then_some(key),
                 manual,
-                counterparty: shown.tx().and_then(|tx| tx_recipients(&tx).last().copied()),
+                counterparty: tx.and_then(|tx| tx_recipients(&tx).last().copied()),
             });
         }
         if let Some(meta) = self.meta.as_ref() {
