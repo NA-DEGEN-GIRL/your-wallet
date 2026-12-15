@@ -495,7 +495,7 @@ impl Wallet {
             return;
         };
         let project = Some(self.settings.walletconnect_project.clone()).filter(|p| !p.is_empty());
-        self.wc_send(WcCommand::Configure(project));
+        self.wc_send(WcCommand::Configure(project.map(Zeroizing::new)));
         self.wc_send(WcCommand::Load(Box::new(store)));
     }
 
@@ -996,6 +996,10 @@ impl Wallet {
     /// S13.
     fn wc_prefill(&mut self, from: PairFrom, link: Zeroizing<String>) {
         let outside = matches!(from, PairFrom::OtherApp | PairFrom::Browser);
+        // 2026-12-15: a late local hand-over cannot recreate a link after lock.
+        if !outside && self.vault_view() != VaultView::Unlocked {
+            return;
+        }
         if outside && self.wc.held.is_some() {
             logging::info(
                 "walletconnect",

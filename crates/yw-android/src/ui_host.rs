@@ -615,6 +615,7 @@ impl UiHost {
         let blocked = self.secret.asked_serial().is_some()
             || self.secret.open_window().is_some()
             || !self.cred.kept().is_empty()
+            || self.scan.busy()
             || self.away.is_away();
         let now_ms = self.wallet.clock.now_ms();
         self.approval.release(blocked, now_ms, &mut frames);
@@ -1319,6 +1320,9 @@ impl UiHost {
         self.draw_into(&mut frames);
         self.frames.extend(frames);
         self.drain();
+        // 2026-12-15: cancel the frame and close even a scanner whose close was lost.
+        self.scan.close(self.clip, &mut self.frames);
+        self.frames.push(frame(vec![("t", text("q_close_all"))]));
         // 2026-12-11 A7-2 (spec/15 §12.1): the short foreground service's state again (a dropped
         // start or end; Java's start fails quietly when the app is not in front).
         self.frames.push(wc_service_frame(
@@ -1455,6 +1459,9 @@ impl UiHost {
                 frames.push(frame(members));
             }
             Effect::ScrollMemoryClear => {
+                // 2026-12-15: lock_steps also runs inside the wallet, without UiHost::lock.
+                self.pairing.clear(self.clip);
+                self.scan.close(self.clip, frames);
                 frames.push(frame(vec![("t", text("scroll")), ("op", text("clear"))]));
             }
             Effect::StartTimer { timer, ms } => {
@@ -1577,6 +1584,7 @@ impl UiHost {
             effect,
             SecretEffect::OpenInput { .. } | SecretEffect::OpenDisplay { .. }
         ) {
+            self.scan.close(self.clip, frames);
             self.cred.close(frames);
         }
         match effect {

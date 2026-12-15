@@ -155,7 +155,7 @@ pub fn connect_error(error: yw_platform::http::HttpError) -> ConnectError {
 #[derive(Clone, PartialEq, Eq)]
 pub enum WcCommand {
     /// The Reown project id (`None`: not set — the relay stays off).
-    Configure(Option<String>),
+    Configure(Option<Zeroizing<String>>),
     /// The unlocked meta state (first unlock only; later ones keep the live state).
     Load(Box<WcStore>),
     /// A pasted or decoded pairing URI. Wiped on drop (2026-11-21, S4 F15, spec/13 §6: the
@@ -188,7 +188,10 @@ pub enum WcCommand {
 impl core::fmt::Debug for WcCommand {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Configure(project) => formatter.debug_tuple("Configure").field(project).finish(),
+            Self::Configure(project) => formatter
+                .debug_tuple("Configure")
+                .field(&project.is_some())
+                .finish(),
             Self::Load(store) => formatter.debug_tuple("Load").field(store).finish(),
             Self::Pair(text) => formatter.debug_tuple("Pair").field(&text.len()).finish(),
             Self::Disconnect(topic) => formatter.debug_tuple("Disconnect").field(topic).finish(),
@@ -413,7 +416,7 @@ pub struct Worker {
     /// The platform word of the relay user agent (S3 D2).
     ua_platform: &'static str,
     verify_key: Option<VerifyKey>,
-    project_id: Option<String>,
+    project_id: Option<Zeroizing<String>>,
     client_seed: Option<Zeroizing<[u8; 32]>>,
     loaded: bool,
     link: Option<Arc<dyn RelayLink>>,
@@ -1105,7 +1108,7 @@ impl Worker {
         self.keep_lifetime();
     }
 
-    fn relay_url(&self) -> Option<String> {
+    fn relay_url(&self) -> Option<Zeroizing<String>> {
         let project = self.project_id.as_ref()?;
         let seed = self.client_seed.as_ref()?;
         // 2026-12-13 (A7-13): a checked draw (before, the raw `fill_random`).
@@ -1117,10 +1120,12 @@ impl Worker {
             self.now_s(),
             JWT_TTL_S,
         )?;
-        Some(format!(
-            "https://relay.walletconnect.org/?auth={jwt}&projectId={project}&ua={}",
+        Some(Zeroizing::new(format!(
+            "https://relay.walletconnect.org/?auth={}&projectId={}&ua={}",
+            jwt.as_str(),
+            project.as_str(),
             percent_encode(&relay_ua(self.ua_platform))
-        ))
+        )))
     }
 
     fn connect(&mut self, now: u64) {

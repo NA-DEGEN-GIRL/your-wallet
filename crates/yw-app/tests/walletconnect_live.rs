@@ -37,7 +37,8 @@ fn url(seed: &[u8; 32], project: &str) -> String {
     )
     .unwrap();
     format!(
-        "https://relay.walletconnect.org/?auth={jwt}&projectId={project}&ua=wc-2%2Frust-yourwallet-test%2Fwindows"
+        "https://relay.walletconnect.org/?auth={}&projectId={project}&ua=wc-2%2Frust-yourwallet-test%2Fwindows",
+        jwt.as_str()
     )
 }
 

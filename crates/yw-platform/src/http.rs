@@ -70,6 +70,17 @@ struct Parts {
     path: String,
 }
 
+// 2026-12-15: the relay query is copied into both fields. Keep this crate dependency-free.
+impl Drop for Parts {
+    fn drop(&mut self) {
+        for field in [&mut self.text, &mut self.path] {
+            let mut bytes = core::mem::take(field).into_bytes();
+            bytes.fill(0);
+            core::hint::black_box(&bytes);
+        }
+    }
+}
+
 fn valid_https_host(host: &str) -> bool {
     if let Some(literal) = host
         .strip_prefix('[')

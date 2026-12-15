@@ -258,6 +258,8 @@ public final class QrScanActivity extends Activity {
         }
         CameraManager manager = getSystemService(CameraManager.class);
         Open made = null;
+        HandlerThread thread = null;
+        ImageReader reader = null;
         try {
             String id = backCamera(manager);
             if (id == null) {
@@ -283,10 +285,10 @@ public final class QrScanActivity extends Activity {
                 return;
             }
             Size size = sizes[pick];
-            HandlerThread thread = new HandlerThread("yw-scan");
+            thread = new HandlerThread("yw-scan");
             thread.start();
             Handler handler = new Handler(thread.getLooper());
-            ImageReader reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 2);
+            reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 2);
             reader.setOnImageAvailableListener(this::frame, handler);
             made = new Open(thread, handler, reader);
             open = made;
@@ -322,6 +324,15 @@ public final class QrScanActivity extends Activity {
                     open = null;
                 }
                 made.cancel();
+            } else if (thread != null) {
+                // 2026-12-15: creation failed before Open took ownership.
+                try {
+                    if (reader != null) {
+                        reader.close();
+                    }
+                } finally {
+                    thread.quitSafely();
+                }
             }
             end("failed");
         }

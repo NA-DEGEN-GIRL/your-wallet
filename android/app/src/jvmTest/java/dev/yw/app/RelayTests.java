@@ -259,6 +259,8 @@ final class RelayTests {
         Arrays.fill(packed, (byte) 7);
         java.nio.ByteBuffer moved = java.nio.ByteBuffer.wrap(packed);
         moved.position(100);
+        check(QrFrame.copy(null, 64, 64, 64, 1) == null, "no plane");
+        check(QrFrame.copy(moved, 64, 64, -40_000_000, 35_000_000) == null, "overflowed row size");
         byte[] dense = QrFrame.copy(moved, 64, 64, 64, 1);
         check(dense != null && dense[4] == 7 && dense[4 + 64 * 64 - 1] == 7 && moved.position() == 100,
                 "pixel stride 1, the plane's position kept");

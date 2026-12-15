@@ -125,6 +125,9 @@ pub fn dib_to_bgra(bytes: &[u8]) -> Option<(usize, usize, Zeroizing<Vec<u8>>)> {
     let width = i32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
     let height = i32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?);
     let bits = u16_at(14)?;
+    if !matches!(bits, 8 | 24 | 32) {
+        return None;
+    }
     let compression = u32_at(16)?;
     let used = usize::try_from(u32_at(32)?).ok()?;
     let top_down = height < 0;
@@ -136,7 +139,7 @@ pub fn dib_to_bgra(bytes: &[u8]) -> Option<(usize, usize, Zeroizing<Vec<u8>>)> {
         return None;
     }
     // BI_RGB = 0, BI_BITFIELDS = 3 (32-bit with the standard masks in practice).
-    if compression != 0 && compression != 3 {
+    if compression != 0 && !(compression == 3 && bits == 32) {
         return None;
     }
     let masks = if compression == 3 && header == 40 {
@@ -144,15 +147,22 @@ pub fn dib_to_bgra(bytes: &[u8]) -> Option<(usize, usize, Zeroizing<Vec<u8>>)> {
     } else {
         0
     };
-    let palette_len = if bits <= 8 {
-        if used == 0 { 1_usize << bits } else { used }
-    } else {
-        0
+    // 2026-12-15: validate every row and the palette extent before reserving output.
+    let palette_len = match (bits, used) {
+        (8, 0) => 256,
+        (8, 257..) => return None,
+        _ => used,
     };
-    let palette_start = header + masks;
-    let pixels_start = palette_start + palette_len * 4;
-    let row_bytes = (width * usize::from(bits)).div_ceil(32) * 4;
-    let mut out = Zeroizing::new(Vec::with_capacity(width * height * 4));
+    let palette_start = header.checked_add(masks)?;
+    let pixels_start = palette_start.checked_add(palette_len.checked_mul(4)?)?;
+    let row_bytes = width
+        .checked_mul(usize::from(bits))?
+        .div_ceil(32)
+        .checked_mul(4)?;
+    bytes.get(..pixels_start.checked_add(height.checked_mul(row_bytes)?)?)?;
+    let mut out = Zeroizing::new(Vec::with_capacity(
+        width.checked_mul(height)?.checked_mul(4)?,
+    ));
     for row in 0..height {
         let source_row = if top_down { row } else { height - 1 - row };
         let start = pixels_start + source_row * row_bytes;
@@ -170,6 +180,9 @@ pub fn dib_to_bgra(bytes: &[u8]) -> Option<(usize, usize, Zeroizing<Vec<u8>>)> {
                 }
                 8 => {
                     let index = usize::from(*line.get(x)?);
+                    if index >= palette_len {
+                        return None;
+                    }
                     let entry =
                         bytes.get(palette_start + index * 4..palette_start + index * 4 + 3)?;
                     [*entry.first()?, *entry.get(1)?, *entry.get(2)?, 255]

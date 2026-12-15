@@ -739,6 +739,13 @@ final class Screen {
                 }
                 break;
             }
+            case "q_close_all":
+                scanAsked = -1;
+                scanTexts = null;
+                if (scanner != null) {
+                    scanner.closeFromRust();
+                }
+                break;
             case "q_close": {
                 long closed = Json.number(frame, "serial", -1);
                 if (scanAsked == closed) {

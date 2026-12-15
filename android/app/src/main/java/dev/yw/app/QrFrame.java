@@ -105,7 +105,8 @@ final class QrFrame {
      */
     static byte[] copy(ByteBuffer plane, int width, int height, int rowStride, int pixelStride) {
         if (width < SIDE_MIN || height < SIDE_MIN || width > SIDE_MAX || height > SIDE_MAX
-                || (long) width * height > PIXELS_MAX || pixelStride < 1 || rowStride < (width - 1) * pixelStride + 1) {
+                || (long) width * height > PIXELS_MAX || pixelStride < 1 || plane == null
+                || rowStride < (long) (width - 1) * pixelStride + 1) {
             return null;
         }
         long last = (long) (height - 1) * rowStride + (long) (width - 1) * pixelStride;

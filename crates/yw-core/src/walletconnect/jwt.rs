@@ -8,6 +8,7 @@
 
 use core::fmt::Write as _;
 
+use crate::secret::Zeroizing;
 use ed25519_dalek::{Signer as _, SigningKey};
 
 const URL_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -112,7 +113,7 @@ pub fn relay_auth_jwt(
     aud: &str,
     iat: u64,
     ttl_s: u64,
-) -> Option<String> {
+) -> Option<Zeroizing<String>> {
     let key = SigningKey::from_bytes(seed);
     let iss = did_key(&key.verifying_key().to_bytes());
     let header = base64url_encode(br#"{"alg":"EdDSA","typ":"JWT"}"#);
@@ -133,14 +134,16 @@ pub(crate) fn signed_jwt(
     public: &ed25519_dalek::VerifyingKey,
     signing_input: &str,
     signature: &ed25519_dalek::Signature,
-) -> Option<String> {
+) -> Option<Zeroizing<String>> {
     public
         .verify_strict(signing_input.as_bytes(), signature)
         .ok()?;
-    Some(format!(
+    // 2026-12-15: wipe both the encoded signature and the completed bearer token.
+    let encoded = Zeroizing::new(base64url_encode(&signature.to_bytes()));
+    Some(Zeroizing::new(format!(
         "{signing_input}.{}",
-        base64url_encode(&signature.to_bytes())
-    ))
+        encoded.as_str()
+    )))
 }
 
 /// The Ed25519 public key of a client seed.

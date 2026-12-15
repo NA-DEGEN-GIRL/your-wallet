@@ -2382,3 +2382,23 @@ fn the_other_device_switch_marks_the_account_and_the_send_band_follows() {
     let _ = core_press(&mut host, CorePress::OtherDevice(Some(true), 0));
     assert!(host.wallet().meta.as_ref().unwrap().other_device.unread());
 }
+
+#[test]
+fn review2_wallet_lock_and_resync_end_scans() {
+    for resync in [false, true] {
+        let (mut host, _) = unlocked_host();
+        host.scan
+            .ask(None, yw_core::lang::Lang::Ko, 0, &mut Vec::new());
+        assert!(host.scan.busy());
+        let frames = if resync {
+            host.resync()
+        } else {
+            host.wallet_mut()
+                .lock_steps(yw_engine::wallet::lock::LockReason::Manual);
+            host.drain();
+            host.take_frames()
+        };
+        assert!(!host.scan.busy());
+        assert!(texts(&frames).iter().any(|f| f.contains("q_close")));
+    }
+}

@@ -1110,7 +1110,7 @@ fn mocked_end_to_end_session() {
         yw_core::hex::encode(&pairing_key)
     );
     worker.handle(Input::Command(WcCommand::Configure(Some(
-        "0123456789abcdef0123456789abcdef".to_owned(),
+        yw_core::secret::Zeroizing::new("0123456789abcdef0123456789abcdef".to_owned()),
     ))));
     worker.handle(Input::Command(WcCommand::Load(Box::new(
         super::store::WcStore {
@@ -1451,7 +1451,7 @@ fn restored_sessions_follow_grants_and_chains() {
             .collect()
     };
     worker.handle(Input::Command(WcCommand::Configure(Some(
-        "0123456789abcdef0123456789abcdef".to_owned(),
+        yw_core::secret::Zeroizing::new("0123456789abcdef0123456789abcdef".to_owned()),
     ))));
     worker.handle(Input::Command(WcCommand::Load(Box::new(
         super::store::WcStore {
@@ -1604,8 +1604,11 @@ fn qr_buffers_are_wiped_and_pair_debug_prints_the_length_only() {
         format!("Disconnect({:?})", [0_u8; 32])
     );
     assert_eq!(
-        format!("{:?}", WcCommand::Configure(Some("p".to_owned()))),
-        "Configure(Some(\"p\"))"
+        format!(
+            "{:?}",
+            WcCommand::Configure(Some(yw_core::secret::Zeroizing::new("p".to_owned())))
+        ),
+        "Configure(true)"
     );
     // Sizes are checked as before: a wrong length is refused, a blank image has no code.
     assert!(Gray::new(4, 4, vec![255; 15]).is_none());
@@ -1826,7 +1829,7 @@ fn android_relay_lifetime_follows_the_front_and_the_lock() {
     // Told before its project id and sessions (as the wallet does), the worker connects in front.
     worker.handle(Input::Command(WcCommand::Lifetime(Lifetime::Front)));
     worker.handle(Input::Command(WcCommand::Configure(Some(
-        "0123456789abcdef0123456789abcdef".to_owned(),
+        yw_core::secret::Zeroizing::new("0123456789abcdef0123456789abcdef".to_owned()),
     ))));
     worker.handle(Input::Command(WcCommand::Load(Box::new(
         super::store::WcStore {
@@ -2141,7 +2144,7 @@ fn a_worker_never_told_keeps_the_windows_rule() {
     );
     worker.refresh_chains();
     worker.handle(Input::Command(WcCommand::Configure(Some(
-        "0123456789abcdef0123456789abcdef".to_owned(),
+        yw_core::secret::Zeroizing::new("0123456789abcdef0123456789abcdef".to_owned()),
     ))));
     worker.handle(Input::Command(WcCommand::Load(Box::new(
         super::store::WcStore {
@@ -2171,4 +2174,19 @@ fn a_worker_never_told_keeps_the_windows_rule() {
             .iter()
             .any(|event| matches!(event, WcEvent::Sending { .. }))
     );
+}
+
+#[test]
+fn review2_dib_requires_complete_rows_and_declared_palette_entries() {
+    let mut dib = vec![0; 48];
+    dib[0] = 40;
+    dib[4] = 1;
+    dib[8] = 1;
+    dib[12] = 1;
+    dib[14] = 8;
+    dib[32] = 1;
+    assert!(dib_to_bgra(&dib).is_some());
+    assert!(dib_to_bgra(&dib[..47]).is_none());
+    dib[44] = 1;
+    assert!(dib_to_bgra(&dib).is_none());
 }
