@@ -16,46 +16,38 @@
 
 - 이 저장소를 빌드할 수 있는 Windows PC: Rust 1.95(`rustup target add aarch64-linux-android`), Node.js 22 이상, 그리고 `%LOCALAPPDATA%\build-cache\droid` 아래의 고정된 Android 도구(JDK·NDK·Gradle·SDK의 정확한 판과 해시는 `android/toolchain.sha256`과 `spec/15-android.md` §4.4).
 - 폰과 USB 케이블(adb 설치를 권한다, 아래 4).
-- 종이와 펜: 서명 키의 암호, 인증서 지문, APK의 SHA-256을 적는다.
+- 종이와 펜: 서명 키의 암호를 적는다(2026-12-15 전에는 인증서 지문과 APK의 SHA-256도 적어 설치 명령에 다시 쳤다 — 이제 스크립트가 키 옆의 고정 인증서와 대조한다, `spec/15-android.md` §18 139).
 - 키를 따로 둘 USB 저장 장치 하나(오프라인 사본).
 
 명령은 모두 저장소 폴더에서 Windows PowerShell로 돈다.
 
-## 2. 서명 전 APK 만들기
+## 2. 한 번에: 빌드 → 서명(→ 설치)
 
-바뀐 파일이 없는 저장소(커밋한 상태)에서:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Release -Offline
-```
-
-- 끝에 `android\app\build\outputs\yw\` 아래에 `yw-<판>-<번호>-<커밋 12자>-unsigned.apk`와 같은 이름의 `.record.txt`가 생긴다. 기록에는 커밋, 판, 크기, **서명 전 SHA-256**과 서명 명령이 있다.
-- 에이전트가 만든 서명 전 파일을 쓰는 경우(2026-12-15부터 둘째 전체 저장소 검토의 고침 뒤에 다시 만든 것; 2026-12-13 A7-10 전에는 'A7-9가 만든', 2026-12-15 전에는 'A7-17이 만든'): 그 파일의 SHA-256이 그 기록(`docs/acceptance/a7-final2-20261215.md`: 커밋 `589df950`, `versionCode` 2026121501, 서명 전 SHA-256 `88cd1d96edba7217339364f6cd6db7ee30ca263a1875c438623f5ee6bac6a231`)에 적힌 값과 같은지 3.2가 본다. A7-17의 옛 파일(커밋 `18d9b4b4`, SHA-256 `dc5a72e3…e4b4`)은 대체되었다 — 서명하지 않는다(spec/15 §18 138). 직접 빌드한 파일은 그 기록과 바이트까지 같다고 확인된 적이 없다(같은 PC에서 두 번 만든 파일은 같았다 — 다른 PC의 재현은 재지 않았다, §13) — 직접 빌드했으면 자기 기록의 값으로 서명한다.
-- 바뀐 파일이 있으면 스크립트가 멈춘다: 넘길 파일은 자기 커밋을 이름에 담아야 한다.
-
-## 3. 서명 키 만들기(한 번)와 서명
-
-### 3.1 키 만들기 — 처음 한 번만
+(2026-12-15, `spec/15-android.md` §18 139) 바뀐 파일이 없는 저장소(커밋한 상태)에서 명령 하나다:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-android-key.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1 -Offline
 ```
 
-- 키는 `%LOCALAPPDATA%\signing-keys\android`에 생기고(다른 곳은 `-KeyDir <폴더>`), 스크립트가 그 폴더를 이 Windows 사용자만 읽게 한다. 저장소, 지갑 데이터, OneDrive·Dropbox·Google Drive·iCloud 같은 동기화 폴더, 네트워크 드라이브, 빌드 캐시에는 만들지 않는다(스크립트가 거부한다). 이름만 보고 동기화 폴더를 알아보므로 다른 동기화 도구의 폴더에도 두지 않는다.
-- `keytool`이 새 암호를 **두 번** 묻고, 인증서를 읽으려고 **한 번 더** 묻는다. 치는 글자는 화면에 보이지 않는다. 긴 암호를 쓰고 종이에 적는다. 암호는 어느 파일·메모 앱·채팅에도 두지 않는다.
-- 끝에 **인증서 SHA-256**(64자)을 찍는다. 같은 값이 키 옆 `release.cert-sha256.txt`에도 있다. 이 값을 종이에 적는다 — 설치할 때 다른 길로 대조하는 값이다.
-- 그다음 키 폴더(`release.p12`와 `release.cert-sha256.txt`)를 USB 저장 장치에 복사해 PC와 떨어진 곳에 둔다. 암호를 적은 종이는 그 USB와도 따로 둔다.
-- 스크립트를 콘솔 창에서 돌린다. 입력이나 출력을 파일로 돌리면 스크립트가 멈춘다(그때는 암호가 숨겨지지 않는다).
+- **빌드**: `build-android.ps1 -Release`가 `android\app\build\outputs\yw\` 아래에 `yw-<판>-<번호>-<커밋 12자>-unsigned.apk`와 같은 이름의 `.record.txt`(커밋, 판, 크기, **서명 전 SHA-256**)를 만든다. 바뀐 파일이 있으면 멈춘다(넘길 파일은 자기 커밋을 이름에 담는다).
+- **키(처음 한 번만)**: 키 폴더 `%LOCALAPPDATA%\signing-keys\android`(다른 곳은 `-KeyDir <폴더>`)가 없거나 비었으면 키를 먼저 만든다. `keytool`이 새 암호를 **두 번**, 확인으로 **한 번 더** 묻는다(치는 글자는 보이지 않는다). 긴 암호를 쓰고 **종이에 적는다** — 어느 파일·메모 앱·채팅에도 두지 않는다. 스크립트는 그 폴더를 이 Windows 사용자만 읽게 하고, 저장소, 지갑 데이터, OneDrive·Dropbox·Google Drive·iCloud 같은 동기화 폴더, 네트워크 드라이브, 빌드 캐시에는 만들지 않는다(이름만 보고 동기화 폴더를 알아보므로 다른 동기화 도구의 폴더에도 두지 않는다). 인증서 SHA-256은 키 옆 `release.cert-sha256.txt`에 고정된다.
+- **키를 만든 뒤 한 번**: 키 폴더(`release.p12`와 `release.cert-sha256.txt`)를 USB 저장 장치에 복사해 PC와 떨어진 곳에 둔다. 암호를 적은 종이는 그 USB와도 따로 둔다. 키나 암호를 잃으면 업데이트할 수 없다(9).
+- **서명**: `apksigner`가 키의 암호를 묻는다(숨겨짐). 스크립트는 서명 전 파일의 SHA-256이 기록의 값과 같을 때만, 서명 전이고 16 KB 정렬일 때만 서명하고, 서명 뒤 서명 방식(v2·v3, v1 없음), 서명자 하나, **인증서가 고정된 것인지**, zip 항목이 서명 전과 같은지를 보고 하나라도 다르면 결과를 지운다. 결과는 같은 폴더의 `…-signed.apk`이다.
+- **설치까지 한 번에**: 폰을 USB로 이어 4의 1–3을 한 뒤 `-Install`을 더한다(`… release-android.ps1 -Offline -Install`). 따로 넣으려면 서명 끝에 찍힌 `install-android.ps1 -Apk <서명한 APK>` 명령을 돈다.
+- 콘솔 창에서 돈다. 입력이나 출력을 파일로 돌리면 스크립트가 멈춘다(그때는 암호가 숨겨지지 않는다).
 
-### 3.2 서명
+## 3. 넘겨받은 서명 전 파일에 서명하기, 단계별로 하기
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-android.ps1 -Apk android\app\build\outputs\yw\<이름>-unsigned.apk -Sha256 <기록의 서명 전 SHA-256>
-```
+- **넘겨받은 파일**(에이전트가 만든 것): 그 파일과 같은 이름의 `.record.txt`를 한 폴더에 두고
 
-- 스크립트는 APK를 복사해 그 사본의 SHA-256이 `-Sha256`과 다르면 아무것도 서명하지 않는다. 서명 전 파일인지, 16 KB 정렬인지도 본다.
-- `apksigner`가 키의 암호를 묻는다(숨겨짐). 서명 뒤 스크립트가 서명 방식(v2·v3, v1 없음), 서명자 하나, **인증서가 3.1에서 고정한 것인지**, zip 항목이 서명 전과 같은지를 보고, 하나라도 다르면 결과를 지운다.
-- 끝에 서명한 APK의 이름과 크기, 적어 둘 두 값(APK의 **SHA-256**과 인증서 SHA-256), 그 두 값 자리를 비워 둔 설치 명령을 찍는다. APK의 SHA-256도 종이에 적고, 설치 명령에는 두 값을 종이에서 보고 친다(4).
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-android.ps1 -Apk <폴더>\<이름>-unsigned.apk
+  ```
+
+  키가 아직 없으면 이것이 먼저 만든다(2와 같다). 스크립트는 파일의 SHA-256을 옆 기록의 값과 대조한다. 넘겨받은 기록이 아니라 다른 곳(예: 저장소의 기록)에 적힌 값과 대조하려면 `-Sha256 <값>`을 준다. 지금 넘길 파일은 둘째 전체 저장소 검토의 고침 뒤에 다시 만든 것이다(2026-12-15; 2026-12-13 A7-10 전에는 'A7-9가 만든', 2026-12-15 전에는 'A7-17이 만든'): 기록 `docs/acceptance/a7-final2-20261215.md`(커밋 `589df950`, `versionCode` 2026121501, 서명 전 SHA-256 `88cd1d96edba7217339364f6cd6db7ee30ca263a1875c438623f5ee6bac6a231`). A7-17의 옛 파일(커밋 `18d9b4b4`, SHA-256 `dc5a72e3…e4b4`)은 대체되었다 — 서명하지 않는다(spec/15 §18 138). 직접 빌드한 파일은 그 기록과 바이트까지 같다고 확인된 적이 없다(같은 PC에서 두 번 만든 파일은 같았다 — 다른 PC의 재현은 재지 않았다, §13) — 직접 빌드했으면 자기 기록으로 서명한다.
+- **단계별**(같은 검사): `build-android.ps1 -Release -Offline` → `sign-android.ps1 -Apk <서명 전 APK>`(키가 없으면 먼저 만듦; 키만 따로 만들려면 `make-android-key.ps1`) → `install-android.ps1 -Apk <서명한 APK>`.
+- **다른 PC나 기기로 옮긴 사본**: 서명 끝에 찍힌 두 값(서명한 APK의 SHA-256, 인증서 SHA-256)과 대조한다. 키가 없는 PC에서 넣을 때는 `install-android.ps1 -Apk <APK> -CertSha256 <인증서 SHA-256> [-Sha256 <APK SHA-256>]`처럼 값을 준다.
+- (2026-12-15 전에는) 키를 `make-android-key.ps1`로 따로 만들고, `sign-android.ps1`에 `-Sha256`을 손으로 넣고, 두 값을 종이에 적어 설치 명령에 다시 쳤다. 같은 PC가 방금 만든 값끼리의 대조라 얻는 것이 적어 없앴다(§18 139).
 
 ## 4. 설치 — 권장: adb
 
@@ -64,13 +56,13 @@ USB로 넣는 길이 이 프로젝트가 실제로 본 길이다(P0-8: 같은 �
 1. 폰: `설정 → 휴대전화 정보 → 소프트웨어 정보`에서 `빌드번호`를 일곱 번 눌러 개발자 옵션을 켜고, `설정 → 개발자 옵션 → USB 디버깅`을 켠다(메뉴 이름은 제조사·판마다 다르다).
 2. 삼성 폰의 **Auto Blocker**(`설정 → 보안 및 개인정보 보호 → 자동 차단기`)는 USB 명령과 사이드로드를 막는다. 설치하는 동안만 끄고 끝나면 다시 켠다. 이것이 정말 막는지, 끄고 켜는 절차가 이대로인지는 아직 확인되지 않았다(체크리스트 AND-I3).
 3. 폰을 USB로 잇고, 폰에 뜨는 `USB 디버깅을 허용하시겠습니까?`에서 PC의 키 지문을 보고 허용한다.
-4. PC에서(값은 **종이에 적은 것**을 보고 친다 — 화면에서 복사하지 않는다):
+4. PC에서(2의 `-Install`이면 이 단계는 그 명령이 한다):
 
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-android.ps1 -Apk <서명한 APK> -Sha256 <APK SHA-256> -CertSha256 <인증서 SHA-256>
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-android.ps1 -Apk <서명한 APK>
    ```
 
-   스크립트는 두 값을 APK와 대조하고(다르면 넣지 않는다), 폰의 사용자 목록(`pm list users`)을 보이고, 개인 사용자(기본 0)에만 `adb install -r --user 0`으로 넣는다. 작업 프로필·Private Space에는 넣지 않는다. 장치가 둘 이상이면 `-Serial <장치>`를 준다.
+   스크립트는 APK의 서명 인증서를 키 옆의 고정 인증서와 대조하고(다르면 넣지 않는다; 키가 없는 PC에서는 `-CertSha256`, 3), 폰의 사용자 목록(`pm list users`)을 보이고, 개인 사용자(기본 0)에만 `adb install -r --user 0`으로 넣는다. 작업 프로필·Private Space에는 넣지 않는다. 장치가 둘 이상이면 `-Serial <장치>`를 준다.
 5. 스크립트의 마지막 단계에서 **USB 디버깅(과 무선 디버깅)을 끄고** Enter를 누른다. 스크립트는 폰이 adb 목록에서 사라졌는지 본다. Auto Blocker를 다시 켠다.
 
 ## 5. 파일 관리자로 넣는 길 — 확인되지 않음
@@ -90,7 +82,7 @@ APK 파일을 폰으로 보내 파일 관리자에서 여는 설치는 이 프�
 
 ## 7. 업데이트
 
-- 같은 키(3.1)로 서명한, `versionCode`가 더 큰 APK를 같은 길로 넣는다: `build-android.ps1 -Release` → `sign-android.ps1` → `install-android.ps1`. 지갑 파일은 그대로 남는다.
+- 같은 키로 서명한, `versionCode`가 더 큰 APK를 같은 길로 넣는다: 저장소를 새 커밋으로 받은 뒤 `release-android.ps1 -Offline -Install`(암호 한 번). 지갑 파일은 그대로 남는다.
 - 다른 키로 서명한 APK나 더 낮은 `versionCode`는 Android가 거부한다. 업데이트하려고 앱을 지우지 않는다(지갑 파일이 지워진다).
 - 시험용 빌드가 들어 있는 폰(시험 데이터뿐)에 끝난 앱을 넣으려면 먼저 시험용 빌드를 지운다. 서명 키가 달라 그 위에 들어가지 않는다.
 - 업데이트마다 체크리스트의 확인을 다시 돈다(§14.1).
@@ -102,5 +94,5 @@ APK 파일을 폰으로 보내 파일 관리자에서 여는 설치는 이 프�
 
 ## 9. 키를 잃거나 새어 나갔을 때
 
-- **잃음**: 업데이트할 수 없다. 새 키를 만들고(3.1), 복구 단어가 있는지 확인한 뒤 앱을 지우고 새 키의 판을 넣어 복구 단어로 다시 만든다.
+- **잃음**: 업데이트할 수 없다. 새 키를 만들고(빈 키 폴더로 2를 돌면 만든다), 복구 단어가 있는지 확인한 뒤 앱을 지우고 새 키의 판을 넣어 복구 단어로 다시 만든다.
 - **새어 나감**(키 파일과 암호를 다른 사람이 가졌을 수 있음): 폰의 USB 디버깅이 꺼져 있는지 먼저 본다. 새 키를 만들고, 자산을 새 지갑(새 복구 단어)으로 옮긴 뒤 앱을 지우고 새 키의 판을 넣는다.

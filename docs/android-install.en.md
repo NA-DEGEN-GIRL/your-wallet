@@ -38,66 +38,67 @@ where the two differ, the Korean one is the reference. The checks to do before r
   and the pinned Android tools under `%LOCALAPPDATA%\build-cache\droid` (the exact JDK, NDK, Gradle and SDK versions and
   hashes are in `android/toolchain.sha256` and `spec/15-android.md` §4.4).
 - The phone and a USB cable (installing with adb is recommended, step 4).
-- Paper and a pen: for the key's password, the certificate fingerprint and the APK's SHA-256.
+- Paper and a pen: for the key's password (before 2026-12-15 also the certificate fingerprint and the APK's SHA-256, typed
+  again into the install command; now the script compares with the certificate pinned beside the key, spec/15 §18 139).
 - A USB storage device for an offline copy of the key.
 
 Run every command from the repository folder in Windows PowerShell.
 
-## 2. Build the unsigned APK
+## 2. In one go: build → sign (→ install)
 
-From a repository with no changed file (everything committed):
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Release -Offline
-```
-
-- It ends with `yw-<version>-<code>-<commit12>-unsigned.apk` and a `.record.txt` of the same name under
-  `android\app\build\outputs\yw\`. The record holds the commit, the versions, the size, **the unsigned SHA-256** and the
-  sign command.
-- If you use the unsigned file the agent made (since 2026-12-15 the one rebuilt after the second whole-repo review's fixes;
-  before 2026-12-13 A7-10: "by A7-9", before 2026-12-15: "by A7-17"): step 3.2 checks that its SHA-256 equals the unsigned
-  SHA-256 in its record (`docs/acceptance/a7-final2-20261215.md`: commit `589df950`, versionCode 2026121501, unsigned SHA-256
-  `88cd1d96edba7217339364f6cd6db7ee30ca263a1875c438623f5ee6bac6a231`). A7-17's old file (commit `18d9b4b4`, SHA-256
-  `dc5a72e3…e4b4`) is superseded: do not sign it (spec/15 §18 138). A file you build yourself has never been shown to be byte-equal
-  to that record (two builds on the same PC were equal; builds on another PC were not measured, §13) — if you built it
-  yourself, sign it with your own record's value.
-- With a changed file the script stops: the file to hand over must name its commit.
-
-## 3. Make the signing key (once) and sign
-
-### 3.1 Make the key — once only
+(2026-12-15, `spec/15-android.md` §18 139) From a repository with no changed file (everything committed), one command:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-android-key.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1 -Offline
 ```
 
-- The key goes to `%LOCALAPPDATA%\signing-keys\android` (elsewhere with `-KeyDir <folder>`), and the script makes that
-  folder readable by this Windows user only. It refuses the repository, the wallet's data, synced folders such as
-  OneDrive, Dropbox, Google Drive or iCloud, network drives and the build cache. It recognises synced folders by their
-  names only, so do not use another sync tool's folder either.
-- `keytool` asks for a new password **twice**, and **once more** to read the certificate. What you type is not shown.
-  Use a long password and write it on paper. Never keep the password in a file, a notes app or a chat.
-- At the end it prints the **certificate SHA-256** (64 characters); the same value is in `release.cert-sha256.txt` beside
-  the key. Write it on paper: it is the value you compare over a second channel when you install.
-- Then copy the key folder (`release.p12` and `release.cert-sha256.txt`) to the USB storage device and keep it away from
-  the PC. Keep the paper with the password apart from that USB device too.
-- Run the script in a console window. With its input or output redirected to a file it stops (the password would not be
+- **Build**: `build-android.ps1 -Release` makes `yw-<version>-<code>-<commit12>-unsigned.apk` and a `.record.txt` of the
+  same name (commit, versions, size, **the unsigned SHA-256**) under `android\app\build\outputs\yw\`. With a changed
+  file it stops (the file to hand over must name its commit).
+- **Key (first time only)**: if the key folder `%LOCALAPPDATA%\signing-keys\android` (elsewhere with `-KeyDir <folder>`)
+  is missing or empty, the key is made first. `keytool` asks for a new password **twice** and **once more** to check it
+  (what you type is not shown). Use a long password and **write it on paper**; never keep it in a file, a notes app or a
+  chat. The script makes the folder readable by this Windows user only and refuses the repository, the wallet's data,
+  synced folders such as OneDrive, Dropbox, Google Drive or iCloud, network drives and the build cache (it recognises
+  synced folders by their names only, so do not use another sync tool's folder either). The certificate SHA-256 is
+  pinned in `release.cert-sha256.txt` beside the key.
+- **Once, after the key is made**: copy the key folder (`release.p12` and `release.cert-sha256.txt`) to a USB storage
+  device kept away from the PC, and keep the paper with the password apart from that device too. Without the key or its
+  password no update can be installed (step 9).
+- **Signing**: `apksigner` asks for the key's password (hidden). The script signs only when the unsigned file's SHA-256
+  equals its record and the file is unsigned and 16 KB aligned; afterwards it checks the schemes (v2 and v3, no v1), one
+  signer, **that the certificate is the pinned one**, and that the zip entries are unchanged, and deletes the result if
+  anything differs. The result is `…-signed.apk` in the same folder.
+- **Installing in the same go**: connect the phone by USB, do steps 4.1–4.3, and add `-Install`
+  (`… release-android.ps1 -Offline -Install`). To install later, run the `install-android.ps1 -Apk <signed APK>` command
+  printed at the end of signing.
+- Run it in a console window. With its input or output redirected to a file the scripts stop (the password would not be
   hidden then).
 
-### 3.2 Sign
+## 3. Signing a handed-over unsigned file, and the separate steps
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-android.ps1 -Apk android\app\build\outputs\yw\<name>-unsigned.apk -Sha256 <the record's unsigned SHA-256>
-```
+- **A handed-over file** (made by the agent): put it in one folder with its `.record.txt` of the same name, then
 
-- The script copies the APK and signs nothing if the copy's SHA-256 differs from `-Sha256`. It also checks that the file
-  is unsigned and 16 KB aligned.
-- `apksigner` asks for the key's password (hidden). After signing, the script checks the schemes (v2 and v3, no v1), one
-  signer, **that the certificate is the one pinned in 3.1**, and that the zip entries are the same as before signing; if
-  anything differs it deletes the result.
-- At the end it prints the signed APK's name and size, the two values to write down (the APK's **SHA-256** and the
-  certificate SHA-256) and the install command with placeholders where those values go. Write the APK's SHA-256 on paper
-  too, and type both values into the command from the paper (step 4).
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-android.ps1 -Apk <folder>\<name>-unsigned.apk
+  ```
+
+  If there is no key yet this makes it first (as in step 2). The script compares the file's SHA-256 with the record beside
+  it; to compare with a value written elsewhere (for example the record in the repository) give `-Sha256 <value>`. The
+  file to hand over now is the one rebuilt after the second whole-repo review's fixes (2026-12-15; before 2026-12-13 A7-10:
+  "by A7-9", before 2026-12-15: "by A7-17"): record `docs/acceptance/a7-final2-20261215.md` (commit `589df950`, versionCode
+  2026121501, unsigned SHA-256 `88cd1d96edba7217339364f6cd6db7ee30ca263a1875c438623f5ee6bac6a231`). A7-17's old file (commit
+  `18d9b4b4`, SHA-256 `dc5a72e3…e4b4`) is superseded: do not sign it (spec/15 §18 138). A file you build yourself has never
+  been shown to be byte-equal to that record (two builds on the same PC were equal; builds on another PC were not measured,
+  §13) — if you built it yourself, sign it with your own record.
+- **The separate steps** (the same checks): `build-android.ps1 -Release -Offline` → `sign-android.ps1 -Apk <unsigned APK>`
+  (makes the key first if there is none; `make-android-key.ps1` makes only the key) → `install-android.ps1 -Apk <signed APK>`.
+- **A copy moved to another PC or device**: compare it with the two values printed at the end of signing (the signed APK's
+  SHA-256 and the certificate SHA-256). On a PC without the key, give them: `install-android.ps1 -Apk <APK> -CertSha256
+  <certificate SHA-256> [-Sha256 <APK SHA-256>]`.
+- (Before 2026-12-15) the key was made separately with `make-android-key.ps1`, `-Sha256` was typed into `sign-android.ps1`,
+  and both values were written on paper and typed again into the install command. That compared values the same PC had
+  just made, so it gained little and was dropped (§18 139).
 
 ## 4. Install — recommended: adb
 
@@ -111,13 +112,14 @@ update with another key is refused).
    Turn it off for the install only and on again afterwards. Whether it really blocks, and whether these are the right
    steps, has not been checked yet (checklist AND-I3).
 3. Connect the phone by USB and, in the phone's `Allow USB debugging?` prompt, check the PC's key fingerprint and allow it.
-4. On the PC (type the values **from your paper**, not copied from the screen):
+4. On the PC (with step 2's `-Install` that command does this step):
 
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-android.ps1 -Apk <signed APK> -Sha256 <APK SHA-256> -CertSha256 <certificate SHA-256>
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-android.ps1 -Apk <signed APK>
    ```
 
-   The script compares both values with the APK (and installs nothing if they differ), shows the phone's users
+   The script compares the APK's signing certificate with the one pinned beside the key (and installs nothing if it
+   differs; on a PC without the key give `-CertSha256`, step 3), shows the phone's users
    (`pm list users`) and installs with `adb install -r --user 0` into the personal user only (0 unless you name
    another). It never installs into a work profile or Private Space. With more than one device, give `-Serial <device>`.
 5. In the script's last step, **turn USB debugging (and Wireless debugging) off** and press Enter. The script checks that
@@ -147,8 +149,8 @@ adb installs only; checklist AND-I1). What is known and what is not:
 
 ## 7. Updates
 
-- Install an APK signed with the same key (3.1) and with a higher `versionCode` the same way: `build-android.ps1
-  -Release` → `sign-android.ps1` → `install-android.ps1`. The wallet files stay.
+- Install an APK signed with the same key and with a higher `versionCode` the same way: after pulling the new commit,
+  `release-android.ps1 -Offline -Install` (the password once). The wallet files stay.
 - Android refuses an APK signed with another key or with a lower `versionCode`. Never uninstall the app to update it
   (that deletes the wallet files).
 - A phone that has a test build (test data only) must uninstall it before the finished app goes on: the keys differ, so
@@ -164,7 +166,7 @@ adb installs only; checklist AND-I1). What is known and what is not:
 
 ## 9. If the key is lost or has leaked
 
-- **Lost**: you cannot update. Make a new key (3.1), check that you have the recovery words, uninstall the app, install
+- **Lost**: you cannot update. Make a new key (step 2 with an empty key folder makes one), check that you have the recovery words, uninstall the app, install
   the build signed with the new key and make the wallet again from the recovery words.
 - **Leaked** (someone else may have the key file and its password): first check that the phone's USB debugging is off.
   Make a new key, move the assets to a new wallet (new recovery words), then uninstall the app and install the build

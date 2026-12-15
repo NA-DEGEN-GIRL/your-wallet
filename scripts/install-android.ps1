@@ -1,7 +1,12 @@
 ﻿# scripts/install-android.ps1 — 서명한 APK를 adb로 폰의 개인 프로필에 넣는다([15] §14.1·§14.2, §18 128; 2026-12-12 A7-8). 주인이 돈다.
-# 사용: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-android.ps1 -Apk <서명한 APK> -Sha256 <그 SHA-256>
-#        -CertSha256 <인증서 SHA-256> [-Serial <장치>] [-User 0] [-AdbPort 5037] [-ToolRoot <폴더>]
-#   -Sha256·-CertSha256  sign-android.ps1이 찍은 두 값. 다른 길(종이, 다른 기기의 메모)로 옮겨 온 값을 준다: 같지 않으면 넣지 않는다.
+# 사용: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-android.ps1 -Apk <서명한 APK> [-Sha256 <그 SHA-256>]
+#        [-CertSha256 <인증서 SHA-256>] [-KeyDir <키 폴더>] [-Serial <장치>] [-User 0] [-AdbPort 5037] [-ToolRoot <폴더>]
+#   -CertSha256  받는 서명 인증서. 없으면 키 폴더(-KeyDir, 없으면 %LOCALAPPDATA%\signing-keys\android) 옆의 고정 인증서
+#            release.cert-sha256.txt(이 사용자만 읽는지와 자리를 본다)를 읽는다 — 키가 있는 PC에서 넣을 때. 키가 없는 PC에서는
+#            sign-android.ps1이 찍은 값을 다른 길로 옮겨 와 준다.
+#   -Sha256  (선택) 서명한 APK의 SHA-256: 주면 같지 않을 때 넣지 않는다.
+#   (2026-12-15, [15] §18 139, 주인 위임 결정(2026-11-23)) 두 값이 선택이 되었다. 전에는 둘 다 꼭 주어야 했고 종이에서 옮겨 쳤다 —
+#   같은 PC가 방금 만든 값끼리의 대조라 얻는 것이 적었다. 인증서 대조는 그대로다(키 옆의 고정 값과).
 #   -Serial  adb devices에 보이는 장치(하나뿐이면 없어도 된다). 'unauthorized'면 폰의 USB 디버깅 허용 창에 답한 뒤 다시 돈다.
 #   -User    넣을 사용자(기본 0 = 개인 프로필). pm list users를 보이고, 작업 프로필·Private Space 같은 프로필 사용자에는 넣지 않는다.
 #   -AdbPort adb 서버의 포트(기본 5037). 5037이 아닌데 그 포트에 서버가 없으면 멈춘다(제한 없는 서버를 새로 띄우지 않는다 —
@@ -13,8 +18,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Apk,
-    [Parameter(Mandatory = $true)][string]$Sha256,
-    [Parameter(Mandatory = $true)][string]$CertSha256,
+    [string]$Sha256 = "",
+    [string]$CertSha256 = "",
+    [string]$KeyDir = "",
     [string]$Serial = "",
     [int]$User = 0,
     [int]$AdbPort = 5037,
@@ -28,18 +34,23 @@ $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 
 $Tools = Get-YwToolRoot $ToolRoot
 $tool = Get-YwTools $RepoRoot $Tools
-$wantApk = ConvertTo-YwSha256 $Sha256 "-Sha256"
-$wantCert = ConvertTo-YwSha256 $CertSha256 "-CertSha256"
+$wantApk = if ($Sha256) { ConvertTo-YwSha256 $Sha256 "-Sha256" } else { "" }
+if ($CertSha256) {
+    $wantCert = ConvertTo-YwSha256 $CertSha256 "-CertSha256"
+} else {
+    $wantCert = (Get-YwKey (Get-YwKeyDir $KeyDir) $RepoRoot $Tools $false).CertSha256
+    Write-Host "install-android: the accepted certificate is the one pinned beside the key ($wantCert)"
+}
 if (-not (Test-Path -LiteralPath $Apk -PathType Leaf)) { Stop-Yw "no file -Apk" }
 $Apk = [IO.Path]::GetFullPath($Apk)
 
 # 1–2. 파일과 서명.
 $actual = Get-YwSha256 $Apk
-if ($actual -ne $wantApk) { Stop-Yw "the APK's SHA-256 is $actual, not ${wantApk}: not installed" }
+if ($wantApk -and $actual -ne $wantApk) { Stop-Yw "the APK's SHA-256 is $actual, not ${wantApk}: not installed" }
 $signature = Get-YwSignature $tool.Apksigner $Apk
 if (-not $signature.Ok) { Stop-Yw "the signature is not as expected: $($signature.Problems -join '; ')" }
 if ($signature.Cert -ne $wantCert) { Stop-Yw "signed with certificate $($signature.Cert), not ${wantCert}: not installed" }
-Write-Host "install-android: APK SHA-256 and certificate match"
+Write-Host "install-android: APK SHA-256 $actual$(if ($wantApk) { ' matches' } else { '' }); certificate matches"
 
 # 3. adb: 늘 -P와 -s를 준다.
 $listening = @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq $AdbPort })

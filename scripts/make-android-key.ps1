@@ -1,5 +1,7 @@
 ﻿# scripts/make-android-key.ps1 — Android release 서명 키를 한 번 만든다([15] §14.2, §18 53·128; 2026-12-12 A7-8). 주인이 자기 PC에서 돈다.
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-android-key.ps1 [-KeyDir <폴더>] [-ToolRoot <폴더>]
+#   (2026-12-15, [15] §18 139) 따로 돌 일은 거의 없다: sign-android.ps1(과 release-android.ps1)이 키 폴더가 없거나 비었으면
+#   이 스크립트를 먼저 부른다. 전에는 주인이 이것을 먼저 따로 돌아야 했다.
 #   -KeyDir   키 폴더(없으면 %LOCALAPPDATA%\signing-keys\android). 저장소·지갑 데이터·도구 폴더·동기화 폴더·네트워크 경로·
 #             접합 밖이어야 하고, 비어 있거나 없어야 한다. 스크립트가 만들고 이 사용자만 읽게 한다(상속 끊음, 규칙 하나).
 #   -Throwaway  시험 전용: 임시 폴더(TEMP) 아래의 키 폴더만 받고(2026-12-12 A7-8 검토: 전에는 허락만 했다), 돌린 표준 입력의 암호를 받는다(에이전트의 버릴 시험 키; 진짜 release 키에는 쓰지 않는다).
@@ -22,11 +24,7 @@ $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 
 $Tools = Get-YwToolRoot $ToolRoot
 $tool = Get-YwTools $RepoRoot $Tools
-if (-not $KeyDir) {
-    if (-not $env:LOCALAPPDATA) { Stop-Yw "no -KeyDir and LOCALAPPDATA is not set" }
-    $KeyDir = Join-Path $env:LOCALAPPDATA "signing-keys\android"
-}
-$KeyDir = [IO.Path]::GetFullPath($KeyDir)
+$KeyDir = Get-YwKeyDir $KeyDir
 $problems = @(Get-YwKeyPlaceProblems $KeyDir $RepoRoot $Tools $Throwaway.IsPresent)
 if ($problems.Count -gt 0) { Stop-Yw "the key folder is not a safe place: $($problems -join '; ')" }
 if (Test-Path -LiteralPath $KeyDir) {

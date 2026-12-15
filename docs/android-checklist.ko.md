@@ -15,9 +15,11 @@
 
 ## 1. 전달 전 — 전달을 막는 유일한 항목
 
-- [ ] **AND-R1** 서명 키와 서명: `scripts/make-android-key.ps1`(한 번, 숨긴 암호, USB에 오프라인 사본, 암호는 종이에 따로) →
-  `scripts/sign-android.ps1 -Apk <서명 전 APK> -Sha256 <A7-17 기록의 서명 전 SHA-256>`(2026-12-13 A7-10 전에는 'A7-9 기록의'). 인증서 SHA-256과 서명한 APK의 SHA-256을 종이에 적는다.
-  설치 때 이 두 값을 다른 길로 대조한다.
+- [ ] **AND-R1** 서명 키와 서명: 넘겨받은 서명 전 APK와 그 `.record.txt`를 한 폴더에 두고 `scripts/sign-android.ps1 -Apk <서명 전 APK>`
+  (직접 빌드하면 `scripts/release-android.ps1 -Offline`). 키가 없으면 먼저 만든다(숨긴 암호 — 종이에 적음; 그다음 키 폴더를 USB에
+  오프라인 사본으로, 암호의 종이와 따로). 넘겨받은 파일의 서명 전 SHA-256이 `docs/acceptance/a7-final2-20261215.md`의 값인지 본다.
+  (2026-12-15, spec/15 §18 139: 전에는 `make-android-key.ps1`을 따로 돌고 `-Sha256`을 넣고, 인증서와 서명한 APK의 SHA-256을 종이에
+  적어 설치 때 다시 쳤다 — 같은 PC 안에서는 설치 스크립트가 키 옆의 고정 인증서와 대조한다. 다른 기기로 옮긴 사본은 두 값과 대조한다.)
 
 ## 2. 처음 실행
 

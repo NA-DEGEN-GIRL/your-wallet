@@ -449,7 +449,8 @@ if ($Release) {
         "sha256: $apkSha",
         "libyw.so sha256: $soSha",
         "toolchain: $toolLine",
-        "sign (owner): powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-android.ps1 -Apk android\app\build\outputs\yw\$name.apk -Sha256 $apkSha"
+        # 2026-12-15 ([15] §18 139): sign-android.ps1이 이 기록의 sha256을 읽고, 키가 없으면 먼저 만든다(전에는 -Sha256을 함께 적었다).
+        "sign (owner): powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-android.ps1 -Apk android\app\build\outputs\yw\$name.apk"
     )
     $recordFile = Join-Path $outDir "$name.record.txt"
     [IO.File]::WriteAllText($recordFile, (($record -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))

@@ -1,6 +1,6 @@
 ﻿# scripts/lib/android-release.ps1 — Android release 키·서명·설치 스크립트가 함께 쓰는 함수([15] §13·§14; 2026-12-12 A7-8).
 # 점-소싱만 한다: . (Join-Path $PSScriptRoot "lib\android-release.ps1"). 아무것도 실행하지 않고 함수만 정의한다.
-# scripts/make-android-key.ps1, scripts/sign-android.ps1, scripts/install-android.ps1이 쓴다. Windows PowerShell 5.1에서 돈다.
+# scripts/make-android-key.ps1, scripts/sign-android.ps1, scripts/install-android.ps1, scripts/release-android.ps1(2026-12-15)이 쓴다. Windows PowerShell 5.1에서 돈다.
 # 규칙([15] §14.2, §18 53·128, 주인 위임 결정(2026-11-26)):
 #   - 암호는 인자·환경 변수·파일로 받지 않는다. keytool·apksigner가 스스로 숨긴 입력으로 묻는다(-Throwaway의 시험만 넘겨준 표준 입력,
 #     그리고 -Throwaway는 임시 폴더(TEMP) 아래의 키 폴더만 받는다 — 2026-12-12 A7-8 검토).
@@ -12,6 +12,25 @@ $script:YwPackage = "dev.yw.app"
 $script:YwKeyFile = "release.p12"
 $script:YwKeyAlias = "release"
 $script:YwCertFile = "release.cert-sha256.txt"
+
+# 기본 키 폴더(2026-12-15, [15] §18 139: 네 스크립트가 같은 값을 쓰게 한 곳으로 모음; 전에는 스크립트마다 같은 줄).
+function Get-YwKeyDir([string]$KeyDir) {
+    if (-not $KeyDir) {
+        if (-not $env:LOCALAPPDATA) { Stop-Yw "no -KeyDir and LOCALAPPDATA is not set" }
+        $KeyDir = Join-Path $env:LOCALAPPDATA "signing-keys\android"
+    }
+    return [IO.Path]::GetFullPath($KeyDir)
+}
+
+# 서명 전 APK 옆의 빌드 기록(<이름>.record.txt, build-android.ps1 -Release)의 'sha256:' 줄(2026-12-15, [15] §18 139).
+# 없거나 그 줄이 하나가 아니면 빈 문자열.
+function Get-YwRecordSha256([string]$Apk) {
+    $record = [IO.Path]::Combine([IO.Path]::GetDirectoryName($Apk), [IO.Path]::GetFileNameWithoutExtension($Apk) + ".record.txt")
+    if (-not (Test-Path -LiteralPath $record -PathType Leaf)) { return "" }
+    $values = @([IO.File]::ReadAllLines($record) | ForEach-Object { if ($_ -match '^sha256: ([0-9a-f]{64})$') { $Matches[1] } })
+    if ($values.Count -ne 1) { return "" }
+    return $values[0]
+}
 
 function Stop-Yw([string]$Message) {
     [Console]::Error.WriteLine("$($script:YwTag): FAIL $Message")

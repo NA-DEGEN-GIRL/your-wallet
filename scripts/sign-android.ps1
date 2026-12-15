@@ -1,8 +1,12 @@
 ﻿# scripts/sign-android.ps1 — 확인한 서명 전 APK에 주인의 release 키로 서명한다([15] §13·§14.2, §18 53·128; 2026-12-12 A7-8). 주인이 돈다.
-# 사용: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-android.ps1 -Apk <서명 전 APK> -Sha256 <기록된 SHA-256>
+# 사용: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-android.ps1 -Apk <서명 전 APK> [-Sha256 <기록된 SHA-256>]
 #        [-KeyDir <키 폴더>] [-Out <서명한 APK>] [-ToolRoot <폴더>]
+#   (2026-12-15, [15] §18 139, 주인 위임 결정(2026-11-23)) 키 폴더가 없거나 비었으면 make-android-key.ps1을 먼저 불러 키를
+#   한 번 만들고(서명 전 파일의 SHA-256이 맞을 때만), -Sha256이 없으면 APK 옆의 빌드 기록(<이름>.record.txt)의 값을 쓴다.
+#   끝에 찍는 설치 명령은 두 값을 받지 않는다 — install-android.ps1이 키 옆의 고정 인증서를 읽는다. 전에는 키를 따로 만들고,
+#   -Sha256을 손으로 넣고, 두 값을 종이에 적어 설치 명령에 다시 쳤다(같은 PC가 방금 만든 값끼리의 대조라 얻는 것이 적었다).
 #   -Apk     build-android.ps1 -Release가 만든 정렬된 서명 전 APK(android\app\build\outputs\yw\yw-<판>-<번호>-<커밋>-unsigned.apk).
-#   -Sha256  그 기록(같은 이름의 .record.txt, 끝난 앱은 docs/acceptance의 a7-final2-20261215.md — 둘째 전체 저장소 검토의 고침 뒤에 다시 만든 것, spec/15 §18 138; 2026-12-15 전에는 A7-9 기록, 그 뒤 같은 날 다시 만들기 전에는 A7-17 기록 a7-final-20261215.md)에 적힌 서명 전 SHA-256. 다른 파일은 거부한다.
+#   -Sha256  (없어도 된다: 그러면 APK 옆의 기록) 그 기록(같은 이름의 .record.txt, 끝난 앱은 docs/acceptance의 a7-final2-20261215.md — 둘째 전체 저장소 검토의 고침 뒤에 다시 만든 것, spec/15 §18 138; 2026-12-15 전에는 A7-9 기록, 그 뒤 같은 날 다시 만들기 전에는 A7-17 기록 a7-final-20261215.md)에 적힌 서명 전 SHA-256. 다른 파일은 거부한다.
 #   -KeyDir  make-android-key.ps1이 만든 키 폴더(없으면 %LOCALAPPDATA%\signing-keys\android). 그 옆 release.cert-sha256.txt의
 #            인증서만 받는다.
 #   -Throwaway  시험 전용(에이전트의 버릴 시험 키): 임시 폴더(TEMP) 아래의 키만(2026-12-12 A7-8 검토)과 돌린 표준 입력의 암호를 받는다.
@@ -16,7 +20,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Apk,
-    [Parameter(Mandatory = $true)][string]$Sha256,
+    [string]$Sha256 = "",
     [string]$KeyDir = "",
     [string]$Out = "",
     [string]$ToolRoot = "",
@@ -31,14 +35,34 @@ $CheckDeps = Join-Path $RepoRoot "scripts\check-android-deps.mjs"
 
 $Tools = Get-YwToolRoot $ToolRoot
 $tool = Get-YwTools $RepoRoot $Tools
-$expected = ConvertTo-YwSha256 $Sha256 "-Sha256"
-if (-not $KeyDir) {
-    if (-not $env:LOCALAPPDATA) { Stop-Yw "no -KeyDir and LOCALAPPDATA is not set" }
-    $KeyDir = Join-Path $env:LOCALAPPDATA "signing-keys\android"
-}
-$key = Get-YwKey ([IO.Path]::GetFullPath($KeyDir)) $RepoRoot $Tools $Throwaway.IsPresent
 if (-not (Test-Path -LiteralPath $Apk -PathType Leaf)) { Stop-Yw "no file -Apk" }
 $Apk = [IO.Path]::GetFullPath($Apk)
+if (-not $Sha256) {
+    $Sha256 = Get-YwRecordSha256 $Apk
+    if (-not $Sha256) { Stop-Yw "no -Sha256 and no build record (<name>.record.txt with one 'sha256:' line) beside the APK" }
+    Write-Host "sign-android: the expected SHA-256 comes from the build record beside the APK"
+}
+$expected = ConvertTo-YwSha256 $Sha256 "-Sha256"
+$KeyDir = Get-YwKeyDir $KeyDir
+# -Throwaway with a redirected input: the signing password is the FIRST line and is read here, before a key is made:
+# make-android-key.ps1's Invoke-YwFed sets [Console]::InputEncoding, which drops the console reader's buffered lines.
+# apksigner then gets it through Invoke-YwFed, because a Java process would read ahead lines meant for the next one.
+$fed = $Throwaway -and [Console]::IsInputRedirected
+$fedPass = if ($fed) { [Console]::In.ReadLine() } else { $null }
+# 2026-12-15 ([15] §18 139): no key yet -> make it now, once. The input is checked first, so a wrong file makes no key.
+$noKey = -not (Test-Path -LiteralPath $KeyDir) -or ((Test-Path -LiteralPath $KeyDir -PathType Container) -and @(Get-ChildItem -LiteralPath $KeyDir -Force).Count -eq 0)
+if ($noKey) {
+    $first = Get-YwSha256 $Apk
+    if ($first -ne $expected) { Stop-Yw "the APK's SHA-256 is $first, not the checked ${expected}: no key was made and nothing was signed" }
+    Write-Host "sign-android: there is no release key yet in $KeyDir - making it now (only this once)."
+    $makeArgs = @{ KeyDir = $KeyDir }
+    if ($ToolRoot) { $makeArgs.ToolRoot = $ToolRoot }
+    if ($Throwaway) { $makeArgs.Throwaway = $true }
+    & (Join-Path $PSScriptRoot "make-android-key.ps1") @makeArgs
+    if ($LASTEXITCODE -ne 0) { Stop-Yw "the key was not made (make-android-key.ps1 exit $LASTEXITCODE): nothing was signed" }
+    Write-Host ""
+}
+$key = Get-YwKey $KeyDir $RepoRoot $Tools $Throwaway.IsPresent
 if (-not $Out) {
     $base = [IO.Path]::GetFileNameWithoutExtension($Apk)
     if ($base.EndsWith("-unsigned")) { $base = $base.Substring(0, $base.Length - "-unsigned".Length) }
@@ -78,9 +102,10 @@ try {
     # 4. 서명. 암호는 apksigner가 묻는다("Keystore password for signer #1").
     Assert-YwHiddenPrompt $Throwaway.IsPresent
     Write-Host "sign-android: input SHA-256 $actual matches; apksigner asks for the key's password (hidden)."
-    & $tool.Apksigner sign --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false `
-        --ks $key.Key --ks-type PKCS12 --ks-key-alias $script:YwKeyAlias --out $Out $work
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Out -PathType Leaf)) { Stop-Sign "apksigner sign (exit $LASTEXITCODE)" }
+    $signArgs = @("sign", "--v1-signing-enabled", "false", "--v2-signing-enabled", "true", "--v3-signing-enabled", "true", "--v4-signing-enabled", "false",
+        "--ks", $key.Key, "--ks-type", "PKCS12", "--ks-key-alias", $script:YwKeyAlias, "--out", $Out, $work)
+    if ($fed) { $exit = Invoke-YwFed $tool.Apksigner $signArgs @($fedPass); $fedPass = $null } else { & $tool.Apksigner @signArgs; $exit = $LASTEXITCODE }
+    if ($exit -ne 0 -or -not (Test-Path -LiteralPath $Out -PathType Leaf)) { Stop-Sign "apksigner sign (exit $exit)" }
 
     # 5. 서명과 인증서.
     $signature = Get-YwSignature $tool.Apksigner $Out
@@ -105,9 +130,12 @@ Write-Host "sign-android: OK"
 Write-Host "  signed APK: $Out"
 Write-Host "  size: $((Get-Item -LiteralPath $Out).Length) bytes"
 Write-Host "  unsigned input SHA-256: $actual"
-Write-Host "Write these two values on paper (the second channel), and type them from the paper into the install command:"
 Write-Host "  APK SHA-256:         $signedSha"
-Write-Host "  certificate SHA-256: $($signature.Cert) (the pinned one)"
-# 2026-12-12 A7-8 검토: 설치 명령은 자리표시자로 찍는다(전에는 두 값이 든 붙여 넣을 명령이라, 같은 PC가 방금 만든 값끼리의 대조가 되었다).
-Write-Host "Install: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-android.ps1 -Apk `"$Out`" -Sha256 <APK SHA-256 from paper> -CertSha256 <certificate SHA-256 from paper>"
+Write-Host "  certificate SHA-256: $($signature.Cert) (the pinned one, also in $($script:YwCertFile) beside the key)"
+# 2026-12-15 ([15] §18 139): 설치 명령에 두 값이 없다 — install-android.ps1이 키 옆의 고정 인증서를 읽는다. 두 값은 다른 기기나
+# PC로 옮긴 사본을 대조할 때 쓴다. 2026-12-12 A7-8 검토부터 그날까지는 두 값 자리를 비운 명령이었고 종이에 적어 다시 쳤다(같은
+# PC가 방금 만든 값끼리의 대조라 얻는 것이 적었다).
+$keyArg = if ($KeyDir -ne (Get-YwKeyDir "")) { " -KeyDir `"$KeyDir`"" } else { "" }
+Write-Host "Install from this PC: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-android.ps1 -Apk `"$Out`"$keyArg"
+Write-Host "A copy moved to another PC or device: compare it with the two values above before installing it."
 exit 0
