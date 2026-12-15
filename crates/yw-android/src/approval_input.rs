@@ -766,9 +766,19 @@ impl ApprovalTouch {
             & (raw::FLAG_WINDOW_IS_OBSCURED | raw::FLAG_WINDOW_IS_PARTIALLY_OBSCURED)
             != 0;
         let canceled = touch.flags & raw::FLAG_CANCELED != 0;
-        // 2026-12-15 (§8.6): use the same dispatch path as Java. ACTION_MOVE is also
-        // sent for joysticks and split generic batches, which used to clear this block.
-        if obscured || !touch.generic {
+        // 2026-12-15 (§8.6): checking only the action let generic moves clear the block.
+        // Checking only the dispatch path then let a hover marked as a touch clear it.
+        let touch_action = matches!(
+            touch.action,
+            raw::ACTION_DOWN
+                | raw::ACTION_UP
+                | raw::ACTION_MOVE
+                | raw::ACTION_CANCEL
+                | raw::ACTION_POINTER_DOWN
+                | raw::ACTION_POINTER_UP
+                | raw::ACTION_OUTSIDE
+        );
+        if obscured || (!touch.generic && touch_action) {
             self.obscured = obscured;
         }
         let facts = Facts {

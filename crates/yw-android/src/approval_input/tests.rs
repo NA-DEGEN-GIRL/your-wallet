@@ -159,6 +159,23 @@ fn a_clean_touch_on_approve_holds_and_releases() {
 }
 
 #[test]
+fn generic_motion_cannot_start_or_sustain_an_approve_hold() {
+    for (generic, on_down, on_move) in [(true, OTHER, vec![]), (false, PRESSED, vec![LOST])] {
+        let mut touch = ready(false);
+        let down = Touch {
+            generic,
+            ..finger(ACTION_DOWN, APPROVE, T)
+        };
+        let motion = Touch {
+            generic: true,
+            ..moved(APPROVE, T, T + 40)
+        };
+        assert_eq!(feed(&mut touch, &down), [on_down]);
+        assert_eq!(feed(&mut touch, &motion), on_move);
+    }
+}
+
+#[test]
 fn high_needs_two_seconds_by_event_time() {
     let mut touch = ready(true);
     let mut at = T;
@@ -1266,20 +1283,24 @@ fn a_draw_refused_out_of_the_foreground_counts_when_reported_again() {
     assert_eq!(feed(&mut touch, &obscured), [OTHER]);
     assert_eq!(signals(&touch.scrolled(1, 0)), []);
     assert_eq!(touch.scroll_note(), ScrollNote::Obscured);
-    for (action, source) in [
-        (ACTION_HOVER_MOVE, SOURCE_MOUSE),
-        (ACTION_SCROLL, SOURCE_MOUSE),
-        (ACTION_BUTTON_RELEASE, SOURCE_MOUSE),
-        (ACTION_MOVE, 0x0100_0010),        // InputDevice.SOURCE_JOYSTICK
-        (ACTION_MOVE, SOURCE_TOUCHSCREEN), // A split generic batch also sends moves.
+    for (generic, action, source) in [
+        (false, ACTION_HOVER_MOVE, SOURCE_MOUSE),
+        (true, ACTION_HOVER_MOVE, SOURCE_MOUSE),
+        (true, ACTION_SCROLL, SOURCE_MOUSE),
+        (true, ACTION_BUTTON_RELEASE, SOURCE_MOUSE),
+        (true, ACTION_MOVE, 0x0100_0010), // InputDevice.SOURCE_JOYSTICK
+        (true, ACTION_MOVE, SOURCE_TOUCHSCREEN), // A split generic batch also sends moves.
     ] {
-        let generic = Touch {
-            generic: true,
+        let motion = Touch {
+            generic,
             source,
             ..finger(action, CONTENT, T + 20)
         };
-        feed(&mut touch, &generic);
-        assert!(touch.scrolled(1, 0).is_empty(), "{action} {source:#x}");
+        feed(&mut touch, &motion);
+        assert!(
+            touch.scrolled(1, 0).is_empty(),
+            "{generic} {action} {source:#x}"
+        );
         assert_eq!(touch.scroll_note(), ScrollNote::Obscured);
     }
     assert_eq!(feed(&mut touch, &up(CONTENT, T, T + 50)), []);

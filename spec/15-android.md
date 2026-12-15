@@ -627,7 +627,7 @@ Gradle은 빌드 때 사용자 PC에서 많은 제3자 코드를 실행하는 �
 
 ### 8.6 입력 사상 (2026-11-28 A3-9, 주인 위임 결정(2026-11-26), §18 60·82)
 
-(2026-12-15 후속 검토: `a_touch`의 필수 불리언 `generic`은 Java가 받은 경로를 나타낸다. `dispatchGenericMotionEvent`면 참, `onFilterTouchEventForSecurity`면 거짓이며 일괄 표본을 나눠 보낼 때도 각 조각에 같은 값을 싣는다. 일반 동작은 가림을 설정할 수만 있다. 터치 필터를 거친 사실만 가림 플래그가 없을 때 가림을 풀 수 있고 깨끗한 터치가 될 수 있다. 전에는 Rust가 동작 코드로 경로를 짐작해 조이스틱의 `ACTION_MOVE`에도 가림을 풀고 스크롤 보고를 셌다.)
+(2026-12-15 후속 검토: `a_touch`의 필수 불리언 `generic`은 Java가 받은 경로를 나타낸다. `dispatchGenericMotionEvent`면 참, `onFilterTouchEventForSecurity`면 거짓이며 일괄 표본을 나눠 보낼 때도 각 조각에 같은 값을 싣는다. 일반 동작은 가림을 설정할 수만 있다. 이 경로로 온 `ACTION_DOWN`은 `승인` 위에서도 `OtherPress`가 되고 `ACTION_MOVE`는 진행 중인 승인 누르기를 끊는다. 가림은 터치 필터를 거친 사실(`generic: false`)에 가림 플래그가 없고 동작이 `ACTION_DOWN`, `ACTION_UP`, `ACTION_MOVE`, `ACTION_CANCEL`, `ACTION_POINTER_DOWN`, `ACTION_POINTER_UP`, `ACTION_OUTSIDE` 중 하나일 때만 푼다. 전에는 Rust가 동작 코드만 보고 조이스틱의 `ACTION_MOVE`에도 가림을 풀고 스크롤 보고를 셌다. 이후 경로만 확인했을 때는 `generic: false`인 `ACTION_HOVER_MOVE`에도 가림이 풀렸다.)
 
 (2026-12-15: 가리지 않은 호버 이동은 생략하고 나머지 일반 동작은 원래 플래그와 함께 Rust로 보낸다. 일반 동작은 가림을 설정할 수만 있고, 터치 필터의 가리지 않은 터치만 이를 푼다. 전에는 호버 이동을 매번 보냈고 가림까지 풀 수 있었다. 가려진 스크롤·호버와 추가 버튼 누름은 진행 중인 누르기를 끊는다. 전에는 스크롤·호버 등은 터치 필터를 거치지 않았다.)
 
