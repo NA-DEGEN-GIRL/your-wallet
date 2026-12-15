@@ -21,8 +21,11 @@ android {
         // build is 2026121401, above the A7-9 release-shaped run's 2026121301 (not the file to sign), so that file never
         // stands at the finished build's code. 2026-12-15 (spec/15 §14.2, §18 138): the finished build after the second
         // whole-repo review's fixes is 2026121501, above A7-17's 2026121401, which the owner never signed (superseded,
-        // not to be signed), so no file of the old code stands at or above the new one's code.
-        versionCode = 2026121501
+        // not to be signed), so no file of the old code stands at or above the new one's code. 2026-12-16 (spec/15 §14.2,
+        // §18 142): the build after the Fold8 field fixes, the external cancel, the key card and the UX rework is
+        // 2026121601, above 2026121501, which the owner signed and installed on 2026-12-15: the same key's higher
+        // versionCode updates it in place, keeping the app's data.
+        versionCode = 2026121601
         versionName = '0.3.0'
     }
     buildTypes {
