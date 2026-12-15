@@ -108,6 +108,14 @@ impl Gray {
 /// wrapped in `Zeroizing` only on success.
 #[must_use]
 pub fn dib_to_bgra(bytes: &[u8]) -> Option<(usize, usize, Zeroizing<Vec<u8>>)> {
+    dib_with_buffer(bytes, Vec::with_capacity)
+}
+
+// Let the regression test observe the allocation boundary without allocating a large image.
+pub(super) fn dib_with_buffer(
+    bytes: &[u8],
+    reserve: impl FnOnce(usize) -> Vec<u8>,
+) -> Option<(usize, usize, Zeroizing<Vec<u8>>)> {
     let u32_at = |offset: usize| -> Option<u32> {
         Some(u32::from_le_bytes(
             bytes.get(offset..offset + 4)?.try_into().ok()?,
@@ -160,9 +168,7 @@ pub fn dib_to_bgra(bytes: &[u8]) -> Option<(usize, usize, Zeroizing<Vec<u8>>)> {
         .div_ceil(32)
         .checked_mul(4)?;
     bytes.get(..pixels_start.checked_add(height.checked_mul(row_bytes)?)?)?;
-    let mut out = Zeroizing::new(Vec::with_capacity(
-        width.checked_mul(height)?.checked_mul(4)?,
-    ));
+    let mut out = Zeroizing::new(reserve(width.checked_mul(height)?.checked_mul(4)?));
     for row in 0..height {
         let source_row = if top_down { row } else { height - 1 - row };
         let start = pixels_start + source_row * row_bytes;

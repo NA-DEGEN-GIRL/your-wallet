@@ -998,6 +998,22 @@ impl Wallet {
         let outside = matches!(from, PairFrom::OtherApp | PairFrom::Browser);
         // 2026-12-15: a late local hand-over cannot recreate a link after lock.
         if !outside && self.vault_view() != VaultView::Unlocked {
+            // 2026-12-15: previously a local link could disappear silently after paste.
+            logging::info(
+                "walletconnect",
+                "input.not_unlocked",
+                &[("from", Field::Word(from.word()))],
+            );
+            if from == PairFrom::Paste {
+                let lang = self.settings.language;
+                self.wc.notice = Some(format!(
+                    "{} {}",
+                    pairing_text::NEEDS_UNLOCK.get(lang),
+                    pairing_text::PASTE_CLEARED.get(lang)
+                ));
+            } else {
+                self.wc_notice(pairing_text::NEEDS_UNLOCK);
+            }
             return;
         }
         if outside && self.wc.held.is_some() {

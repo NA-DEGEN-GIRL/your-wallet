@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { deflateRawSync } from "node:zlib";
 import { join } from "node:path";
@@ -915,4 +915,32 @@ test("Binder refusals stay off MAIN and HELLO takes a bounded slot", () => {
   const service = androidSource("WalletService");
   assert.equal(service.includes("MAIN.post(() -> RELAY.refused"), false);
   assert.ok(service.includes("RELAY.budget.reserveSmall()") && service.indexOf("RELAY.budget.reserveSmall()") < service.indexOf("new Session()"));
+});
+
+test("only lock_steps emits the scroll clear that ends pairing and scanner admission", () => {
+  const src = join(root, "crates/yw-engine/src");
+  const emitters = [];
+  for (const path of readdirSync(src, { recursive: true })) {
+    if (!path.endsWith(".rs")) continue;
+    const code = readFileSync(join(src, path), "utf8").replace(/^\s*\/\/.*$/gmu, "");
+    for (const hit of code.matchAll(/\.emit\(\s*Effect::ScrollMemoryClear\b/gu)) {
+      emitters.push([path, [...code.slice(0, hit.index).matchAll(/\bfn\s+(\w+)/gu)].at(-1)?.[1]]);
+    }
+  }
+  assert.deepEqual(emitters, [[join("wallet", "mod.rs"), "lock_steps"]]);
+  const screen = androidSource("Screen");
+  assert.match(screen, /case "q_close_all":[^]*?scanStarting = -1;\s*scanAsked = -1;/u);
+  assert.match(screen, /case "q_close":[^]*?if \(scanStarting == closed\) \{\s*scanStarting = -1;/u);
+});
+
+test("the wire queues a redraw for every checkbox before dispatch", () => {
+  const wire = readFileSync(join(root, "crates/yw-engine/src/wallet/app_wire.rs"), "utf8");
+  assert.match(wire, /if matches!\(info\.kind, CtlKind::Check\) \{\s*self\.refresh\(\);\s*\}\s*self\.on_cmd\(Cmd::Press/u);
+});
+
+test("owned URL fields and both WinHTTP URL arguments use wiped storage", () => {
+  const http = readFileSync(join(root, "crates/yw-platform/src/http.rs"), "utf8");
+  assert.match(http, /impl Drop for Parts[^]*?\[&mut self\.text, &mut self\.host, &mut self\.path\][^]*?bytes\.fill\(0\)/u);
+  const ws = readFileSync(join(root, "crates/yw-win/src/ws.rs"), "utf8");
+  assert.ok(ws.includes("url_wide(connect_host(url.host()))?") && ws.includes("url_wide(url.path())?"));
 });

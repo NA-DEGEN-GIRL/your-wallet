@@ -583,3 +583,31 @@ fn a_connect_on_the_phone_says_to_go_back_to_the_dapp() {
         assert_eq!(run.notice().as_deref(), Some(said));
     }
 }
+
+#[test]
+fn local_prefill_after_lock_or_during_backup_is_discarded_with_notice() {
+    for schedule in SCHEDULES {
+        for backup in [true, false] {
+            let mut run = Run::new(true, schedule);
+            if backup {
+                run.wallet.mode = AppMode::BackupPending;
+            } else {
+                run.shell.entry(&mut run.wallet, |wallet| {
+                    let present = wallet.lock_steps(LockReason::ScreenOff);
+                    wallet.lock_after_wait(present);
+                });
+            }
+            for from in [PairFrom::Camera, PairFrom::Paste, PairFrom::Typed] {
+                run.prefill(from, LINK);
+                assert!(run.wallet.wc.held.is_none());
+                let notice = run.notice().unwrap();
+                assert!(notice.starts_with(text::NEEDS_UNLOCK.get(Lang::Ko)));
+                assert_eq!(
+                    notice.contains(text::PASTE_CLEARED.get(Lang::Ko)),
+                    from == PairFrom::Paste
+                );
+                assert!(run.paired().is_empty());
+            }
+        }
+    }
+}

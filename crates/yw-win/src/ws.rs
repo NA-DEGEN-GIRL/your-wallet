@@ -42,7 +42,22 @@ use yw_platform::ws::WsLink;
 
 use crate::error::WinError;
 use crate::http::connect_host;
+use crate::mem::WipeBuf;
 use crate::wide::to_wide;
+
+// 2026-12-15: to_wide used a plain Vec, which could also reallocate on the
+// terminator. Keep the URL in a single wiped allocation, including on error.
+fn url_wide(text: &str) -> Result<WipeBuf<u16>, HttpError> {
+    let mut wide = WipeBuf::with_capacity(text.len().saturating_add(1));
+    for unit in text.encode_utf16() {
+        if unit == 0 {
+            return Err(HttpError::InvalidUrl);
+        }
+        wide.push(unit).map_err(|_| HttpError::InvalidUrl)?;
+    }
+    wide.push(0).map_err(|_| HttpError::InvalidUrl)?;
+    Ok(wide)
+}
 
 /// Largest text message accepted (relay frames are small; a bigger one is a protocol error).
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1_048_576;
@@ -158,28 +173,30 @@ impl WebSocket {
         if unsafe { WinHttpSetTimeouts(session.0, timeout, timeout, timeout, timeout) } == 0 {
             return Err(os_error("WinHttpSetTimeouts"));
         }
-        let host = to_wide(connect_host(url.host()), "WinHttpConnect")
-            .map_err(|_| HttpError::InvalidUrl)?;
+        let host = url_wide(connect_host(url.host()))?;
         let port = url.port().unwrap_or(INTERNET_DEFAULT_HTTPS_PORT);
         // SAFETY: Opens a connection handle under our session; `host` is NUL-terminated.
-        let connect = Handle(unsafe { WinHttpConnect(session.0, host.as_ptr(), port, 0) });
+        let connect =
+            Handle(unsafe { WinHttpConnect(session.0, host.as_slice().as_ptr(), port, 0) });
+        drop(host);
         if connect.0.is_null() {
             return Err(os_error("WinHttpConnect"));
         }
         let verb = to_wide("GET", "WinHttpOpenRequest").map_err(|_| HttpError::InvalidUrl)?;
-        let path = to_wide(url.path(), "WinHttpOpenRequest").map_err(|_| HttpError::InvalidUrl)?;
+        let path = url_wide(url.path())?;
         // SAFETY: Strings are NUL-terminated and live; default version, no referrer or accept list.
         let request = Handle(unsafe {
             WinHttpOpenRequest(
                 connect.0,
                 verb.as_ptr(),
-                path.as_ptr(),
+                path.as_slice().as_ptr(),
                 core::ptr::null(),
                 core::ptr::null(),
                 core::ptr::null(),
                 WINHTTP_FLAG_SECURE,
             )
         });
+        drop(path);
         if request.0.is_null() {
             return Err(os_error("WinHttpOpenRequest"));
         }
@@ -375,4 +392,14 @@ impl WsLink for WebSocket {
     fn abort(&self) {
         WebSocket::abort(self);
     }
+}
+
+#[test]
+fn relay_url_uses_fixed_wiped_wide_buffers() {
+    let path: WipeBuf<u16> = url_wide("/?x=abc").unwrap();
+    assert_eq!(
+        path.as_slice(),
+        "/?x=abc\0".encode_utf16().collect::<Vec<_>>()
+    );
+    assert!(url_wide("/bad\0path").is_err());
 }

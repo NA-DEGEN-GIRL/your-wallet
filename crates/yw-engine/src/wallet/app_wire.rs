@@ -365,12 +365,9 @@ impl Wallet {
                 })
                 .collect(),
         );
-        // 2026-12-15: Android restores a tapped box until the next model. Queue
-        // its redraw here. The wire shell drains effects only after dispatch.
-        if matches!(
-            press,
-            Press::Book(crate::cmd::BookPress::Favorite(_) | crate::cmd::BookPress::Verified(_))
-        ) {
+        // 2026-12-15: Android restores every checkbox until the next model,
+        // not just the two book checks. Effects drain only after dispatch.
+        if matches!(info.kind, CtlKind::Check) {
             self.refresh();
         }
         self.on_cmd(Cmd::Press { press, input });

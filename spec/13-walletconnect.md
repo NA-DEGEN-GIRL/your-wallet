@@ -47,6 +47,7 @@
 ## 4. 릴레이 연결
 
 (2026-12-15: 릴레이 인증 JWT와 서명 인코딩, 작업자의 프로젝트 ID와 연결 URL은 사용 후 지운다. 전에는 전송 직전까지 일반 문자열이었다.)
+(2026-12-15: URL의 호스트 사본도 지우고 Windows에서는 호스트와 쿼리를 포함한 경로를 고정 용량 UTF-16 버퍼로 바꿔 각 WinHTTP 호출 직후 지운다. 전에는 호스트 사본과 UTF-16 벡터가 남았다. OS 내부 사본은 보장 범위 밖이다.)
 
 - `https://relay.walletconnect.org/?auth={JWT}&projectId={ID}&ua=wc-2%2Frust-yourwallet-{버전}%2Fwindows`. (2026-11-18 S3 D1-D3 검토: `Worker::relay_url`이 만드는 그대로 `https://`로 적는다. WinHTTP가 이 HTTPS 요청을 WebSocket으로 올리므로 선로에서는 `wss://` 연결과 같다. 전에는 여기에 `wss://…`로 적혀 있었다. JWT `aud`는 그대로 `wss://relay.walletconnect.org`다.) (2026-11-18 S3 D2: 마지막 낱말 `windows`는 셸이 넘기는 플랫폼 인자다 — `worker::start`·`Worker::new`의 `ua_platform`, UA 문자열은 `worker::relay_ua`가 만든다. Windows는 `"windows"`를 넘기므로 바이트는 전과 같다. 전에는 `worker.rs`에 `/windows`가 박혀 있었다.) (2026-11-20 [15] §11.4 S4 P2: 이 낱말은 주입된 `yw_engine::services::Services`의 `ua_platform`이고 Windows `app::windows_services`가 `"windows"`를 주므로 바이트는 같다. 연결자·Verify HTTP 클라이언트·P-256 검사도 `Services::walletconnect`(`WcPlatform`; Windows `wc_platform::WinWcPlatform`(2026-11-22 S4d E0c 전에는 `app_walletconnect::WinWcPlatform`) — `WsConnector`, 단계마다 5초인 `yw_win::http::Client`, `yw_win::cng::p256_verify`)에서 작업자가 시작할 때 한 번씩 받는다. 플랫폼 부분이 없으면 작업자를 시작하지 않는다. 전에는 `app_walletconnect::wc_start`가 이것들을 직접 만들었다.) yw-win `ws`(WinHTTP WebSocket: `WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET` → 101 → `WinHttpWebSocketCompleteUpgrade`), TLS 1.2/1.3, 리다이렉트·쿠키·자동 인증 없음, keep-alive 15초, 닫기 시간 2초. 연결 15초 제한. 오류에는 URL(토큰·ID 포함)을 넣지 않는다.
 - 구독할 토픽(페어링 + 세션)이 있고 Project ID와 클라이언트 키가 있을 때만 연결한다. 토픽이 없으면 10초 뒤 닫는다. 끊기면 1초부터 두 배씩 최대 60초 간격으로 다시 붙고, 붙으면 모든 토픽을 다시 구독(우편함의 밀린 메시지가 온다)하고 그동안 쌓인 발행(최대 256개)을 보낸다. 401/403이면 5분 뒤에만 다시 시도하고 패널에 "릴레이가 Project ID를 거부했습니다 (HTTP n)" / "The relay refused the Project ID (HTTP n)".
@@ -100,6 +101,7 @@
 ## 6. QR 입력
 
 (2026-12-15: DIB는 8·24·32비트만 받는다. 전체 행과 팔레트 크기를 확인한 뒤 출력 공간을 잡고 색인 범위를 확인한다. 전에는 할당이 먼저였고 팔레트 밖도 읽었다.)
+(2026-12-15: 24·32비트도 biClrUsed가 0보다 크면 마스크 뒤의 해당 개수만큼 4바이트 팔레트 항목을 건너뛴다. 전에는 8비트에 대해서만 팔레트를 설명했다.)
 
 - (2026-12-11 [15] §12.2 A7-3) Android판의 입력은 [15] §12.2다: `붙여넣기`(누를 때 한 번 읽고 비우며 **미리 채우기만** — 아래 `클립보드에서 연결`처럼 곧바로 연결하지 않는다), `QR 스캔`(카메라, 같은 판독기 `qr_decode`), `직접 입력`(앱 키보드), 다른 앱의 `wc:` 링크(기본 꺼짐)와 앱 내 브라우저에서 탭한 `wc:` 링크; 어느 것이든 사람이 `연결`을 눌러야 연결한다. 클립보드 이미지·이미지 파일 QR과 링크 편집 칸은 Android에 없다. 아래는 Windows판이다.
 - `클립보드에서 연결` / `Connect from clipboard`(2026-11-08, 패널의 주 버튼): 누를 때만 `CF_UNICODETEXT`(최대 2,048자)를 읽어 앞 공백을 뺀 값이 `wc:`(또는 통째로 퍼센트 인코딩된 `wc%3A`, 2026-11-10 — 전에는 이미지 경로로 넘어가 "클립보드에 이미지가 없습니다" / "There is no image on the clipboard"라고 했다)로 시작하면 그대로 `wc_pair`, 아니면 아래 이미지 경로. 앞머리 검사는 UTF-16 단위에서 바로 하고 링크가 아닌 텍스트는 버퍼 밖으로 복사하지 않는다. 클립보드에 쓰지 않고 읽은 텍스트는 로그에 남기지 않는다(`clipboard.link source=text`만).

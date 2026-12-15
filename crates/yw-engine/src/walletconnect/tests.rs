@@ -2190,3 +2190,26 @@ fn review2_dib_requires_complete_rows_and_declared_palette_entries() {
     dib[44] = 1;
     assert!(dib_to_bgra(&dib).is_none());
 }
+
+#[test]
+fn dib_skips_true_color_palettes_and_rejects_missing_rows_before_reserve() {
+    let mut dib = [0_u8; 48];
+    dib[0] = 40;
+    dib[4] = 1;
+    dib[8] = 1;
+    dib[12] = 1;
+    dib[32] = 1;
+    dib[44..47].copy_from_slice(&[1, 2, 3]);
+    for bits in [24, 32] {
+        dib[14] = bits;
+        assert_eq!(dib_to_bgra(&dib).unwrap().2.as_slice(), [1, 2, 3, 255]);
+        assert!(dib_to_bgra(&dib[..44]).is_none());
+    }
+    dib[32] = 0;
+    dib[4..8].copy_from_slice(&8192_i32.to_le_bytes());
+    dib[8..12].copy_from_slice(&8192_i32.to_le_bytes());
+    assert!(
+        super::qr_decode::dib_with_buffer(&dib[..40], |_| unreachable!("no output allocation"))
+            .is_none()
+    );
+}

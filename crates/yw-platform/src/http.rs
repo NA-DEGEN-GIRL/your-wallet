@@ -70,10 +70,10 @@ struct Parts {
     path: String,
 }
 
-// 2026-12-15: the relay query is copied into both fields. Keep this crate dependency-free.
+// 2026-12-15: wipe all three owned copies, including the previously omitted host.
 impl Drop for Parts {
     fn drop(&mut self) {
-        for field in [&mut self.text, &mut self.path] {
+        for field in [&mut self.text, &mut self.host, &mut self.path] {
             let mut bytes = core::mem::take(field).into_bytes();
             bytes.fill(0);
             core::hint::black_box(&bytes);

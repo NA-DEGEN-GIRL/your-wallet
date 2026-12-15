@@ -740,6 +740,8 @@ final class Screen {
                 break;
             }
             case "q_close_all":
+                // 2026-12-15: also revoke admission between startActivity and onCreate.
+                scanStarting = -1;
                 scanAsked = -1;
                 scanTexts = null;
                 if (scanner != null) {
@@ -748,6 +750,9 @@ final class Screen {
                 break;
             case "q_close": {
                 long closed = Json.number(frame, "serial", -1);
+                if (scanStarting == closed) {
+                    scanStarting = -1;
+                }
                 if (scanAsked == closed) {
                     scanAsked = -1;
                     scanTexts = null;
