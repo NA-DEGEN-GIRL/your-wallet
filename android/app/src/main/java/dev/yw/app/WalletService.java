@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
@@ -95,22 +96,34 @@ public final class WalletService extends Service {
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
             if (code != RelayFrame.HELLO || reply == null || !RelayParcel.admittedHello(flags)) {
-                MAIN.post(() -> RELAY.refused(Relay.REFUSED_CALL));
+                RELAY.refused(Relay.REFUSED_CALL);
                 return false;
             }
             int pid = Binder.getCallingPid();
             IBinder browser = RelayParcel.readHello(data);
             if (browser == null
                     || !RelayParcel.processIs(WalletService.this, pid, getPackageName() + ProcessRule.BROWSER_SUFFIX)) {
-                MAIN.post(() -> RELAY.refused(Relay.REFUSED_HELLO));
+                RELAY.refused(Relay.REFUSED_HELLO);
+                return false;
+            }
+            // 2026-12-15: reserve before publishing a session. Rejected calls queue no work.
+            if (!RELAY.budget.reserveSmall()) {
                 return false;
             }
             Session session = new Session();
-            // Set here: the frames :browser sends after this answer may reach a Binder thread before the main thread
-            // has applied HELLO; they are checked against this.
             RELAY.session.set(session);
+            if (!MAIN.post(() -> {
+                try {
+                    RELAY.hello(session, browser);
+                } finally {
+                    RELAY.budget.releaseSmall();
+                }
+            })) {
+                RELAY.session.compareAndSet(session, null);
+                RELAY.budget.releaseSmall();
+                return false;
+            }
             reply.writeStrongBinder(session);
-            MAIN.post(() -> RELAY.hello(session, browser));
             return true;
         }
     }
@@ -120,7 +133,7 @@ public final class WalletService extends Service {
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
             if (!RelayParcel.admitted(flags) || !RelayFrame.toMain(code) || RELAY.session.get() != this) {
-                MAIN.post(() -> RELAY.refused(Relay.REFUSED_FRAME));
+                RELAY.refused(Relay.REFUSED_FRAME);
                 return false;
             }
             // 2026-12-07 A4-11 review (spec/15 §7.1, §18 111 (6)): at most one bookmark a second, decided here before
@@ -189,7 +202,7 @@ public final class WalletService extends Service {
         private IBinder.DeathRecipient death;
         private final Map<Integer, Integer> tabs = new HashMap<>();
         private final int[] frames = new int[RelayFrame.WC_LINK + 1];
-        private final int[] refused = new int[3];
+        private final AtomicIntegerArray refused = new AtomicIntegerArray(3);
         private int dropped;
         private int links;
         private int deaths;
@@ -204,6 +217,9 @@ public final class WalletService extends Service {
         private int configsFailed;
 
         void hello(Binder from, IBinder binder) {
+            if (session.get() != from) {
+                return;
+            }
             if (browser != null) {
                 lost();
             }
@@ -250,7 +266,7 @@ public final class WalletService extends Service {
         }
 
         void refused(int why) {
-            refused[why]++;
+            refused.incrementAndGet(why);
         }
 
         /** When the last pairing link was taken (uptime ms, -1: none; 2026-12-11 A7-3). Binder threads. */
@@ -275,8 +291,8 @@ public final class WalletService extends Service {
         }
 
         void frame(Binder from, int kind, RelayFrame frame) {
-            if (from != linked || browser == null) {
-                refused[REFUSED_FRAME]++;
+            if (from != linked || session.get() != from || browser == null) {
+                refused(REFUSED_FRAME);
                 return;
             }
             if (frame == null) {
@@ -392,8 +408,8 @@ public final class WalletService extends Service {
                     + " tab_close=" + frames[RelayFrame.TAB_CLOSE] + " gen_up=" + frames[RelayFrame.GEN_UP]
                     + " cancel=" + frames[RelayFrame.CANCEL] + " message=" + frames[RelayFrame.MESSAGE]
                     + " bookmark=" + frames[RelayFrame.BOOKMARK] + " bookmark_dropped=" + bookmarksDropped.get()
-                    + " dropped=" + dropped + " refused_call=" + refused[REFUSED_CALL] + " refused_hello="
-                    + refused[REFUSED_HELLO] + " refused_frame=" + refused[REFUSED_FRAME] + " over_budget="
+                    + " dropped=" + dropped + " refused_call=" + refused.get(REFUSED_CALL) + " refused_hello="
+                    + refused.get(REFUSED_HELLO) + " refused_frame=" + refused.get(REFUSED_FRAME) + " over_budget="
                     + budget.refused() + " waiting=" + budget.frames() + " bad_regions=" + RelayParcel.badRegions());
             writer.println("relay last_message length=" + lastLength + " crc32=" + Long.toHexString(lastCrc));
             writer.println("relay replies sent=" + replies + " dropped=" + repliesDropped);

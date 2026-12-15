@@ -71,7 +71,7 @@ final class OriginRule {
         }
         URI uri;
         try {
-            uri = new URI(url);
+            uri = authorityOf(url);
         } catch (URISyntaxException bad) {
             return null;
         }
@@ -101,7 +101,7 @@ final class OriginRule {
         }
         URI uri;
         try {
-            uri = new URI(url);
+            uri = authorityOf(url);
         } catch (URISyntaxException bad) {
             return null;
         }
@@ -129,6 +129,20 @@ final class OriginRule {
             port = -1;
         }
         return scheme + "://" + host.toLowerCase(Locale.ROOT) + (port < 0 ? "" : ":" + port);
+    }
+
+    // 2026-12-15: WebView accepts suffixes outside java.net.URI's grammar. Only the
+    // scheme and authority determine the origin. Keep strict parsing of that prefix.
+    private static URI authorityOf(String url) throws URISyntaxException {
+        int start = url.indexOf("://");
+        if (start < 1) {
+            throw new URISyntaxException("", "missing authority");
+        }
+        int end = start + 3;
+        while (end < url.length() && "/?#".indexOf(url.charAt(end)) < 0) {
+            end++;
+        }
+        return new URI(url.substring(0, end));
     }
 
     /** A hand-read authority's host: letters, digits, {@code .}, {@code -} and {@code _} only (no user info, no IPv6). */

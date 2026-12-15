@@ -521,7 +521,7 @@ function manifest({ versionCode = "2026121301", minSdk = "36", application = [],
   return lines.join("\n");
 }
 
-test("the manifest passes: INTERNET only, no backup, only the launcher exported", () => {
+test("the manifest passes with the exact permissions, no backup and the two exported activities", () => {
   assert.deepEqual(checkManifest(manifest(), "release"), []);
   assert.deepEqual(checkManifest(manifest({ debuggable: "true" }), "debug"), []);
   assert.deepEqual(checkManifest(manifest({ debuggable: "true" }), "release"), ["release build is debuggable"]);
@@ -651,7 +651,7 @@ test("the one foreground service is WcSendService, shortService only, not export
   assert.deepEqual(checkManifest(manifest({ others: [...browserActivity(), ...walletService(), ...linkActivity()] }), "release"),
     ["service dev.yw.app.WcSendService is in the manifest 0 times, expected once"]);
 });
-test("the component list is exact, each in its process, and only the launcher has an intent filter (2026-12-05 A4-6, spec/15 §7.4)", () => {
+test("the component list is exact, each in its process, and only the launcher and disabled link activity have intent filters (2026-12-05 A4-6, spec/15 §7.4)", () => {
   assert.deepEqual(COMPONENT_LIST.map(([kind, name, process]) => `${kind} ${name} ${process ?? "main"}`), [
     "activity dev.yw.app.MainActivity main", "activity dev.yw.app.SecretActivity main", "activity dev.yw.app.ApprovalActivity main",
     "activity dev.yw.app.QrScanActivity main",
@@ -890,4 +890,26 @@ test("the unsigned and signed commands (2026-12-12 A7-8: what build-android.ps1 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("only optional Android checks can skip a missing prerequisite", () => {
+  const script = readFileSync(join(root, "scripts/build-android.ps1"), "utf8");
+  const skip = script.match(/function Skip-Build[^]*?\n\}/u)[0];
+  assert.match(skip, /if \(\$Require -or -not \$Check\) \{ Stop-Build/u);
+});
+
+const androidSource = (name) => readFileSync(join(root, "android/app/src/main/java/dev/yw/app", name + ".java"), "utf8");
+
+test("Android forwards generic motion and shares Back and edit selection handling", () => {
+  assert.match(androidSource("ApprovalActivity"), /dispatchGenericMotionEvent\(MotionEvent event\) \{\s*touch\(event\)/u);
+  assert.match(androidSource("BrowserActivity"), /back\.setOnClickListener\(view -> back\(\)\)/u);
+  const screen = androidSource("ScreenView");
+  assert.ok(screen.includes("focused.getSelectionStart()") && screen.includes("focused.getSelectionEnd()"));
+  assert.doesNotMatch(screen, /\(\(EditText\) view\)\.setSelection/u);
+});
+
+test("Binder refusals stay off MAIN and HELLO takes a bounded slot", () => {
+  const service = androidSource("WalletService");
+  assert.equal(service.includes("MAIN.post(() -> RELAY.refused"), false);
+  assert.ok(service.includes("RELAY.budget.reserveSmall()") && service.indexOf("RELAY.budget.reserveSmall()") < service.indexOf("new Session()"));
 });

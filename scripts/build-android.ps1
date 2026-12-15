@@ -49,7 +49,7 @@ function Stop-Build([string]$Message) {
     exit 1
 }
 function Skip-Build([string]$Reason) {
-    if ($Require) { Stop-Build "required but skipped ($Reason)" }
+    if ($Require -or -not $Check) { Stop-Build "required but skipped ($Reason)" }
     Write-Host "android: skipped ($Reason)"
     exit 0
 }

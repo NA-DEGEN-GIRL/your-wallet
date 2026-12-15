@@ -149,6 +149,8 @@ final class ScreenView {
         Long focusShape = shapes.get(focus);
         EditText focused = edits.get(focus);
         String typed = focused == null ? null : focused.getText().toString();
+        int start = focused == null ? -1 : focused.getSelectionStart();
+        int end = focused == null ? -1 : focused.getSelectionEnd();
         List<String> history = shownTexts.get(focus);
         rev = Json.number(model, "rev", -1);
         edits.clear();
@@ -196,7 +198,12 @@ final class ScreenView {
                 shownTexts.put(focus, history);
             }
             again.requestFocus();
-            again.setSelection(again.length());
+            // 2026-12-15: keep a selection only on the same unchanged edit.
+            if (start >= 0 && end >= 0 && typed != null && typed.contentEquals(again.getText())) {
+                again.setSelection(Math.min(start, again.length()), Math.min(end, again.length()));
+            } else {
+                again.setSelection(again.length());
+            }
         }
         return focus;
     }
@@ -241,9 +248,6 @@ final class ScreenView {
                 // scroll view's own child, which it is not: the focus chain broke and the focus was gone right after
                 // every reveal, so keys typed next went nowhere (spec/15 §17 'A5-1 부분', §18 86).
                 view.requestFocus();
-                if (view instanceof EditText) {
-                    ((EditText) view).setSelection(((EditText) view).length());
-                }
                 scroll.post(() -> {
                     if (view.isAttachedToWindow()) {
                         scroll.scrollToDescendant(view);
@@ -296,6 +300,9 @@ final class ScreenView {
     }
 
     private void write(EditText view, String text) {
+        if (text.contentEquals(view.getText())) {
+            return;
+        }
         writing = true;
         try {
             view.setText(text);

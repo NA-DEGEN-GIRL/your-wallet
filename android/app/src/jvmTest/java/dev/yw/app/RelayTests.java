@@ -769,6 +769,11 @@ final class RelayTests {
     /** The origin of a navigation's URL, in sourceOrigin's form. */
     static void originOf() {
         check("https://example.com".equals(OriginRule.of("https://Example.COM/path?q#f")), "https");
+        check("https://example.com".equals(OriginRule.of("https://example.com/a[b]#one#two")), "WebView suffix");
+        check("http://localhost".equals(OriginRule.openedLoopback("http://localhost/a[b]")), "loopback suffix");
+        check(BrowserUrl.verdict("http://localhost/a[b]", false) == BrowserUrl.REFUSED_LOCALHOST,
+                "unload a loopback page even with a WebView suffix");
+        check(OriginRule.of("https://a b.example/path") == null, "bad authority");
         check("https://example.com".equals(OriginRule.of("https://example.com:443/")), "default port");
         check("https://example.com:8443".equals(OriginRule.of("https://example.com:8443/")), "port");
         check("http://127.0.0.1:5173".equals(OriginRule.of("http://127.0.0.1:5173/x")), "http");

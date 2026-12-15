@@ -367,13 +367,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         back = navButton(buttons);
-        back.setOnClickListener(view -> {
-            BrowserTab tab = tabs.current();
-            if (tab != null) {
-                dismissOverlay();
-                tab.back();
-            }
-        });
+        back.setOnClickListener(view -> back());
         forward = navButton(buttons);
         forward.setOnClickListener(view -> {
             BrowserTab tab = tabs.current();
@@ -457,7 +451,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         }
         BrowserTab tab = tabs.current();
         address.setText(addressLine(tab));
-        back.setEnabled(tab != null && tab.canGoBack());
+        back.setEnabled(overlay != null || editing() || tab != null);
         forward.setEnabled(tab != null && tab.canGoForward());
         reload.setEnabled(tab != null && tab.url() != null);
         // 2026-12-06 A4-8 review: the count over every browser Activity (the link's), as addTab enforces it; before,
