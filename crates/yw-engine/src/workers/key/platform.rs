@@ -347,6 +347,7 @@ pub(crate) mod testing {
         main: BTreeMap<&'static str, Vec<u8>>,
         prev: BTreeMap<&'static str, Vec<u8>>,
         aside: Vec<String>,
+        pending: BTreeMap<&'static str, Vec<u8>>,
     }
 
     /// One shared in-memory data folder (every `open_storage` sees the same files).
@@ -369,6 +370,21 @@ pub(crate) mod testing {
         /// A copy of every file (2026-11-27 A3-4 review: a refused step must change none).
         pub(crate) fn snapshot(&self) -> Snapshot {
             self.with(|files| (files.main.clone(), files.prev.clone(), files.aside.clone()))
+                .unwrap()
+        }
+
+        /// Interrupt restore after the main file moved aside, before installing the copy.
+        pub(crate) fn stage_restore(&self, kind: FileKind) {
+            self.with(|files| {
+                let name = file_name(kind);
+                files.main.remove(name).unwrap();
+                files.pending.insert(name, files.prev[name].clone());
+            })
+            .unwrap();
+        }
+
+        pub(crate) fn pending(&self, kind: FileKind) -> bool {
+            self.with(|files| files.pending.contains_key(file_name(kind)))
                 .unwrap()
         }
 
@@ -456,6 +472,7 @@ pub(crate) mod testing {
             kind: FileKind,
             now_unix: u64,
         ) -> Result<Option<String>, StorageError> {
+            self.with(|files| files.pending.remove(file_name(kind)))?;
             if self.load(kind)?.is_none() {
                 return Ok(None);
             }
@@ -497,6 +514,20 @@ pub(crate) mod testing {
 
     impl KeyPlatform for MemPlatform {
         fn open_storage(&self, _dir: &Path) -> Result<Box<dyn WalletStore>, StorageError> {
+            // 2026-12-15: ordinary opens finish pending restores, explicit choices do not.
+            self.0.with(|files| {
+                for (name, bytes) in std::mem::take(&mut files.pending) {
+                    files.main.entry(name).or_insert(bytes);
+                }
+            })?;
+            Ok(Box::new(self.0.clone()))
+        }
+
+        fn open_for_choice(
+            &self,
+            _dir: &Path,
+            _kind: FileKind,
+        ) -> Result<Box<dyn WalletStore>, StorageError> {
             Ok(Box::new(self.0.clone()))
         }
 

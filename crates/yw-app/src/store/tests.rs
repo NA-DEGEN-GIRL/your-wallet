@@ -298,3 +298,17 @@ fn win_key_platform_gives_the_locked_slot_and_the_folder_storage() {
     assert!(storage.any_present(FileKind::Meta));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn explicit_choice_keeps_the_commit_fault_point() {
+    let dir = temp_dir("choice");
+    let kind = FileKind::Meta;
+    fs::write(dir.join("meta.ywm.restore.tmp"), b"waiting").unwrap();
+    let mut storage = FileStorage::open_for_choice(&dir, kind).unwrap();
+    assert_eq!(storage.load(kind), Ok(None));
+    assert_eq!(storage.quarantine_main(kind, 1), Ok(None));
+    storage.commit_until(1);
+    assert_eq!(storage.commit(kind, None, b"new"), Err(StorageError::Io(0)));
+    assert_eq!(storage.load(kind), Ok(None));
+    let _ = fs::remove_dir_all(&dir);
+}

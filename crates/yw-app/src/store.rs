@@ -55,6 +55,15 @@ impl FileStorage {
         })
     }
 
+    // 2026-12-15: keep the V-FS hook on explicit recovery opens too.
+    fn open_for_choice(dir: &Path, kind: FileKind) -> Result<Self, StorageError> {
+        Ok(Self {
+            inner: yw_engine::file_storage::FileStorage::open_for_choice(WinFiles, dir, kind)?,
+            #[cfg(test)]
+            stop_after: None,
+        })
+    }
+
     /// Path of the main file.
     #[must_use]
     pub fn path(&self, kind: FileKind) -> PathBuf {
@@ -281,9 +290,7 @@ impl KeyPlatform for WinKeyPlatform {
         dir: &Path,
         kind: yw_core::vault::FileKind,
     ) -> Result<Box<dyn WalletStore>, StorageError> {
-        Ok(Box::new(
-            yw_engine::file_storage::FileStorage::open_for_choice(WinFiles, dir, kind)?,
-        ))
+        Ok(Box::new(FileStorage::open_for_choice(dir, kind)?))
     }
 
     fn open_storage(&self, dir: &Path) -> Result<Box<dyn WalletStore>, StorageError> {

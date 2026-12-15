@@ -3318,6 +3318,46 @@ pub(crate) mod tests {
         ));
     }
 
+    #[test]
+    fn resolve_sidecar_defers_the_pending_restore_to_the_choice() {
+        use yw_core::vault::FileKind;
+        let kind = FileKind::Meta;
+        for use_prev in [true, false] {
+            let (mut worker, store, meta) = unlocked_worker("pending-choice");
+            for _ in 0..2 {
+                assert!(matches!(
+                    worker
+                        .handle(KeyJob::SaveMeta {
+                            meta: Box::new(meta.clone())
+                        })
+                        .pop(),
+                    Some(KeyOutcome::MetaSaved(Ok(())))
+                ));
+            }
+            store.stage_restore(kind);
+            assert!(store.pending(kind) && store.main_of(kind).is_empty());
+            let Some(KeyOutcome::SidecarResolved {
+                result: Ok(moves), ..
+            }) = worker
+                .handle(KeyJob::ResolveSidecar {
+                    kind,
+                    use_prev,
+                    bio_unknown: false,
+                })
+                .pop()
+            else {
+                unreachable!("choice refused")
+            };
+            assert_eq!(
+                moves.quarantined, None,
+                "no automatically installed main file"
+            );
+            assert_eq!(moves.prev.is_none(), use_prev);
+            assert!(!store.pending(kind));
+            assert_eq!(!store.main_of(kind).is_empty(), use_prev);
+        }
+    }
+
     /// 2026-12-04 (A5-5 review, spec/15 §6.4 (ㄷ)): an E-VLT-006 meta choice with `bio_unknown`
     /// writes the meta it produced with fingerprint approval "unknown" before it answers, so a
     /// load after a restart (no wallet flag left) reads "unknown"; without it (Windows) a fresh
