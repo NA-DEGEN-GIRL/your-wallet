@@ -20,7 +20,7 @@ locked = refresh; timer.start send 40 : 911
 locked = refresh; timer.start send 500 : 910
 locked = timer.start send 40 : 7021
 locked = timer.start send 500 : 7020
-## evm | Unlocked{alt_passphrase:false} | Main | items#8b1b9d42dae127f0 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+## evm | Unlocked{alt_passphrase:false} | Main | items#ee6f895ba2c21bfb | banners - | info - | copied - | key - | rpc - | launch 0 | -
 evm = - : 425 510 523 524 525 700 2100 2102 2350 2351 2352 2353 2354 2355 2450 2451
 evm = - : 2452 7011 7101 7102 8007 8008 9037 9110 9120 10002 10003 10006 10009 13214 13234 13250
 evm = - : 13251 13344 13354 13386 13391 13393 13396 13401 13460 13461 13491 13526 13607 13615 14003 14004
@@ -30,7 +30,7 @@ evm = refresh; timer.start send 40 : 911
 evm = refresh; timer.start send 500 : 910
 evm = timer.start send 40 : 7021
 evm = timer.start send 500 : 7020
-## sol | Unlocked{alt_passphrase:false} | Main | items#82fed2061e8a217e | banners - | info - | copied - | key - | rpc - | launch 0 | -
+## sol | Unlocked{alt_passphrase:false} | Main | items#2ab1ab23d8e6253e | banners - | info - | copied - | key - | rpc - | launch 0 | -
 sol = - : 425 510 523 524 525 700 2100 2102 2350 2351 2352 2353 2354 2355 2450 2451
 sol = - : 2452 7011 7101 7102 8007 8008 9037 9110 9120 10002 10003 10006 10009 13214 13234 13250
 sol = - : 13251 13344 13354 13386 13391 13393 13396 13401 13460 13461 13491 13526 13607 13615 14003 14004
@@ -50,9 +50,9 @@ btc = refresh; timer.start send 40 : 911
 btc = refresh; timer.start send 500 : 910
 btc = timer.start send 40 : 7021
 btc = timer.start send 500 : 7020
-## zec | Unlocked{alt_passphrase:false} | Main | items#dd992439746a9898 | banners - | info - | copied - | key - | rpc - | launch 0 | -
-zec 8007 | Unlocked{alt_passphrase:false} | Main | items#5f29af9a894e2258 | banners - | info - | copied - | key - | rpc - | launch 0 | -
-zec 8008 | Unlocked{alt_passphrase:false} | Main | items#de49ef00fe1306ad | banners - | info - | copied - | key - | rpc - | launch 0 | -
+## zec | Unlocked{alt_passphrase:false} | Main | items#517857c67683094e | banners - | info - | copied - | key - | rpc - | launch 0 | -
+zec 8007 | Unlocked{alt_passphrase:false} | Main | items#ded1805d537aebb1 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+zec 8008 | Unlocked{alt_passphrase:false} | Main | items#cd6366e667c92082 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 zec = - : 425 510 523 524 525 700 2100 2102 2350 2351 2352 2353 2354 2355 2450 2451
 zec = - : 2452 7011 7101 7102 9037 9110 9120 10002 10003 10006 10009 13214 13234 13250 13251 13344
 zec = - : 13354 13386 13391 13393 13396 13401 13460 13461 13491 13526 13607 13615 14003 14004 14010 16000
@@ -173,7 +173,7 @@ locked = - : 14010 16000 16003 16005 16700 17200 17201
 locked = refresh : 9020 9021 9029 9030 9054 9055
 locked = refresh; timer.start send 500 : 910 911
 locked = timer.start send 500 : 7020 7021
-## evm | Unlocked{alt_passphrase:false} | Main | items#8b1b9d42dae127f0 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+## evm | Unlocked{alt_passphrase:false} | Main | items#ee6f895ba2c21bfb | banners - | info - | copied - | key - | rpc - | launch 0 | -
 evm = - : 425 510 523 524 525 700 2100 2102 2350 2351 2352 2353 2354 2355 2450 2451
 evm = - : 2452 7011 7101 7102 8007 8008 9037 9110 9120 10002 10003 10006 10009 13214 13234 13250
 evm = - : 13251 13344 13354 13386 13391 13393 13396 13401 13460 13461 13491 13526 13607 13615 14003 14004
@@ -181,7 +181,7 @@ evm = - : 14010 16000 16003 16005 16700 17200 17201
 evm = refresh : 9020 9021 9029 9030 9054 9055
 evm = refresh; timer.start send 500 : 910 911
 evm = timer.start send 500 : 7020 7021
-## sol | Unlocked{alt_passphrase:false} | Main | items#82fed2061e8a217e | banners - | info - | copied - | key - | rpc - | launch 0 | -
+## sol | Unlocked{alt_passphrase:false} | Main | items#2ab1ab23d8e6253e | banners - | info - | copied - | key - | rpc - | launch 0 | -
 sol = - : 425 510 523 524 525 700 2100 2102 2350 2351 2352 2353 2354 2355 2450 2451
 sol = - : 2452 7011 7101 7102 8007 8008 9037 9110 9120 10002 10003 10006 10009 13214 13234 13250
 sol = - : 13251 13344 13354 13386 13391 13393 13396 13401 13460 13461 13491 13526 13607 13615 14003 14004
@@ -197,9 +197,9 @@ btc = - : 14010 16000 16003 16005 16700 17200 17201
 btc = refresh : 9020 9021 9029 9030 9054 9055
 btc = refresh; timer.start send 500 : 910 911
 btc = timer.start send 500 : 7020 7021
-## zec | Unlocked{alt_passphrase:false} | Main | items#dd992439746a9898 | banners - | info - | copied - | key - | rpc - | launch 0 | -
-zec 8007 | Unlocked{alt_passphrase:false} | Main | items#3ecde6f7a7d1693a | banners - | info - | copied - | key - | rpc - | launch 0 | -
-zec 8008 | Unlocked{alt_passphrase:false} | Main | items#3303b937fa73fc5a | banners - | info - | copied - | key - | rpc - | launch 0 | -
+## zec | Unlocked{alt_passphrase:false} | Main | items#517857c67683094e | banners - | info - | copied - | key - | rpc - | launch 0 | -
+zec 8007 | Unlocked{alt_passphrase:false} | Main | items#97f35192b6d7f805 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+zec 8008 | Unlocked{alt_passphrase:false} | Main | items#3e45eca3c3482a5b | banners - | info - | copied - | key - | rpc - | launch 0 | -
 zec = - : 425 510 523 524 525 700 2100 2102 2350 2351 2352 2353 2354 2355 2450 2451
 zec = - : 2452 7011 7101 7102 9037 9110 9120 10002 10003 10006 10009 13214 13234 13250 13251 13344
 zec = - : 13354 13386 13391 13393 13396 13401 13460 13461 13491 13526 13607 13615 14003 14004 14010 16000
@@ -290,16 +290,16 @@ first = - : 10002 10003 10006 10009 13526 13607 14003 14004 14010 16000 16005 16
 ## locked | Locked | Locked | items#4a8154399ff3d8ef | banners - | info - | copied - | key - | rpc - | launch 0 | -
 locked = - : 425 510 700 910 911 2100 2102 7011 7020 7021 8007 8008 9020 9021 9029 9037
 locked = - : 10002 10003 10006 10009 13526 13607 14003 14004 14010 16000 16005 16700 17200 17201
-## evm | Unlocked{alt_passphrase:false} | Main | items#8b1b9d42dae127f0 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+## evm | Unlocked{alt_passphrase:false} | Main | items#ee6f895ba2c21bfb | banners - | info - | copied - | key - | rpc - | launch 0 | -
 evm = - : 425 510 700 910 911 2100 2102 7011 7020 7021 8007 8008 9020 9021 9029 9037
 evm = - : 10002 10003 10006 10009 13526 13607 14003 14004 14010 16000 16005 16700 17200 17201
-## sol | Unlocked{alt_passphrase:false} | Main | items#82fed2061e8a217e | banners - | info - | copied - | key - | rpc - | launch 0 | -
+## sol | Unlocked{alt_passphrase:false} | Main | items#2ab1ab23d8e6253e | banners - | info - | copied - | key - | rpc - | launch 0 | -
 sol = - : 425 510 700 910 911 2100 2102 7011 7020 7021 8007 8008 9020 9021 9029 9037
 sol = - : 10002 10003 10006 10009 13526 13607 14003 14004 14010 16000 16005 16700 17200 17201
 ## btc | Unlocked{alt_passphrase:false} | Main | items#dc8d333b00613d40 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 btc = - : 425 510 700 910 911 2100 2102 7011 7020 7021 8007 8008 9020 9021 9029 9037
 btc = - : 10002 10003 10006 10009 13526 13607 14003 14004 14010 16000 16005 16700 17200 17201
-## zec | Unlocked{alt_passphrase:false} | Main | items#dd992439746a9898 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+## zec | Unlocked{alt_passphrase:false} | Main | items#517857c67683094e | banners - | info - | copied - | key - | rpc - | launch 0 | -
 zec = - : 425 510 700 910 911 2100 2102 7011 7020 7021 8007 8008 9020 9021 9029 9037
 zec = - : 10002 10003 10006 10009 13526 13607 14003 14004 14010 16000 16005 16700 17200 17201
 ## set-security | Unlocked{alt_passphrase:false} | Settings(Security) | items#79cb4c7c76d4721f | banners - | info - | copied - | key - | rpc - | launch 0 | -

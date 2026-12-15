@@ -1510,12 +1510,6 @@ impl super::Screen<'_> {
                     .enabled(self.can_add_account()),
             );
         }
-        actions.push(
-            Ctl::button(CorePress::ImportKey, text::IMPORT_KEY.get(lang))
-                .compact()
-                .enabled(self.can_import(yw_core::keyimport::ImportChain::Evm)),
-        );
-        actions.push(self.mnemonics_link());
         let mut footer = Vec::new();
         self.mn_pick_row(&mut footer);
         self.push_account_card(
@@ -1534,6 +1528,7 @@ impl super::Screen<'_> {
                 other_device: self.other_device_id(crate::meta::Tab::Evm),
             },
         );
+        self.wallet_keys_card(yw_core::keyimport::ImportChain::Evm, false, items);
         self.evm_main_sections(items);
     }
 

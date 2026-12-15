@@ -275,7 +275,7 @@ impl Screen<'_> {
     /// The gate reason of the tab (disabled is handled by the caller).
     fn btc_gate_items(lang: Lang, gate: BtcGate, items: &mut Vec<Item>) {
         match gate {
-            // NoAccount: the account card says it, next to `개인키 가져오기`.
+            // NoAccount: the account card says it, just above the wallet's key card.
             BtcGate::Disabled | BtcGate::NoAccount => {}
             BtcGate::Locked | BtcGate::NoMeta | BtcGate::JournalLoading => {
                 items.push(Item::Muted(gate.text(lang)));
@@ -385,7 +385,7 @@ impl Screen<'_> {
     /// visible accounts (items `label · source`: recovery words, `가져온 키`, `EVM 계정 {i} 키`,
     /// `YubiKey: {cards}`), the selected account's `이름 바꾸기`·`숨기기` and key buttons, its
     /// address mode and key reminder, the hidden accounts, then `계정 추가` (wallets with recovery
-    /// words), `개인키 가져오기` and the recovery-words link, and the choosers they open.
+    /// words) and its chooser. The wallet's key card follows.
     ///
     /// Before 2026-11-15 an untitled card with the subtitle `Bitcoin 계정` whose items read
     /// `{type} 계정 {n} · {badge} · {type (prefix)} · {balance}`; the selected account's whole
@@ -482,13 +482,6 @@ impl Screen<'_> {
                         .enabled(usable),
                 );
             }
-        }
-        actions.extend(self.btc_import_action());
-        if ctx.has_mnemonic {
-            actions.push(self.mnemonics_link());
-        }
-        self.btc_import_items(&mut footer);
-        if ctx.has_mnemonic {
             // The Bitcoin-specific hint (the address format of an account never changes).
             footer.push(Item::Help(text::ACCOUNTS_HELP.get(lang).to_owned()));
         }
@@ -508,6 +501,7 @@ impl Screen<'_> {
                 other_device: self.other_device_id(crate::meta::Tab::Btc),
             },
         );
+        self.wallet_keys_card(yw_core::keyimport::ImportChain::Btc, false, items);
     }
 
     /// The selected HD account's address mode (spec/08 §3.5): `고정 주소 하나만 사용` (default) /
@@ -1020,7 +1014,7 @@ impl Screen<'_> {
         let show_accounts = (ctx.primary_meta().is_some() || !ctx.has_mnemonic || has_hardware)
             && ctx.mismatch().is_none();
         if ctx.btc_meta().is_none() && !ctx.has_mnemonic {
-            // A key-only wallet without a Bitcoin key yet: only the account card.
+            // No Bitcoin key yet: the account list and wallet keys, no balance or activity.
             if show_accounts {
                 self.btc_account_items(&ctx, items);
             }

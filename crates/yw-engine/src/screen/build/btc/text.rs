@@ -121,8 +121,8 @@ yw_core::texts! {
     CONTINUE_SEND = "전송 계속" / "Continue sending";
 
     /// The tab while Bitcoin is off.
-    DISABLED_HELP_MNEMONIC = "설정 → Bitcoin에서 켜면 네이티브 세그윗(bc1q…) 계정 0의 주소를 찾아 잔액을 보여줍니다. 다른 주소 형식(탭루트·호환 세그윗·레거시)은 켠 뒤 [계정 추가]로 더하고, 다른 지갑의 WIF 개인키는 [개인키 가져오기]로 더합니다. 먼저 네트워크(RPC)에 bitcoin 주소가 있어야 합니다."
-        / "Turn it on in Settings → Bitcoin to find the addresses of Native SegWit (bc1q…) account 0 and show the balance. After that, add other address formats (Taproot, Nested SegWit, Legacy) with [Add account] and WIF private keys from other wallets with [Import private key]. A bitcoin address must be set in Network (RPC) first.";
+    DISABLED_HELP_MNEMONIC = "설정 → Bitcoin에서 켜면 네이티브 세그윗(bc1q…) 계정 0의 주소를 찾아 잔액을 보여줍니다. 다른 주소 형식(탭루트·호환 세그윗·레거시)은 켠 뒤 [계정 추가]로 더하고, 다른 지갑의 WIF 개인키는 [Bitcoin 개인키 가져오기]로 더합니다. 먼저 네트워크(RPC)에 bitcoin 주소가 있어야 합니다."
+        / "Turn it on in Settings → Bitcoin to find the addresses of Native SegWit (bc1q…) account 0 and show the balance. After that, add other address formats (Taproot, Nested SegWit, Legacy) with [Add account] and WIF private keys from other wallets with [Import Bitcoin private key]. A bitcoin address must be set in Network (RPC) first.";
     DISABLED_HELP_KEYS = "설정 → Bitcoin에서 켜면 가져온 Bitcoin 개인키의 잔액을 보여주고 받기·보내기를 할 수 있습니다. 먼저 네트워크(RPC)에 bitcoin 주소가 있어야 합니다."
         / "Turn it on in Settings → Bitcoin to see the balance of imported Bitcoin private keys and to receive and send. A bitcoin address must be set in Network (RPC) first.";
     BTC_SETTINGS = "Bitcoin 설정" / "Bitcoin settings";

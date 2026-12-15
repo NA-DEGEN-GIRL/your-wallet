@@ -36,7 +36,7 @@ pub mod ids {
     pub const REMOVE_REVEAL: u16 = 13_614;
     /// Removal warning of an unconfirmed phrase: the typed `백업 없이 지우기`.
     pub const REMOVE_TYPED_EDIT: u16 = 13_615;
-    /// Main account card: 복구 단어 관리.
+    /// S10 wallet keys card: 복구 단어 추가·관리.
     pub const MAIN_LINK: u16 = 13_611;
     /// Rows per indexed range (`MAX_MNEMONICS`).
     pub const ROW_SPAN: u16 = 8;

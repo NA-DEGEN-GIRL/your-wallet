@@ -400,7 +400,7 @@ final class ScreenView {
                 return wrap;
             }
             case "menu":
-                return stack(Json.list(item, "ctls"));
+                return stack(item);
             case "field": {
                 LinearLayout field = column();
                 field.addView(text(Json.string(item, "label"), 13, false, MUTED));
@@ -422,11 +422,11 @@ final class ScreenView {
                 return space;
             }
             case "row":
-                return stack(Json.list(item, "ctls"));
+                return stack(item);
             case "lrow": {
                 LinearLayout field = column();
                 field.addView(text(Json.string(item, "label"), 13, false, MUTED));
-                field.addView(stack(Json.list(item, "ctls")));
+                field.addView(stack(item));
                 return field;
             }
             case "rule": {
@@ -518,16 +518,85 @@ final class ScreenView {
         return shape;
     }
 
-    /** Controls one under the other (a narrow screen). */
-    private LinearLayout stack(List<?> ctls) {
+    /** 2026-12-16: previously every control had its own line. Keep the same Views in slot order
+     * and group only consecutive plain buttons within this item, never across a field or a row. */
+    private LinearLayout stack(Object item) {
         LinearLayout stack = column();
-        for (Object ctl : ctls) {
+        String kind = Json.string(item, "k");
+        ButtonRun run = null;
+        for (Object ctl : Json.list(item, "ctls")) {
             View view = control(ctl);
-            if (view != null) {
-                stack.addView(view, spaced());
+            if (view instanceof Button && ButtonRows.plain(kind, ctl)) {
+                if (run == null) {
+                    run = new ButtonRun(context);
+                    stack.addView(run, spaced());
+                }
+                run.addView(view);
+            } else {
+                run = null;
+                if (view != null) {
+                    stack.addView(view, spaced());
+                }
             }
         }
         return stack;
+    }
+
+    /** The parent's width already excludes card padding. Measure the styled buttons themselves
+     * (including font scale, padding and minimum width) on each size change. No reparenting on
+     * reflow: keyboard and accessibility traversal follow the original child order. */
+    private final class ButtonRun extends ViewGroup {
+        private int[] tops;
+
+        ButtonRun(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int gap = dp(4);
+            int count = getChildCount();
+            int[] wanted = new int[count];
+            tops = new int[count];
+            int natural = 0;
+            int free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+            for (int i = 0; i < count; i++) {
+                View child = getChildAt(i);
+                child.measure(free, free);
+                wanted[i] = Math.max(dp(48), child.getMeasuredWidth());
+                natural = Math.max(natural, wanted[i]);
+            }
+            int width = resolveSize(natural, widthSpec);
+            int height = 0;
+            for (int i = 0; i < count; ) {
+                int columns = ButtonRows.columns(width, gap, wanted, i);
+                int cell = columns == 2 ? (width - gap) / 2 : width;
+                int line = 0;
+                if (i > 0) {
+                    height += gap;
+                }
+                for (int end = i + columns; i < end; i++) {
+                    View child = getChildAt(i);
+                    child.measure(MeasureSpec.makeMeasureSpec(cell, MeasureSpec.EXACTLY), free);
+                    tops[i] = height;
+                    line = Math.max(line, child.getMeasuredHeight());
+                }
+                height += line;
+            }
+            setMeasuredDimension(width, resolveSize(height, heightSpec));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                boolean second = i > 0 && tops[i] == tops[i - 1];
+                int width = child.getMeasuredWidth();
+                int x = second != rtl ? right - left - width : 0;
+                child.layout(x, tops[i], x + width, tops[i] + child.getMeasuredHeight());
+            }
+        }
     }
 
     /**

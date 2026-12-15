@@ -1435,7 +1435,7 @@ fn imports_into_a_mnemonic_wallet() {
     h.pump();
     h.app.on_command(ids::DONE_CONTINUE);
     assert!(!h.app.key_only());
-    // EVM tab: 계정 추가 and 개인키 가져오기 side by side.
+    // EVM tab: 계정 추가 on the account card and 개인키 가져오기 on the wallet card.
     let items = h.app.items();
     assert!(control_ids(&items).contains(&ids::ADD_ACCOUNT));
     assert!(control_ids(&items).contains(&ids::IMPORT_KEY));

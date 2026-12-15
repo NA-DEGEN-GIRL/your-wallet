@@ -1,9 +1,6 @@
 //! Imported-key screens (spec/04 §2.18): the S01 card "개인키로 시작하기", S18 (chain and address
-//! type), S19 (address confirmation), the empty-chain card of a key-only wallet, and the imported
-//! key part of the Bitcoin account card (`개인키 가져오기` with its address-type radios, `개인키
-//! 보기`·`삭제` of the selected imported account; the accounts themselves are rows of the normal
-//! Bitcoin account list with the "[가져온 키]" badge). Fixed sentences are the T-KEY-* rows of
-//! spec/04 §2.16.
+//! type), S19 (address confirmation), S10's wallet keys, the empty-chain card of a key-only
+//! wallet and the selected Bitcoin account's key actions.
 //!
 //! 2026-11-24 (spec/15 §11.2, §11.4 S5-5): moved here from yw-app `ui/screens_keys.rs` with the
 //! bodies unchanged (`impl App` builders became `impl Screen<'_>`, yw-app paths engine paths); its
@@ -14,7 +11,7 @@ use yw_core::keyimport::ImportChain;
 use yw_core::lang::{Lang, Text};
 
 use super::Screen;
-use crate::cmd::{CorePress, KeysPress, Press, YkConnectPress, YkPress, ZecPress};
+use crate::cmd::{CorePress, KeysPress, MnPress, Press, YkConnectPress, YkPress, ZecPress};
 use crate::screen::Tone;
 use crate::screen::build::core::steps;
 use crate::screen::model::{Ctl, Item};
@@ -37,12 +34,12 @@ pub mod text {
         /// T-KEYSTART-SCRIPT (S18, Bitcoin tab): which address type to pick.
         BTC_SCRIPT = "이전 지갑에서 이 키로 쓰던 주소와 같은 형식을 고르세요. 다음 화면에서 주소를 보고 확인합니다. 5·9로 시작하는 압축되지 않은 WIF는 P2PKH(레거시)만 쓸 수 있습니다."
             / "Choose the same address type you used with this key in your previous wallet. The next screen shows the address so you can check it. An uncompressed WIF starting with 5 or 9 can only use P2PKH (legacy).";
-        /// T-BTC-IMPORTED (Bitcoin account card): what an imported key's account is.
+        /// T-BTC-IMPORTED (wallet card): what an imported key's account is.
         BTC_IMPORTED = "가져온 개인키는 Bitcoin 계정 목록에 \"[가져온 키]\"로 보입니다. 주소 하나만 쓰고(잔돈도 같은 주소로 돌아옴) 복구 단어로 복구되지 않습니다. 잔액·받기·보내기는 다른 계정과 같습니다."
             / "An imported private key appears in the Bitcoin account list as \"[imported key]\". It uses a single address (change comes back to the same address) and cannot be restored from recovery words. Balance, receive and send work like other accounts.";
         /// The closed Bitcoin-tab import row: what `개인키 가져오기` is for.
-        BTC_IMPORT_HINT = "다른 지갑에서 쓰던 Bitcoin 개인키(WIF)도 이 목록에 더할 수 있습니다. 누르면 주소 형식을 고릅니다."
-            / "You can also add a Bitcoin private key (WIF) from another wallet to this list. Press the button to choose the address type.";
+        BTC_IMPORT_HINT = "다른 지갑에서 쓰던 Bitcoin 개인키(WIF)를 가져올 때 주소 형식을 고릅니다."
+            / "Choose the address type when importing a Bitcoin private key (WIF) from another wallet.";
         /// T-REMOVE-IMPORTED (S10 overlay for Solana/Bitcoin imported keys).
         REMOVE_IMPORTED = "선택한 가져온 개인키 계정을 이 지갑에서 지웁니다. 가져온 개인키는 복구 단어로 복구되지 않으므로, 지우고 나면 원래 개인키 없이는 이 계정의 자산에 다시 접근할 수 없습니다. 지우기 전에 이 계정의 '개인키 보기'로 개인키를 내보내 안전하게 보관했는지 확인하세요. 계속하려면 비밀번호를 입력하세요."
             / "Deletes the selected imported private-key account from this wallet. Imported private keys cannot be restored from recovery words, so once deleted, this account's assets cannot be reached again without the original private key. Before deleting, make sure you exported the private key with this account's 'Show private key' and stored it safely. Enter your password to continue.";
@@ -61,8 +58,8 @@ pub mod text {
         CHAIN = "체인" / "Chain";
         EVM_RADIO = "EVM (이더리움 등)" / "EVM (Ethereum and others)";
         BACKUP_TITLE = "이 지갑의 백업" / "This wallet's backup";
-        NO_ADD_ACCOUNT = "복구 단어가 없어 “계정 추가”는 없습니다 — 나중에 설정 → 복구 단어에서 더하면 생깁니다. 메인 화면의 '개인키 가져오기'로 다른 개인키를 더할 수 있습니다(체인마다 최대 15개)."
-            / "Without recovery words there is no “Add account” — it appears if you add recovery words later in Settings → Recovery words. You can add other private keys with 'Import private key' on the main screen (up to 15 per chain).";
+        NO_ADD_ACCOUNT = "복구 단어가 없어 “계정 추가”는 없습니다 — 나중에 설정 → 복구 단어에서 더하면 생깁니다. 메인 화면에서 체인 탭을 고르고 '키·복구 단어'에서 다른 개인키를 가져올 수 있습니다(체인마다 최대 15개)."
+            / "Without recovery words there is no “Add account” — it appears if you add recovery words later in Settings → Recovery words. On the main screen, choose the chain tab and import other private keys under 'Keys and recovery words' (up to 15 per chain).";
         START = "시작하기" / "Start";
         CANCEL = "취소" / "Cancel";
         ADDRESS_TITLE = "주소 확인" / "Check the address";
@@ -77,7 +74,9 @@ pub mod text {
             / "This wallet was started from a private key and has no recovery words. To use this chain, import a private key for it.";
         YUBIKEY_NOTE = "이 YubiKey 지갑에는 복구 단어가 저장되어 있지 않습니다. 이 체인을 쓰려면 같은 복구 단어로 YubiKey에 이 체인의 키를 등록하거나(설정 → YubiKey), 그 체인의 개인키를 가져오세요."
             / "This YubiKey wallet stores no recovery words. To use this chain, enrol this chain's key on a YubiKey with the same recovery words (Settings → YubiKey), or import a private key for that chain.";
-        IMPORT_KEY = "개인키 가져오기" / "Import private key";
+        WALLET_KEYS = "키·복구 단어" / "Keys and recovery words";
+        IMPORT_KEY(1) = "{0} 개인키 가져오기" / "Import {0} private key";
+        ADD_MANAGE_MNEMONICS = "복구 단어 추가·관리" / "Add or manage recovery words";
         ENROL_YUBIKEY = "YubiKey 등록" / "Enrol YubiKey";
         CONNECT_YUBIKEY = "YubiKey 연결하기 (복구 단어 없이)" / "Connect YubiKey (no recovery words)";
         SHOW_KEY = "개인키 보기" / "Show private key";
@@ -227,12 +226,6 @@ impl Screen<'_> {
 
     /// A chain tab without any account in a key-only wallet.
     pub fn no_accounts_card(&self, chain: ImportChain, items: &mut Vec<Item>) {
-        let import: Press = match chain {
-            ImportChain::Evm => CorePress::ImportKey.into(),
-            ImportChain::Sol => KeysPress::SolImport.into(),
-            ImportChain::Btc => KeysPress::BtcImportNext.into(),
-            ImportChain::Zec => ZecPress::Import.into(),
-        };
         let lang = self.settings.language;
         let t = |entry: Text| entry.get(lang).to_owned();
         items.push(Item::CardStart(None));
@@ -242,14 +235,8 @@ impl Screen<'_> {
         } else {
             text::YUBIKEY_NOTE
         })));
-        items.push(Item::Help(chain_help(lang, chain).to_owned()));
-        if chain == ImportChain::Btc {
-            items.push(script_radios(lang, self.keys.btc_script));
-            items.push(Item::Help(t(text::BTC_SCRIPT)));
-        }
         let unlocked = matches!(self.mode, crate::wallet::AppMode::Unlocked { .. });
         items.push(Item::Row(vec![
-            Ctl::primary(import, text::IMPORT_KEY.get(lang)).enabled(self.can_import(chain)),
             Ctl::button(YkPress::EnrolStart, text::ENROL_YUBIKEY.get(lang))
                 .enabled(unlocked && self.card.records.len() < yw_core::yubikey::plan::MAX_CARDS),
             Ctl::button(YkConnectPress::Start, text::CONNECT_YUBIKEY.get(lang))
@@ -265,6 +252,7 @@ impl Screen<'_> {
             self.hidden_items(family, items);
         }
         items.push(Item::CardEnd);
+        self.wallet_keys_card(chain, true, items);
     }
 
     /// The selected Bitcoin account's key parts of the account card (2026-11-15, the shared
@@ -312,37 +300,67 @@ impl Screen<'_> {
         (Vec::new(), None)
     }
 
-    /// `개인키 가져오기` of the Bitcoin account card's actions, or `None` while its chooser is
-    /// open (the chooser has `다음`·`취소`).
-    #[must_use]
-    pub fn btc_import_action(&self) -> Option<Ctl> {
-        (!self.keys.btc_import_open).then(|| {
-            Ctl::button(
-                KeysPress::BtcImport,
-                text::IMPORT_KEY.get(self.settings.language),
-            )
-            .compact()
-            .enabled(self.can_import(ImportChain::Btc))
-        })
-    }
-
-    /// The import part of the Bitcoin account card's footer: closed, one short line (the address
-    /// type chooser opens on demand, an uncommon action that used to fill the card); open,
-    /// T-BTC-IMPORTED, the address-type radios, T-KEYSTART-SCRIPT and `다음`·`취소`.
-    pub fn btc_import_items(&self, items: &mut Vec<Item>) {
+    /// S10 (2026-12-16, spec/04 §2.6, §2.18): these actions used to sit in the account
+    /// card. The tab determines the import chain, never the selected account. Only the
+    /// no-accounts prompt shows the Bitcoin choices up front and goes straight to W07.
+    pub(super) fn wallet_keys_card(
+        &self,
+        chain: ImportChain,
+        empty_prompt: bool,
+        items: &mut Vec<Item>,
+    ) {
         let lang = self.settings.language;
         let t = |entry: Text| entry.get(lang).to_owned();
-        if !self.keys.btc_import_open {
-            items.push(Item::Help(t(text::BTC_IMPORT_HINT)));
-            return;
+        items.push(Item::CardStart(Some(t(text::WALLET_KEYS))));
+        let import: Press = match chain {
+            ImportChain::Evm => CorePress::ImportKey.into(),
+            ImportChain::Sol => KeysPress::SolImport.into(),
+            ImportChain::Btc if empty_prompt => KeysPress::BtcImportNext.into(),
+            ImportChain::Btc => KeysPress::BtcImport.into(),
+            ImportChain::Zec => ZecPress::Import.into(),
+        };
+        let label = text::IMPORT_KEY.fill(lang, [chain.name()]);
+        let enabled = self.can_import(chain);
+        if empty_prompt {
+            items.push(Item::Help(chain_help(lang, chain).to_owned()));
+            if chain == ImportChain::Btc {
+                items.push(script_radios(lang, self.keys.btc_script));
+                items.push(Item::Help(t(text::BTC_SCRIPT)));
+            }
+            items.push(Item::Row(vec![
+                Ctl::primary(import, &label).enabled(enabled),
+            ]));
+        } else {
+            let chooser = chain == ImportChain::Btc && self.keys.btc_import_open;
+            let mut actions = Vec::new();
+            if !chooser {
+                actions.push(Ctl::button(import, &label).compact().enabled(enabled));
+            }
+            // Keep the existing link visibility on wallets without recovery words.
+            if matches!(chain, ImportChain::Evm | ImportChain::Sol) || !self.key_only() {
+                actions.push(
+                    Ctl::link(MnPress::MainLink, text::ADD_MANAGE_MNEMONICS.get(lang)).compact(),
+                );
+            }
+            if !actions.is_empty() {
+                items.push(Item::Row(actions));
+            }
+            match chain {
+                ImportChain::Btc if chooser => {
+                    items.push(Item::Help(t(text::BTC_IMPORTED)));
+                    items.push(script_radios(lang, self.keys.btc_script));
+                    items.push(Item::Help(t(text::BTC_SCRIPT)));
+                    items.push(Item::Row(vec![
+                        Ctl::primary(KeysPress::BtcImportNext, text::NEXT_KEY.get(lang))
+                            .enabled(enabled),
+                        Ctl::button(KeysPress::BtcImportCancel, text::CANCEL.get(lang)),
+                    ]));
+                }
+                ImportChain::Btc => items.push(Item::Help(t(text::BTC_IMPORT_HINT))),
+                ImportChain::Zec => items.push(Item::Help(t(super::zec::text::IMPORT_HELP))),
+                ImportChain::Evm | ImportChain::Sol => {}
+            }
         }
-        items.push(Item::Help(t(text::BTC_IMPORTED)));
-        items.push(script_radios(lang, self.keys.btc_script));
-        items.push(Item::Help(t(text::BTC_SCRIPT)));
-        items.push(Item::Row(vec![
-            Ctl::primary(KeysPress::BtcImportNext, text::NEXT_KEY.get(lang))
-                .enabled(self.can_import(ImportChain::Btc)),
-            Ctl::button(KeysPress::BtcImportCancel, text::CANCEL.get(lang)),
-        ]));
+        items.push(Item::CardEnd);
     }
 }

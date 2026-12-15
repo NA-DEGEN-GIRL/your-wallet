@@ -89,7 +89,6 @@ pub mod text {
         HIDE = "숨기기" / "Hide";
         REVEAL_KEY = "개인키 보기" / "Show private key";
         DELETE = "삭제" / "Delete";
-        IMPORT_KEY = "개인키 가져오기" / "Import private key";
         ADD_ACCOUNT = "계정 추가" / "Add account";
         SCAN = "다른 경로 스캔" / "Scan other paths";
         SCAN_HINT = "안 보이는 계정은 '다른 경로 스캔'으로 찾습니다."
@@ -587,13 +586,6 @@ impl Screen<'_> {
             self.sol_pick_row(&mut footer);
             footer.push(Item::Help(text::SCAN_HINT.get(lang).to_owned()));
         }
-        actions.push(
-            Ctl::button(KeysPress::SolImport, text::IMPORT_KEY.get(lang))
-                .compact()
-                .enabled(self.can_import(yw_core::keyimport::ImportChain::Sol)),
-        );
-        // The recovery-words link as on the EVM card (2026-11-15; the Solana card had none).
-        actions.push(self.mnemonics_link());
         self.push_account_card(
             items,
             AccountCard {
@@ -618,6 +610,7 @@ impl Screen<'_> {
                 other_device: self.other_device_id(crate::meta::Tab::Sol),
             },
         );
+        self.wallet_keys_card(yw_core::keyimport::ImportChain::Sol, false, items);
         if let Some((_, _, address)) = self.sol_selected() {
             self.sol_token_card(items, &address, unlocked && !no_endpoint);
         }

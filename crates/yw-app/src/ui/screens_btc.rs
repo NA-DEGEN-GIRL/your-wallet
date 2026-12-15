@@ -897,7 +897,10 @@ mod tests {
         assert!(order.contains(&key_ids::BTC_IMPORT));
         assert!(!order.contains(&key_ids::BTC_IMPORT_NEXT));
         assert!(!order.contains(&key_ids::SCRIPT_BASE));
-        assert!(has_text(&items, "누르면 주소 형식을 고릅니다"));
+        assert!(has_text(
+            &items,
+            yw_engine::testkit::screen::keys::text::BTC_IMPORT_HINT.ko
+        ));
         assert!(app.on_keys_command(key_ids::BTC_IMPORT));
         let items = app.items();
         let open: Vec<Ctl> = controls(&items);

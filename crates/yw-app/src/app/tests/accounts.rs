@@ -157,6 +157,88 @@ fn title(app: &App, title: &str) -> bool {
         .any(|item| matches!(item, Item::CardStart(Some(text)) if text == title))
 }
 
+fn wallet_key_items(items: &[Item]) -> &[Item] {
+    let start = items
+        .iter()
+        .position(|item| matches!(item, Item::CardStart(Some(name)) if name == "키·복구 단어"))
+        .unwrap();
+    assert!(matches!(items[start - 1], Item::CardEnd));
+    let end = start
+        + items[start..]
+            .iter()
+            .position(|item| matches!(item, Item::CardEnd))
+            .unwrap();
+    &items[start..end]
+}
+
+/// S10 (2026-12-16): the two wallet actions occur once, together in their own card.
+/// The import label and the Windows press both name the active chain.
+fn check_wallet_keys(app: &App, chain: &str, import: u16, press: yw_engine::cmd::Press) {
+    use crate::ui::{cmd_table, screens_mnemonics::ids::MAIN_LINK};
+    use yw_engine::cmd::MnPress;
+
+    let items = app.items();
+    let row = super::controls(wallet_key_items(&items));
+    assert_eq!(
+        row.iter().map(|ctl| ctl.id).collect::<Vec<_>>(),
+        [import, MAIN_LINK]
+    );
+    assert_eq!(row[0].text, format!("{chain} 개인키 가져오기"));
+    let controls = super::controls(&items);
+    for (id, action) in [(import, press), (MAIN_LINK, MnPress::MainLink.into())] {
+        assert_eq!(controls.iter().filter(|ctl| ctl.id == id).count(), 1);
+        assert_eq!(cmd_table::press_of(id, &app.controls), Some(action));
+        assert_eq!(cmd_table::id_of(action), id);
+    }
+}
+
+#[test]
+fn wallet_keys_follow_each_account_card() {
+    use crate::ui::{screens, screens_keys, screens_zec};
+    use yw_engine::cmd::{CorePress, KeysPress, ZecPress};
+
+    let (mut app, dir, _) = owner_btc_app("wallet-keys");
+    check_wallet_keys(
+        &app,
+        "Bitcoin",
+        screens_keys::ids::BTC_IMPORT,
+        KeysPress::BtcImport.into(),
+    );
+    app.on_command(screens_keys::ids::BTC_IMPORT);
+    let items = app.items();
+    let ids = super::control_ids(wallet_key_items(&items));
+    for id in screens_keys::ids::SCRIPT_BASE..screens_keys::ids::SCRIPT_BASE + 4 {
+        assert!(ids.contains(&id));
+    }
+    assert!(ids.contains(&screens_keys::ids::BTC_IMPORT_NEXT));
+    assert!(ids.contains(&screens_keys::ids::BTC_IMPORT_CANCEL));
+    assert!(!ids.contains(&screens_keys::ids::BTC_IMPORT));
+    app.meta.as_mut().unwrap().prefs.tab = Tab::Evm;
+    check_wallet_keys(
+        &app,
+        "EVM",
+        screens::ids::IMPORT_KEY,
+        CorePress::ImportKey.into(),
+    );
+    app.meta.as_mut().unwrap().prefs.tab = Tab::Sol;
+    check_wallet_keys(
+        &app,
+        "Solana",
+        screens_keys::ids::SOL_IMPORT,
+        KeysPress::SolImport.into(),
+    );
+    let _ = std::fs::remove_dir_all(dir);
+
+    let (app, dir, _) = owner_zec_app("wallet-keys-zec");
+    check_wallet_keys(
+        &app,
+        "Zcash",
+        screens_zec::ids::IMPORT,
+        ZecPress::Import.into(),
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The owner's case: card A (EVM 0, Solana 0, Bitcoin 0) and card B (EVM 0, Solana 0, Zcash 0)
 /// from one mnemonic give one EVM item and one Solana item, each naming both cards; the words'
 /// accounts then name their source too (a mixed list). An unnamed card shows `#serial`, a third

@@ -1,9 +1,5 @@
 //! Imported-key screens (spec/04 §2.18): the S01 card "개인키로 시작하기", S18 (chain and address
-//! type), S19 (address confirmation), the empty-chain card of a key-only wallet, and the imported
-//! key part of the Bitcoin account card (`개인키 가져오기` with its address-type radios, `개인키
-//! 보기`·`삭제` of the selected imported account; the accounts themselves are rows of the normal
-//! Bitcoin account list with the "[가져온 키]" badge). Fixed sentences are the T-KEY-* rows of
-//! spec/04 §2.16.
+//! type), S19 (address confirmation), the wallet keys card and the selected account's key actions.
 //!
 //! 2026-11-24 (spec/15 §11.2, §11.4 S5-5): the builders, their helpers and texts moved to yw-engine
 //! `screen::build::keys` (bodies unchanged); this file keeps the control ids of its controls
@@ -42,7 +38,7 @@ pub mod ids {
     /// Selected imported Bitcoin account: 삭제.
     pub const BTC_REMOVE: u16 = 13_025;
     /// Bitcoin tab: `다음 (개인키 입력)` of the opened address-type chooser (W07); also the
-    /// primary button of a key-only wallet's empty Bitcoin card.
+    /// wallet card's primary button at the empty Bitcoin prompt.
     pub const BTC_IMPORT_NEXT: u16 = 13_026;
     /// Bitcoin tab: `취소` of the opened address-type chooser.
     pub const BTC_IMPORT_CANCEL: u16 = 13_027;

@@ -42,7 +42,6 @@ pub mod text {
         DELETE = "삭제" / "Delete";
         IMPORT_HELP = "다른 지갑(zcashd 등)의 Zcash 일반 주소 개인키(압축 WIF 또는 16진수)를 가져와 이 네트워크의 계정으로 쓸 수 있습니다. 가져온 키는 복구 단어로 복구되지 않습니다."
             / "You can import a Zcash transparent address private key (compressed WIF or hex) from another wallet (zcashd etc.) and use it as this network's account. An imported key is not restored by the recovery phrase.";
-        IMPORT_KEY = "개인키 가져오기" / "Import private key";
         DISABLED_TITLE = "Zcash (일반 주소 전용)" / "Zcash (transparent addresses only)";
         DISABLED_TEXT = "Zcash 일반(transparent) 주소로 받고 보냅니다. 비공개(shielded) 전송은 지원하지 않습니다."
             / "Receives and sends with a Zcash transparent address. Shielded transfers are not supported.";
@@ -323,8 +322,7 @@ impl Screen<'_> {
     /// like the other tabs): the shared help, the drop-down of the key sources
     /// ([`Screen::zec_source_items`]; picking one applies it, disabled with `SOURCE_BUSY` while a
     /// transaction is unfinished), an imported key's `개인키 보기`·`삭제` with its backup note,
-    /// the EVM key's linkage warning and its `정말 EVM 키 사용`·`취소` step, then
-    /// `개인키 가져오기` (spec/12 §2.3), the recovery-words link and the import hint. Zcash has
+    /// the EVM key's linkage warning and its `정말 EVM 키 사용`·`취소` step. Zcash has
     /// one account per network: no `이름 바꾸기`, no `숨기기`, no `계정 추가` (a deliberate
     /// exception, spec/04 §2.6).
     ///
@@ -377,14 +375,6 @@ impl Screen<'_> {
                 Ctl::link(ZecPress::SourceCancel, text::CANCEL.get(lang)),
             ]));
         }
-        let mut actions = vec![
-            Ctl::button(ZecPress::Import, text::IMPORT_KEY.get(lang))
-                .compact()
-                .enabled(self.can_import(yw_core::keyimport::ImportChain::Zec)),
-        ];
-        if !self.key_only() {
-            actions.push(self.mnemonics_link());
-        }
         self.push_account_card(
             items,
             AccountCard {
@@ -403,8 +393,8 @@ impl Screen<'_> {
                 selected,
                 details,
                 hidden: None,
-                actions,
-                footer: vec![Item::Help(text::IMPORT_HELP.get(lang).to_owned())],
+                actions: Vec::new(),
+                footer: Vec::new(),
                 other_device: self.other_device_id(crate::meta::Tab::Zec),
             },
         );
@@ -688,6 +678,7 @@ impl Screen<'_> {
         items.push(Item::CardEnd);
         // The account card `내 Zcash 계정` (2026-11-15: a card `키 출처` before).
         self.zec_account_card(items);
+        self.wallet_keys_card(yw_core::keyimport::ImportChain::Zec, false, items);
         let unlocked = matches!(self.mode, AppMode::Unlocked { .. });
 
         // Receive (hidden while a hardware account's key is missing or not yet checked).
