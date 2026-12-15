@@ -77,6 +77,8 @@ crate::texts! {
     CANCEL_RBF = "원래 거래가 RBF 교체를 허용합니다. 교체 성공은 보장되지 않습니다." / "The original signals RBF. Replacement is not guaranteed.";
     CANCEL_NO_RBF = "원래 거래가 RBF를 표시하지 않았습니다. 노드의 전체 RBF 정책을 알 수 없어 교체가 거부될 수 있습니다." / "The original does not signal RBF. The node’s full-RBF policy is unknown and replacement may be refused.";
     CANCEL_RATE(2) = "기존 수수료율 {0} ({1} vB)" / "Original fee rate {0} ({1} vB)";
+    CANCEL_DESCENDANTS(1) = "원래 거래에 딸린 미확정 후속 거래도 함께 멤풀에서 제거됩니다(현재 {0}건). 이 때문에 노드가 교체를 거부할 수 있습니다." / "Replacement also evicts unconfirmed descendants of the original from the mempool (currently {0}). The node may refuse replacement because of them.";
+    CANCEL_DESCENDANTS_UNKNOWN = "원래 거래에 딸린 미확정 후속 거래도 함께 멤풀에서 제거됩니다(건수 모름). 이 때문에 노드가 교체를 거부할 수 있습니다." / "Replacement also evicts unconfirmed descendants of the original from the mempool (count unknown). The node may refuse replacement because of them.";
     CANCEL_BALANCE = "확정 뒤 다시 조회합니다" / "Refresh after confirmation";
     REPLACES_DECREASED(2) = "수신 금액 감소(B06): {0} → {1} sats"
         / "Recipient amount reduced (B06): {0} → {1} sats";

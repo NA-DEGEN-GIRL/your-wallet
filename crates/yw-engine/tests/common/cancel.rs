@@ -41,6 +41,7 @@ pub fn node(latest: u64, pending: u64) -> std::sync::Arc<FakeRpc> {
         SEPOLIA_GENESIS,
         vec![
             ("eth_estimateGas", Answer::Result("\"0x5208\"".into())),
+            ("eth_call", Answer::Result(format!("\"0x{:064x}\"", 1))),
             ("eth_sendRawTransaction", Answer::Envelope(refusal.to_vec())),
         ],
     );
@@ -97,7 +98,7 @@ pub fn btc_pair(foreign: bool, signals: bool) -> TestResult<(Transaction, Transa
         lock_time: 0,
     };
     let hash = txid(&parent);
-    let original = Transaction {
+    let mut original = Transaction {
         version: 2,
         inputs: vec![input(hash, 0), input(hash, 1)],
         outputs: vec![TxOut {
@@ -106,16 +107,70 @@ pub fn btc_pair(foreign: bool, signals: bool) -> TestResult<(Transaction, Transa
         }],
         lock_time: 0,
     };
+    for txin in &mut original.inputs {
+        txin.witness = vec![vec![1; 72], vec![2; 33]];
+    }
     Ok((original, parent))
+}
+
+pub fn small_pair() -> TestResult<(Transaction, Transaction)> {
+    let (mut original, mut parent) = btc_pair(false, true)?;
+    parent.outputs[0].value = Sats::new(999).ok_or("small")?;
+    original.outputs[0].value = Sats::new(199_999).ok_or("amount")?;
+    for input in &mut original.inputs {
+        input.prevout.txid = txid(&parent);
+    }
+    Ok((original, parent))
+}
+
+pub fn auto_frozen(outpoint: OutPoint) -> TestResult<BtcMeta> {
+    use yw_core::btc::meta::{ListedUtxo, VerifiedUtxo};
+    let mut meta = meta();
+    let chain = BtcChain::Receive;
+    let listed = ListedUtxo {
+        outpoint,
+        chain,
+        index: 0,
+        height: 1,
+    };
+    let coin = VerifiedUtxo {
+        outpoint,
+        chain,
+        index: 0,
+        height: 1,
+        value: Sats::new(999).ok_or("small")?,
+        is_coinbase: false,
+        own: false,
+    };
+    meta.apply_refresh(&[listed], &[coin], &[], &[]);
+    Ok(meta)
 }
 
 pub fn rig(foreign: bool, signals: bool) -> TestResult<(Rig, Txid)> {
     let (original, parent) = btc_pair(foreign, signals)?;
+    let witness = Txid::from_bytes(yw_core::btc::tx::wtxid(&original));
+    Ok(original_rig(
+        original,
+        parent,
+        Reply::Result(format!(r#"{{"wtxid":"{witness}","descendantcount":3}}"#)),
+        false,
+    ))
+}
+
+pub fn original_rig(
+    original: Transaction,
+    parent: Transaction,
+    entry: Reply,
+    fallback: bool,
+) -> (Rig, Txid) {
     let id = txid(&original);
     let rig = Rig::new(BtcIndexer::Esplora, move |call| {
         let address = btc_support::ADDRESS_0_0;
         if call.method == "getrawtransaction" {
             let tx = if btc_support::first_param(call) == id.to_string() {
+                if fallback {
+                    return Reply::RpcError(-5);
+                }
                 &original
             } else {
                 &parent
@@ -125,7 +180,9 @@ pub fn rig(foreign: bool, signals: bool) -> TestResult<(Rig, Txid)> {
                 yw_core::hex::encode(&serialize(tx, true))
             ))
         } else if call.method == "getmempoolentry" {
-            Reply::Result("{}".into())
+            entry.clone()
+        } else if call.path() == format!("/tx/{id}/hex") {
+            Reply::text(&yw_core::hex::encode(&serialize(&original, true)))
         } else if call.path() == format!("/tx/{id}/status") {
             Reply::json(r#"{"confirmed":false}"#)
         } else if call.path() == format!("/address/{address}") {
@@ -143,7 +200,7 @@ pub fn rig(foreign: bool, signals: bool) -> TestResult<(Rig, Txid)> {
             btc_support::healthy(call)
         }
     });
-    Ok((rig, id))
+    (rig, id)
 }
 
 pub fn target(rig: &Rig) -> BtcTarget {

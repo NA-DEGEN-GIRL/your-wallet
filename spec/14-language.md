@@ -49,6 +49,8 @@
 
 ## 5. 카탈로그 표 (영어 문구 전문)
 
+(2026-12-16: 전에는 외부 취소의 자손 제거 위험과 지출 내역 조회 실패를 표시하지 않았다.) [08] §9.1의 자손 건수·건수 모름과 취소 이용 불가, 직접 동결 사유, [03] §4.7의 대기 거래 없는 재시도 안내를 두 언어로 반영했다.
+
 셀 표기: 줄바꿈은 `\n`, 세로선은 `\|`, 역슬래시는 `\\`. `{0}`…는 자리표시다. 각 표 앞의 주석이 카탈로그 이름(코드 경로)이다.
 
 (2026-11-20, [15] §11.4 S4b 끝 Z-b) S4b에서 이름이 바뀐 카탈로그는 비밀 창(W01–W12) 문구 하나다: `yw_app::ui::secret_text` → `yw_engine::secret::text`(S4 P7a1, 창 종류와 함께 엔진으로 옮겨 엔진 목록 `yw_engine::catalogues`에 등록, 문구 그대로; 표는 엔진 카탈로그 자리로 옮겨졌다). 그 밖의 카탈로그 이름과 문구는 S4b 동안 바뀌지 않았다. 아래 표는 그대로 `print_spec14_tables` 출력이다.
@@ -262,6 +264,8 @@
 | CANCEL_RBF | 원래 거래가 RBF 교체를 허용합니다. 교체 성공은 보장되지 않습니다. | The original signals RBF. Replacement is not guaranteed. |
 | CANCEL_NO_RBF | 원래 거래가 RBF를 표시하지 않았습니다. 노드의 전체 RBF 정책을 알 수 없어 교체가 거부될 수 있습니다. | The original does not signal RBF. The node’s full-RBF policy is unknown and replacement may be refused. |
 | CANCEL_RATE | 기존 수수료율 {0} ({1} vB) | Original fee rate {0} ({1} vB) |
+| CANCEL_DESCENDANTS | 원래 거래에 딸린 미확정 후속 거래도 함께 멤풀에서 제거됩니다(현재 {0}건). 이 때문에 노드가 교체를 거부할 수 있습니다. | Replacement also evicts unconfirmed descendants of the original from the mempool (currently {0}). The node may refuse replacement because of them. |
+| CANCEL_DESCENDANTS_UNKNOWN | 원래 거래에 딸린 미확정 후속 거래도 함께 멤풀에서 제거됩니다(건수 모름). 이 때문에 노드가 교체를 거부할 수 있습니다. | Replacement also evicts unconfirmed descendants of the original from the mempool (count unknown). The node may refuse replacement because of them. |
 | CANCEL_BALANCE | 확정 뒤 다시 조회합니다 | Refresh after confirmation |
 | REPLACES_DECREASED | 수신 금액 감소(B06): {0} → {1} sats | Recipient amount reduced (B06): {0} → {1} sats |
 | REPLACES_SAME_RECIPIENT | 수신자 변경 없음 | Recipient unchanged |
@@ -456,6 +460,7 @@
 | UNINTERPRETED_LABEL | 해석되지 않은 컨트랙트 호출 ({0}) | Uninterpreted contract call ({0}) |
 | UNINTERPRETED | 해석되지 않은 컨트랙트 호출 | Uninterpreted contract call |
 | EXTERNAL_TITLE | 다른 곳에서 보낸 대기 거래 취소 (nonce {0}) | Cancel a pending transaction sent elsewhere (nonce {0}) |
+| EXTERNAL_RETRY | 노드에 대기 거래가 없습니다. 이미 전송한 취소 거래와 같은 nonce {0}으로 수수료를 올려 다시 시도합니다. 교체할 거래가 없어도 수수료가 들 수 있습니다. | The node reports no pending transactions. Retrying the broadcast cancellation at nonce {0} with higher fees may cost a fee even if there is nothing left to replace. |
 | EXTERNAL_COUNT | 노드가 보고한 대기 nonce {0}개 중 가장 낮은 {1}만 교체합니다. | Of {0} pending nonces reported by the node, only the lowest ({1}) is replaced. |
 | CANCEL_TITLE | 거래 취소 (nonce {0}) | Cancel transaction (nonce {0}) |
 | SIWE_TITLE | 로그인 요청 (SIWE) | Sign-in request (SIWE) |
@@ -1526,7 +1531,7 @@
 | BELOW_FLOOR | 수수료율이 노드 하한({0})보다 낮습니다 | The fee rate is below the node floor ({0}) |
 | OUTSIDE_INVALID | 다른 곳에서 보낸 거래가 아직 대기 중인지 또는 모든 입력을 검증할 수 없습니다. | Could not verify the pending transaction sent elsewhere or all its inputs. |
 | OUTSIDE_FOREIGN | 다른 계정의 입력이 섞인 거래는 이 계정에서 취소할 수 없습니다. | This transaction also spends inputs from another account and cannot be cancelled here. |
-| OUTSIDE_FROZEN | 동결된 입력이 있어 취소할 수 없습니다. | A frozen input prevents this cancellation. |
+| OUTSIDE_FROZEN | 직접 동결한 입력이 있어 취소할 수 없습니다. | An input you froze prevents this cancellation. |
 | OUTSIDE_CAP | 취소 수수료가 상한을 넘습니다. 취소할 때는 상한을 해제할 수 없습니다. | The cancellation fee exceeds the cap. Cancellation cannot override the cap. |
 | NEEDS_TYPED_FEE | {0} 상한을 풀려면 수수료(sats)를 정확히 입력하세요: {1} sats | {0} To lift the cap, enter the exact fee (sats): {1} sats |
 | TIP_AHEAD | 노드 블록 높이({0})가 인덱서({1})보다 {2}블록 넘게 앞서 보내기를 멈췄습니다. 잠시 뒤 다시 검토하거나 노드(RPC) 설정을 확인하세요 | Sending stopped: the node block height ({0}) is more than {2} blocks ahead of the indexer ({1}). Review again in a moment or check the node (RPC) settings |
@@ -1856,6 +1861,7 @@
 | TO_OWN | → 내 계정: {0} | → My account: {0} |
 | ROW_AMOUNT_TO | 받는 금액 {0} · 받는 주소{1} | Amount {0} · Recipient{1} |
 | ROW_TO | 받는 주소{0} | Recipient{0} |
+| CANCEL_UNAVAILABLE | 지출 내역을 확인하지 못해 다른 곳에서 보낸 거래를 지금은 취소할 수 없습니다. 나중에 새로고침하세요. | Cancellation is unavailable because spend history could not be checked. Refresh later. |
 | CANCEL_EXTERNAL | 다른 곳에서 보낸 대기 거래 취소 | Cancel pending transaction sent elsewhere |
 | CANCEL_HELP | 입력을 모두 확인한 뒤 수수료를 빼고 이 계정으로 돌려보냅니다. 취소는 보장되지 않습니다. | After verifying every input, return the coins to this account minus the fee. Cancellation is not guaranteed. |
 | NEXT_EXTERNAL | 다음 대기 거래 | Next pending transaction |

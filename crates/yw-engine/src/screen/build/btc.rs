@@ -1085,6 +1085,8 @@ impl Screen<'_> {
                 ));
             }
             items.push(Item::Row(controls));
+        } else if self.btc.spends_unavailable && self.btc.refresh_account == ctx.active_id() {
+            items.push(Item::Help(text::CANCEL_UNAVAILABLE.get(lang).to_owned()));
         }
         if BtcUi::bump_target(ctx).is_some() {
             actions.push(
@@ -1473,10 +1475,7 @@ impl Screen<'_> {
             && form.fee.error.is_none()
             && (form.fee.choice != BtcFeeChoice::Manual || form.fee.manual.is_some())
             && if form.external {
-                self.btc.outside_target(&ctx).is_some()
-                    && form.target.is_some_and(|id| {
-                        self.btc.pending_spends.contains(&id) && ctx.record(&id).is_none()
-                    })
+                form.target.is_some() && self.btc.outside_target(&ctx) == form.target
             } else {
                 BtcUi::bump_target(&ctx).is_some()
             }

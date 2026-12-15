@@ -1005,16 +1005,15 @@ fn outside_spend(
             .map(|(raw, _)| raw)
             .ok_or(invalid)
     };
-    let mut spend = OutsideSpend::parse(meta, id, &raw(id)?).map_err(PrepareError::Outside)?;
+    let original = raw(id)?;
+    let (witness, descendants) =
+        rpc::cancel_entry(client, &id).map_err(|e| PrepareError::Btc(e.into()))?;
+    let mut spend = OutsideSpend::parse(meta, id, &original, witness, descendants)
+        .map_err(PrepareError::Outside)?;
     while let Some(parent) = spend.next_parent() {
         spend
             .add_parent(meta, &raw(parent)?)
             .map_err(PrepareError::Outside)?;
-    }
-    if rpc::get_mempool_entry(client, &id).map_err(|e| PrepareError::Btc(e.into()))?
-        != rpc::MempoolEntry::InMempool
-    {
-        return Err(invalid);
     }
     Ok(spend)
 }

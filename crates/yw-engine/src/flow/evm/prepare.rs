@@ -33,8 +33,8 @@ use yw_core::evm::simulate::{
 };
 use yw_core::evm::tx::{AccessListItem, Eip1559Tx, MAX_SIGNED_TX_BYTES, SIGNATURE_OVERHEAD};
 use yw_core::journal::evm::{
-    EvmRecord, MAX_CANDIDATES, NonceBlock, Role, Transition, apply, groups, in_flight,
-    journal_full_warning, latest_candidate, plan_nonce, settled_nonce,
+    EvmRecord, GroupKey, MAX_CANDIDATES, NonceBlock, Role, Transition, TxState, apply, groups,
+    in_flight, journal_full_warning, latest_candidate, plan_nonce, settled_nonce,
 };
 use yw_core::lang::Lang;
 use yw_core::vault::EvmKeySource;
@@ -855,8 +855,37 @@ fn reconcile_account(
     }
 }
 
-/// Three journaled attempts per nonce, including discarded attempts.
-pub const EXTERNAL_ATTEMPTS: usize = 3;
+/// 2026-12-16: before, even one broadcast prevented a higher-fee review.
+/// Keep the three-attempt limit for blind bids. Once broadcast, use the same
+/// journal bound as a local replacement. Count discarded candidates too.
+/// The screen and the worker (after reconciliation) use the same eligibility.
+pub(crate) fn external_candidates(records: &[EvmRecord], key: GroupKey) -> Option<Vec<&EvmRecord>> {
+    let mut previous = Vec::new();
+    let mut count = 0_usize;
+    let mut broadcast = false;
+    for record in records
+        .iter()
+        .filter(|r| r.chain_id == key.chain_id && r.account == key.account)
+    {
+        if !record.is_terminal() {
+            if record.nonce != key.nonce || record.role != Role::ExternalCancel {
+                return None;
+            }
+            match record.state {
+                TxState::Broadcast => broadcast = true,
+                TxState::Signed if record.has_flag(yw_core::journal::evm::FLAG_MANUAL_RESEND) => {}
+                _ => return None,
+            }
+        }
+        if record.nonce == key.nonce {
+            count = count.saturating_add(1);
+            if record.role == Role::ExternalCancel {
+                previous.push(record);
+            }
+        }
+    }
+    (count < MAX_CANDIDATES && (broadcast || previous.len() < 3)).then_some(previous)
+}
 
 enum NoncePlan {
     New(u64),
@@ -984,13 +1013,8 @@ fn external_nonce(
         )
     };
     if job.origin != ApprovalOrigin::App
-        || records
-            .iter()
-            .filter(|r| r.chain_id == chain && r.account == job.account && r.nonce == nonce)
-            .count()
-            >= MAX_CANDIDATES
         || latest != nonce
-        || pending <= latest
+        || pending < latest
         || job.intent.to != job.account
         || !job.intent.value.is_zero()
         || !job.intent.data.is_empty()
@@ -1001,26 +1025,21 @@ fn external_nonce(
     {
         return Err(unavailable());
     }
-    let mut previous = Vec::new();
-    for record in records
-        .iter()
-        .filter(|r| r.chain_id == chain && r.account == job.account)
-    {
-        if !record.is_terminal()
-            && (record.nonce != nonce
-                || record.role != Role::ExternalCancel
-                || record.state != yw_core::journal::evm::TxState::Signed
-                || !record.has_flag(yw_core::journal::evm::FLAG_MANUAL_RESEND))
-        {
-            return Err(unavailable());
-        }
-        if record.nonce == nonce && record.role == Role::ExternalCancel {
-            if previous.len() >= EXTERNAL_ATTEMPTS.saturating_sub(1) {
-                return Err(unavailable());
-            }
-            previous.push(record.tx().ok_or_else(unavailable)?);
-        }
+    let key = GroupKey {
+        chain_id: chain,
+        account: job.account,
+        nonce,
+    };
+    let candidates = external_candidates(records, key).ok_or_else(unavailable)?;
+    // A broadcast may have fallen out of the node's mempool. Only that exact
+    // local nonce may be retried without a fresh positive pending count.
+    if pending == latest && !candidates.iter().any(|r| r.state == TxState::Broadcast) {
+        return Err(unavailable());
     }
+    let previous = candidates
+        .into_iter()
+        .map(|record| record.tx().ok_or_else(unavailable))
+        .collect::<Result<_, _>>()?;
     Ok(NoncePlan::External(
         nonce,
         pending.saturating_sub(latest),

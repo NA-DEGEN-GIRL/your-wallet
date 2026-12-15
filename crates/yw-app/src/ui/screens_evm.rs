@@ -33,7 +33,7 @@ pub mod ids {
     pub const SEND_PICK: u16 = 913;
     /// W-ADDR-3 check.
     pub const SEND_ACK: u16 = 914;
-    /// 검토.
+    /// Review cancellation of a pending transaction sent elsewhere.
     pub const CANCEL_EXTERNAL: u16 = 918;
     /// Review the send.
     pub const SEND_REVIEW: u16 = 915;
@@ -382,6 +382,19 @@ pub mod ids {
                     EvmActivityAction::SaveAddress => 6,
                     EvmActivityAction::OpenExplorer => 7,
                 }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod external_docs {
+    #[test]
+    fn external_and_send_review_ids_have_distinct_documentation() {
+        let source = include_str!("screens_evm.rs");
+        for (name, purpose) in [("CANCEL_EXTERNAL", "cancellation"), ("SEND_REVIEW", "send")] {
+            let before = source.split_once(&format!("pub const {name}:")).unwrap().0;
+            let doc = before.trim_end().lines().last().unwrap().trim_start();
+            assert!(doc.starts_with("///") && doc.contains(purpose), "{name}");
         }
     }
 }

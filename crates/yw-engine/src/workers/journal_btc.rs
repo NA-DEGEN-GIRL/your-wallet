@@ -608,11 +608,9 @@ fn check_signing_inputs(
     let mut recorded = meta.recorded_amounts();
     recorded.extend(recorded_amounts(related, network));
     if let Some(external) = plan.external() {
-        if plan
-            .inputs()
-            .iter()
-            .any(|input| meta.frozen_reason(&input.outpoint).is_some())
-        {
+        if plan.inputs().iter().any(|input| {
+            meta.frozen_reason(&input.outpoint) == Some(yw_core::btc::meta::FreezeReason::User)
+        }) {
             return Err(BtcSignFailure::Plan(yw_core::btc::PlanError::NotBumpable));
         }
         // Parent bytes verified by core, independently of the active UTXO set.

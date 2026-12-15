@@ -989,8 +989,12 @@ pub enum ActivityStatus {
     Succeeded,
     /// Finalized with receipt status 0.
     Failed,
-    /// Dropped (user discard included).
+    /// User discard (also legacy drops without a recorded reason).
     Dropped,
+    /// A different transaction consumed the nonce.
+    ReplacedElsewhere,
+    /// An external cancellation lost the race for the nonce.
+    CancelLost,
     /// Replaced by a cancel.
     Replaced,
 }
@@ -1003,6 +1007,8 @@ impl ActivityStatus {
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Dropped => "dropped",
+            Self::ReplacedElsewhere => "replaced_elsewhere",
+            Self::CancelLost => "cancel_lost",
             Self::Replaced => "replaced",
         }
     }
@@ -1140,14 +1146,15 @@ pub fn group_activity(lang: Lang, group: &[&EvmRecord]) -> Option<Vec<ActivityRo
                 .iter()
                 .max_by_key(|record| record.created_unix_ms)
                 .copied()?;
-            let label = if newest.has_flag(FLAG_USER_DISCARDED) {
-                title
+            // 2026-12-16: the drop reason used to overwrite the signed title.
+            let status = if newest.has_flag(FLAG_USER_DISCARDED) {
+                ActivityStatus::Dropped
             } else if newest.role == Role::ExternalCancel {
-                text::ORIGINAL_WON.get(lang)
+                ActivityStatus::CancelLost
             } else {
-                text::REPLACED_ELSEWHERE.get(lang)
+                ActivityStatus::ReplacedElsewhere
             };
-            rows.extend(row(newest, label, ActivityStatus::Dropped, time));
+            rows.extend(row(newest, title, status, time));
         }
     }
     Some(rows)

@@ -419,8 +419,8 @@ pub struct EvmUi {
     pub next_balance_ms: u64,
     /// Tracking per nonce group.
     pub tracking: HashMap<GroupKey, TrackState>,
-    /// App-only E06 snapshot. A press always revalidates against the node and journal.
-    pub(crate) external: Option<GroupKey>,
+    /// App-only E06 snapshots, revalidated against the node and journal at review.
+    pub(crate) external: HashMap<(u64, Address), u64>,
     /// Last broadcast outcome per hash (activity buttons and notes).
     pub notes: HashMap<[u8; 32], BroadcastOutcome>,
     /// The no-resend flags (`manual_resend`, `rpc_hash_mismatch`) of this session's refused
@@ -533,7 +533,7 @@ impl EvmUi {
         self.tracking.clear();
         self.balances.clear();
         self.notes.clear();
-        self.external = None;
+        self.external.clear();
         self.slots.clear();
         self.signing.clear();
         self.sent = None;
@@ -2246,25 +2246,14 @@ impl Wallet {
                 nonce,
             }
         } else {
-            self.evm
-                .external
-                .filter(|key| key.chain_id == chain_id && key.account == account)?
+            GroupKey {
+                chain_id,
+                account,
+                nonce: *self.evm.external.get(&(chain_id, account))?,
+            }
         };
-        let mut attempts = 0_usize;
-        for record in records.iter().filter(|r| r.key() == key) {
-            let external = record.role == yw_core::journal::evm::Role::ExternalCancel;
-            if !record.is_terminal()
-                && (!external
-                    || record.state != TxState::Signed
-                    || !record.has_flag(FLAG_MANUAL_RESEND))
-            {
-                return None;
-            }
-            if external {
-                attempts = attempts.saturating_add(1);
-            }
-        }
-        (attempts < crate::flow::evm::prepare::EXTERNAL_ATTEMPTS).then_some(key)
+        crate::flow::evm::prepare::external_candidates(records, key)?;
+        Some(key)
     }
 
     /// Speed-up or cancel of an open group (spec/03 §4.6). The approval's signer is the group
@@ -3299,6 +3288,8 @@ fn activity_status(lang: Lang, word: &str) -> &'static str {
         "succeeded" => text::STATUS_SUCCEEDED,
         "failed" => text::STATUS_FAILED,
         "dropped" => text::STATUS_DROPPED,
+        "replaced_elsewhere" => yw_core::journal::evm::text::REPLACED_ELSEWHERE,
+        "cancel_lost" => yw_core::journal::evm::text::ORIGINAL_WON,
         "replaced" => text::STATUS_REPLACED,
         "expired" => text::STATUS_EXPIRED,
         "rejected" => text::STATUS_REJECTED,

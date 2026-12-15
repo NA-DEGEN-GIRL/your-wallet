@@ -640,3 +640,179 @@ fn check_btc_cancel_journal(
     assert_eq!(record.txid, signed.tx.txid);
     Ok(())
 }
+
+#[test]
+fn broadcast_external_retry_raises_both_fees_and_rechecks_caps_and_nonce() -> TestResult {
+    use yw_core::approval::{ApprovalId, RiskLevel};
+    use yw_core::evm::amount::U256;
+    let dir = temp_dir("broadcast-retry")?;
+    let mut vault = vault(&dir)?;
+    let mut state = JournalState::default();
+    let mut job = cancel::evm_job()?;
+    let first = ready(cancel::prepared(&job).outcome)?;
+    let mut store = ApprovalStore::new();
+    let request = store.issue(first.draft, 1, S2_UNIX_MS)?;
+    let info = SignInfo {
+        origin: "yw-app".to_owned(),
+        role: first.context.role,
+        label: request.display.title,
+        now_unix_ms: S2_UNIX_MS,
+    };
+    let outcomes = state.sign(
+        &mut vault,
+        SignTicket(1),
+        Box::new(store.consume(request.id, request.digest, 2)?),
+        &info,
+        false,
+    );
+    let Some(KeyOutcome::SignedEvm(EvmSigned {
+        result: Ok(summary),
+        ..
+    })) = outcomes.first()
+    else {
+        return Err("initial cancel".into());
+    };
+    let at = S2_UNIX_MS + 1;
+    state.apply(
+        &mut vault,
+        &[Transition::Broadcast {
+            tx_hash: keccak256(&summary.raw),
+            at_unix_ms: at,
+        }],
+        at,
+        false,
+    );
+    job.records = JournalState::default().load(&vault)?.records;
+    assert_eq!(job.records[0].state, TxState::Broadcast);
+    job.id = ApprovalId([10; 16]);
+    job.lang = yw_core::lang::Lang::En;
+    let retry = ready(cancel::prepared(&job).outcome)?;
+    let tx = &retry.context.tx;
+    assert_eq!(tx.max_fee_per_gas, U256::from_u64(8_400_000_000));
+    assert_eq!(tx.max_priority_fee_per_gas, U256::from_u64(400_000_000));
+    let next = store.issue(retry.draft, 3, at)?;
+    assert_ne!(next.digest, request.digest);
+    assert_eq!(next.display.risk, RiskLevel::High);
+    assert!(store.consume(next.id, request.digest, 4).is_err());
+    let with_counts = |latest, pending| {
+        prepare(
+            &cancel::node(latest, pending).shared(),
+            &mut ChainCache::default(),
+            &job,
+            &FakeClock::at(at),
+            &|_| {},
+        )
+        .outcome
+    };
+    for (latest, pending) in [(6, 8), (5, 4)] {
+        assert!(matches!(
+            with_counts(latest, pending),
+            PrepareOutcome::Failed(_)
+        ));
+    }
+    let evicted = ready(with_counts(5, 5))?;
+    assert_eq!(evicted.context.external_count, Some(0));
+    assert!(
+        evicted
+            .draft
+            .display
+            .fields
+            .iter()
+            .any(|f| f.value.contains("no pending transactions"))
+    );
+    check_retry_limits(job)?;
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+fn check_retry_limits(mut job: yw_engine::flow::evm::prepare::PrepareJob) -> TestResult {
+    use yw_core::approval::RiskLevel;
+    use yw_core::evm::{amount::U256, fee::L1DataFee};
+    use yw_core::journal::evm::MAX_CANDIDATES;
+    let mut capped = job.clone();
+    capped.chain.caps.max_total_fee = U256::from_u64(8_400_000_000 * 25_200);
+    assert_eq!(
+        ready(cancel::prepared(&capped).outcome)?.draft.display.risk,
+        RiskLevel::High
+    );
+    capped.chain.info.l1_data_fee = L1DataFee::OpStack;
+    assert_eq!(
+        ready(cancel::prepared(&capped).outcome)?.draft.display.risk,
+        RiskLevel::Blocked
+    );
+    capped.chain.info.l1_data_fee = L1DataFee::None;
+    capped.chain.caps.max_total_fee = U256::from_u64(1);
+    assert_eq!(
+        ready(cancel::prepared(&capped).outcome)?.draft.display.risk,
+        RiskLevel::Blocked
+    );
+    let mut discarded = job.records[0].clone();
+    discarded.state = TxState::Dropped;
+    discarded.flags = yw_core::journal::evm::FLAG_USER_DISCARDED;
+    job.records.resize(MAX_CANDIDATES - 1, discarded.clone());
+    assert!(matches!(
+        cancel::prepared(&job).outcome,
+        PrepareOutcome::Ready(_)
+    ));
+    job.records.push(discarded);
+    assert!(matches!(
+        cancel::prepared(&job).outcome,
+        PrepareOutcome::Failed(_)
+    ));
+    Ok(())
+}
+
+#[test]
+fn signing_rechecks_user_freeze_but_accepts_an_auto_frozen_cancel_input() -> TestResult {
+    use yw_core::approval::ApprovalId;
+    use yw_core::btc::{BtcAccounts, PlanError, Txid, build_btc_request};
+    use yw_engine::workers::journal::btc::BtcSignFailure;
+    let (original, parent) = cancel::small_pair()?;
+    let outpoint = original.inputs[0].prevout;
+    let witness = Txid::from_bytes(yw_core::btc::tx::wtxid(&original));
+    let entry = btc_support::Reply::Result(format!(r#"{{"wtxid":"{witness}"}}"#));
+    let (rig, id) = cancel::original_rig(original, parent, entry, false);
+    let prepared = cancel::btc_prepare(&rig, id)?.map_err(|e| format!("{e:?}"))?;
+    let dir = temp_dir("cancel-freeze")?;
+    let mut vault = vault(&dir)?;
+    let mut state = JournalState::default();
+    let plan = &prepared.plan;
+    for (user_frozen, byte) in [(true, 1), (false, 2)] {
+        let draft = build_btc_request(
+            yw_core::lang::Lang::En,
+            ApprovalId([byte; 16]),
+            plan,
+            plan.account(),
+            &prepared.facts,
+        )?;
+        let mut store = ApprovalStore::new();
+        let req = store.issue(draft, 1, S2_UNIX_MS)?;
+        let approved = store.consume(req.id, req.digest, 2)?;
+        let mut meta = cancel::auto_frozen(outpoint)?;
+        if user_frozen {
+            meta.freeze(outpoint)?;
+        }
+        state.set_btc_meta(Some(meta), BtcAccounts::default());
+        let answer = state.sign_btc(
+            &mut vault,
+            Box::new(approved),
+            plan,
+            prepared.chain.tip_height,
+            S2_UNIX_MS,
+            false,
+        );
+        if user_frozen {
+            assert!(matches!(
+                answer.first(),
+                Some(KeyOutcome::SignedBtc(Err(BtcSignFailure::Plan(
+                    PlanError::NotBumpable
+                ))))
+            ));
+            assert!(JournalState::default().load(&vault)?.btc_records.is_empty());
+        } else {
+            assert!(matches!(answer.first(), Some(KeyOutcome::SignedBtc(Ok(_)))));
+        }
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

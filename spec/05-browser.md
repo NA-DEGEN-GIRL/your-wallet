@@ -749,6 +749,8 @@ dApp 요청으로 띄운 잠금 해제 창을 `나중에`로 닫으면 `UNLOCK_P
 ---
 
 ## 5. 오류 코드
+
+(2026-12-16: 전에는 지갑의 전송 RPC가 오류 문구를 읽지 않았다.) `eth_sendRawTransaction`의 `error.message`만 ASCII 대소문자를 무시하고 `underpriced`, `replacement fee too low`, `fee too low to replace`, `replacement transaction fee too low` 포함 여부로 분류한다([03] §4.4·§4.7). 고정된 수수료 거절 여부만 남기고 원문을 저장·표시·기록하거나 사이트에 보내지 않는다. 해시 조회와 저널 커밋 뒤의 `BroadcastFailed` 규칙은 같다. 이 분류는 읽기 프록시의 오류 전달 규칙과 별개다.
 메시지는 아래 문자열과 정확히 같아야 한다(D31: 다른 문서와 다르면 이 표가 정본). yw-app이 만든 오류에는 `data`를 넣지 않는다(§3.5 상위 RPC 전달만 예외). Rust 타입은 `yw_core::policy::ProviderError`다([01](01-repo-build.md) §2.2).
 
 | code | Rust `ProviderError` | message | 발생 |

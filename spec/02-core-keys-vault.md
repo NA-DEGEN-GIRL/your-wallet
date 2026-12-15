@@ -559,6 +559,7 @@ TokenView        = { "hidden": { NetworkId: string[1..=200] }, "hide_zero": bool
 ActivityEntry    = { "account": string, "tx_id": string, "title": string, "asset": string, "amount": string,
                      "counterparty": string, "status": ActivityStatus, "time_unix_ms": u64 }
 ActivityStatus   = "succeeded" | "failed" | "dropped" | "replaced" | "expired" | "rejected" | "conflicted" | "abandoned"
+                 | "replaced_elsewhere" | "cancel_lost"
 Label    = UTF-8 문자열 1..=32 스칼라. C0·C1 제어문자, U+200B–U+200F, U+202A–U+202E, U+2066–U+2069, U+FEFF 금지,
            선후행 공백 금지
 EvmAddr  = "0x" + 소문자 hex 40자 (표시용 EIP-55는 UI가 만든다)
@@ -578,6 +579,7 @@ NetworkId = "eip155:" ChainIdDec | "solana:mainnet" | "solana:devnet"
 ChainIdDec = u64 값 1..=2^64−1의 10진 표기, 앞자리 0 없음 (예 "eip155:1", "eip155:11155111", "eip155:999")
 ```
 
+- (2026-12-16: 전에는 EVM의 다른 거래가 nonce를 사용한 사유를 제목에 넣었다.) [03] §5.4의 `replaced_elsewhere`와 `cancel_lost`는 각각 일반 거래 교체와 외부 취소 실패를 뜻한다. 예전 `dropped` 행도 계속 읽는다. 새 상태를 모르는 이전 빌드는 해당 meta를 거부한다.
 - EVM 네트워크는 고정 목록이 아니다. 등록된 EVM 체인(D14: 내장 7개 1·11155111·999·42161·8453·56·4663 + `settings.json`에 정의된 사용자 추가 체인, [04](04-app-ui.md) §6.1)마다 `eip155:<chainId>` 하나다. 등록 가능한 chainId 범위·추가 시 검증은 [03](03-evm.md) §1이 정한다.
 - meta 검증은 `eip155:*` 키와 `ConnectedSite.chain_id`의 **형식만** 본다. 레지스트리(평문 settings, 잠긴 동안에도 바뀜)에 없는 chainId도 유효하다. 따라서 사용자 체인을 지워도 meta가 무효가 되지 않는다: `tokens`·`activity`의 그 네트워크 항목은 그대로 보존하고(화면은 등록된 체인만 보이며 같은 chainId를 다시 추가하면 다시 보인다, 전체 상한에는 포함), `connected_sites`의 미등록 `chain_id`는 [05](05-browser.md) §4.3 잠금 해제 규칙이 활성 체인으로 바꾼다.
 - 체인 수가 정해져 있지 않으므로 `tokens`·`activity`는 네트워크당 상한과 함께 전체 상한을 둔다. 최악 크기(`ActivityEntry` ≤ 약 1 KiB × 3,000, `TokenEntry` ≤ 약 210바이트 × 1,000)가 meta 평문 8 MiB(§5.2) 안에 든다.

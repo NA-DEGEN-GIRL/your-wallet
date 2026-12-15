@@ -3312,6 +3312,9 @@ impl Wallet {
                 self.info = None;
             }
             let memory_only = settings.read_only().is_some();
+            if self.settings.evm_chain_id != settings.evm_chain_id {
+                self.evm.external.clear();
+            }
             self.settings = settings;
             logging::info(
                 "app",
@@ -3455,6 +3458,9 @@ impl Wallet {
         }
         if outcome.effective.log_level != self.settings.log_level {
             logging::set_level(outcome.effective.log_level);
+        }
+        if self.settings.evm_chain_id != outcome.effective.evm_chain_id {
+            self.evm.external.clear();
         }
         self.settings = outcome.effective;
         self.guard.verified = true;
@@ -5397,7 +5403,10 @@ impl Wallet {
         facts: &dyn crate::screen::facts::ScreenFacts,
     ) -> Vec<crate::screen::model::Item> {
         let items = crate::screen::build::Screen::new(self, facts).worded_model();
-        *self.form_sync.built.borrow_mut() = Some(crate::form::FormPlan::of(&items));
+        *self.form_sync.built.borrow_mut() = Some(
+            crate::form::FormPlan::of(&items)
+                .bind_outside(|| self.btc.outside_target(&self.btc_ctx())),
+        );
         items
     }
 }

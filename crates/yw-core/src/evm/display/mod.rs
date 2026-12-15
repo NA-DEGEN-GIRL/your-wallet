@@ -833,11 +833,7 @@ pub fn external_cancel(
     else {
         return Err(DisplayError::InvalidText);
     };
-    if pending_count == 0
-        || tx.to != account
-        || !tx.value.is_zero()
-        || !tx.data.is_empty()
-        || !tx.access_list.is_empty()
+    if tx.to != account || !tx.value.is_zero() || !tx.data.is_empty() || !tx.access_list.is_empty()
     {
         return Err(DisplayError::InvalidText);
     }
@@ -850,7 +846,11 @@ pub fn external_cancel(
         DisplayField::new(
             FieldKey::REPLACES,
             "",
-            text::EXTERNAL_COUNT.fill(lang, [&pending_count.to_string(), &nonce]),
+            if pending_count == 0 {
+                text::EXTERNAL_RETRY.fill(lang, [&nonce])
+            } else {
+                text::EXTERNAL_COUNT.fill(lang, [&pending_count.to_string(), &nonce])
+            },
         )?,
     );
     let mut warnings = draft.display.warnings;

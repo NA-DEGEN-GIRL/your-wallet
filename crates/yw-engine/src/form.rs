@@ -752,6 +752,7 @@ struct Slot {
 #[derive(Default)]
 pub(crate) struct FormPlan {
     slots: Vec<Slot>,
+    outside_txid: Option<yw_core::btc::Txid>,
 }
 
 impl FormPlan {
@@ -762,6 +763,20 @@ impl FormPlan {
             plan.item(item);
         }
         plan
+    }
+
+    /// 2026-12-16: the native button carries only a fixed id. Remember the
+    /// target with its rendered model instead of choosing again at click time.
+    pub(crate) fn bind_outside(
+        mut self,
+        target: impl FnOnce() -> Option<yw_core::btc::Txid>,
+    ) -> Self {
+        if self.slots.iter().any(|slot| {
+            slot.key.act == Act::Press(Press::Btc(crate::cmd::BtcPress::CancelExternal))
+        }) {
+            self.outside_txid = target();
+        }
+        self
     }
 
     fn item(&mut self, item: &Item) {
@@ -823,12 +838,13 @@ impl FormPlan {
     }
 }
 
-/// The control count and the plain edits' fields and model text lengths only.
+/// Counts, edit fields, model text lengths and the presence of a cancellation target only.
 impl fmt::Debug for FormPlan {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("FormPlan")
             .field("controls", &self.slots.len())
+            .field("outside_target", &self.outside_txid.is_some())
             .field(
                 "edits",
                 &self
@@ -894,6 +910,10 @@ pub(crate) struct FormSync {
 }
 
 impl FormSync {
+    pub(crate) const fn drawn_outside(&self) -> Option<yw_core::btc::Txid> {
+        self.drawn.outside_txid
+    }
+
     /// What the plain edits show.
     pub(crate) const fn shown(&self) -> &FormState {
         &self.shown
@@ -1418,7 +1438,7 @@ mod tests {
         let built = format!("{:?}", sync.built.borrow());
         assert_eq!(
             built,
-            "Some(FormPlan { controls: 2, edits: [(WcUri, 20)] })"
+            "Some(FormPlan { controls: 2, outside_target: false, edits: [(WcUri, 20)] })"
         );
         assert!(sync.drawn(None));
         let printed = format!("{sync:?}");

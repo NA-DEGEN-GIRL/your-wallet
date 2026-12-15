@@ -659,7 +659,7 @@ impl BtcMeta {
     /// outpoints of in-flight journal entries (`journal::btc::in_flight_outpoints`), `own` our
     /// change outpoints (`journal::btc::own_outputs`). Heights follow the listing; entries not
     /// listed are removed unless in flight; new foreign outputs below 1,000 sats are frozen
-    /// automatically unless the user unfroze them; frozen entries of removed outputs go too.
+    /// automatically unless the user unfroze them. Only auto-freezes expire on delisting.
     pub fn apply_refresh(
         &mut self,
         listed: &[ListedUtxo],
@@ -712,8 +712,12 @@ impl BtcMeta {
             report.inserted = report.inserted.saturating_add(1);
         }
         let verified = &self.verified;
-        self.frozen
-            .retain(|(outpoint, _)| verified.iter().any(|entry| entry.outpoint == *outpoint));
+        // 2026-12-16: before, a pending spend could erase a user's explicit
+        // freeze just before external review. Confirmed local spends use forget_spent.
+        self.frozen.retain(|(outpoint, reason)| {
+            *reason == FreezeReason::User
+                || verified.iter().any(|entry| entry.outpoint == *outpoint)
+        });
         report
     }
 

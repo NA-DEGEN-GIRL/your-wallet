@@ -1268,6 +1268,8 @@ pub struct ExternalCancel {
     pub vsize: u64,
     /// Explicit opt-in only. The backend's full-RBF policy is unknown.
     pub signals_rbf: bool,
+    /// Number of descendants reported by Core, excluding the original.
+    pub descendants: Option<u32>,
     verified: Vec<(OutPoint, Sats)>,
 }
 
@@ -1284,6 +1286,7 @@ impl ExternalCancel {
 #[derive(Debug)]
 pub struct OutsideSpend {
     original: Transaction,
+    descendants: Option<u32>,
     account: BtcAccountKey,
     network: BtcNetwork,
     inputs: Vec<PlanInput>,
@@ -1296,18 +1299,26 @@ pub enum OutsideError {
     Invalid,
     /// At least one input does not belong to this account.
     Foreign,
-    /// A frozen input may not be spent.
+    /// A user-frozen input may not be spent.
     Frozen,
 }
 
 impl OutsideSpend {
-    /// Start with canonical signed bytes, matching the selected txid.
+    /// 2026-12-16: bind the canonical bytes to both the selected txid and
+    /// Core's mempool wtxid. The txid alone left the original vsize unauthenticated.
     ///
     /// # Errors
     /// Invalid transaction, coinbase or unsupported input count.
-    pub fn parse(meta: &super::BtcMeta, expected: Txid, raw: &[u8]) -> Result<Self, OutsideError> {
+    pub fn parse(
+        meta: &super::BtcMeta,
+        expected: Txid,
+        raw: &[u8],
+        core_wtxid: [u8; 32],
+        descendants: Option<u32>,
+    ) -> Result<Self, OutsideError> {
         let original = super::tx::parse_transaction(raw).map_err(|_| OutsideError::Invalid)?;
         if super::tx::txid(&original) != expected
+            || super::tx::wtxid(&original) != core_wtxid
             || super::tx::serialize(&original, true) != raw
             || original.is_coinbase()
             || original.inputs.is_empty()
@@ -1317,6 +1328,7 @@ impl OutsideSpend {
         }
         Ok(Self {
             original,
+            descendants,
             account: *meta.account(),
             network: meta.network(),
             inputs: Vec::new(),
@@ -1335,7 +1347,7 @@ impl OutsideSpend {
     /// Verify one parent by txid, vout and locally derived account script.
     ///
     /// # Errors
-    /// Fails closed on any missing, repeated, foreign or frozen input.
+    /// Fails closed on any missing, repeated, foreign or user-frozen input.
     pub fn add_parent(&mut self, meta: &super::BtcMeta, raw: &[u8]) -> Result<(), OutsideError> {
         let invalid = OutsideError::Invalid;
         let outpoint = self
@@ -1366,14 +1378,9 @@ impl OutsideSpend {
         let value = super::prevtx::verify_prev_output(raw, &outpoint.txid, outpoint.vout, &script)
             .map_err(|_| invalid)?
             .value;
-        if meta.frozen_reason(&outpoint).is_some()
-            || (value.get() < super::BTC_AUTO_FREEZE_BELOW
-                && !meta.unfrozen().contains(&outpoint)
-                && !meta
-                    .verified()
-                    .iter()
-                    .any(|u| u.outpoint == outpoint && u.own))
-        {
+        // 2026-12-16: the original already links these exact inputs. Previously
+        // auto-freeze (even inferred from value alone) blocked their return.
+        if meta.frozen_reason(&outpoint) == Some(super::meta::FreezeReason::User) {
             return Err(OutsideError::Frozen);
         }
         self.inputs.push(PlanInput {
@@ -1406,6 +1413,7 @@ impl OutsideSpend {
             .ok_or(PlanError::Overflow)?;
         let proof = ExternalCancel {
             vsize: super::tx::vsize(&self.original),
+            descendants: self.descendants,
             signals_rbf: self
                 .original
                 .inputs

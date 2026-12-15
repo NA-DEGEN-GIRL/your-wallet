@@ -421,8 +421,13 @@ fn replaces_text(lang: Lang, plan: &SendPlan) -> Option<String> {
         } else {
             text::CANCEL_NO_RBF
         };
+        // 2026-12-16: include the eviction risk in the critical, digested field.
+        let eviction = match external.descendants {
+            Some(count) => text::CANCEL_DESCENDANTS.fill(lang, [&count.to_string()]),
+            None => text::CANCEL_DESCENDANTS_UNKNOWN.get(lang).to_owned(),
+        };
         format!(
-            "{}\n{}",
+            "{}\n{}\n{eviction}",
             text::CANCEL_RATE.fill(lang, [&old, &external.vsize.to_string()]),
             policy.get(lang)
         )

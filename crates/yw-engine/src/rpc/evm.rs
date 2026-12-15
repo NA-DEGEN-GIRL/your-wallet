@@ -5,7 +5,8 @@
 //! [`SimOutcome`] for `yw_core::evm::simulate::interpret` (spec/03 §6.2). Unknown fields are
 //! ignored (`maxUsedGas` is optional, `blockAccessListHash`, `slotNumber`, … are skipped);
 //! missing required fields and grammar violations are `Malformed`; size and log limits are
-//! `TooLarge`. The RPC `error.message` is never read (spec/03 §1.4). Response handling follows
+//! `TooLarge`. 2026-12-16: previously unread, `error.message` is checked only for a
+//! fixed fee-rejection category on `eth_sendRawTransaction` (spec/05 §5). Response handling follows
 //! `archive/spec-v2.4:demo/sepolia-wallet/src/rpc.rs:1125-1464` with serde replaced by yw-json.
 
 use yw_core::evm::address::Address;

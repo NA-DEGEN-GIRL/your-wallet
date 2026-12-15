@@ -1090,6 +1090,8 @@ pub struct BtcUi {
     pub pending_incoming_at: Vec<(BtcChain, u32)>,
     /// Address history hints for the selected account. Never coin candidates.
     pub pending_spends: Vec<Txid>,
+    /// The last refresh could not complete spend discovery.
+    pub spends_unavailable: bool,
     /// "검증 실패 UTXO n개".
     pub verify_failures: u32,
     /// Outputs whose indexer value differed from the verified one ("서버 응답 불일치").
@@ -1138,7 +1140,7 @@ pub struct BtcUi {
     last_form: Option<BtcSendForm>,
     receive_pending: bool,
     /// The account of the running refresh (its result is applied to it).
-    refresh_account: BtcAccountId,
+    pub(crate) refresh_account: BtcAccountId,
     /// The account list message (switch refused, add failed).
     pub account_message: Option<String>,
     /// The add-account chooser is open (spec/04 BTC 계정 추가).
@@ -1171,6 +1173,7 @@ impl Default for BtcUi {
             pending_incoming: false,
             pending_incoming_at: Vec::new(),
             pending_spends: Vec::new(),
+            spends_unavailable: false,
             verify_failures: 0,
             hint_mismatch: Vec::new(),
             indexer_only: Vec::new(),
@@ -2401,6 +2404,7 @@ impl BtcUi {
     pub(crate) fn outside_target(&self, ctx: &BtcCtx<'_>) -> Option<Txid> {
         ctx.journal?;
         if self.refresh_account != ctx.active_id()
+            || self.spends_unavailable
             || self.pending_spends.is_empty()
             || self.send_block(ctx).is_some()
             || check_can_send(&ctx.related_records(), ctx.net()).is_err()
@@ -2413,8 +2417,12 @@ impl BtcUi {
             .copied()
     }
 
-    pub(crate) fn open_external(&mut self, ctx: &BtcCtx<'_>) -> Vec<BtcAction> {
-        let Some(id) = self.outside_target(ctx) else {
+    pub(crate) fn open_external(
+        &mut self,
+        ctx: &BtcCtx<'_>,
+        shown: Option<Txid>,
+    ) -> Vec<BtcAction> {
+        let Some(id) = shown.filter(|id| self.outside_target(ctx) == Some(*id)) else {
             return Vec::new();
         };
         self.bump = BtcBumpForm {
@@ -2451,11 +2459,11 @@ impl BtcUi {
             return Vec::new();
         }
         let kind = if self.bump.external {
-            let Some(id) = self.bump.target.filter(|id| {
-                self.pending_spends.contains(id)
-                    && ctx.record(id).is_none()
-                    && self.outside_target(ctx).is_some()
-            }) else {
+            let Some(id) = self
+                .bump
+                .target
+                .filter(|id| self.outside_target(ctx) == Some(*id))
+            else {
                 self.bump.info = Some(texts::NOT_BUMPABLE.get(ctx.lang).to_owned());
                 return Vec::new();
             };
@@ -2781,6 +2789,7 @@ impl BtcUi {
         self.pending_incoming = false;
         self.pending_incoming_at.clear();
         self.pending_spends.clear();
+        self.spends_unavailable = false;
         self.verify_failures = 0;
         self.hint_mismatch.clear();
         self.indexer_only.clear();
@@ -3184,6 +3193,7 @@ impl BtcUi {
         };
         if self.refresh_account != meta.id() {
             self.pending_spends.clear();
+            self.spends_unavailable = false;
         }
         self.refresh_account = meta.id();
         vec![btc_job(BtcRpcJob::Refresh { job, target, work })]
@@ -3502,6 +3512,7 @@ impl BtcUi {
                 }
                 self.refresh.busy = false;
                 self.pending_spends.clear();
+                self.spends_unavailable = false;
                 if !ctx.unlocked {
                     return Vec::new();
                 }
@@ -3511,6 +3522,7 @@ impl BtcUi {
                         self.status_error = None;
                         self.note_chain(refreshed.chain.tip_height, refreshed.chain.lag_warning);
                         if ctx.active_id() == self.refresh_account && ctx.net() == net {
+                            self.spends_unavailable = refreshed.spends_unavailable;
                             self.pending_spends = refreshed
                                 .pending_spends
                                 .iter()
@@ -3581,10 +3593,8 @@ impl BtcUi {
                                 || ctx
                                     .btc_meta()
                                     .is_none_or(|m| m.account() != prepared.plan.account())
-                                || self.outside_target(ctx).is_none()
-                                || self.bump.target.is_none_or(|id| {
-                                    !self.pending_spends.contains(&id) || ctx.record(&id).is_some()
-                                }))
+                                || self.bump.target.is_none()
+                                || self.outside_target(ctx) != self.bump.target)
                         {
                             self.bump.info = Some(texts::NOT_BUMPABLE.get(ctx.lang).to_owned());
                             return Vec::new();

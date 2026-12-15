@@ -1563,6 +1563,8 @@ fn valid_activity(value: &Value) -> bool {
             "succeeded"
                 | "failed"
                 | "dropped"
+                | "replaced_elsewhere"
+                | "cancel_lost"
                 | "replaced"
                 | "expired"
                 | "rejected"

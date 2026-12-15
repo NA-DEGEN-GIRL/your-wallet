@@ -2,8 +2,9 @@
 //! [`BtcClient`]: paced on the session's request line ([`super::Pace`], ≥ 200 ms between
 //! starts), deadline-checked against the injected clock (10 s per call), repeated after HTTP 429
 //! (and JSON-RPC 429 / -32005) after 2 s, 4 s and 8 s; a fourth 429 aborts the job and starts the
-//! 300 s cooldown. 5xx and timeouts are not retried. JSON-RPC uses the Bitcoin envelope rule
-//! ([`parse_envelope`]); `error.message` is never read.
+//! 300 s cooldown. For optional history this ends only discovery (2026-12-16, spec/08 §4.4).
+//! 5xx and timeouts are not retried. Bitcoin's [`parse_envelope`] ignores `error.message`.
+//! The 2026-12-16 fee category in spec/05 §5 is specific to EVM `eth_sendRawTransaction`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

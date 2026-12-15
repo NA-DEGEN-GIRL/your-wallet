@@ -195,7 +195,7 @@ fn bitcoin_refresh_verify_all_inputs_and_refuse_foreign_input() -> TestResult {
         plan.external().ok_or("proof")?.vsize,
         plan.fee(),
         u64::from(plan.planned_vsize()),
-        None
+        Some(FeeRate::from_sat_per_kvb(refresh.mempool.incremental))
     ));
     let (rig, id) = cancel::rig(true, true)?;
     assert!(matches!(
@@ -206,20 +206,159 @@ fn bitcoin_refresh_verify_all_inputs_and_refuse_foreign_input() -> TestResult {
 }
 
 #[test]
-fn bip125_absolute_and_strict_rate_vectors() {
-    let ok = |old_size, new_size, fee| {
-        bump_fee_ok(
-            Sats::new(1000).unwrap(),
-            old_size,
-            Sats::new(fee).unwrap(),
-            new_size,
-            Some(FeeRate::from_sat_per_kvb(1000)),
-        )
+fn indexer_witness_must_match_cores_mempool_entry() -> TestResult {
+    use super::btc_support::Reply;
+    use yw_core::btc::tx::{txid, wtxid};
+    let (mut original, parent) = cancel::btc_pair(false, true)?;
+    let id = txid(&original);
+    let witness = yw_core::btc::Txid::from_bytes(wtxid(&original));
+    let good = Reply::Result(format!(r#"{{"wtxid":"{witness}"}}"#));
+    for bad in [
+        Reply::Result("{}".into()),
+        Reply::RpcError(-5),
+        Reply::Result(format!(r#"{{"wtxid":"{id}"}}"#)),
+    ] {
+        let (rig, _) = cancel::original_rig(original.clone(), parent.clone(), bad, false);
+        assert!(cancel::btc_prepare(&rig, id)?.is_err());
+    }
+    let (rig, _) = cancel::original_rig(original.clone(), parent.clone(), good.clone(), true);
+    let plan = cancel::btc_prepare(&rig, id)?
+        .map_err(|e| format!("{e:?}"))?
+        .plan;
+    assert_eq!(
+        plan.external().ok_or("proof")?.vsize,
+        yw_core::btc::tx::vsize(&original)
+    );
+    for input in &mut original.inputs {
+        input.witness.clear();
+    }
+    assert_eq!(txid(&original), id);
+    let (rig, _) = cancel::original_rig(original, parent, good, true);
+    assert!(matches!(
+        cancel::btc_prepare(&rig, id)?,
+        Err(PrepareError::Outside(OutsideError::Invalid))
+    ));
+    assert!(rig.fake.get_paths().contains(&format!("/tx/{id}/hex")));
+    Ok(())
+}
+
+#[test]
+fn descendant_count_and_eviction_risk_are_in_the_approval_field() -> TestResult {
+    use super::btc_support::Reply;
+    for (count, expected) in [
+        ("", "count unknown"),
+        (r#","descendantcount":1"#, "currently 0"),
+        (r#","descendantcount":3"#, "currently 2"),
+    ] {
+        let (original, parent) = cancel::btc_pair(false, true)?;
+        let witness = yw_core::btc::Txid::from_bytes(yw_core::btc::tx::wtxid(&original));
+        let entry = Reply::Result(format!(r#"{{"wtxid":"{witness}"{count}}}"#));
+        let (rig, id) = cancel::original_rig(original, parent, entry, false);
+        let p = cancel::btc_prepare(&rig, id)?.map_err(|e| format!("{e:?}"))?;
+        let draft = build_btc_request(
+            Lang::En,
+            ApprovalId([9; 16]),
+            &p.plan,
+            p.plan.account(),
+            &p.facts,
+        )?;
+        let field = draft
+            .display
+            .fields
+            .iter()
+            .find(|f| f.key == yw_core::approval::FieldKey::BTC_REPLACES)
+            .ok_or("field")?;
+        assert!(field.value.contains(expected));
+        assert!(field.value.contains("evicts unconfirmed descendants"));
+        assert!(field.value.contains("node may refuse"));
+    }
+    Ok(())
+}
+
+#[test]
+fn only_explicit_freezes_block_external_inputs_even_after_delisting() -> TestResult {
+    use yw_core::btc::meta::FreezeReason;
+    use yw_core::btc::select::OutsideSpend;
+    use yw_core::btc::tx::{serialize, txid, wtxid};
+    let (original, parent) = cancel::small_pair()?;
+    let prove = |meta: &_| {
+        let mut proof = OutsideSpend::parse(
+            meta,
+            txid(&original),
+            &serialize(&original, true),
+            wtxid(&original),
+            None,
+        )?;
+        proof.add_parent(meta, &serialize(&parent, true))
     };
-    assert!(!ok(200, 110, 1109));
-    assert!(ok(200, 110, 1110));
-    assert!(!ok(100, 200, 2000));
-    assert!(ok(100, 200, 2001));
+    let outpoint = original.inputs[0].prevout;
+    assert_eq!(prove(&cancel::meta()), Ok(()));
+    let mut meta = cancel::auto_frozen(outpoint)?;
+    assert_eq!(meta.frozen_reason(&outpoint), Some(FreezeReason::Auto));
+    assert_eq!(prove(&meta), Ok(()));
+    meta.freeze(outpoint)?;
+    assert_eq!(prove(&meta), Err(OutsideError::Frozen));
+    meta.apply_refresh(&[], &[], &[], &[]);
+    assert!(meta.verified().is_empty());
+    assert_eq!(prove(&meta), Err(OutsideError::Frozen));
+    meta.unfreeze(outpoint);
+    assert_eq!(prove(&meta), Ok(()));
+    Ok(())
+}
+
+#[test]
+fn bip125_absolute_and_strict_rate_vectors() -> TestResult {
+    use yw_core::btc::fee::{FeeChoice, FeeSource};
+    use yw_core::btc::select::OutsideSpend;
+    use yw_core::btc::tx::{serialize, txid, vsize, wtxid};
+    // A real one-input external plan, fee 1,000 and incremental rate 1 sat/vB.
+    // The 200 vB original hits the absolute floor. At 80 vB, 1,375 sats
+    // would only tie the original rate for our 110 vB replacement.
+    let meta = cancel::meta();
+    let rate = FeeRate::from_sat_per_kvb(1000);
+    for (size, expected) in [(200, 1110), (80, 1376)] {
+        let (mut original, parent) = cancel::btc_pair(false, true)?;
+        original.inputs.truncate(1);
+        original.inputs[0].witness.clear();
+        original.outputs[0].value = Sats::new(99_000).ok_or("amount")?;
+        original.outputs[0].script_pubkey = vec![0x51; size - 60];
+        assert_eq!(vsize(&original), u64::try_from(size)?);
+        let mut proof = OutsideSpend::parse(
+            &meta,
+            txid(&original),
+            &serialize(&original, true),
+            wtxid(&original),
+            None,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        proof
+            .add_parent(&meta, &serialize(&parent, true))
+            .map_err(|e| format!("{e:?}"))?;
+        let plan = proof.plan(
+            FeeChoice {
+                rate,
+                source: FeeSource::Manual,
+            },
+            Some(rate),
+            100,
+            [1; 32],
+        )?;
+        assert_eq!(plan.planned_vsize(), 110);
+        assert_eq!(plan.fee().get(), expected);
+        assert_eq!(plan.amount().get(), 100_000 - expected);
+        let ok = |fee| {
+            bump_fee_ok(
+                Sats::new(1000).unwrap(),
+                vsize(&original),
+                Sats::new(fee).unwrap(),
+                110,
+                Some(rate),
+            )
+        };
+        assert!(!ok(expected - 1));
+        assert!(ok(expected));
+    }
+    Ok(())
 }
 
 #[test]
@@ -418,7 +557,175 @@ fn external_approval_goldens() -> TestResult {
     }
     assert_eq!(
         rows.join("\n"),
-        "715575cce7f86981897c22099c2ecb9eeb5e3ba5989915170315223654ad8ca2 fef6b1461f566238541fb76636cfcaa54be32a6ee6eb5a0bd6aecd3beb9d45c7\n7c33800a1f351a02f33bb6788d05050a258370499c06f9978c7f1236b24e94ce 1bd0d40717554550d7537bb4aa5986faa08e1efcac488233d9f5d020c07c8501\n164d6c80c92648383d58f4a6eee5b8c73eee5ea2d3485040845cd8fc6b8c4436 81d3966e0f4833695fa1d7086a12df3c7d509695ccda92e3f60ee35d79b6bba9\nf1a986cb07befb15dcd32a693afbe5579c96ffab0a66c8abf8ed9deb23a3f384 6f3c2bf00b18996d8be61d109ad305361f0a4ef56c209ea228edcf387ffa560b"
+        "715575cce7f86981897c22099c2ecb9eeb5e3ba5989915170315223654ad8ca2 fef6b1461f566238541fb76636cfcaa54be32a6ee6eb5a0bd6aecd3beb9d45c7\nf57a395c10164874eca4e7c1256542a628e37de380fa3bac13cc2462718268d8 bae9bb1eb4941992733e75ed247fea727598005571bf36fe2e070b3c444ed777\n164d6c80c92648383d58f4a6eee5b8c73eee5ea2d3485040845cd8fc6b8c4436 81d3966e0f4833695fa1d7086a12df3c7d509695ccda92e3f60ee35d79b6bba9\n9fdcd95ca35746f1bae3b4d40a3e517113309263b7bf363a76fcfd5fe336fc12 87a75aff79423c36d16a0011f57683f438aa9cd53de5ac88305ce6455eb07295"
+    );
+    Ok(())
+}
+
+#[test]
+fn dropped_activity_preserves_the_approval_title_and_reason() -> TestResult {
+    use yw_engine::meta::{ActivityEntry, Meta, parse};
+    for (role, expected) in [
+        (Role::Original, "Replaced elsewhere"),
+        (Role::ExternalCancel, "Cancellation lost"),
+    ] {
+        let mut r = super::signed_record()?;
+        r.role = role;
+        r.label = "Approval at signing".to_owned();
+        r.state = TxState::Dropped;
+        let rows = yw_core::journal::evm::group_activity(Lang::Ko, &[&r]).ok_or("archive")?;
+        assert_eq!(rows[0].title, r.label);
+        let mut meta = Meta::default();
+        meta.upsert_activity("eip155:11155111", &ActivityEntry::from_row(&rows[0]));
+        let (mut w, _) = wallet()?;
+        w.settings.evm_chain_id = SEPOLIA;
+        w.settings.language = Lang::En;
+        w.meta = Some(parse(&meta.to_json()).map_err(|_| "activity parse")?.meta);
+        let archived = w.activity_rows();
+        assert!(archived[0].head.contains(&r.label));
+        assert!(archived[0].status.contains(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn rpc_fee_category_is_send_only_and_never_retains_the_message() {
+    for (method, expected) in [("eth_sendRawTransaction", true), ("eth_call", false)] {
+        let envelope = br#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"PrivateMarker: REPLACEMENT FEE TOO LOW"}}"#;
+        let rpc = common::FakeRpc::new(|_, _| common::Answer::Envelope(envelope.to_vec()));
+        let client = yw_engine::rpc::RpcClient::new(&*rpc);
+        let error = client
+            .call_detailed(&common::url(), method, yw_json::Value::Array(vec![]), 2048)
+            .unwrap_err();
+        assert_eq!(error.underpriced, expected);
+        assert!(!format!("{error:?}").contains("PrivateMarker"));
+    }
+    let spec = include_str!("../../../../spec/05-browser.md");
+    assert!(spec.lines().any(|line| line.contains("2026-12-16")
+        && line.contains("error.message")
+        && line.contains("eth_sendRawTransaction")
+        && line.contains("underpriced")));
+    assert!(!include_str!("../../src/rpc/evm.rs").contains("is never read"));
+}
+
+#[test]
+fn e06_snapshots_survive_other_prepares_and_expire_on_chain_switch() -> TestResult {
+    use yw_engine::flow::evm::prepare::ReplaceMode;
+    let (mut w, rx) = wallet()?;
+    let mut shell = RecordingShell::new(Schedule::Immediate);
+    let job = cancel::evm_job()?;
+    let mut meta = yw_engine::meta::Meta::default();
+    meta.evm_accounts[0].address = job.account.to_lower_hex();
+    w.meta = Some(meta);
+    w.settings.evm_chain_id = SEPOLIA;
+    w.evm.journal = Some(view(vec![]));
+    let key = yw_core::journal::evm::GroupKey {
+        chain_id: SEPOLIA,
+        account: job.account,
+        nonce: 5,
+    };
+    let press = |w: &mut yw_engine::wallet::Wallet| {
+        w.replace_group(key, ReplaceMode::External { nonce: 5 });
+    };
+    let next = || {
+        rx.try_iter().find_map(|rpc| match rpc {
+            RpcJob::Prepare(job) => Some(job),
+            _ => None,
+        })
+    };
+    let mut attempt = |account, pending, expected| -> TestResult {
+        shell.entry(&mut w, |w| {
+            w.enqueue_app(AppApproval {
+                chain_id: SEPOLIA,
+                account,
+                signer: job.signer,
+                intent: job.intent.clone(),
+                replace: None,
+            });
+        });
+        let initial = next().ok_or("initial prepare")?;
+        let result = prepare(
+            &cancel::node(5, pending).shared(),
+            &mut ChainCache::default(),
+            &initial,
+            &common::FakeClock::at(S2_UNIX_MS),
+            &|_| {},
+        );
+        assert_eq!(
+            matches!(result.outcome, PrepareOutcome::Ready(_)),
+            pending == 5
+        );
+        shell.entry(&mut w, |w| w.on_prepared(result));
+        shell.entry(&mut w, |w| {
+            w.finish_approval(yw_engine::approval::QueueOutcome::Rejected);
+        });
+        shell.entry(&mut w, press);
+        assert_eq!(next().is_some(), expected);
+        if expected {
+            shell.entry(&mut w, |w| {
+                w.finish_approval(yw_engine::approval::QueueOutcome::Rejected);
+            });
+        }
+        Ok(())
+    };
+    let other = super::signed_record()?.account;
+    attempt(job.account, 8, true)?;
+    attempt(other, 5, true)?;
+    attempt(other, 8, true)?;
+    attempt(job.account, 5, false)?;
+    attempt(job.account, 8, true)?;
+    for id in [1, SEPOLIA] {
+        let mut settings = w.settings.clone();
+        settings.evm_chain_id = id;
+        w.save_settings(settings, "evmChainId");
+    }
+    shell.entry(&mut w, press);
+    assert!(next().is_none());
+    Ok(())
+}
+
+#[test]
+fn broadcast_cancel_button_queues_a_fresh_high_review() -> TestResult {
+    use yw_engine::flow::evm::prepare::ReplaceMode;
+    let (mut w, rx) = wallet()?;
+    let mut shell = RecordingShell::new(Schedule::Deferred);
+    let mut record = super::signed_record()?;
+    record.role = Role::ExternalCancel;
+    record.state = TxState::Broadcast;
+    record.last_broadcast_unix_ms = S2_UNIX_MS;
+    let key = record.key();
+    let mut meta = yw_engine::meta::Meta::default();
+    meta.evm_accounts[0].address = key.account.to_lower_hex();
+    w.meta = Some(meta);
+    w.settings.evm_chain_id = SEPOLIA;
+    w.evm.journal = Some(view(vec![record]));
+    shell.entry(&mut w, |w| {
+        w.replace_group(key, ReplaceMode::External { nonce: key.nonce });
+    });
+    let job = rx
+        .try_iter()
+        .find_map(|rpc| match rpc {
+            RpcJob::Prepare(job) => Some(job),
+            _ => None,
+        })
+        .ok_or("broadcast cancel must be retryable")?;
+    let result = prepare(
+        &cancel::node(819, 820).shared(),
+        &mut ChainCache::default(),
+        &job,
+        &common::FakeClock::at(S2_UNIX_MS),
+        &|_| {},
+    );
+    shell.entry(&mut w, |w| w.on_prepared(result));
+    let request = w
+        .evm
+        .approval
+        .as_ref()
+        .and_then(FlowTestExt::issued)
+        .ok_or("fresh request")?;
+    assert_eq!(request.display.risk, RiskLevel::High);
+    assert!(
+        matches!(&request.payload, SigningPayload::EvmCancelExternal(tx) if tx.nonce == 819 && tx.to == key.account)
     );
     Ok(())
 }

@@ -1022,6 +1022,66 @@ fn confirmation_waits_for_replacement_absent_from_core() -> TestResult {
 }
 
 #[test]
+fn optional_spend_history_failure_keeps_verified_balance() -> TestResult {
+    for status in [429, 500, 404] {
+        let (raw, id) = prev_tx(&[(ours(BtcChain::Receive, 0)?.script_pubkey(), 50_000)], 8)?;
+        let rig = Rig::new(BtcIndexer::Esplora, move |call| {
+            if call.path().ends_with("/txs") {
+                Reply::status(status)
+            } else if call.path().ends_with("/utxo") {
+                Reply::json(&format!("[{}]", utxo_entry(&id, 0, 50_000, Some(TIP - 1))))
+            } else if call.path() == format!("/address/{ADDRESS_0_0}") {
+                Reply::json(&address_json(ADDRESS_0_0, [2, 1, 2], [0, 1, 1]))
+            } else if call.method == "getrawtransaction" {
+                Reply::Result(format!("\"{}\"", yw_core::hex::encode(&raw)))
+            } else {
+                healthy(call)
+            }
+        });
+        let client = BtcClient::new(rig.env(), &rig.endpoint);
+        let result = refresh(&client, &mut new_session(), &refresh_job(1, 0))?;
+        assert_eq!(result.verified.len(), 1);
+        assert_eq!(result.verified[0].value.get(), 50_000);
+        assert!(result.spends_unavailable && result.pending_spends.is_empty());
+        assert_eq!(rig.pace.in_cooldown(client.now_ms()), status == 429);
+        assert!(
+            rig.fake
+                .calls()
+                .last()
+                .ok_or("history")?
+                .path()
+                .ends_with("/txs")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn incoming_only_deposits_never_fetch_spend_history() -> TestResult {
+    for indexer in [BtcIndexer::Esplora, BtcIndexer::BbRpc] {
+        let rig = Rig::new(indexer, |call| {
+            if call.method == "bb_getAddress" {
+                Reply::Result(format!(
+                    r#"{{"address":"{ADDRESS_0_0}","balance":"0","unconfirmedBalance":"1500","unconfirmedTxs":1,"txs":0}}"#
+                ))
+            } else if call.path() == format!("/address/{ADDRESS_0_0}") {
+                Reply::json(&address_json(ADDRESS_0_0, [0; 3], [1, 0, 1]))
+            } else {
+                healthy(call)
+            }
+        });
+        let client = BtcClient::new(rig.env(), &rig.endpoint);
+        let result = refresh(&client, &mut new_session(), &refresh_job(1, 0))?;
+        assert!(result.addresses[0].pending_incoming);
+        assert!(!result.spends_unavailable);
+        assert!(!rig.fake.calls().iter().any(
+            |call| call.path().ends_with("/txs") || call.params.contains(r#""details":"txs""#)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn indexer_429_backoff() -> TestResult {
     // 429 × 3 then 200: success after 2 s, 4 s, 8 s.
     let limited = AtomicU32::new(0);

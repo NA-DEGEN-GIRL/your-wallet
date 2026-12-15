@@ -1335,18 +1335,15 @@ impl Wallet {
             .as_ref()
             .map(super::approval_flow::ApprovalFlow::item)
         {
-            self.evm.external = match &result.outcome {
-                PrepareOutcome::Failed(failure) => {
-                    failure
-                        .external_nonce
-                        .map(|nonce| yw_core::journal::evm::GroupKey {
-                            chain_id: item.chain_id,
-                            account: item.account,
-                            nonce,
-                        })
-                }
-                PrepareOutcome::Ready(_) => None,
-            };
+            // 2026-12-16: a prepare used to forget every other account's E06.
+            let key = (item.chain_id, item.account);
+            self.evm.external.remove(&key);
+            if item.chain_id == self.settings.evm_chain_id
+                && let PrepareOutcome::Failed(failure) = &result.outcome
+                && let Some(nonce) = failure.external_nonce
+            {
+                self.evm.external.insert(key, nonce);
+            }
         }
         match result.outcome {
             PrepareOutcome::Failed(failure) => {

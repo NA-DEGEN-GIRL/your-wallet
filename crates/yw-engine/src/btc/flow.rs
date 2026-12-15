@@ -397,6 +397,8 @@ pub struct RefreshResult {
     pub addresses: Vec<AddressState>,
     /// Unconfirmed spends hinted by the indexer, untrusted until review.
     pub pending_spends: Vec<Txid>,
+    /// A partial result can exclude change, but cannot offer cancellation.
+    pub spends_unavailable: bool,
     /// The full current candidate list (verified entries absent from it may be dropped by the
     /// caller, except outpoints of in-flight journal entries and of `skipped` addresses).
     pub candidates: Vec<Candidate>,
@@ -604,7 +606,7 @@ pub fn refresh(
     let net = session.network();
     let inflight: HashSet<(BtcChain, u32)> = job.inflight_change.iter().copied().collect();
     let mut addresses = Vec::new();
-    let mut pending_spends = Vec::new();
+    let mut spend_checks = Vec::new();
     let mut paid: Vec<(BtcChain, u32, BtcAddress)> = Vec::new();
     for (chain, count) in [
         (BtcChain::Receive, job.receive_count),
@@ -617,7 +619,7 @@ pub fn refresh(
             // 2026-12-16: ask only already watched addresses with a pending
             // spend hint. Never use an indexer's amounts to plan a replacement.
             if summary.check_spends {
-                collect_spends(client, session, &address, &mut pending_spends)?;
+                spend_checks.push(address.clone());
             }
             let excluded = inflight.contains(&(chain, index));
             addresses.push(AddressState {
@@ -648,12 +650,7 @@ pub fn refresh(
             let Some(height) = utxo.height else {
                 continue;
             };
-            // Even a contradictory "confirmed" UTXO response must not admit
-            // change of a spend still reported pending by address history.
-            if !pending_spends.contains(&utxo.outpoint.txid)
-                && conf(height, status.tip_height) >= 1
-                && seen.insert(utxo.outpoint)
-            {
+            if conf(height, status.tip_height) >= 1 && seen.insert(utxo.outpoint) {
                 candidates.push(Candidate {
                     outpoint: utxo.outpoint,
                     chain: *chain,
@@ -665,11 +662,22 @@ pub fn refresh(
             }
         }
     }
-    let candidates = core_check(client, job, status.tip_height, candidates)?;
-    let (verified, failed) = verify_candidates(client, session, job, &candidates)?;
+    let mut candidates = core_check(client, job, status.tip_height, candidates)?;
+    let (mut verified, mut failed) = verify_candidates(client, session, job, &candidates)?;
+    // 2026-12-16: optional history used to abort the balance on a 429. Run it
+    // last so a cooldown can stop all further calls without losing the balance.
+    let mut pending_spends = Vec::new();
+    let spends_unavailable = spend_checks
+        .iter()
+        .any(|address| collect_spends(client, session, address, &mut pending_spends).is_err());
+    // Even a partial history beats contradictory "confirmed" change in a UTXO list.
+    candidates.retain(|u| !pending_spends.contains(&u.outpoint.txid));
+    verified.retain(|u| !pending_spends.contains(&u.outpoint.txid));
+    failed.retain(|u| !pending_spends.contains(&u.outpoint.txid));
     Ok(RefreshResult {
         chain: status,
         pending_spends,
+        spends_unavailable,
         mempool,
         addresses,
         candidates,
@@ -896,25 +904,23 @@ fn collect_spends(
     address: &BtcAddress,
     out: &mut Vec<Txid>,
 ) -> Result<(), BtcError> {
-    match address_request(client, session, &BtcIndexerReq::AddressTxs(address.clone())) {
-        Ok(BtcIndexerResp::AddressTxs(txs)) => {
-            for tx in txs {
-                if tx.confirmed.is_none()
-                    && tx.inputs.iter().any(|(from, _)| {
-                        from.as_ref()
-                            .is_some_and(|a| a.eq_ignore_ascii_case(address.as_str()))
-                    })
-                    && let Ok(id) = Txid::from_display_hex(&tx.txid)
-                    && out.len() < 100
-                    && !out.contains(&id)
-                {
-                    out.push(id);
-                }
-            }
+    let BtcIndexerResp::AddressTxs(txs) =
+        address_request(client, session, &BtcIndexerReq::AddressTxs(address.clone()))?
+    else {
+        return Err(BtcError::Indexer(IndexerError::Malformed));
+    };
+    for tx in txs {
+        if tx.confirmed.is_none()
+            && tx.inputs.iter().any(|(from, _)| {
+                from.as_ref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(address.as_str()))
+            })
+            && let Ok(id) = Txid::from_display_hex(&tx.txid)
+            && out.len() < 100
+            && !out.contains(&id)
+        {
+            out.push(id);
         }
-        Err(error @ BtcError::Indexer(IndexerError::RateLimited)) => return Err(error),
-        // Optional history may be unsupported. Keep ordinary balance refresh working.
-        _ => {}
     }
     Ok(())
 }

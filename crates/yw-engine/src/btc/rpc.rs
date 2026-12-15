@@ -445,12 +445,40 @@ pub enum MempoolEntry {
 ///
 /// [`RpcFailure`].
 pub fn get_mempool_entry(client: &BtcClient<'_>, txid: &Txid) -> Result<MempoolEntry, RpcFailure> {
-    let params = Value::Array(vec![json_str(&txid.to_display_hex())]);
-    match client.core_call("getmempoolentry", &params, CAP_GETMEMPOOLENTRY, Some(*txid)) {
+    match mempool_object(client, txid) {
         Ok(Value::Object(_)) => Ok(MempoolEntry::InMempool),
         Ok(_) => Err(RpcFailure::Malformed),
         Err(RpcFailure::Rpc(RPC_INVALID_ADDRESS_OR_KEY)) => Ok(MempoolEntry::Absent),
         Err(RpcFailure::Rpc(RPC_METHOD_NOT_FOUND)) => Ok(MempoolEntry::Unsupported),
         Err(failure) => Err(failure),
     }
+}
+
+fn mempool_object(client: &BtcClient<'_>, txid: &Txid) -> Result<Value, RpcFailure> {
+    let params = Value::Array(vec![json_str(&txid.to_display_hex())]);
+    client.core_call("getmempoolentry", &params, CAP_GETMEMPOOLENTRY, Some(*txid))
+}
+
+/// 2026-12-16: presence alone was sufficient for tracking, but cannot authenticate
+/// the witness used in replacement calculations. Core counts the transaction itself.
+pub(super) fn cancel_entry(
+    client: &BtcClient<'_>,
+    txid: &Txid,
+) -> Result<([u8; 32], Option<u32>), RpcFailure> {
+    let value = mempool_object(client, txid)?;
+    let object = object_of(&value)?;
+    let witness = object
+        .get("wtxid")
+        .and_then(Value::as_str)
+        .and_then(|s| Txid::from_display_hex(s).ok())
+        .ok_or(RpcFailure::Malformed)?;
+    let descendants = object
+        .get("descendantcount")
+        .map(|count| {
+            u32_of(Some(count))?
+                .checked_sub(1)
+                .ok_or(RpcFailure::Malformed)
+        })
+        .transpose()?;
+    Ok((witness.to_bytes(), descendants))
 }

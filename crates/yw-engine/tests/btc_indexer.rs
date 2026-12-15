@@ -392,7 +392,7 @@ fn indexer_amount_strings() -> TestResult {
         Ok(BtcIndexerResp::Address(AddrSummary {
             tx_count: 120,
             confirmed_unspent: true,
-            check_spends: true,
+            check_spends: false,
             unconfirmed_incoming: true
         }))
     );

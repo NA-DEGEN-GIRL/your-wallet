@@ -226,3 +226,53 @@ fn fee_presses_match_the_drawn_radio_order() {
         }
     }
 }
+
+#[test]
+fn cancel_press_requires_the_txid_in_the_last_rendered_model() {
+    use yw_core::btc::{Discovery, Txid};
+    use yw_engine::cmd::Cmd;
+    let dir = temp_dir("btc-rendered-cancel");
+    let mut settings = Settings::default();
+    settings.bitcoin.enabled = true;
+    settings.bitcoin.network = BtcNet::Testnet4;
+    let mut btc = BtcMeta::new(
+        BtcNetwork::Testnet4,
+        yw_core::bip32::AccountXpub {
+            pubkey: yw_core::hex::decode_array::<33>(
+                "03b88e0fbe3f646337ed93bc0c0f3b843fcf7d2589e5ec884754e6402027a890b4",
+            )
+            .unwrap(),
+            chain_code: [7; 32],
+        },
+    );
+    let mut discovery = Discovery::full();
+    while !discovery.is_done() {
+        discovery.observe(0);
+    }
+    discovery.apply(&mut btc).unwrap();
+    let mut meta = Meta {
+        btc: Some(Box::new(btc)),
+        ..Meta::default()
+    };
+    meta.prefs.tab = yw_engine::meta::Tab::Btc;
+    let (mut app, _rpc) = app(&dir, settings, meta);
+    testnet_url(&mut app);
+    let first = Txid::from_bytes([1; 32]);
+    let second = Txid::from_bytes([2; 32]);
+    app.btc.pending_spends = vec![first, second];
+    let draw = |app: &mut App, expected: Txid| {
+        let items = app.wallet.screen(&app.facts());
+        assert!(items.iter().any(|item| matches!(item, yw_engine::screen::model::Item::Mono(id) if *id == expected.to_display_hex())));
+        app.wallet.on_cmd(Cmd::Rendered { focus: None });
+    };
+    draw(&mut app, first);
+    app.btc.pending_spends.reverse();
+    assert!(app.on_btc_command(ids::CANCEL_EXTERNAL));
+    assert_eq!(app.btc.bump.target, None);
+    draw(&mut app, second);
+    assert!(app.on_btc_command(ids::CANCEL_EXTERNAL));
+    assert_eq!(app.btc.bump.target, Some(second));
+    app.btc.pending_spends.reverse();
+    app.btc_call(|btc, ctx| btc.review_bump(ctx, [0; 32]));
+    assert!(app.btc.bump.preparing.is_none());
+}

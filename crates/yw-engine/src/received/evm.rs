@@ -77,7 +77,8 @@ pub enum LogsError {
     Failed(RpcFailure),
 }
 
-/// Classifies a failed `eth_getLogs` (the remote `error.message` is never read).
+/// Classifies a failed `eth_getLogs` without reading `error.message`. The fixed
+/// fee category (2026-12-16, spec/05 §5) is limited to `eth_sendRawTransaction`.
 #[must_use]
 pub const fn logs_error(failure: RpcFailure, over_limit: bool) -> LogsError {
     if over_limit {

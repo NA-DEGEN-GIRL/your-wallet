@@ -114,6 +114,7 @@ yw_core::texts! {
     TO_OWN(1) = "→ 내 계정: {0}" / "→ My account: {0}";
     ROW_AMOUNT_TO(2) = "받는 금액 {0} · 받는 주소{1}" / "Amount {0} · Recipient{1}";
     ROW_TO(1) = "받는 주소{0}" / "Recipient{0}";
+    CANCEL_UNAVAILABLE = "지출 내역을 확인하지 못해 다른 곳에서 보낸 거래를 지금은 취소할 수 없습니다. 나중에 새로고침하세요." / "Cancellation is unavailable because spend history could not be checked. Refresh later.";
     CANCEL_EXTERNAL = "다른 곳에서 보낸 대기 거래 취소" / "Cancel pending transaction sent elsewhere";
     CANCEL_HELP = "입력을 모두 확인한 뒤 수수료를 빼고 이 계정으로 돌려보냅니다. 취소는 보장되지 않습니다." / "After verifying every input, return the coins to this account minus the fee. Cancellation is not guaranteed.";
     NEXT_EXTERNAL = "다음 대기 거래" / "Next pending transaction";

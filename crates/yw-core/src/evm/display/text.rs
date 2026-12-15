@@ -41,6 +41,7 @@ crate::texts! {
     UNINTERPRETED_LABEL(1) = "해석되지 않은 컨트랙트 호출 ({0})" / "Uninterpreted contract call ({0})";
     UNINTERPRETED = "해석되지 않은 컨트랙트 호출" / "Uninterpreted contract call";
     EXTERNAL_TITLE(1) = "다른 곳에서 보낸 대기 거래 취소 (nonce {0})" / "Cancel a pending transaction sent elsewhere (nonce {0})";
+    EXTERNAL_RETRY(1) = "노드에 대기 거래가 없습니다. 이미 전송한 취소 거래와 같은 nonce {0}으로 수수료를 올려 다시 시도합니다. 교체할 거래가 없어도 수수료가 들 수 있습니다." / "The node reports no pending transactions. Retrying the broadcast cancellation at nonce {0} with higher fees may cost a fee even if there is nothing left to replace.";
     EXTERNAL_COUNT(2) = "노드가 보고한 대기 nonce {0}개 중 가장 낮은 {1}만 교체합니다." / "Of {0} pending nonces reported by the node, only the lowest ({1}) is replaced.";
     CANCEL_TITLE(1) = "거래 취소 (nonce {0})" / "Cancel transaction (nonce {0})";
     SIWE_TITLE = "로그인 요청 (SIWE)" / "Sign-in request (SIWE)";
