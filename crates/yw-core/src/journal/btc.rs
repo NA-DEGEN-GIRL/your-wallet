@@ -1643,7 +1643,16 @@ pub fn in_flight_replacements(
 /// [`PlanError::InFlight`], [`PlanError::NotBumpable`], [`PlanError::InputInFlight`].
 pub fn check_plan_allowed(records: &[BtcRecord], plan: &SendPlan) -> Result<(), PlanError> {
     let network = plan.network();
-    let Some(replaces) = plan.replaces() else {
+    // 2026-12-16: an external replacement has no local ancestor. Apply all
+    // new-send exclusions and reject a target that has become local.
+    if plan.external().is_some()
+        && records
+            .iter()
+            .any(|r| r.network == network && Some(r.txid) == plan.replaces())
+    {
+        return Err(PlanError::NotBumpable);
+    }
+    let Some(replaces) = plan.replaces().filter(|_| plan.external().is_none()) else {
         check_can_send(records, network)?;
         let used = in_flight_outpoints(records, network);
         if plan
@@ -1686,7 +1695,7 @@ pub fn check_abandoned_conflicts(
     plan: &SendPlan,
     now_unix: u64,
 ) -> Result<(), PlanError> {
-    if plan.replaces().is_some() {
+    if plan.replaces().is_some() && plan.external().is_none() {
         return Ok(());
     }
     let spent: Vec<OutPoint> = plan.inputs().iter().map(|input| input.outpoint).collect();

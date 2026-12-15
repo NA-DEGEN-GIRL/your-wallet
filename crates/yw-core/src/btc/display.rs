@@ -291,9 +291,18 @@ pub fn plan_warnings(lang: Lang, plan: &SendPlan, facts: &BtcSendFacts) -> Vec<W
         }
         super::ScriptKind::P2wpkh(_) | super::ScriptKind::P2tr(_) => {}
     }
-    out.into_iter()
+    let mut warnings: Vec<_> = out
+        .into_iter()
         .map(|warning| warning.warning(lang))
-        .collect()
+        .collect();
+    if plan.external().is_some() {
+        warnings.push(Warning {
+            rule: super::policy::B09,
+            level: crate::approval::RiskLevel::High,
+            text: text::CANCEL_BACK.get(lang).to_owned(),
+        });
+    }
+    warnings
 }
 
 /// `fee / amount` as a percentage with 2 decimals, rounded half up.
@@ -343,14 +352,27 @@ fn inputs_text(lang: Lang, plan: &SendPlan, facts: &BtcSendFacts) -> String {
         || text::CONFIRMATIONS_UNKNOWN.get(lang).to_owned(),
         |count| text::CONFIRMATIONS.fill(lang, [&count.to_string()]),
     );
-    text::INPUTS.fill(
+    let mut summary = text::INPUTS.fill(
         lang,
         [
             &plan.inputs().len().to_string(),
             &format_btc_and_sats(total),
             &confirmations,
         ],
-    )
+    );
+    if plan.external().is_some() {
+        use core::fmt::Write;
+        for input in plan.inputs() {
+            let _ = write!(
+                summary,
+                "\n{}:{} · {} sats",
+                input.outpoint.txid,
+                input.outpoint.vout,
+                input.value.get()
+            );
+        }
+    }
+    summary
 }
 
 fn fee_text(lang: Lang, plan: &SendPlan) -> String {
@@ -392,7 +414,19 @@ fn balance_text(lang: Lang, plan: &SendPlan, facts: &BtcSendFacts) -> String {
 fn replaces_text(lang: Lang, plan: &SendPlan) -> Option<String> {
     let bump = plan.bump()?;
     let delta = plan.fee().checked_sub(bump.old_fee).unwrap_or(Sats::ZERO);
-    let recipient = if plan.recipient_decreased() {
+    let recipient = if let Some(external) = plan.external() {
+        let old = FeeRate::from_sat_per_kvb(rate_kvb(bump.old_fee, external.vsize)?).to_string();
+        let policy = if external.signals_rbf {
+            text::CANCEL_RBF
+        } else {
+            text::CANCEL_NO_RBF
+        };
+        format!(
+            "{}\n{}",
+            text::CANCEL_RATE.fill(lang, [&old, &external.vsize.to_string()]),
+            policy.get(lang)
+        )
+    } else if plan.recipient_decreased() {
         text::REPLACES_DECREASED.fill(
             lang,
             [
@@ -480,6 +514,7 @@ pub fn build_btc_request(
         .checked_add(plan.fee())
         .ok_or(DisplayError::InvalidText)?;
     let kind = plan.recipient();
+    let external = plan.external().is_some();
     let mut fields = vec![
         DisplayField::new(FieldKey::ORIGIN, "", crate::approval::APP_ORIGIN.get(lang))?,
         DisplayField::new(FieldKey::NETWORK, "", text::network_banner(lang, network))?,
@@ -490,8 +525,20 @@ pub fn build_btc_request(
         DisplayField::new(FieldKey::BTC_CHANGE, "", change_text(lang, plan))?,
         DisplayField::new(FieldKey::BTC_INPUTS, "", inputs_text(lang, plan, facts))?,
         DisplayField::new(FieldKey::BTC_FEE, "", fee_text(lang, plan))?,
-        DisplayField::new(FieldKey::BTC_TOTAL, "", format_btc_and_sats(total))?,
-        DisplayField::new(FieldKey::BTC_BALANCE, "", balance_text(lang, plan, facts))?,
+        DisplayField::new(
+            FieldKey::BTC_TOTAL,
+            "",
+            format_btc_and_sats(if external { plan.fee() } else { total }),
+        )?,
+        DisplayField::new(
+            FieldKey::BTC_BALANCE,
+            "",
+            if external {
+                text::CANCEL_BALANCE.get(lang).to_owned()
+            } else {
+                balance_text(lang, plan, facts)
+            },
+        )?,
     ];
     if let Some(value) = replaces_text(lang, plan) {
         fields.push(DisplayField::new(FieldKey::BTC_REPLACES, "", value)?);
@@ -503,7 +550,11 @@ pub fn build_btc_request(
     )?);
     let display = ApprovalDisplay::new(
         lang,
-        btc_title(lang, network, plan.bump().is_some(), plan.amount()),
+        if external {
+            text::CANCEL_TITLE.fill(lang, [text::network_name(lang, network)])
+        } else {
+            btc_title(lang, network, plan.bump().is_some(), plan.amount())
+        },
         fields,
         plan_warnings(lang, plan, facts),
     )?;
@@ -517,7 +568,11 @@ pub fn build_btc_request(
         account: AccountRef::Bitcoin(account.identity()),
         signer: Signer::FromPayload,
         kind: plan.kind(),
-        payload: SigningPayload::Btc(btc_payload(plan)),
+        payload: if external {
+            SigningPayload::BtcCancelExternal(btc_payload(plan))
+        } else {
+            SigningPayload::Btc(btc_payload(plan))
+        },
         display,
         simulation: SimulationBinding::NotApplicable,
     })

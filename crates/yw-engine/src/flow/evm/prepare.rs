@@ -73,6 +73,11 @@ pub enum ReplaceMode {
     SpeedUp,
     /// Cancel.
     Cancel,
+    /// App-only. Re-read both counts and never switch the targeted nonce.
+    External {
+        /// Lowest pending nonce observed at E06.
+        nonce: u64,
+    },
 }
 
 /// The nonce group to replace.
@@ -139,6 +144,8 @@ pub struct TxContext {
     pub pre_warnings: Vec<Warning>,
     /// Blocking warnings of steps 5–7 (caps, E11): kept so a re-simulation never drops them.
     pub blocking: Vec<Warning>,
+    /// Snapshot retained for resimulation of an external cancellation.
+    pub external_count: Option<u64>,
     /// Replaced candidate hash and its maximum fee.
     pub replaced: Option<([u8; 32], Option<U256>)>,
     /// Chain with the verified genesis.
@@ -175,6 +182,8 @@ pub struct PrepareFailure {
     /// The dApp's `nonce` differs from the wallet's (spec/03 §3.2): answered -32602 without
     /// showing the failure.
     pub invalid_params: bool,
+    /// Only an app send blocked by pending > latest advertises this action.
+    pub external_nonce: Option<u64>,
 }
 
 impl PrepareFailure {
@@ -187,6 +196,7 @@ impl PrepareFailure {
                 ErrorCode::Rpc001 | ErrorCode::Rpc002 | ErrorCode::Rpc004
             ),
             invalid_params: false,
+            external_nonce: None,
         }
     }
 
@@ -331,6 +341,7 @@ yw_core::texts! {
     NO_ENDPOINT = "RPC 주소 없음 — 설정 → 네트워크(RPC)에서 이 네트워크의 RPC 주소를 넣으세요"
         / "No RPC address — enter this network's RPC address in Settings → Network (RPC)";
     FEE_OVERFLOW = "수수료 계산이 범위를 넘었습니다" / "The fee calculation is out of range";
+    EXTERNAL_GONE = "대기 거래를 다시 확인할 수 없거나 취소 시도 한도에 도달했습니다." / "The pending transaction could not be verified again or the cancellation attempt limit was reached.";
     DAPP_NONCE = "dApp이 지정한 nonce가 지갑의 nonce와 다릅니다" / "The nonce set by the dApp differs from the wallet's nonce";
     REPLACED_DONE(1) = "대체할 거래가 이미 처리되었습니다 (nonce {0})" / "The transaction to replace was already processed (nonce {0})";
     REPLACE_LIMIT(2) = "같은 nonce의 대체 거래는 최대 {0} 번입니다 (nonce {1})" / "At most {0} replacements per nonce (nonce {1})";
@@ -626,6 +637,7 @@ struct Built {
     kind: ApprovalKind,
     pre_warnings: Vec<Warning>,
     blocking: Vec<Warning>,
+    external_count: Option<u64>,
     replaced: Option<([u8; 32], Option<U256>)>,
     l1: L1Lookup,
 }
@@ -637,9 +649,20 @@ fn build_new(
     job: &PrepareJob,
     chain: &ChainInfo,
     nonce: u64,
+    external: Option<(u64, Vec<Eip1559Tx>)>,
 ) -> Result<Built, PrepareFailure> {
     let lang = job.lang;
     let fees = fresh_fees(lang, client, url, chain)?;
+    let (fees, role, kind, external_count) = if let Some((count, previous)) = external {
+        (
+            yw_core::evm::fee::external_fees(fees, &previous).map_err(|_| fee_overflow(lang))?,
+            Role::ExternalCancel,
+            ApprovalKind::EvmCancel,
+            Some(count),
+        )
+    } else {
+        (fees, Role::Original, ApprovalKind::EvmTransaction, None)
+    };
     let provisional = Eip1559Tx {
         chain_id: chain.chain_id,
         nonce,
@@ -677,8 +700,9 @@ fn build_new(
     }
     Ok(Built {
         tx,
-        role: Role::Original,
-        kind: ApprovalKind::EvmTransaction,
+        role,
+        kind,
+        external_count,
         pre_warnings: pre,
         blocking,
         replaced: None,
@@ -703,8 +727,18 @@ fn build_replacement(
     let overflow = |_| fee_overflow(lang);
     let mut pre = Vec::new();
     let mut blocking = Vec::new();
-    let tx = match mode {
-        ReplaceMode::SpeedUp => speed_up_tx(&old, &fees).map_err(overflow)?,
+    let (tx, role, kind) = match mode {
+        ReplaceMode::External { .. } => {
+            return Err(PrepareFailure::new(
+                journal_full_warning(lang),
+                ErrorCode::App009,
+            ));
+        }
+        ReplaceMode::SpeedUp => (
+            speed_up_tx(&old, &fees).map_err(overflow)?,
+            Role::SpeedUp,
+            ApprovalKind::EvmSpeedUp,
+        ),
         ReplaceMode::Cancel => {
             let probe = Eip1559Tx {
                 to: job.account,
@@ -729,7 +763,11 @@ fn build_replacement(
                     pre.push(warning);
                 }
             }
-            cancel_tx(&old, &job.account, plan.gas_limit, &fees).map_err(overflow)?
+            (
+                cancel_tx(&old, &job.account, plan.gas_limit, &fees).map_err(overflow)?,
+                Role::Cancel,
+                ApprovalKind::EvmCancel,
+            )
         }
     };
     let l1 = l1_fee_lookup(client, url, chain, &tx);
@@ -744,16 +782,13 @@ fn build_replacement(
     ) {
         blocking.push(violation.warning(lang, chain));
     }
-    let (role, kind) = match mode {
-        ReplaceMode::SpeedUp => (Role::SpeedUp, ApprovalKind::EvmSpeedUp),
-        ReplaceMode::Cancel => (Role::Cancel, ApprovalKind::EvmCancel),
-    };
     Ok(Built {
         tx,
         role,
         kind,
         pre_warnings: pre,
         blocking,
+        external_count: None,
         replaced: Some((
             latest.tx_hash,
             max_total_fee(old.gas_limit, &old.max_fee_per_gas),
@@ -820,13 +855,22 @@ fn reconcile_account(
     }
 }
 
+/// Three journaled attempts per nonce, including discarded attempts.
+pub const EXTERNAL_ATTEMPTS: usize = 3;
+
+enum NoncePlan {
+    New(u64),
+    Local(ReplaceMode, Box<EvmRecord>),
+    External(u64, u64, Vec<Eip1559Tx>),
+}
+
 /// Step 4 nonce: the in-flight rule for new transactions, or the replaced group's nonce.
 fn nonce_step(
     client: &RpcClient<'_>,
     url: &HttpsUrl,
     job: &PrepareJob,
     records: &[EvmRecord],
-) -> Result<(u64, Option<EvmRecord>), PrepareFailure> {
+) -> Result<NoncePlan, PrepareFailure> {
     let lang = job.lang;
     let latest = rpc::transaction_count(client, url, &job.account, "latest")
         .map_err(PrepareFailure::rpc(lang))?;
@@ -841,7 +885,16 @@ fn nonce_step(
             latest,
             pending,
         )
-        .map_err(|block| PrepareFailure::new(block.warning(lang), ErrorCode::Tx002))?;
+        .map_err(|block| {
+            let mut failure = PrepareFailure::new(block.warning(lang), ErrorCode::Tx002);
+            if block == NonceBlock::ExternalPending
+                && pending > latest
+                && job.origin == ApprovalOrigin::App
+            {
+                failure.external_nonce = Some(latest);
+            }
+            failure
+        })?;
         if job
             .intent
             .dapp_nonce
@@ -854,8 +907,14 @@ fn nonce_step(
             failure.invalid_params = true;
             return Err(failure);
         }
-        return Ok((nonce, None));
+        return Ok(NoncePlan::New(nonce));
     };
+    // 2026-12-16: before, only a local nonce group could be replaced.
+    if let ReplaceMode::External { nonce } = target.mode {
+        let pending = rpc::transaction_count(client, url, &job.account, "pending")
+            .map_err(PrepareFailure::rpc(lang))?;
+        return external_nonce(job, records, nonce, latest, pending);
+    }
     let key = target
         .group
         .first()
@@ -888,7 +947,13 @@ fn nonce_step(
             ErrorCode::Tx002,
         ));
     }
-    Ok((key.nonce, Some(latest_record.clone())))
+    if latest_record.role == Role::ExternalCancel {
+        return Err(resolved);
+    }
+    Ok(NoncePlan::Local(
+        target.mode,
+        Box::new(latest_record.clone()),
+    ))
 }
 
 trait WithText {
@@ -900,6 +965,67 @@ impl WithText for Warning {
         self.text = text;
         self
     }
+}
+
+fn external_nonce(
+    job: &PrepareJob,
+    records: &[EvmRecord],
+    nonce: u64,
+    latest: u64,
+    pending: u64,
+) -> Result<NoncePlan, PrepareFailure> {
+    let chain = job.chain.info.chain_id;
+    let unavailable = || {
+        PrepareFailure::new(
+            NonceBlock::ExternalPending
+                .warning(job.lang)
+                .with_text(EXTERNAL_GONE.get(job.lang).to_owned()),
+            ErrorCode::Tx002,
+        )
+    };
+    if job.origin != ApprovalOrigin::App
+        || records
+            .iter()
+            .filter(|r| r.chain_id == chain && r.account == job.account && r.nonce == nonce)
+            .count()
+            >= MAX_CANDIDATES
+        || latest != nonce
+        || pending <= latest
+        || job.intent.to != job.account
+        || !job.intent.value.is_zero()
+        || !job.intent.data.is_empty()
+        || !job.intent.access_list.is_empty()
+        || job.intent.dapp_gas.is_some()
+        || job.intent.dapp_nonce.is_some()
+        || settled_nonce(records, chain, &job.account).is_some_and(|n| latest <= n)
+    {
+        return Err(unavailable());
+    }
+    let mut previous = Vec::new();
+    for record in records
+        .iter()
+        .filter(|r| r.chain_id == chain && r.account == job.account)
+    {
+        if !record.is_terminal()
+            && (record.nonce != nonce
+                || record.role != Role::ExternalCancel
+                || record.state != yw_core::journal::evm::TxState::Signed
+                || !record.has_flag(yw_core::journal::evm::FLAG_MANUAL_RESEND))
+        {
+            return Err(unavailable());
+        }
+        if record.nonce == nonce && record.role == Role::ExternalCancel {
+            if previous.len() >= EXTERNAL_ATTEMPTS.saturating_sub(1) {
+                return Err(unavailable());
+            }
+            previous.push(record.tx().ok_or_else(unavailable)?);
+        }
+    }
+    Ok(NoncePlan::External(
+        nonce,
+        pending.saturating_sub(latest),
+        previous,
+    ))
 }
 
 fn finish(
@@ -936,6 +1062,12 @@ fn finish(
         (Ok(draft), Some((hash, old))) => add_replacement(draft, chain, &hash, old),
         (draft, _) => draft,
     };
+    let draft = match built.external_count {
+        Some(count) => {
+            draft.and_then(|draft| yw_core::evm::display::external_cancel(draft, chain, count))
+        }
+        None => draft,
+    };
     let Ok(draft) = draft else {
         return PrepareOutcome::Failed(PrepareFailure::new(
             warning(job.lang, E35, Some(&ErrorCode::Ui001.text_in(job.lang))),
@@ -960,6 +1092,7 @@ fn finish(
             facts,
             pre_warnings: built.pre_warnings,
             blocking: built.blocking,
+            external_count: built.external_count,
             replaced: built.replaced,
             chain: chain.clone(),
         },
@@ -1062,7 +1195,7 @@ pub fn prepare_gated(
         return fail(result, PrepareFailure::chain_mismatch(lang, kind));
     }
     let records = reconciled.records;
-    let (nonce, latest) = match nonce_step(&client, url, job, &records) {
+    let nonce_plan = match nonce_step(&client, url, job, &records) {
         Ok(found) => found,
         Err(failure) => return fail(result, failure),
     };
@@ -1076,11 +1209,14 @@ pub fn prepare_gated(
         return fail(result, PrepareFailure::e35(lang, ErrorCode::Rpc002));
     }
     // Steps 5–7: fees, gas, transaction.
-    let built = match (&job.replace, latest) {
-        (Some(target), Some(latest)) => {
-            build_replacement(&client, url, job, &chain, target.mode, &latest)
+    let built = match nonce_plan {
+        NoncePlan::Local(mode, latest) => {
+            build_replacement(&client, url, job, &chain, mode, &latest)
         }
-        _ => build_new(&client, url, job, &chain, nonce),
+        NoncePlan::New(nonce) => build_new(&client, url, job, &chain, nonce, None),
+        NoncePlan::External(nonce, count, previous) => {
+            build_new(&client, url, job, &chain, nonce, Some((count, previous)))
+        }
     };
     let mut built = match built {
         Ok(built) => built,
@@ -1307,6 +1443,7 @@ fn rebuild(
         kind: context.kind,
         pre_warnings: context.pre_warnings,
         blocking: context.blocking,
+        external_count: context.external_count,
         replaced: context.replaced,
         l1: context
             .facts

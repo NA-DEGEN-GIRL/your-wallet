@@ -322,6 +322,22 @@ impl Screen<'_> {
         Some(line)
     }
 
+    fn external_button(&self, items: &mut Vec<Item>) {
+        if let Some(key) = self.external_target() {
+            let label = if self.evm.records().iter().any(|record| {
+                record.key() == key && record.role == yw_core::journal::evm::Role::ExternalCancel
+            }) {
+                text::RETRY_EXTERNAL
+            } else {
+                text::CANCEL_EXTERNAL
+            };
+            items.push(Item::Row(vec![Ctl::button(
+                EvmPress::CancelExternal,
+                label.get(self.settings.language),
+            )]));
+        }
+    }
+
     /// Tokens and activity sections of S10.
     #[expect(
         clippy::too_many_lines,
@@ -330,6 +346,7 @@ impl Screen<'_> {
     pub fn evm_main_sections(&self, items: &mut Vec<Item>) {
         let chain_id = self.settings.evm_chain_id;
         let lang = self.settings.language;
+        self.external_button(items);
         self.evm_token_card(items, chain_id);
         self.hc_card(items);
         items.push(Item::CardStart(None));
@@ -412,16 +429,22 @@ impl Screen<'_> {
                 ),
             );
             let mut buttons = Vec::new();
-            if row.open.is_some() {
-                // Replace-by-fee has one name on every chain (Bitcoin's `수수료 올리기`).
-                buttons.push(Ctl::button(
-                    act(EvmActivityAction::SpeedUp),
-                    text::SPEED_UP.get(lang),
-                ));
-                buttons.push(Ctl::button(
-                    act(EvmActivityAction::Cancel),
-                    text::CANCEL_TX.get(lang),
-                ));
+            if let Some(key) = row.open {
+                if !self.evm.records().iter().any(|r| {
+                    r.key() == key
+                        && !r.is_terminal()
+                        && r.role == yw_core::journal::evm::Role::ExternalCancel
+                }) {
+                    // Replace-by-fee has one name on every chain (Bitcoin's `수수료 올리기`).
+                    buttons.push(Ctl::button(
+                        act(EvmActivityAction::SpeedUp),
+                        text::SPEED_UP.get(lang),
+                    ));
+                    buttons.push(Ctl::button(
+                        act(EvmActivityAction::Cancel),
+                        text::CANCEL_TX.get(lang),
+                    ));
+                }
                 if row.manual {
                     buttons.push(Ctl::button(
                         act(EvmActivityAction::Resend),
@@ -684,6 +707,7 @@ impl Screen<'_> {
             self.other_device_id(crate::meta::Tab::Evm).as_deref(),
             items,
         );
+        self.external_button(items);
         let form = &self.evm.send;
         if let Some(record) = self.send_in_flight() {
             items.push(Item::Banner(

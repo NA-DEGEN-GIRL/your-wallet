@@ -19,6 +19,8 @@ yw_core::texts! {
     SENT_NONE = "아직 보낸 거래가 없습니다." / "No transactions sent yet.";
     /// Replace-by-fee has one name on every chain (Bitcoin's `수수료 올리기`).
     SPEED_UP = "수수료 올리기" / "Speed up";
+    CANCEL_EXTERNAL = "다른 곳에서 보낸 대기 거래 취소" / "Cancel pending transaction sent elsewhere";
+    RETRY_EXTERNAL = "더 높은 수수료로 취소 재검토" / "Review cancellation at a higher fee";
     CANCEL_TX = "취소" / "Cancel";
     RESEND = "재전송" / "Rebroadcast";
     DISCARD = "폐기" / "Discard";

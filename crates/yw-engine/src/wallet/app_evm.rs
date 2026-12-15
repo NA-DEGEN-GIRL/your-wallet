@@ -128,7 +128,7 @@ pub mod text {
         REC_HASH_MISMATCH = "RPC가 다른 거래 해시를 반환했습니다 (재전송·폐기)"
             / "The RPC returned a different transaction hash (rebroadcast/discard)";
         /// 2026-11-23 (S4d E0b): was `ui::screens_evm::text` (the wallet's activity rows use it).
-        REC_NONCE_USED = "다른 거래가 이 nonce를 사용" / "Another transaction used this nonce";
+        PRICE_LOW = "노드가 수수료 부족으로 거부했습니다. 취소 시도가 남아 있으면 더 높은 수수료를 검토할 수 있습니다." / "The node rejected the fee as too low. If attempts remain, you can review a higher fee.";
         /// 2026-11-23 (S4d E0b): was `ui::screens_evm::text` (the wallet's activity rows use it).
         REC_SEND_FAILED = "전송 실패 — 재전송하거나 폐기하세요" / "Send failed — rebroadcast or discard it";
         /// 2026-11-23 (S4d E0b): was `ui::screens_evm::text` (the wallet's activity rows use it).
@@ -419,6 +419,8 @@ pub struct EvmUi {
     pub next_balance_ms: u64,
     /// Tracking per nonce group.
     pub tracking: HashMap<GroupKey, TrackState>,
+    /// App-only E06 snapshot. A press always revalidates against the node and journal.
+    pub(crate) external: Option<GroupKey>,
     /// Last broadcast outcome per hash (activity buttons and notes).
     pub notes: HashMap<[u8; 32], BroadcastOutcome>,
     /// The no-resend flags (`manual_resend`, `rpc_hash_mismatch`) of this session's refused
@@ -531,6 +533,7 @@ impl EvmUi {
         self.tracking.clear();
         self.balances.clear();
         self.notes.clear();
+        self.external = None;
         self.slots.clear();
         self.signing.clear();
         self.sent = None;
@@ -1537,11 +1540,22 @@ impl Wallet {
     ) {
         // A manual `재전송` that could not even re-check the chain leaves a manual-only record:
         // keep offering `재전송`·`폐기` rather than "서명됨".
-        let manual_only = self
+        let candidate = self
             .evm
             .records()
             .iter()
-            .any(|record| record.tx_hash == tx_hash && record.has_flag(FLAG_MANUAL_RESEND));
+            .find(|record| record.chain_id == chain_id && record.tx_hash == tx_hash);
+        let manual_only = candidate.is_some_and(|record| record.has_flag(FLAG_MANUAL_RESEND));
+        // The higher-fee review is specific to an external cancellation.
+        let outcome = match outcome {
+            BroadcastOutcome::Underpriced
+                if !candidate
+                    .is_some_and(|r| r.role == yw_core::journal::evm::Role::ExternalCancel) =>
+            {
+                BroadcastOutcome::Rejected { known: false }
+            }
+            other => other,
+        };
         let note = match outcome {
             BroadcastOutcome::ChainUnverified if manual_only => {
                 BroadcastOutcome::Rejected { known: false }
@@ -1583,6 +1597,9 @@ impl Wallet {
                 None,
                 text::HASH_MISMATCH.get(self.settings.language).to_owned(),
             ),
+            BroadcastOutcome::Underpriced => {
+                self.banner(None, text::PRICE_LOW.get(self.settings.language).to_owned());
+            }
             BroadcastOutcome::Rejected { known: false } => {
                 let lang = self.settings.language;
                 self.banner(
@@ -1596,7 +1613,6 @@ impl Wallet {
         if let Some(transition) = transition {
             self.apply_transitions(vec![transition]);
         }
-        let _ = chain_id;
         self.schedule_tracking(false);
         self.refresh();
     }
@@ -2215,12 +2231,62 @@ impl Wallet {
 
     // ----- activity actions ---------------------------------------------------------------
 
+    pub(crate) fn external_target(&self) -> Option<GroupKey> {
+        self.evm.journal.as_ref()?;
+        let chain_id = self.settings.evm_chain_id;
+        let (account, ..) = self.selected_account()?;
+        if self.evm.journal_damaged() || self.evm.blocked(chain_id).is_some() {
+            return None;
+        }
+        let records = self.evm.records();
+        let key = if let Some(nonce) = in_flight(records, chain_id, &account) {
+            GroupKey {
+                chain_id,
+                account,
+                nonce,
+            }
+        } else {
+            self.evm
+                .external
+                .filter(|key| key.chain_id == chain_id && key.account == account)?
+        };
+        let mut attempts = 0_usize;
+        for record in records.iter().filter(|r| r.key() == key) {
+            let external = record.role == yw_core::journal::evm::Role::ExternalCancel;
+            if !record.is_terminal()
+                && (!external
+                    || record.state != TxState::Signed
+                    || !record.has_flag(FLAG_MANUAL_RESEND))
+            {
+                return None;
+            }
+            if external {
+                attempts = attempts.saturating_add(1);
+            }
+        }
+        (attempts < crate::flow::evm::prepare::EXTERNAL_ATTEMPTS).then_some(key)
+    }
+
     /// Speed-up or cancel of an open group (spec/03 §4.6). The approval's signer is the group
     /// account's own key source; an account whose key is gone gets a notice and no approval
     /// (never another key's signature).
     pub fn replace_group(&mut self, key: GroupKey, mode: ReplaceMode) {
-        let Some(group) = self.group(&key) else {
-            return;
+        let group = if let ReplaceMode::External { nonce } = mode {
+            if nonce != key.nonce || self.external_target() != Some(key) {
+                return;
+            }
+            self.group(&key).unwrap_or_default()
+        } else {
+            let Some(group) = self.group(&key) else {
+                return;
+            };
+            if group
+                .iter()
+                .any(|r| !r.is_terminal() && r.role == yw_core::journal::evm::Role::ExternalCancel)
+            {
+                return;
+            }
+            group
         };
         let Some(signer) = self.account_source(&key.account) else {
             self.notice(
@@ -3015,6 +3081,7 @@ impl Wallet {
         match record.state {
             TxState::Signed => match note {
                 Some(BroadcastOutcome::HashMismatch) => text::REC_HASH_MISMATCH,
+                Some(BroadcastOutcome::Underpriced) => text::PRICE_LOW,
                 Some(BroadcastOutcome::Rejected { known: false }) => text::REC_SEND_FAILED,
                 Some(BroadcastOutcome::Unconfirmed { .. }) | None => text::REC_CONFIRMING,
                 _ => text::REC_SIGNED,
@@ -3036,7 +3103,13 @@ impl Wallet {
                 if record.has_flag(yw_core::journal::evm::FLAG_USER_DISCARDED) {
                     text::STATUS_DROPPED.get(lang).to_owned()
                 } else {
-                    text::REC_NONCE_USED.get(lang).to_owned()
+                    if record.role == yw_core::journal::evm::Role::ExternalCancel {
+                        yw_core::journal::evm::text::ORIGINAL_WON
+                    } else {
+                        yw_core::journal::evm::text::REPLACED_ELSEWHERE
+                    }
+                    .get(lang)
+                    .to_owned()
                 }
             }
             TxState::Replaced => text::STATUS_REPLACED.get(lang).to_owned(),
@@ -3081,6 +3154,7 @@ impl Wallet {
                         self.evm.notes.get(&record.tx_hash),
                         Some(
                             BroadcastOutcome::Rejected { known: false }
+                                | BroadcastOutcome::Underpriced
                                 | BroadcastOutcome::HashMismatch
                         )
                     )

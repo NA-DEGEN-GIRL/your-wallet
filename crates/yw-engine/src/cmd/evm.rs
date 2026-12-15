@@ -33,6 +33,8 @@ pub enum EvmPress {
     SendAck(Option<bool>),
     /// `검토`.
     SendReview,
+    /// Review cancellation of the lowest outside nonce.
+    CancelExternal,
     /// `취소` / `돌아가기` of the send form.
     SendCancel,
     /// The send form's `숨긴 토큰 n개 보기`.

@@ -579,7 +579,11 @@ fn approval_matches(approved: &Approved, plan: &SendPlan, account: &BtcAccountKe
                 genesis: network.genesis(),
             })
         && approved.account() == AccountRef::Bitcoin(account.identity())
-        && matches!(approved.payload(), SigningPayload::Btc(bytes) if *bytes == btc_payload(plan))
+        && match (plan.external(), approved.payload()) {
+            (None, SigningPayload::Btc(bytes))
+            | (Some(_), SigningPayload::BtcCancelExternal(bytes)) => *bytes == btc_payload(plan),
+            _ => false,
+        }
 }
 
 /// The plan's inputs are its transaction's inputs (same outpoints, no witness, the unsigned

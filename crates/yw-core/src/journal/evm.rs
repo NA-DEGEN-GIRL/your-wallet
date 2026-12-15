@@ -125,6 +125,8 @@ pub enum Role {
     SpeedUp = 1,
     /// A cancel replacement.
     Cancel = 2,
+    /// No original on this device (2026-12-16, spec/03 §4.7).
+    ExternalCancel = 3,
 }
 
 impl Role {
@@ -141,6 +143,7 @@ impl Role {
             0 => Self::Original,
             1 => Self::SpeedUp,
             2 => Self::Cancel,
+            3 => Self::ExternalCancel,
             _ => return None,
         })
     }
@@ -443,6 +446,16 @@ impl EvmRecord {
         if signed.tx.chain_id != chain_id || signed.tx.nonce != nonce {
             return Err(RecordError::Mismatch);
         }
+        // A role byte alone must never turn a payment into a retryable cancel.
+        if role == Role::ExternalCancel
+            && (origin != "yw-app"
+                || signed.tx.to != account
+                || !signed.tx.value.is_zero()
+                || !signed.tx.data.is_empty()
+                || !signed.tx.access_list.is_empty())
+        {
+            return Err(RecordError::Value);
+        }
         if signer_of(&signed) != Some(account) {
             return Err(RecordError::Signer);
         }
@@ -646,6 +659,8 @@ pub mod text {
         NODE_BEHIND(1) = "RPC 노드가 이 계정의 확정된 거래(nonce {0})를 아직 모릅니다. 잠시 뒤 다시 시도하세요"
             / "The RPC node does not know this account's confirmed transaction (nonce {0}) yet. Try again shortly";
         JOURNAL_FULL = "거래 저널 공간이 부족합니다" / "The transaction journal is full";
+        ORIGINAL_WON = "취소 실패 · 원래 거래 또는 다른 거래가 먼저 포함됨" / "Cancellation lost · original or other transaction mined first";
+        REPLACED_ELSEWHERE = "다른 곳에서 교체됨 · 다른 거래가 이 nonce를 사용" / "Replaced elsewhere · another transaction used this nonce";
         CANCEL_ROW = "거래 취소" / "Transaction cancelled";
         RECORD_CORRUPT = "저널 손상" / "Journal damaged";
     }
@@ -1125,7 +1140,14 @@ pub fn group_activity(lang: Lang, group: &[&EvmRecord]) -> Option<Vec<ActivityRo
                 .iter()
                 .max_by_key(|record| record.created_unix_ms)
                 .copied()?;
-            rows.extend(row(newest, title, ActivityStatus::Dropped, time));
+            let label = if newest.has_flag(FLAG_USER_DISCARDED) {
+                title
+            } else if newest.role == Role::ExternalCancel {
+                text::ORIGINAL_WON.get(lang)
+            } else {
+                text::REPLACED_ELSEWHERE.get(lang)
+            };
+            rows.extend(row(newest, label, ActivityStatus::Dropped, time));
         }
     }
     Some(rows)

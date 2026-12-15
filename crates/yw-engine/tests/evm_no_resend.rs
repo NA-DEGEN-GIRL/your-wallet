@@ -665,3 +665,9 @@ fn a_discard_stops_the_worker_before_it_writes() -> TestResult {
     assert_eq!(record.state, TxState::Signed);
     Ok(())
 }
+
+mod btc_support;
+#[path = "common/cancel.rs"]
+mod cancel;
+#[path = "common/external_tests.rs"]
+mod external_tests;

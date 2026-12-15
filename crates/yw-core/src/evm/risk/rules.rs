@@ -117,6 +117,8 @@ rules! {
         / "More assets leave than the amount you are sending — this may be a draining transaction";
     E43 = b'E' 43, High, "알고 있는 주소와 앞뒤가 같지만 다른 주소입니다 — 주소 오염 공격일 수 있습니다"
         / "Same start and end as a known address, but a different address — this may be an address-poisoning attack";
+    E44 = b'E' 44, High, "다른 곳에서 보낸 거래의 내용과 수수료를 이 기기에서 확인할 수 없습니다. 원래 거래가 먼저 포함되면 취소 거래는 폐기됩니다."
+        / "This device does not know the contents or fee of the transaction sent elsewhere. If the original is mined first, this cancellation is dropped.";
     T01 = b'T' 1, Blocked, "typed data의 chainId가 현재 체인과 다릅니다"
         / "The typed data chainId differs from the current chain";
     T02 = b'T' 2, Blocked, "typed data 형식이 올바르지 않습니다"

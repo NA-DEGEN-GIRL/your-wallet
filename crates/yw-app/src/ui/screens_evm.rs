@@ -34,6 +34,8 @@ pub mod ids {
     /// W-ADDR-3 check.
     pub const SEND_ACK: u16 = 914;
     /// 검토.
+    pub const CANCEL_EXTERNAL: u16 = 918;
+    /// Review the send.
     pub const SEND_REVIEW: u16 = 915;
     /// 취소 / 돌아가기.
     pub const SEND_CANCEL: u16 = 916;
@@ -191,6 +193,7 @@ pub mod ids {
         SEND_PICK,
         SEND_ACK,
         SEND_REVIEW,
+        CANCEL_EXTERNAL,
         SEND_CANCEL,
         SEND_HIDDEN_TOGGLE,
         COPY_ADDRESS,
@@ -245,6 +248,7 @@ pub mod ids {
             SEND_MAX => EvmPress::SendMax,
             SEND_PICK => EvmPress::SendPick,
             SEND_ACK => EvmPress::SendAck(controls.checked(id)),
+            CANCEL_EXTERNAL => EvmPress::CancelExternal,
             SEND_REVIEW => EvmPress::SendReview,
             SEND_CANCEL => EvmPress::SendCancel,
             SEND_HIDDEN_TOGGLE => EvmPress::SendHiddenToggle,
@@ -327,6 +331,7 @@ pub mod ids {
             EvmPress::SendMax => SEND_MAX,
             EvmPress::SendPick => SEND_PICK,
             EvmPress::SendAck(_) => SEND_ACK,
+            EvmPress::CancelExternal => CANCEL_EXTERNAL,
             EvmPress::SendReview => SEND_REVIEW,
             EvmPress::SendCancel => SEND_CANCEL,
             EvmPress::SendHiddenToggle => SEND_HIDDEN_TOGGLE,

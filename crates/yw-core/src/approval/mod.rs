@@ -222,6 +222,10 @@ impl ApprovalKind {
 pub enum SigningPayload {
     /// A type-2 transaction (`0x02 ‖ rlp(9 fields)`).
     EvmTx(Eip1559Tx),
+    /// App-only cancel, with its own approval transcript tag (spec/03 §11).
+    EvmCancelExternal(Eip1559Tx),
+    /// App-only return of all inputs, with its own transcript tag (spec/08 §9).
+    BtcCancelExternal(Vec<u8>),
     /// The full EIP-191 preimage.
     EvmPersonal(Vec<u8>),
     /// `0x19 0x01 ‖ domainSeparator ‖ hashStruct`.
@@ -356,15 +360,28 @@ impl BtcMessagePayload {
 }
 
 impl SigningPayload {
+    /// Canonical kind byte. The two external cancels share the existing transaction
+    /// dispatch families, but never an approval digest with an ordinary replacement.
+    #[must_use]
+    pub const fn kind_code(&self, family: ApprovalKind) -> u8 {
+        match self {
+            Self::EvmCancelExternal(_) => 0x15,
+            Self::BtcCancelExternal(_) => 0x33,
+            _ => family.code(),
+        }
+    }
+
     /// The signing-payload bytes of the digest (spec/03 §11.4 table).
     #[must_use]
     pub fn digest_bytes(&self) -> Vec<u8> {
         match self {
-            Self::EvmTx(tx) => tx.signing_preimage(),
+            Self::EvmTx(tx) | Self::EvmCancelExternal(tx) => tx.signing_preimage(),
             Self::EvmPersonal(preimage) => preimage.clone(),
             Self::EvmTypedData(preimage) => preimage.to_vec(),
             Self::SolTransfer(intent) => intent.transcript(),
-            Self::Btc(payload) | Self::Zec(payload) => payload.clone(),
+            Self::Btc(payload) | Self::BtcCancelExternal(payload) | Self::Zec(payload) => {
+                payload.clone()
+            }
             Self::SolMessage(payload) => payload.digest_bytes(),
             Self::SolTx(payload) => payload.digest_bytes(),
             Self::BtcMessage(payload) => payload.digest_bytes(),

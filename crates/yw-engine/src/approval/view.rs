@@ -824,6 +824,18 @@ fn is_send_sentence(lang: Lang, sentence: &str) -> bool {
 /// [`summary`] with the whole display value of the address (the address and its bracketed
 /// notes).
 fn summary_value(request: &ApprovalRequest) -> (String, Option<&str>) {
+    let display = &request.display;
+    if matches!(
+        request.payload,
+        yw_core::approval::SigningPayload::BtcCancelExternal(_)
+            | yw_core::approval::SigningPayload::EvmCancelExternal(_)
+    ) {
+        return (display.title.clone(), None);
+    }
+    summary_by_kind(request)
+}
+
+fn summary_by_kind(request: &ApprovalRequest) -> (String, Option<&str>) {
     use yw_core::approval::ApprovalKind;
     let display = &request.display;
     let lang = display.lang;

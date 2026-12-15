@@ -21,6 +21,8 @@ use crate::rpc::{RpcClient, RpcFailure, classify};
 pub enum BroadcastOutcome {
     /// The RPC returned the same hash: `Broadcast`.
     Sent,
+    /// A fee rejection, with no known hash. Same durable stop as Rejected.
+    Underpriced,
     /// The RPC returned another hash: stays `Signed` + `rpc_hash_mismatch`, no automatic resend.
     HashMismatch,
     /// JSON-RPC error; `known` = `eth_getTransactionByHash` found it (→ `Broadcast`).
@@ -67,7 +69,7 @@ impl BroadcastOutcome {
                 tx_hash,
                 at_unix_ms,
             }),
-            Self::Rejected { known: false } | Self::ChainMismatch => {
+            Self::Underpriced | Self::Rejected { known: false } | Self::ChainMismatch => {
                 Some(Transition::ManualResend {
                     tx_hash,
                     at_unix_ms,
@@ -98,6 +100,7 @@ impl BroadcastOutcome {
         matches!(
             self,
             Self::HashMismatch
+                | Self::Underpriced
                 | Self::Rejected { known: false }
                 | Self::ChainMismatch
                 | Self::Discarded
@@ -109,6 +112,7 @@ impl BroadcastOutcome {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Sent => "Sent",
+            Self::Underpriced => "Underpriced",
             Self::HashMismatch => "HashMismatch",
             Self::Rejected { known: true } => "RejectedKnown",
             Self::Rejected { known: false } => "Rejected",
@@ -180,18 +184,25 @@ fn send_raw_with_retries(
     retry_ms: [u64; 2],
 ) -> BroadcastOutcome {
     let known = || rpc::transaction_known(client, url, tx_hash).unwrap_or(false);
-    match rpc::send_raw(client, url, raw) {
+    match rpc::send_raw_detailed(client, url, raw) {
         Ok(hash) if hash == *tx_hash => return BroadcastOutcome::Sent,
         Ok(_) => return BroadcastOutcome::HashMismatch,
-        Err(RpcFailure::Rpc(_)) => return BroadcastOutcome::Rejected { known: known() },
+        Err(error) if matches!(error.failure, RpcFailure::Rpc(_)) => {
+            let known = known();
+            return if error.underpriced && !known {
+                BroadcastOutcome::Underpriced
+            } else {
+                BroadcastOutcome::Rejected { known }
+            };
+        }
         Err(_) => {}
     }
     for delay in retry_ms {
         clock.sleep_ms(delay);
-        match rpc::send_raw(client, url, raw) {
+        match rpc::send_raw_detailed(client, url, raw) {
             Ok(hash) if hash == *tx_hash => return BroadcastOutcome::Sent,
             Ok(_) => return BroadcastOutcome::HashMismatch,
-            Err(failure) if !is_transport(failure) => break,
+            Err(error) if !is_transport(error.failure) => break,
             Err(_) => {}
         }
     }

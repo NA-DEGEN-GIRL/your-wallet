@@ -1072,6 +1072,20 @@ impl Screen<'_> {
             Ctl::primary(BtcPress::ReceiveOpen, text::RECEIVE.get(lang))
                 .enabled(self.btc_unlocked()),
         ];
+        if let Some(id) = self.btc.outside_target(ctx) {
+            items.push(Item::Mono(id.to_display_hex()));
+            let mut controls = vec![Ctl::button(
+                BtcPress::CancelExternal,
+                text::CANCEL_EXTERNAL.get(lang),
+            )];
+            if self.btc.pending_spends.len() > 1 {
+                controls.push(Ctl::button(
+                    BtcPress::NextExternal,
+                    text::NEXT_EXTERNAL.get(lang),
+                ));
+            }
+            items.push(Item::Row(controls));
+        }
         if BtcUi::bump_target(ctx).is_some() {
             actions.push(
                 Ctl::button(BtcPress::BumpOpen, text::BUMP_FEE.get(lang))
@@ -1458,7 +1472,14 @@ impl Screen<'_> {
             && form.preparing.is_none()
             && form.fee.error.is_none()
             && (form.fee.choice != BtcFeeChoice::Manual || form.fee.manual.is_some())
-            && BtcUi::bump_target(&ctx).is_some()
+            && if form.external {
+                self.btc.outside_target(&ctx).is_some()
+                    && form.target.is_some_and(|id| {
+                        self.btc.pending_spends.contains(&id) && ctx.record(&id).is_none()
+                    })
+            } else {
+                BtcUi::bump_target(&ctx).is_some()
+            }
     }
 
     /// The fee-bump form (spec/08 §9).
@@ -1469,9 +1490,11 @@ impl Screen<'_> {
         items.push(crate::screen::build::core::back_main(
             self.settings.language,
         ));
-        items.push(Item::Title(
-            text::BUMP_TITLE.fill(lang, [net.display_name_in(lang)]),
-        ));
+        items.push(Item::Title(if self.btc.bump.external {
+            text::CANCEL_EXTERNAL.get(lang).to_owned()
+        } else {
+            text::BUMP_TITLE.fill(lang, [net.display_name_in(lang)])
+        }));
         network_banners(lang, net, items);
         // 2026-12-12 (A7-7, spec/15 §1.2): `다른 기기에서도 씀` (Android only).
         self.other_device_send_band(
@@ -1488,40 +1511,47 @@ impl Screen<'_> {
                 Tone::Danger,
             ));
         }
-        let target = form
-            .target
-            .and_then(|txid| ctx.record(&txid))
-            .or_else(|| BtcUi::bump_target(&ctx));
-        if let Some(record) = target {
-            items.push(Item::Text(text::REPLACED_TX.get(lang).to_owned()));
-            items.push(Item::Mono(record.txid.to_display_hex()));
-            items.push(Item::Muted(
-                text::STATUS.fill(lang, [&record_status(lang, &record, self.btc_tip(&ctx))]),
-            ));
-            items.push(Item::Muted(text::CURRENT_FEE.fill(
-                lang,
-                [
-                    &BtcUi::amount_text(record.fee),
-                    &record_rate(record.fee, record.vsize),
-                ],
-            )));
-            if let Some(amount) = record.recipient_amount() {
-                let note = if record.send_max {
-                    format!(" {}", text::BUMP_SEND_MAX_NOTE.get(lang))
-                } else {
-                    String::new()
-                };
-                items.push(Item::Muted(
-                    text::BUMP_AMOUNT.fill(lang, [&BtcUi::amount_text(amount), &note]),
-                ));
+        if form.external {
+            if let Some(id) = form.target {
+                items.push(Item::Mono(id.to_display_hex()));
             }
-            if let Some(address) = record.recipient_address() {
-                items.push(Item::Mono(grouped(&address)));
-            }
+            items.push(Item::Help(text::CANCEL_HELP.get(lang).to_owned()));
         } else {
-            items.push(Item::Muted(texts::NOT_BUMPABLE.get(lang).to_owned()));
+            let target = form
+                .target
+                .and_then(|txid| ctx.record(&txid))
+                .or_else(|| BtcUi::bump_target(&ctx));
+            if let Some(record) = target {
+                items.push(Item::Text(text::REPLACED_TX.get(lang).to_owned()));
+                items.push(Item::Mono(record.txid.to_display_hex()));
+                items.push(Item::Muted(
+                    text::STATUS.fill(lang, [&record_status(lang, &record, self.btc_tip(&ctx))]),
+                ));
+                items.push(Item::Muted(text::CURRENT_FEE.fill(
+                    lang,
+                    [
+                        &BtcUi::amount_text(record.fee),
+                        &record_rate(record.fee, record.vsize),
+                    ],
+                )));
+                if let Some(amount) = record.recipient_amount() {
+                    let note = if record.send_max {
+                        format!(" {}", text::BUMP_SEND_MAX_NOTE.get(lang))
+                    } else {
+                        String::new()
+                    };
+                    items.push(Item::Muted(
+                        text::BUMP_AMOUNT.fill(lang, [&BtcUi::amount_text(amount), &note]),
+                    ));
+                }
+                if let Some(address) = record.recipient_address() {
+                    items.push(Item::Mono(grouped(&address)));
+                }
+            } else {
+                items.push(Item::Muted(texts::NOT_BUMPABLE.get(lang).to_owned()));
+            }
+            items.push(Item::Muted(text::BUMP_HELP.get(lang).to_owned()));
         }
-        items.push(Item::Muted(text::BUMP_HELP.get(lang).to_owned()));
         self.btc_fee_items(&form.fee, true, items);
         items.push(Item::Row(vec![
             Ctl::primary(BtcPress::BumpReview, text::REVIEW.get(lang))

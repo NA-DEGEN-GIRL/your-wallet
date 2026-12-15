@@ -638,6 +638,7 @@ fn speed_up_and_cancel_drafts() -> TestResult {
         assert!(replaces[0].starts_with(BESU_HASH));
         assert!(replaces[0].contains("기존 최대 수수료"));
         match mode {
+            ReplaceMode::External { .. } => return Err("unexpected external replacement".into()),
             ReplaceMode::SpeedUp => {
                 assert_eq!(prepared.draft.kind, ApprovalKind::EvmSpeedUp);
                 assert_eq!(prepared.context.role, Role::SpeedUp);

@@ -4887,7 +4887,7 @@ fn wallet_chains_on_made_up_code() {
 /// §11.4 S5-10): `timer_tail`, the window timer's tail after its `Tick` (`ApprovalSignal::TimerTail`;
 /// was the shell's `Step::TimerTail` arm); `toggle_ai_panel` and `hold_shown_ai_for_ack` above
 /// are reached through `ApprovalSignal::AiExpand`/`AiPaint` since, no longer from the shell.
-static WALLET_FNS: [(&str, &str); 1083] = [
+static WALLET_FNS: [(&str, &str); 1084] = [
     ("W3", "key"),
     ("W3", "set_mode"),
     ("W3", "passphrase_unverified"),
@@ -5358,6 +5358,7 @@ static WALLET_FNS: [(&str, &str); 1083] = [
     ("W10", "review_blocker"),
     ("W10", "review_item"),
     ("W10", "review_send"),
+    ("W10", "external_target"),
     ("W10", "replace_group"),
     ("W10", "account_source"),
     ("W10", "resend_group"),

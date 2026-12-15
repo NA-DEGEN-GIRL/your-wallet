@@ -107,6 +107,7 @@ fn recorded_esplora_fixtures_parse() -> TestResult {
         Ok(BtcIndexerResp::Address(AddrSummary {
             tx_count: 178,
             confirmed_unspent: false,
+            check_spends: false,
             unconfirmed_incoming: false
         }))
     );
@@ -119,6 +120,7 @@ fn recorded_esplora_fixtures_parse() -> TestResult {
         Ok(BtcIndexerResp::Address(AddrSummary {
             tx_count: 119,
             confirmed_unspent: false,
+            check_spends: false,
             unconfirmed_incoming: false
         }))
     );
@@ -134,6 +136,7 @@ fn recorded_esplora_fixtures_parse() -> TestResult {
         Ok(BtcIndexerResp::Address(AddrSummary {
             tx_count: 0,
             confirmed_unspent: false,
+            check_spends: false,
             unconfirmed_incoming: false
         }))
     );
@@ -377,6 +380,7 @@ fn indexer_amount_strings() -> TestResult {
         Ok(BtcIndexerResp::Address(AddrSummary {
             tx_count: 120,
             confirmed_unspent: false,
+            check_spends: true,
             unconfirmed_incoming: false
         }))
     );
@@ -388,6 +392,7 @@ fn indexer_amount_strings() -> TestResult {
         Ok(BtcIndexerResp::Address(AddrSummary {
             tx_count: 120,
             confirmed_unspent: true,
+            check_spends: true,
             unconfirmed_incoming: true
         }))
     );
@@ -529,6 +534,7 @@ fn esplora_integer_strict() -> TestResult {
         Ok(BtcIndexerResp::Address(AddrSummary {
             tx_count: 4_294_967_295,
             confirmed_unspent: true,
+            check_spends: false,
             unconfirmed_incoming: false
         }))
     );
@@ -638,6 +644,7 @@ fn esplora_address_stats() -> TestResult {
         Ok(BtcIndexerResp::Address(AddrSummary {
             tx_count: 5,
             confirmed_unspent: true,
+            check_spends: false,
             unconfirmed_incoming: true
         }))
     );
@@ -647,6 +654,7 @@ fn esplora_address_stats() -> TestResult {
         Ok(BtcIndexerResp::Address(AddrSummary {
             tx_count: 3,
             confirmed_unspent: true,
+            check_spends: true,
             unconfirmed_incoming: false
         }))
     );

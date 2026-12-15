@@ -1329,6 +1329,25 @@ impl Wallet {
         if !matches {
             return;
         }
+        if let Some(QueuedItem::App(item)) = self
+            .evm
+            .approval
+            .as_ref()
+            .map(super::approval_flow::ApprovalFlow::item)
+        {
+            self.evm.external = match &result.outcome {
+                PrepareOutcome::Failed(failure) => {
+                    failure
+                        .external_nonce
+                        .map(|nonce| yw_core::journal::evm::GroupKey {
+                            chain_id: item.chain_id,
+                            account: item.account,
+                            nonce,
+                        })
+                }
+                PrepareOutcome::Ready(_) => None,
+            };
+        }
         match result.outcome {
             PrepareOutcome::Failed(failure) => {
                 logging::warn(

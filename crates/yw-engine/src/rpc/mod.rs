@@ -156,7 +156,7 @@ impl<'t> RpcClient<'t> {
     }
 
     /// Calls `method`; on a JSON-RPC error also returns `error.data` when it is hex (revert
-    /// bytes of `eth_estimateGas`). The RPC `error.message` is never read.
+    /// bytes of `eth_estimateGas`). Only a fixed underpricing category survives the RPC message.
     ///
     /// # Errors
     ///
@@ -229,6 +229,21 @@ impl<'t> RpcClient<'t> {
                 failure: RpcFailure::Rpc(code),
                 data,
                 data_value: error.get("data").cloned(),
+                underpriced: method == "eth_sendRawTransaction"
+                    && error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .is_some_and(|word| {
+                            let lower = word.to_ascii_lowercase();
+                            [
+                                "underpriced",
+                                "replacement fee too low",
+                                "fee too low to replace",
+                                "replacement transaction fee too low",
+                            ]
+                            .iter()
+                            .any(|phrase| lower.contains(phrase))
+                        }),
                 over_limit: false,
             });
         }
@@ -242,6 +257,8 @@ impl<'t> RpcClient<'t> {
 /// A failed call with the optional JSON-RPC `error.data` bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallError {
+    /// Fee rejection category only. Never expose the raw RPC text.
+    pub underpriced: bool,
     /// Classification input.
     pub failure: RpcFailure,
     /// `error.data` when it was a hex string.
@@ -259,6 +276,7 @@ impl From<RpcFailure> for CallError {
         Self {
             failure,
             data: None,
+            underpriced: false,
             data_value: None,
             over_limit: matches!(failure, RpcFailure::Http(HttpError::TooLarge)),
         }

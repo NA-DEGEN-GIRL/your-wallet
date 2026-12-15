@@ -394,6 +394,7 @@ nonce = latest
 
 - **노드가 저널보다 뒤**(2026-12-10 A6-5 검토, 주인 위임 결정(2026-11-26), [15] §18 118 (1)): `max_included_nonce`는 저널에 남은 그 (chain, account)의 `Included`/`Finalized` 레코드 nonce 가운데 가장 큰 것이다(`journal::evm::settled_nonce`, `NonceBlock::NodeBehind`). 노드의 `latest`가 그것을 넘지 못하면 노드가 뒤처진 것이므로(부하 분산된 노드의 하나, 다시 띄운 시험 노드) 서명 전에 E06(TX-002)으로 막는다. 2026-12-10 전에는 그 nonce를 다시 받아 서명했다: 같은 보내기를 같은 수수료로 다시 하면 바이트가 같아 노드가 해시를 알고(`Rejected{known:true}` → `Broadcast`) 두 번째 승인이 보낸 것으로 보고됐지만 두 번째 지불은 일어날 수 없었다(A6-5 실험실에서 다시 띄운 모의 서버가 그렇게 같은 해시의 레코드 둘을 만들었다, §5.2). 잔여: 1 확인 거래가 재구성으로 빠지고 다시 포함되지 않으면(§4.5: 범위 밖), 그 레코드가 activity로 옮겨질 때까지(§5.4, 최대 7일) 그 계정의 새 거래가 이 E06으로 막힌다 — 서명하지 않는 쪽(닫힌 쪽)이다. **`다시 고정`**(2026-12-10 android-a6 단계 검토, 주인 위임 결정(2026-11-26), [15] §18 118 (1)): 시험넷이 처음부터 다시 시작해 사용자 체인을 `다시 고정`하면(§1), 그 체인의 저널에서 레코드가 모두 종결된 그룹(`Finalized`·`Dropped`·`Replaced`)이 7일을 기다리지 않고 곧바로 activity로 옮겨진다(키 작업 `KeyJob::JournalRepinned` → `JournalState::repinned`, `journal::evm::take_chain`; 순서는 §5.4-4처럼 meta 먼저, 그다음 저널). 그래서 옛 체인에서만 포함된 nonce가 새 체인의 보내기를 막지 않는다. 열린 레코드가 있는 그룹(`Included` 포함)은 남아 새 체인에서 추적되고, 그 추적이 끝나야 이 검사에서 빠진다. meta를 저장하지 않는 대체 패스프레이즈 세션에서는 7일 보존과 같이 옮기지 않는다(그 세션에서는 남는 잔여). 2026-12-10 android-a6 단계 검토 전에는 `다시 고정`이 저널을 건드리지 않아, 옛 체인에서 보낸 적 있는 계정은 최대 7일 동안 사람이 풀 방법 없이 이 E06으로 막혔다(Windows에서도).
 - E06은 차단 창으로 보여 주고(창을 닫으면 4001), 앱 화면에서 속도 올리기·취소(§4.6)로 안내한다. dApp이 approve 직후 영수증을 기다리지 않고 swap을 보내면 두 번째 요청은 E06이 된다(D20의 의도된 결과).
+- (2026-12-16: 전에는 외부 대기 거래를 발견해도 이 기기에서는 취소할 수 없었다.) 앱 보내기에서 위 검사가 다른 이유 없이 `pending > latest`로 막혔을 때만 (체인, 계정, latest)를 잠금 전까지 기억한다. E06 창은 그대로 거부만 가능하다. 앱 계정 카드와 보내기에서 별도 동작 §4.7을 제공한다. `pending < latest`, 로컬 미종결, 노드 지연, 조회 실패, 사이트·WalletConnect 요청에서는 제안하지 않는다.
 - 송신 슬롯: (chain, account)마다 승인 요청 생성부터 저널 `Signed` 기록 또는 거절·만료까지 슬롯 1개를 잡는다. 슬롯이 잡힌 동안 같은 (chain, account)의 새 `eth_sendTransaction`은 창 없이 -32002 `Transaction already pending.`([05](05-browser.md) §5 `TransactionPending`). 승인한 거래의 서명이 실패하거나 YubiKey 단계가 취소·만료·대체되면 그 거래의 (chain, account) 슬롯만 놓는다 — 다른 열린 승인의 슬롯은 그대로다(2026-11-09).
 
 ### 3.7 처리 순서 (`eth_sendTransaction`, 지갑 보내기 공통)
@@ -509,6 +510,16 @@ dApp에 실패(`BroadcastFailed`)를 알린 거래는 자동으로 보내지 않
 - 서명자(2026-11-08): 그 그룹 계정 자신의 키 출처(`Wallet::account_source`: 파생 → 가져온 키 → 추가한 니모닉 → YubiKey `EvmKeySource::Hardware`, YubiKey면 승인 뒤 카드 단계 [10] §9.2). 키가 없는 계정(지운 키·니모닉, 빠진 YubiKey 키)이면 승인을 만들지 않고 알림 "이 거래를 보낸 계정의 키가 이 지갑에 없어 수수료 올리기·취소를 할 수 없습니다…"(`T_REPLACE_NO_KEY`)만 띄운다 — 다른 키(계정 0 등)로 대신 서명하지 않는다.
 - 벡터: old tip 1.2 gwei, old maxFee 21.2 gwei, 새 base_next 12 gwei, 새 tip 1 gwei → tip' 1.32 gwei, maxFee' 25.32 gwei.
 
+### 4.7 다른 곳에서 보낸 대기 거래 취소
+
+(2026-12-16: 주인 위임 결정(2026-11-23). 전에는 이 기기에 원본이 있는 §4.6만 가능했다.) Windows·Android 공통, 출처는 항상 `yw-app`. 사이트가 지정하는 거래·nonce·수수료는 받지 않는다.
+
+1. §3.6의 제안을 누르면 새 승인 큐 항목으로 송신 슬롯을 잡는다. 체인·제네시스, 코드, 저널 조정·여유, 확정 nonce 하한을 그대로 검사한다. `latest`가 제안한 nonce와 다르거나 `pending <= latest`이면 중단한다. 다음 거래로 자동 진행하지 않는다.
+2. `to = account`, 값 0, 빈 data·access list, nonce = latest, 가스 한도는 §4.6의 취소와 같은 추정·여유·실패 규칙이다. 기존 거래의 수수료는 알 수 없다. §3.4의 새 제안(체인별 tip 하한 포함)과 같은 nonce의 앞선 외부 취소들에서 tip·maxFee 각각의 최댓값(최소 1 wei)을 **각각 2배**로 한다. maxFee는 적어도 `2 × baseFeeNext + 새 tip`이다. 오버플로·상한 초과는 E05, L1 비용과 E41도 그대로다. 재시뮬레이션 때도 §4.6처럼 두 값을 낮추지 않는다.
+3. 예시(단위 gwei)는 baseFeeNext 1, 제안 tip 0.1, maxFee 2.1, 가스 추정 21,000, latest 5, pending 8이다. 첫 취소는 nonce 5, 대기 3개, gas 25,200, tip 0.2, maxFee 4.2, L1 제외 최대 105,840,000,000,000 wei다. 제안이 그대로거나 낮아지면 재시도는 0.4/8.4, 0.8/16.8이다. 한도에 걸리면 자르지 않고 차단한다.
+4. 시뮬레이션 nonce도 5다. A01에 원본과 그 비용을 이 기기가 모른다는 점, 노드 기준 개수와 최저 nonce 하나만 바꿈, 최대 비용, 원본이 먼저 포함되면 취소 실패를 표시한다(E44 고위험). 매번 새 승인·digest·1회 소비, 해당 키가 YubiKey면 카드 단계, 서명자 복구 확인, §5.3 커밋 뒤 전송·추적을 거친다.
+5. 전송 RPC의 수수료 거절(`underpriced`, `replacement fee too low` 등)은 고정 분류만 남긴다. 노드가 해시를 모르면 §4.4의 자동 재전송 금지·`manual_resend`를 적용한다. 저널에 이 계정의 열린 거래가 같은 nonce의 수동 재전송 전용 외부 취소뿐이면 새 수수료 검토가 가능하다(다른 명시적 거절도 같은 규칙). 저널 그룹당 외부 취소 최대 3건(폐기한 시도 포함), 일반 §4.6으로 이 한도를 우회하지 않는다. 결과 불명·해시 불일치만으로는 재시도하지 않는다.
+
 ## 5. 저널 (journal.ywj, EVM 레코드)
 
 `yw_core::journal`(EVM 레코드 `journal::evm`)은 M4에 만든다([01](01-repo-build.md) §2.2, [02](02-core-keys-vault.md) §5.4). 컨테이너(암호화, 원자적 쓰기)와 평문 프레이밍(`kind u8 ‖ body_len u32 BE ‖ body`, 개수·용량 상한)은 [02](02-core-keys-vault.md) §5.2·§5.4가 정한다. EVM 항목은 `kind = 0x01`(체인 판별자)이고 body는 §5.1 레코드다(body[0] `record_kind`는 0x01 고정이며 읽을 때 검사만 한다). 여기서는 EVM 레코드와 상태 기계, 정리 순서를 정한다.
@@ -523,7 +534,7 @@ off  size  field
 10   20    account
 30   8     nonce                  u64
 38   1     state                  1 Signed, 2 Broadcast, 3 Included, 4 Finalized, 5 Dropped, 6 Replaced
-39   1     role                   0 Original, 1 SpeedUp, 2 Cancel
+39   1     role                   0 Original, 1 SpeedUp, 2 Cancel, 3 ExternalCancel (§4.7)
 40   1     receipt_status         0 없음, 1 성공, 2 실패
 41   1     flags                  bit0 rpc_hash_mismatch, bit1 user_discarded, bit2 manual_resend(§4.4), 나머지 0
 42   8     created_unix_ms        u64
@@ -563,6 +574,9 @@ off  size  field
 2단계 실패 → 전송하지 않고 서명 결과를 지운다. dApp -32603 `Internal error.`([05](05-browser.md) §5 `Internal`), 창 "저널 저장 실패".
 
 ### 5.4 복구·조정
+
+(2026-12-16: 전에는 제3의 해시가 nonce를 쓴 사유가 활동 보관 때 사라졌다.) 역할 3은 저널을 읽을 때도 출처가 `yw-app`이고 자기 주소·값 0·빈 data와 access list인지 검사한다. 역할 3도 서명부터 미종결이며 §5.2의 영수증·30초 간격 2회 규칙을 똑같이 따른다. 자기 해시가 포함되면 `Finalized`로 끝난다. 열린 후보의 영수증 없이 nonce가 소비되면 `Dropped`이고 사용자 폐기 비트가 없다. 역할 3에는 “취소 실패 · 원래 거래 또는 다른 거래가 먼저 포함됨”, 원래 보낸 기기에는 “다른 곳에서 교체됨 · 다른 거래가 이 nonce를 사용”을 보인다. 어떤 외부 해시가 이겼는지는 단정하지 않는다. 활동 보관에도 사유를 남긴다. 이전 빌드는 모르는 역할을 손상으로 보아 닫힌 쪽으로 거부한다.
+
 
 잠금 해제 직후, 그리고 §3.6 단계마다 `reconcile(chain, account)`:
 1. 미종결 레코드의 nonce 그룹마다 모든 후보 영수증 조회 → §5.2.
@@ -1027,6 +1041,7 @@ pub struct RuleId(pub u16);   // 상위 바이트 = 'E'(0x45)·'T'(0x54)·'P'(0x
 | E41 | OP-stack 내장 체인(Base, `l1_data_fee = OpStack`)에서 `GasPriceOracle.getL1Fee` 조회 실패(§3.4a-5). 문구 "L1 데이터 수수료를 확인하지 못했습니다 — 최대 수수료에 L1 수수료가 빠져 있습니다". 차단하지 않는다(최대 수수료·상한 검사는 L2 몫만) | 주의 |
 | E42 | 단순 전송 요청(§10.2a의 (a)·(b) 모양, origin 무관 — 지갑 보내기 포함)에서 서명 계정의 diff가 화면에 보이는 것보다 많이 내보냄: 거래 금액이 있는 자산(네이티브 `value`, (b)의 토큰 `tx.to` 해석 금액)의 순 보냄이 그 금액보다 큼(원인 줄 "보내는 자산이 거래 금액보다 많이 나갑니다"), 또는 거래 금액이 없는 자산(미등록 토큰·NFT 포함, 행마다 1개)이 나감(원인 줄 "거래에 없는 다른 자산 {n}개도 나갑니다", 둘 다면 "보내는 자산이 거래 금액보다 많이 나가고, 거래에 없는 다른 자산 {n}개도 나갑니다"). 합산 불가 행은 보냄으로 친다(§6.4). 문구 "보내려는 금액보다 많은 자산이 빠져나갑니다 — 자산을 빼가는 거래일 수 있습니다". 나가는 행 자체는 "자산 변화 (시뮬레이션 결과)"의 보냄 행으로 보인다 | 고위험 |
 | E43 | 받는 주소가 아는 주소를 흉내 냄(주소 오염, [04] §2.15 W-ADDR-3의 승인 창 규칙, 2026-11-10): 네이티브 값이 있으면 `tx.to`, 그리고 해석된 모든 이동 호출(`transfer`·`transferFrom`·ERC-721·1155 이동, multicall 내부 포함)의 `to`가 `ChainFacts::known`(주소록 항목과 확인 표시·이 지갑 계정·모든 EVM 체인의 보낸 내역, yw-app이 채움)의 한 주소와 같지 않으면서 `0x` 뒤 앞 P자 + 끝 S자 ≥ 6(어떤 나눔이든, [04] §2.15 7행 `look_alike`)이 같음. 서명 계정 자신, 정확히 이 지갑 계정이거나 확인된 주소록 항목인 주소는 보지 않고, 확인되지 않은 주소록 항목·보낸 내역과 정확히 같아도 나머지와 비교한다. origin(앱·사이트·WalletConnect)과 시뮬레이션 결과와 무관. 문구 "알고 있는 주소와 앞뒤가 같지만 다른 주소입니다 — 주소 오염 공격일 수 있습니다", 원인 줄 "{주소록 '{이름}'과 \| 내 계정 '{라벨}'과 \| 보낸 내역에 있는 주소와} 앞 P자·끝 S자가 같습니다: {흉내 낸 주소 전체}"(이름은 §9.2 이스케이프, 한 줄). 받는 주소마다 1개 | 고위험 |
+| E44 | 외부 대기 취소. 이 기기에서 원래 거래의 내용·비용을 알 수 없고 먼저 포함되면 취소 실패 | 고위험 |
 
 ### 10.2a 단순 전송: E23 예외와 E42 (2026-11-07)
 
@@ -1116,6 +1131,7 @@ pub enum AccountRef { Evm(Address), Sol([u8; 32]) /* from 공개키 */,
     HyperCoreAction = 0x40 /* [11] §6, 2026-11-06 */, ZecSend = 0x50 /* [12] */ }
 // is_chain_message() = SolMessage·SolSignIn·BtcMessage. is_sol_transaction() = SolTransaction(체인 메시지가 아니다)
 pub enum SigningPayload { EvmTx(Eip1559Tx), EvmPersonal(Vec<u8>), EvmTypedData([u8; 66]),
+    EvmCancelExternal(Eip1559Tx), BtcCancelExternal(Vec<u8>),
     SolTransfer(SolTransferIntent), Btc(Vec<u8>),
     SolMessage(Box<SolMessagePayload>) /* [07] §19.1 */, BtcMessage(Box<BtcMessagePayload>) /* [08] §17 */,
     SolTx(Box<SolTxPayload>) /* [07] §20.6, 2026-11-12 */, Zec(Vec<u8>) /* [12] */,
@@ -1176,7 +1192,7 @@ critical = 승인 판단에 필요한 필드(창에서 접지 않음). volatile 
 | `0x0120` | 최대 수수료(gas_limit × maxFee, 네이티브 단위; OP-stack이면 + L1 몫 `max`와 "(L1 데이터 수수료 최대 … 포함)", §3.4a) | 예 | |
 | `0x0121` | 예상 수수료(시뮬레이션 블록이 있으면 `Reverted` 포함 §6.4 식(OP-stack이면 + L1 몫 `estimate`, §3.4a), 결과 없음이면 `알 수 없음`) | | 예 |
 | `0x0122`, `0x0123`, `0x0124` | maxFee/tip(gwei), 가스 한도, nonce | | |
-| `0x0125` | 대체 대상 거래(해시, 기존 최대 수수료) | 예 | |
+| `0x0125` | 대체 대상 거래(해시, 기존 최대 수수료), 외부 취소는 노드의 대기 개수와 최저 nonce | 예 | |
 | `0x0130` | 시뮬레이션 기준(블록 번호·UTC 시각), 결과 없음이면 `시뮬레이션 없음: {원인}`(E36이면 `미지원 체인`) | | 예 |
 | `0x0140`, `0x0141` | 액세스 리스트(주소 n·슬롯 m), calldata(hex 전체·바이트 수) | | |
 | `0x0301`, `0x0302` | 도메인(name, version, chainId, verifyingContract), 형식(스키마 이름 또는 `알 수 없는 형식: {primaryType}`) | 예 | |
@@ -1188,7 +1204,7 @@ critical = 승인 판단에 필요한 필드(창에서 접지 않음). volatile 
 | `0x0506`–`0x0509` | SOL: 잔액(RPC 참고), 시뮬레이션(참고), 유효 시간, 감사(intent_hash) | | |
 | `0x0510`–`0x0516`, `0x0519` | Solana dApp 거래([07] §20.6, 2026-11-12, 거래마다 `sub_label` "거래 k/N"): 요청, 서명자·수수료 지불, 명령, 쓰기 가능한 계정, 조회 테이블(RPC), 자산·권한 변화(시뮬레이션 참고), 수수료, 전송 방식(전송만) | 예 | |
 | `0x0517`, `0x0518`, `0x051A`, `0x0540` | Solana dApp 거래: 시뮬레이션(참고), 유효 시간, 감사(메시지 SHA-256), 원본 메시지(hex) | | |
-| `0x0601`–`0x0607`, `0x0609` | BTC([08] §10): 받는 주소, 주소 종류, 금액, 잔돈, 입력, 수수료, 총 차감, 교체 대상(`BtcFeeBump`만) | 예 | |
+| `0x0601`–`0x0607`, `0x0609` | BTC([08] §10): 받는 주소, 주소 종류, 금액, 잔돈, 입력, 수수료, 총 차감, 교체 대상(수수료 올리기·외부 취소) | 예 | |
 | `0x0608`, `0x0640` | BTC: 승인 후 잔액, 고급(version·nLockTime·RBF·vsize·weight·txid) | | |
 | `0x0701`–`0x0704` | HyperCore([11] §6): 작업, 받는 주소, 토큰·금액, 수수료 | ✓ | |
 | `0x0705`, `0x0706` | HyperCore: nonce(time), 원본 typed data | | |
@@ -1213,12 +1229,20 @@ display_digest = SHA-256(Transcript::start_domain("your-wallet/v3/display", 1).p
 
 ### 11.4 승인 digest
 
+(2026-12-16: 주인 위임 결정(2026-11-23). 전에는 모든 종류 바이트가 처리용 `ApprovalKind` 값과 같았다.) 다음 두 종류는 전용 `SigningPayload`로 구별하며 `kind_code`가 아래 바이트를 넣는다. 그 밖의 종류는 §11.1 그대로다. 처리 계열과 payload가 다르거나 앱 출처가 아니면 발급하지 않는다. 재시뮬레이션 교체도 종류 바이트가 같아야 한다.
+
+| 종류 | 처리 계열 | 종류 바이트 | payload 바이트 |
+|---|---|---|---|
+| EvmCancelExternal | EvmCancel | 0x15 | EvmTx와 같은 §4.2 preimage. 자기 주소·값 0·빈 data와 access list 필수 |
+| BtcCancelExternal | BtcFeeBump | 0x33 | [08] §10 btc_payload. 교체 txid 필수, 서명 때 외부 취소 계획과 일치해야 함 |
+
+
 이식: `archive/spec-v2.4:crates/wallet-protocol/src/approval.rs:163-189`의 transcript 구조에서 registry/ruleset/rpc_observations/protocol_validity를 빼고 시뮬레이션 상태(결과 또는 결과 없음 이유)를 항상 넣도록 바꿨다.
 
 ```
 T = Transcript::start_domain("your-wallet/v3/approval", 1)
 T.push_bytes(id)                                  // 16
-T.push_u8(kind)
+T.push_u8(kind)                                  // payload.kind_code(kind), 외부 취소 0x15·0x33
 T.push_str(origin_serialized)                     // "yw-app" 또는 BrowserOrigin::as_str
 T.push_u8(chain_tag)                              // EVM 1, SOL 2, BTC 3, HyperCore 4 ([11] §6: u8 network ‖ u64 signatureChainId), ZEC 5
 EVM: T.push_u64(chain_id); T.push_bytes(genesis)  / SOL: T.push_u8(cluster); T.push_bytes(genesis)

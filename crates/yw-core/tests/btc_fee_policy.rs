@@ -22,9 +22,9 @@ use yw_core::btc::fee::{
     parse_user_sat_per_vb, rate_kvb,
 };
 use yw_core::btc::policy::{
-    B01, B02, B03, B04, B05, B06, B07, B08, BroadcastOutcome, BtcWarning, LocalTx, MempoolAccept,
-    PrecheckOutcome, REJECT_TOKENS, SendRawResult, broadcast_outcome, check_mempool_accept,
-    known_reject_token, level_of, reject_reason_text, rpc_error_text, texts,
+    B01, B02, B03, B04, B05, B06, B07, B08, B09, BroadcastOutcome, BtcWarning, LocalTx,
+    MempoolAccept, PrecheckOutcome, REJECT_TOKENS, SendRawResult, broadcast_outcome,
+    check_mempool_accept, known_reject_token, level_of, reject_reason_text, rpc_error_text, texts,
 };
 use yw_core::btc::select::{SendAmount, SendRequest, plan_send};
 use yw_core::btc::tx::Txid;
@@ -358,6 +358,7 @@ fn b_rule_levels_and_texts() {
         (B06, RiskLevel::Caution, 6),
         (B07, RiskLevel::Info, 7),
         (B08, RiskLevel::Info, 8),
+        (B09, RiskLevel::High, 9),
     ];
     for (rule, level, number) in table {
         assert_eq!(rule.family(), b'B');
@@ -365,7 +366,7 @@ fn b_rule_levels_and_texts() {
         assert_eq!(level_of(rule), Some(level));
         assert_eq!(rule.label(), format!("B0{number}"));
     }
-    assert_eq!(level_of(yw_core::approval::RuleId::new(b'B', 9)), None);
+    assert_eq!(level_of(yw_core::approval::RuleId::new(b'B', 10)), None);
     assert_eq!(
         BtcWarning::UtxosExcluded { count: 3 }.text(Lang::Ko),
         "UTXO 3개는 포함되지 않음(입력 최대 100개)"

@@ -80,6 +80,8 @@ pub enum FeeInput {
 /// What to plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PrepareKind {
+    /// An untrusted indexer hint. Verify the original and all parents at review.
+    CancelExternal(Txid),
     /// A send.
     Send {
         /// Recipient (`parse_address`).
@@ -135,6 +137,10 @@ pub struct Prepared {
 /// Why no plan was made (shown in the form; no approval request is created, spec/08 §10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrepareError {
+    /// Outside transaction verification failed.
+    Outside(yw_core::btc::select::OutsideError),
+    /// The normal cap has no typed exception for an outside cancellation.
+    OutsideCap,
     /// Chain check or Core call failed.
     Btc(BtcError),
     /// No estimate for the chosen target: manual input only, the default is the floor.
@@ -186,6 +192,17 @@ impl PrepareError {
                 .unwrap_or_else(|| t::CANCELLED.get(lang).to_owned()),
             Self::NoEstimate { floor } => t::NO_ESTIMATE.fill(lang, [&floor.to_string()]),
             Self::ManualBelowFloor { floor } => t::BELOW_FLOOR.fill(lang, [&floor.to_string()]),
+            Self::Outside(error) => {
+                use yw_core::btc::select::OutsideError;
+                match error {
+                    OutsideError::Invalid => t::OUTSIDE_INVALID,
+                    OutsideError::Foreign => t::OUTSIDE_FOREIGN,
+                    OutsideError::Frozen => t::OUTSIDE_FROZEN,
+                }
+                .get(lang)
+                .to_owned()
+            }
+            Self::OutsideCap => t::OUTSIDE_CAP.get(lang).to_owned(),
             Self::FeeOverflow => texts::PLAN_OVERFLOW.get(lang).to_owned(),
             Self::Plan(error) => error.text_in(lang),
             Self::NeedsTypedFee { fee, .. } => t::NEEDS_TYPED_FEE.fill(
@@ -535,6 +552,12 @@ fn prepare(
     let tip = status.tip_height;
     let candidates = work.meta.spendable(tip, &work.in_flight);
     let plan = match &work.kind {
+        PrepareKind::CancelExternal(id) => outside_spend(client, session, &work.meta, *id)?.plan(
+            fee,
+            Some(FeeRate::from_sat_per_kvb(mempool.incremental)),
+            tip,
+            work.layout_seed,
+        ),
         PrepareKind::Send { recipient, amount } => plan_send(&SendRequest {
             network: work.meta.network(),
             account: work.meta.account(),
@@ -563,6 +586,9 @@ fn prepare(
     .map_err(PrepareError::Plan)?;
     if plan.fee_check().is_some_and(|check| check.unoverridable) {
         return Err(PrepareError::FeeUnoverridable);
+    }
+    if plan.external().is_some() && plan.needs_typed_override() {
+        return Err(PrepareError::OutsideCap);
     }
     if plan.needs_typed_override() {
         return Err(PrepareError::NeedsTypedFee {
@@ -953,4 +979,42 @@ impl BtcWorker {
             }
         }
     }
+}
+
+/// 2026-12-16: an address history entry is only a hint. Do not let an
+/// indexer invent an unsigned spend of arbitrary outpoints. Require the
+/// selected hash in Core's mempool, and recheck the indexer for confirmation.
+fn outside_spend(
+    client: &BtcClient<'_>,
+    session: &ChainSession,
+    meta: &BtcMeta,
+    id: Txid,
+) -> Result<yw_core::btc::select::OutsideSpend, PrepareError> {
+    use yw_core::btc::select::{OutsideError, OutsideSpend};
+    use yw_core::journal::btc::TxSeen;
+    let invalid = PrepareError::Outside(OutsideError::Invalid);
+    if !matches!(
+        super::flow::tx_status(client, &id).map_err(PrepareError::Btc)?,
+        TxSeen::Unconfirmed | TxSeen::UnconfirmedOrUnknown
+    ) {
+        return Err(invalid);
+    }
+    let raw = |hash| {
+        super::flow::prev_transaction(client, session, &hash)
+            .map_err(PrepareError::Btc)?
+            .map(|(raw, _)| raw)
+            .ok_or(invalid)
+    };
+    let mut spend = OutsideSpend::parse(meta, id, &raw(id)?).map_err(PrepareError::Outside)?;
+    while let Some(parent) = spend.next_parent() {
+        spend
+            .add_parent(meta, &raw(parent)?)
+            .map_err(PrepareError::Outside)?;
+    }
+    if rpc::get_mempool_entry(client, &id).map_err(|e| PrepareError::Btc(e.into()))?
+        != rpc::MempoolEntry::InMempool
+    {
+        return Err(invalid);
+    }
+    Ok(spend)
 }

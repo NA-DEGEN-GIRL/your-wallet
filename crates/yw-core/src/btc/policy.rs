@@ -29,13 +29,15 @@ pub const B06: RuleId = RuleId::new(b'B', 6);
 pub const B07: RuleId = RuleId::new(b'B', 7);
 /// `B08` legacy (P2PKH) or script (P2SH, P2WSH) recipient (info).
 pub const B08: RuleId = RuleId::new(b'B', 8);
+/// Cancellation of another device's spend (spec/08 §9.1).
+pub const B09: RuleId = RuleId::new(b'B', 9);
 
 /// The level of a `B` rule (spec/08 §10 table).
 #[must_use]
 pub fn level_of(rule: RuleId) -> Option<RiskLevel> {
     Some(match rule {
         r if r == B01 || r == B02 => RiskLevel::Blocked,
-        r if r == B03 || r == B04 => RiskLevel::High,
+        r if r == B03 || r == B04 || r == B09 => RiskLevel::High,
         r if r == B05 || r == B06 => RiskLevel::Caution,
         r if r == B07 || r == B08 => RiskLevel::Info,
         _ => return None,

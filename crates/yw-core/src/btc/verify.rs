@@ -247,6 +247,12 @@ pub fn verify_signed(
         return Err(PostSignError::Weight);
     }
     let actual_vsize = vsize(&parsed);
+    if plan.external().is_some()
+        && check_fee(fee, actual_vsize, plan.amount())
+            .is_none_or(|check| check.over_cap || check.unoverridable)
+    {
+        return Err(PostSignError::FeeCap);
+    }
     if actual_vsize > u64::from(plan.planned_vsize()) {
         return Err(PostSignError::Vsize);
     }
@@ -368,6 +374,15 @@ fn check_outputs(
     plan: &SendPlan,
     account: &BtcAccountKey,
 ) -> Result<(), PostSignError> {
+    if plan.external().is_some()
+        && (parsed.outputs.len() != 1
+            || plan.recipient_script()
+                != account
+                    .script(crate::bip32::path::BtcChain::Receive, 0)
+                    .map_err(|_| PostSignError::Derivation)?)
+    {
+        return Err(PostSignError::Outputs);
+    }
     let expected_outputs = 1_usize.saturating_add(usize::from(plan.change().is_some()));
     if parsed.outputs.len() != expected_outputs {
         return Err(PostSignError::Outputs);

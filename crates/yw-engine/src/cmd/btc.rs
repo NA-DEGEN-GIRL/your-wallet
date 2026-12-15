@@ -34,6 +34,10 @@ pub enum BtcPress {
     ReceiveOpen,
     /// `수수료 올리기` (the current bump target).
     BumpOpen,
+    /// Review a spend sent from another device.
+    CancelExternal,
+    /// Show the next unconfirmed spend.
+    NextExternal,
     /// Discovery `다시 시도`.
     DiscoverRetry,
     /// `더 찾기`.

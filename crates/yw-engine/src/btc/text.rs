@@ -20,6 +20,10 @@ yw_core::texts! {
         / "The node gave no fee estimate. Enter the fee manually (floor {0})";
     BELOW_FLOOR(1) = "수수료율이 노드 하한({0})보다 낮습니다" / "The fee rate is below the node floor ({0})";
     /// `{0}` the B02 text, `{1}` grouped sats.
+    OUTSIDE_INVALID = "다른 곳에서 보낸 거래가 아직 대기 중인지 또는 모든 입력을 검증할 수 없습니다." / "Could not verify the pending transaction sent elsewhere or all its inputs.";
+    OUTSIDE_FOREIGN = "다른 계정의 입력이 섞인 거래는 이 계정에서 취소할 수 없습니다." / "This transaction also spends inputs from another account and cannot be cancelled here.";
+    OUTSIDE_FROZEN = "동결된 입력이 있어 취소할 수 없습니다." / "A frozen input prevents this cancellation.";
+    OUTSIDE_CAP = "취소 수수료가 상한을 넘습니다. 취소할 때는 상한을 해제할 수 없습니다." / "The cancellation fee exceeds the cap. Cancellation cannot override the cap.";
     NEEDS_TYPED_FEE(2) = "{0} 상한을 풀려면 수수료(sats)를 정확히 입력하세요: {1} sats"
         / "{0} To lift the cap, enter the exact fee (sats): {1} sats";
     /// `{0}` Core blocks, `{1}` indexer height, `{2}` `BTC_PLAN_TIP_AHEAD_MAX`.

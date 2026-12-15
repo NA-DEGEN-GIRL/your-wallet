@@ -490,3 +490,153 @@ fn lock_cancelled_signing_jobs_report_their_tickets() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[path = "../../yw-engine/tests/btc_support/mod.rs"]
+mod btc_support;
+#[path = "../../yw-engine/tests/common/cancel.rs"]
+mod cancel;
+
+#[test]
+fn cross_device_cancels_are_signed_and_durable_before_broadcast() -> TestResult {
+    use yw_core::journal::evm::FLAG_MANUAL_RESEND;
+    let dir = temp_dir("outside")?;
+    let mut vault = vault(&dir)?;
+    let mut state = JournalState::default();
+    let mut job = cancel::evm_job()?;
+    let mut last = None;
+    for attempt in 1..=3 {
+        let prepared = ready(cancel::prepared(&job).outcome)?;
+        let tx = &prepared.context.tx;
+        if let Some((tip, cap)) = last {
+            assert!(tx.max_priority_fee_per_gas > tip && tx.max_fee_per_gas > cap);
+        }
+        last = Some((tx.max_priority_fee_per_gas, tx.max_fee_per_gas));
+        let mut store = ApprovalStore::new();
+        let req = store.issue(prepared.draft, 1, S2_UNIX_MS)?;
+        let approved = store.consume(req.id, req.digest, 2)?;
+        let info = SignInfo {
+            origin: "yw-app".to_owned(),
+            role: prepared.context.role,
+            label: req.display.title,
+            now_unix_ms: S2_UNIX_MS + attempt,
+        };
+        let outcomes = state.sign(
+            &mut vault,
+            SignTicket(attempt),
+            Box::new(approved),
+            &info,
+            false,
+        );
+        let Some(KeyOutcome::SignedEvm(EvmSigned {
+            result: Ok(summary),
+            ..
+        })) = outcomes.first()
+        else {
+            return Err("not signed".into());
+        };
+        job.records = JournalState::default().load(&vault)?.records;
+        let record = job.records.last().ok_or("journal")?;
+        assert_eq!(record.role, Role::ExternalCancel);
+        assert_eq!(record.tx_hash, keccak256(&summary.raw));
+        assert_eq!(record.approval_digest, req.digest);
+        assert_eq!(record.state, TxState::Signed);
+        assert!(matches!(
+            cancel::prepared(&job).outcome,
+            PrepareOutcome::Failed(_)
+        ));
+        let at = S2_UNIX_MS + attempt;
+        let updates = state.apply(
+            &mut vault,
+            &[Transition::ManualResend {
+                tx_hash: record.tx_hash,
+                at_unix_ms: at,
+            }],
+            at,
+            false,
+        );
+        assert!(matches!(updates.first(), Some(KeyOutcome::Journal(Ok(_)))));
+        job.records = JournalState::default().load(&vault)?.records;
+        assert!(job.records.iter().all(|r| r.has_flag(FLAG_MANUAL_RESEND)));
+    }
+    assert!(matches!(
+        cancel::prepared(&job).outcome,
+        PrepareOutcome::Failed(_)
+    ));
+    let tx_hash = job.records.last().ok_or("last candidate")?.tx_hash;
+    let at_unix_ms = S2_UNIX_MS + 1_000;
+    let updates = state.apply(
+        &mut vault,
+        &[
+            Transition::Included {
+                tx_hash,
+                block_number: 100,
+                block_hash: [0x5b; 32],
+                success: true,
+                at_unix_ms,
+            },
+            Transition::Finalized {
+                tx_hash,
+                at_unix_ms,
+            },
+        ],
+        at_unix_ms,
+        false,
+    );
+    assert!(matches!(updates.first(), Some(KeyOutcome::Journal(Ok(_)))));
+    let records = JournalState::default().load(&vault)?.records;
+    assert_eq!(records.len(), 3);
+    for record in &records {
+        assert_eq!(
+            record.state,
+            if record.tx_hash == tx_hash {
+                TxState::Finalized
+            } else {
+                TxState::Replaced
+            }
+        );
+    }
+    check_btc_cancel_journal(&mut vault, &mut state)?;
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+fn check_btc_cancel_journal(
+    vault: &mut yw_core::vault::Vault,
+    state: &mut JournalState,
+) -> TestResult {
+    use yw_core::approval::ApprovalId;
+    use yw_core::btc::build_btc_request;
+    use yw_core::lang::Lang;
+    let (rig, id) = cancel::rig(false, true)?;
+    let prepared = cancel::btc_prepare(&rig, id)?.map_err(|e| format!("{e:?}"))?;
+    let plan = &prepared.plan;
+    assert!(plan.external().ok_or("external")?.signals_rbf);
+    let draft = build_btc_request(
+        Lang::En,
+        ApprovalId([3; 16]),
+        plan,
+        plan.account(),
+        &prepared.facts,
+    )?;
+    let mut store = ApprovalStore::new();
+    let req = store.issue(draft, 1, S2_UNIX_MS)?;
+    let approved = store.consume(req.id, req.digest, 2)?;
+    state.set_btc_meta(Some(cancel::meta()), yw_core::btc::BtcAccounts::default());
+    let outcomes = state.sign_btc(
+        vault,
+        Box::new(approved),
+        plan,
+        prepared.chain.tip_height,
+        S2_UNIX_MS,
+        false,
+    );
+    let Some(KeyOutcome::SignedBtc(Ok(signed))) = outcomes.first() else {
+        return Err("BTC sign".into());
+    };
+    let view = JournalState::default().load(vault)?;
+    let record = view.btc_records.first().ok_or("BTC journal")?;
+    assert_eq!(record.replaces, Some(id));
+    assert_eq!(record.approval_digest, req.digest);
+    assert_eq!(record.txid, signed.tx.txid);
+    Ok(())
+}

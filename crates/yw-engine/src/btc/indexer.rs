@@ -117,6 +117,9 @@ pub struct AddrSummary {
     pub confirmed_unspent: bool,
     /// Unconfirmed incoming funds ("미확정 입금", unverified).
     pub unconfirmed_incoming: bool,
+    /// Esplora reports a spend, or Blockbook reports pending activity (net
+    /// balance alone cannot distinguish a self-send from a deposit).
+    pub check_spends: bool,
 }
 
 /// Confirmation status of a txid (the yw-core tracking input type, spec/08 §4.3 `TxSeen`).
@@ -658,6 +661,7 @@ fn esplora_address(value: &Value, requested: &BtcAddress) -> Result<AddrSummary,
         tx_count: chain.txs + mempool.txs,
         confirmed_unspent: chain.funded > chain.spent,
         unconfirmed_incoming: mempool.funded > 0,
+        check_spends: mempool.spent > 0,
     })
 }
 
@@ -816,6 +820,7 @@ fn bb_address(value: &Value, requested: &BtcAddress) -> Result<AddrSummary, Inde
         tx_count: txs + unconfirmed_txs,
         confirmed_unspent: balance != 0,
         unconfirmed_incoming: !negative && unconfirmed > 0,
+        check_spends: unconfirmed_txs > 0,
     })
 }
 

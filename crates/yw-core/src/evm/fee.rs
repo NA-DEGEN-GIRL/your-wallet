@@ -166,6 +166,28 @@ pub fn suggest_fees(history: &FeeHistory, chain: &ChainInfo) -> Result<Fees, Fee
     })
 }
 
+/// Double the suggested tip (at least 1 wei) and max fee. Each retry also
+/// doubles both components of every earlier attempt, even if base fees fell.
+///
+/// # Errors
+/// Overflow blocks the cancellation (E05).
+pub fn external_fees(mut fees: Fees, previous: &[Eip1559Tx]) -> Result<Fees, FeeError> {
+    let mut tip = fees.max_priority_fee_per_gas.max(U256::from_u64(1));
+    let mut max_fee = fees.max_fee_per_gas.max(tip);
+    for tx in previous {
+        tip = tip.max(tx.max_priority_fee_per_gas);
+        max_fee = max_fee.max(tx.max_fee_per_gas);
+    }
+    fees.max_priority_fee_per_gas = tip.checked_mul_u64(2).ok_or(FeeError::Overflow)?;
+    fees.max_fee_per_gas = max_fee.checked_mul_u64(2).ok_or(FeeError::Overflow)?.max(
+        fees.base_fee_next
+            .checked_mul_u64(2)
+            .and_then(|base| base.checked_add(fees.max_priority_fee_per_gas))
+            .ok_or(FeeError::Overflow)?,
+    );
+    Ok(fees)
+}
+
 /// `gas_limit × max_fee`, the maximum fee.
 #[must_use]
 pub fn max_total_fee(gas_limit: u64, max_fee: &U256) -> Option<U256> {

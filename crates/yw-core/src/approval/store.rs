@@ -190,7 +190,7 @@ struct Parts<'a> {
 fn digest_parts(parts: &Parts<'_>, expires_unix_ms: u64) -> Result<[u8; 32], ApprovalError> {
     let mut transcript = Transcript::start_domain(APPROVAL_DOMAIN, 1)?;
     transcript.push_bytes(&parts.id.0)?;
-    transcript.push_u8(parts.kind.code());
+    transcript.push_u8(parts.payload.kind_code(parts.kind));
     transcript.push_str(parts.origin.serialized())?;
     match parts.chain {
         ChainRef::Evm { chain_id, genesis } => {
@@ -277,7 +277,7 @@ pub fn approval_digest(
 /// byte is the chain's and whose `has_replaces` matches the kind.
 fn btc_draft_ok(draft: &ApprovalDraft) -> bool {
     let (
-        SigningPayload::Btc(payload),
+        SigningPayload::Btc(payload) | SigningPayload::BtcCancelExternal(payload),
         ChainRef::Bitcoin { network, genesis },
         AccountRef::Bitcoin(_),
         ApprovalOrigin::App,
@@ -294,7 +294,16 @@ fn btc_draft_ok(draft: &ApprovalDraft) -> bool {
     };
     let pinned = crate::btc::BtcNetwork::from_id(*network).map(crate::btc::BtcNetwork::genesis);
     let header = crate::btc::display::payload_header(payload);
-    pinned == Some(*genesis)
+    let external = matches!(draft.payload, SigningPayload::BtcCancelExternal(_));
+    (!external
+        || (draft.kind == ApprovalKind::BtcFeeBump
+            && draft.display.risk >= RiskLevel::High
+            && draft
+                .display
+                .warnings
+                .iter()
+                .any(|w| w.rule == crate::btc::policy::B09)))
+        && pinned == Some(*genesis)
         && header.is_some_and(|header| {
             header.network == *network
                 && header.has_replaces == (draft.kind == ApprovalKind::BtcFeeBump)
@@ -316,7 +325,29 @@ fn check_draft(draft: &ApprovalDraft) -> Result<(), ApprovalError> {
     }
     let payload_ok = match draft.kind {
         ApprovalKind::EvmTransaction | ApprovalKind::EvmSpeedUp | ApprovalKind::EvmCancel => {
-            matches!(draft.payload, SigningPayload::EvmTx(_))
+            match (&draft.payload, draft.account, &draft.chain) {
+                (
+                    SigningPayload::EvmCancelExternal(tx),
+                    AccountRef::Evm(account),
+                    ChainRef::Evm { chain_id, .. },
+                ) => {
+                    draft.kind == ApprovalKind::EvmCancel
+                        && draft.origin == ApprovalOrigin::App
+                        && draft.display.risk >= RiskLevel::High
+                        && draft
+                            .display
+                            .warnings
+                            .iter()
+                            .any(|w| w.rule == crate::evm::risk::E44)
+                        && tx.chain_id == *chain_id
+                        && tx.to == account
+                        && tx.value.is_zero()
+                        && tx.data.is_empty()
+                        && tx.access_list.is_empty()
+                }
+                (SigningPayload::EvmTx(_), _, _) => true,
+                _ => false,
+            }
         }
         // The exact EIP-191 / EIP-712 prefixes, so a message approval can never carry a bare
         // digest or another kind's preimage (signing checks them again).
@@ -534,6 +565,7 @@ impl ApprovalStore {
         let current = &entry.request;
         if new.id != id
             || new.kind != current.kind
+            || new.payload.kind_code(new.kind) != current.payload.kind_code(current.kind)
             || new.origin != current.origin
             || new.chain != current.chain
             || new.account != current.account

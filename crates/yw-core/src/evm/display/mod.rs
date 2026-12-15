@@ -815,6 +815,56 @@ pub fn add_replacement(
     Ok(draft)
 }
 
+/// Bind the node snapshot to a zero-value self-send (2026-12-16, spec/03 §4.7).
+///
+/// # Errors
+/// Refuses a site, a different payload or a malformed display.
+pub fn external_cancel(
+    mut draft: ApprovalDraft,
+    chain: &ChainInfo,
+    pending_count: u64,
+) -> Result<ApprovalDraft, DisplayError> {
+    let (
+        ApprovalOrigin::App,
+        ApprovalKind::EvmCancel,
+        AccountRef::Evm(account),
+        SigningPayload::EvmTx(tx),
+    ) = (&draft.origin, draft.kind, draft.account, &draft.payload)
+    else {
+        return Err(DisplayError::InvalidText);
+    };
+    if pending_count == 0
+        || tx.to != account
+        || !tx.value.is_zero()
+        || !tx.data.is_empty()
+        || !tx.access_list.is_empty()
+    {
+        return Err(DisplayError::InvalidText);
+    }
+    let lang = draft.display.lang;
+    let nonce = tx.nonce.to_string();
+    let mut fields = draft.display.fields;
+    let at = fields.partition_point(|field| field.key < FieldKey::REPLACES);
+    fields.insert(
+        at,
+        DisplayField::new(
+            FieldKey::REPLACES,
+            "",
+            text::EXTERNAL_COUNT.fill(lang, [&pending_count.to_string(), &nonce]),
+        )?,
+    );
+    let mut warnings = draft.display.warnings;
+    warnings.push(risk::warning(lang, risk::E44, None));
+    draft.display = ApprovalDisplay::new(
+        lang,
+        title(lang, chain, &text::EXTERNAL_TITLE.fill(lang, [&nonce])),
+        fields,
+        warnings,
+    )?;
+    draft.payload = SigningPayload::EvmCancelExternal(tx.clone());
+    Ok(draft)
+}
+
 fn hex_lines(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return "0x".to_owned();

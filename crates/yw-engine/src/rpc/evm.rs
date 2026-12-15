@@ -597,6 +597,24 @@ pub fn simulate(
     }
 }
 
+/// Broadcast with a fixed fee rejection category for the retry UI.
+///
+/// # Errors
+/// RPC or invalid returned hash.
+pub fn send_raw_detailed(
+    client: &RpcClient<'_>,
+    url: &HttpsUrl,
+    raw: &[u8],
+) -> Result<[u8; 32], super::CallError> {
+    parse_hash_value(&client.call_detailed(
+        url,
+        "eth_sendRawTransaction",
+        array(vec![data_value(raw)]),
+        super::DEFAULT_MAX_RESPONSE,
+    )?)
+    .map_err(Into::into)
+}
+
 /// `eth_sendRawTransaction(["0x…"])` → the returned hash.
 ///
 /// # Errors
@@ -607,7 +625,7 @@ pub fn send_raw(
     url: &HttpsUrl,
     raw: &[u8],
 ) -> Result<[u8; 32], RpcFailure> {
-    parse_hash_value(&client.call(url, "eth_sendRawTransaction", array(vec![data_value(raw)]))?)
+    send_raw_detailed(client, url, raw).map_err(|error| error.failure)
 }
 
 /// `eth_getTransactionByHash` → whether the node knows the transaction (non-null result).

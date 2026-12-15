@@ -761,6 +761,8 @@ pub struct BtcSendForm {
 /// The fee-bump form (spec/08 §9).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BtcBumpForm {
+    /// For an external cancel the selected hash must never fall back to a local bump.
+    pub external: bool,
     /// The record being replaced (the current bump target).
     pub target: Option<Txid>,
     /// Fee.
@@ -1086,6 +1088,8 @@ pub struct BtcUi {
     pub pending_incoming: bool,
     /// The addresses it saw them on (the received history reads these receive addresses too).
     pub pending_incoming_at: Vec<(BtcChain, u32)>,
+    /// Address history hints for the selected account. Never coin candidates.
+    pub pending_spends: Vec<Txid>,
     /// "검증 실패 UTXO n개".
     pub verify_failures: u32,
     /// Outputs whose indexer value differed from the verified one ("서버 응답 불일치").
@@ -1166,6 +1170,7 @@ impl Default for BtcUi {
             blocked: None,
             pending_incoming: false,
             pending_incoming_at: Vec::new(),
+            pending_spends: Vec::new(),
             verify_failures: 0,
             hint_mismatch: Vec::new(),
             indexer_only: Vec::new(),
@@ -2320,9 +2325,17 @@ impl BtcUi {
         let job = self.job();
         // Across identities: a re-imported key inherits the old identity's constraints.
         let related = ctx.related_records();
+        // In flight, or spent by a confirmed send. Also exclude known
+        // pending change while the refreshed metadata is being written.
+        let mut in_flight = unspendable_outpoints(&related, ctx.net());
+        in_flight.extend(
+            meta.verified()
+                .iter()
+                .filter(|coin| self.pending_spends.contains(&coin.outpoint.txid))
+                .map(|coin| coin.outpoint),
+        );
         let work = PrepareJob {
-            // In flight, or spent by a confirmed send (until `verified` drops it).
-            in_flight: unspendable_outpoints(&related, ctx.net()),
+            in_flight,
             conflicts: abandoned_conflicts(&related, ctx.net(), ctx.now_unix_ms / 1_000),
             meta,
             kind,
@@ -2384,6 +2397,34 @@ impl BtcUi {
         bump_target(&ctx.records(), ctx.net()).cloned()
     }
 
+    /// Only the selected account and its journal may offer an outside spend.
+    pub(crate) fn outside_target(&self, ctx: &BtcCtx<'_>) -> Option<Txid> {
+        ctx.journal?;
+        if self.refresh_account != ctx.active_id()
+            || self.pending_spends.is_empty()
+            || self.send_block(ctx).is_some()
+            || check_can_send(&ctx.related_records(), ctx.net()).is_err()
+        {
+            return None;
+        }
+        self.pending_spends
+            .iter()
+            .find(|id| ctx.record(id).is_none())
+            .copied()
+    }
+
+    pub(crate) fn open_external(&mut self, ctx: &BtcCtx<'_>) -> Vec<BtcAction> {
+        let Some(id) = self.outside_target(ctx) else {
+            return Vec::new();
+        };
+        self.bump = BtcBumpForm {
+            external: true,
+            target: Some(id),
+            ..BtcBumpForm::default()
+        };
+        vec![BtcAction::Screen(BtcScreen::Bump)]
+    }
+
     /// Opens the fee-bump form for the current bump target (D20 allows it while in flight).
     pub fn open_bump(&mut self, ctx: &BtcCtx<'_>) -> Vec<BtcAction> {
         let target = Self::bump_target(ctx).map(|record| record.txid);
@@ -2409,29 +2450,37 @@ impl BtcUi {
         if ctx.journal_damaged() || self.slot || self.bump.preparing.is_some() {
             return Vec::new();
         }
-        let (Some(record), Some(meta)) = (Self::bump_target(ctx), ctx.btc_meta()) else {
-            self.bump.info = Some(texts::NOT_BUMPABLE.get(ctx.lang).to_owned());
-            return Vec::new();
-        };
-        if self.bump.target != Some(record.txid) {
-            self.bump.target = Some(record.txid);
-        }
-        let Some(source) = record.bump_source(meta.account()) else {
-            self.bump.info = Some(texts::NOT_BUMPABLE.get(ctx.lang).to_owned());
-            return Vec::new();
+        let kind = if self.bump.external {
+            let Some(id) = self.bump.target.filter(|id| {
+                self.pending_spends.contains(id)
+                    && ctx.record(id).is_none()
+                    && self.outside_target(ctx).is_some()
+            }) else {
+                self.bump.info = Some(texts::NOT_BUMPABLE.get(ctx.lang).to_owned());
+                return Vec::new();
+            };
+            PrepareKind::CancelExternal(id)
+        } else {
+            let (Some(record), Some(meta)) = (Self::bump_target(ctx), ctx.btc_meta()) else {
+                self.bump.info = Some(texts::NOT_BUMPABLE.get(ctx.lang).to_owned());
+                return Vec::new();
+            };
+            if self.bump.target != Some(record.txid) {
+                self.bump.target = Some(record.txid);
+            }
+            let Some(source) = record.bump_source(meta.account()) else {
+                self.bump.info = Some(texts::NOT_BUMPABLE.get(ctx.lang).to_owned());
+                return Vec::new();
+            };
+            PrepareKind::Bump {
+                source: Box::new(source),
+            }
         };
         if self.bump.fee.error.is_some() {
             return Vec::new();
         }
         let fee = self.bump.fee.clone();
-        match self.prepare_job(
-            ctx,
-            PrepareKind::Bump {
-                source: Box::new(source),
-            },
-            &fee,
-            layout_seed,
-        ) {
+        match self.prepare_job(ctx, kind, &fee, layout_seed) {
             Some((job, action)) => {
                 self.bump.preparing = Some(job);
                 self.bump.info = Some(BTC_PREPARING.get(ctx.lang).to_owned());
@@ -2731,6 +2780,7 @@ impl BtcUi {
         self.receive_message = None;
         self.pending_incoming = false;
         self.pending_incoming_at.clear();
+        self.pending_spends.clear();
         self.verify_failures = 0;
         self.hint_mismatch.clear();
         self.indexer_only.clear();
@@ -3132,6 +3182,9 @@ impl BtcUi {
             busy: true,
             next_ms: ctx.now_ms.saturating_add(BTC_TICK_MS),
         };
+        if self.refresh_account != meta.id() {
+            self.pending_spends.clear();
+        }
         self.refresh_account = meta.id();
         vec![btc_job(BtcRpcJob::Refresh { job, target, work })]
     }
@@ -3448,6 +3501,7 @@ impl BtcUi {
                     return Vec::new();
                 }
                 self.refresh.busy = false;
+                self.pending_spends.clear();
                 if !ctx.unlocked {
                     return Vec::new();
                 }
@@ -3456,6 +3510,14 @@ impl BtcUi {
                         self.indexer_verified = true;
                         self.status_error = None;
                         self.note_chain(refreshed.chain.tip_height, refreshed.chain.lag_warning);
+                        if ctx.active_id() == self.refresh_account && ctx.net() == net {
+                            self.pending_spends = refreshed
+                                .pending_spends
+                                .iter()
+                                .copied()
+                                .filter(|id| ctx.record(id).is_none())
+                                .collect();
+                        }
                         self.pending_incoming = refreshed.pending_incoming();
                         self.pending_incoming_at = refreshed
                             .addresses
@@ -3511,6 +3573,22 @@ impl BtcUi {
                 }
                 match result {
                     Ok(prepared) => {
+                        if prepared.plan.external().is_some()
+                            && (!bump
+                                || !self.bump.external
+                                || self.bump.target != prepared.plan.replaces()
+                                || net != ctx.net()
+                                || ctx
+                                    .btc_meta()
+                                    .is_none_or(|m| m.account() != prepared.plan.account())
+                                || self.outside_target(ctx).is_none()
+                                || self.bump.target.is_none_or(|id| {
+                                    !self.pending_spends.contains(&id) || ctx.record(&id).is_some()
+                                }))
+                        {
+                            self.bump.info = Some(texts::NOT_BUMPABLE.get(ctx.lang).to_owned());
+                            return Vec::new();
+                        }
                         self.note_chain(prepared.chain.tip_height, prepared.chain.lag_warning);
                         self.floor = Some(prepared.floor);
                         // The wallet-level tip lives in the tip holder (BIP84 account 0, or a
@@ -3586,6 +3664,8 @@ impl BtcUi {
                             | PrepareError::Plan(_)
                             | PrepareError::FeeUnoverridable
                             | PrepareError::Derivation
+                            | PrepareError::Outside(_)
+                            | PrepareError::OutsideCap
                             | PrepareError::TipAhead { .. } => *info = Some(text),
                         }
                         Vec::new()

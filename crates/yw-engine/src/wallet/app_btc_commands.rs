@@ -201,6 +201,12 @@ impl Wallet {
                 // (`AfterOpen::BtcReceiveScreen`; before, here directly).
                 self.after_pending_open(crate::wallet::app_approval::AfterOpen::BtcReceiveScreen);
             }
+            BtcPress::CancelExternal => self.btc_call(BtcUi::open_external),
+            BtcPress::NextExternal => {
+                if self.btc.pending_spends.len() > 1 {
+                    self.btc.pending_spends.rotate_left(1);
+                }
+            }
             BtcPress::BumpOpen => self.btc_open_bump(),
             BtcPress::DiscoverRetry => self.btc_discover(false),
             BtcPress::DiscoverMore => self.btc_discover(true),

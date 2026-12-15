@@ -303,7 +303,8 @@ fn with_key<T>(
     reason = "the one-time approval token is consumed by signing (spec/03 §11.5)"
 )]
 pub fn sign_transaction(vault: &Vault, approved: Approved) -> Result<SignedTx, SignError> {
-    let SigningPayload::EvmTx(tx) = approved.payload() else {
+    let (SigningPayload::EvmTx(tx) | SigningPayload::EvmCancelExternal(tx)) = approved.payload()
+    else {
         return Err(SignError::KindMismatch);
     };
     let ChainRef::Evm { chain_id, .. } = approved.chain() else {
@@ -419,7 +420,8 @@ pub fn sign_transaction_card(
     approved: Approved,
     card: CardDigestSigner<'_>,
 ) -> Result<SignedTx, CardSignError> {
-    let SigningPayload::EvmTx(tx) = approved.payload() else {
+    let (SigningPayload::EvmTx(tx) | SigningPayload::EvmCancelExternal(tx)) = approved.payload()
+    else {
         return Err(SignError::KindMismatch.into());
     };
     let ChainRef::Evm { chain_id, .. } = approved.chain() else {

@@ -85,6 +85,10 @@ pub mod ids {
     pub const BUMP_REVIEW: u16 = 9_056;
     /// Bump `취소`.
     pub const BUMP_CANCEL: u16 = 9_057;
+    /// Review an external cancellation.
+    pub const CANCEL_EXTERNAL: u16 = 9_058;
+    /// Next pending spend.
+    pub const NEXT_EXTERNAL: u16 = 9_059;
     /// Receive `주소 복사`.
     pub const COPY_ADDRESS: u16 = 9_060;
     /// Receive `새 주소`.
@@ -190,7 +194,7 @@ pub mod ids {
     const _: () = assert!(ACTIVITY_BASE + ACTIVITY_SPAN <= 10_000);
 
     /// Every fixed id (tests check uniqueness and the range).
-    pub const FIXED: [u16; 69] = [
+    pub const FIXED: [u16; 71] = [
         CARD_COPY,
         RENAME,
         HIDE,
@@ -207,6 +211,8 @@ pub mod ids {
         SEND_OPEN,
         RECEIVE_OPEN,
         BUMP_OPEN,
+        CANCEL_EXTERNAL,
+        NEXT_EXTERNAL,
         DISCOVER_RETRY,
         DISCOVER_MORE,
         DISCOVER_CANCEL,
@@ -295,6 +301,8 @@ pub mod ids {
             REFRESH => BtcPress::Refresh,
             SEND_OPEN => BtcPress::SendOpen,
             RECEIVE_OPEN => BtcPress::ReceiveOpen,
+            CANCEL_EXTERNAL => BtcPress::CancelExternal,
+            NEXT_EXTERNAL => BtcPress::NextExternal,
             BUMP_OPEN => BtcPress::BumpOpen,
             DISCOVER_RETRY => BtcPress::DiscoverRetry,
             DISCOVER_MORE => BtcPress::DiscoverMore,
@@ -377,6 +385,8 @@ pub mod ids {
             BtcPress::Refresh => REFRESH,
             BtcPress::SendOpen => SEND_OPEN,
             BtcPress::ReceiveOpen => RECEIVE_OPEN,
+            BtcPress::CancelExternal => CANCEL_EXTERNAL,
+            BtcPress::NextExternal => NEXT_EXTERNAL,
             BtcPress::BumpOpen => BUMP_OPEN,
             BtcPress::DiscoverRetry => DISCOVER_RETRY,
             BtcPress::DiscoverMore => DISCOVER_MORE,

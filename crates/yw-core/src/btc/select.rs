@@ -218,9 +218,16 @@ pub struct SendPlan {
     pub(crate) recipient_decreased: bool,
     pub(crate) bump: Option<BumpInfo>,
     pub(crate) new_input_total: Sats,
+    pub(crate) external: Option<ExternalCancel>,
 }
 
 impl SendPlan {
+    /// Present only on a plan built from checked original and parent bytes.
+    #[must_use]
+    pub const fn external(&self) -> Option<&ExternalCancel> {
+        self.external.as_ref()
+    }
+
     /// Network.
     #[must_use]
     pub const fn network(&self) -> BtcNetwork {
@@ -918,6 +925,7 @@ fn assemble(mut parts: Assembly<'_>) -> Result<SendPlan, PlanError> {
         recipient_decreased: parts.recipient_decreased,
         bump,
         new_input_total: parts.new_input_total,
+        external: None,
     })
 }
 
@@ -1250,4 +1258,188 @@ fn bump_select(
         available: total,
         needed: source.amount.checked_add(fee).ok_or(PlanError::Overflow)?,
     })
+}
+
+/// Evidence from the exact original and its previous outputs (spec/08 §9.1).
+/// No constructor accepts an indexer's claimed amount or derivation path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalCancel {
+    /// Measured vsize of the original transaction.
+    pub vsize: u64,
+    /// Explicit opt-in only. The backend's full-RBF policy is unknown.
+    pub signals_rbf: bool,
+    verified: Vec<(OutPoint, Sats)>,
+}
+
+impl ExternalCancel {
+    /// Independent records for the pre-sign amount comparison, including
+    /// outpoints that are already missing from the other device's UTXO set.
+    #[must_use]
+    pub fn recorded(&self) -> &[(OutPoint, Sats)] {
+        &self.verified
+    }
+}
+
+/// A transaction whose inputs must all be proven before planning a cancellation.
+#[derive(Debug)]
+pub struct OutsideSpend {
+    original: Transaction,
+    account: BtcAccountKey,
+    network: BtcNetwork,
+    inputs: Vec<PlanInput>,
+}
+
+/// A rejected outside spend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutsideError {
+    /// Bad serialization, txid, input set or previous output.
+    Invalid,
+    /// At least one input does not belong to this account.
+    Foreign,
+    /// A frozen input may not be spent.
+    Frozen,
+}
+
+impl OutsideSpend {
+    /// Start with canonical signed bytes, matching the selected txid.
+    ///
+    /// # Errors
+    /// Invalid transaction, coinbase or unsupported input count.
+    pub fn parse(meta: &super::BtcMeta, expected: Txid, raw: &[u8]) -> Result<Self, OutsideError> {
+        let original = super::tx::parse_transaction(raw).map_err(|_| OutsideError::Invalid)?;
+        if super::tx::txid(&original) != expected
+            || super::tx::serialize(&original, true) != raw
+            || original.is_coinbase()
+            || original.inputs.is_empty()
+            || original.inputs.len() > BTC_MAX_INPUTS
+        {
+            return Err(OutsideError::Invalid);
+        }
+        Ok(Self {
+            original,
+            account: *meta.account(),
+            network: meta.network(),
+            inputs: Vec::new(),
+        })
+    }
+
+    /// Next parent to retrieve. Outpoints come only from the verified original.
+    #[must_use]
+    pub fn next_parent(&self) -> Option<Txid> {
+        self.original
+            .inputs
+            .get(self.inputs.len())
+            .map(|input| input.prevout.txid)
+    }
+
+    /// Verify one parent by txid, vout and locally derived account script.
+    ///
+    /// # Errors
+    /// Fails closed on any missing, repeated, foreign or frozen input.
+    pub fn add_parent(&mut self, meta: &super::BtcMeta, raw: &[u8]) -> Result<(), OutsideError> {
+        let invalid = OutsideError::Invalid;
+        let outpoint = self
+            .original
+            .inputs
+            .get(self.inputs.len())
+            .ok_or(invalid)?
+            .prevout;
+        if meta.account() != &self.account
+            || meta.network() != self.network
+            || self.inputs.iter().any(|i| i.outpoint == outpoint)
+        {
+            return Err(invalid);
+        }
+        let prev = super::tx::parse_transaction(raw).map_err(|_| invalid)?;
+        if super::tx::txid(&prev) != outpoint.txid {
+            return Err(invalid);
+        }
+        let output = prev
+            .outputs
+            .get(usize::try_from(outpoint.vout).map_err(|_| invalid)?)
+            .ok_or(invalid)?;
+        let (chain, index) = meta
+            .own_recipient(&output.script_pubkey)
+            .map_err(|_| invalid)?
+            .ok_or(OutsideError::Foreign)?;
+        let script = self.account.script(chain, index).map_err(|_| invalid)?;
+        let value = super::prevtx::verify_prev_output(raw, &outpoint.txid, outpoint.vout, &script)
+            .map_err(|_| invalid)?
+            .value;
+        if meta.frozen_reason(&outpoint).is_some()
+            || (value.get() < super::BTC_AUTO_FREEZE_BELOW
+                && !meta.unfrozen().contains(&outpoint)
+                && !meta
+                    .verified()
+                    .iter()
+                    .any(|u| u.outpoint == outpoint && u.own))
+        {
+            return Err(OutsideError::Frozen);
+        }
+        self.inputs.push(PlanInput {
+            outpoint,
+            value,
+            chain,
+            index,
+        });
+        Ok(())
+    }
+
+    /// RBF using all and only the proven inputs and the account's own receive
+    /// address zero. Reuse the send-max shape and BIP125 minima, never a fee override.
+    ///
+    /// # Errors
+    /// Incomplete proof, negative fee, dust or ordinary fee-bump planning errors.
+    pub fn plan(
+        self,
+        fee: FeeChoice,
+        incremental: Option<FeeRate>,
+        tip_height: u32,
+        layout_seed: [u8; 32],
+    ) -> Result<SendPlan, PlanError> {
+        if self.next_parent().is_some() {
+            return Err(PlanError::NotBumpable);
+        }
+        let total = Sats::checked_sum(self.inputs.iter().map(|input| input.value))
+            .ok_or(PlanError::Overflow)?;
+        let paid = Sats::checked_sum(self.original.outputs.iter().map(|output| output.value))
+            .ok_or(PlanError::Overflow)?;
+        let proof = ExternalCancel {
+            vsize: super::tx::vsize(&self.original),
+            signals_rbf: self
+                .original
+                .inputs
+                .iter()
+                .any(|input| input.sequence < 0xffff_fffe),
+            verified: self
+                .inputs
+                .iter()
+                .map(|input| (input.outpoint, input.value))
+                .collect(),
+        };
+        let source = BumpSource {
+            network: self.network,
+            txid: super::tx::txid(&self.original),
+            inputs: self.inputs,
+            recipient: self.account.kind(BtcChain::Receive, 0)?,
+            amount: Sats::ZERO,
+            fee: total.checked_sub(paid).ok_or(PlanError::Overflow)?,
+            vsize: proof.vsize,
+            change_index: None,
+            send_max: true,
+        };
+        let mut plan = plan_fee_bump(&BumpRequest {
+            source: &source,
+            account: &self.account,
+            fee,
+            incremental,
+            candidates: &[],
+            tip_height,
+            change_next: 0,
+            layout_seed,
+            typed_fee_override: None,
+        })?;
+        plan.external = Some(proof);
+        Ok(plan)
+    }
 }

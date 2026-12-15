@@ -135,6 +135,11 @@ impl Wallet {
                 self.evm.send.ack = checked.unwrap_or(false);
                 self.refresh();
             }
+            EvmPress::CancelExternal => {
+                if let Some(key) = self.external_target() {
+                    self.replace_group(key, ReplaceMode::External { nonce: key.nonce });
+                }
+            }
             EvmPress::SendReview => {
                 self.evm.send.to_text = self.evm_edit_text(EditField::EvmSendTo);
                 self.evm.send.amount_text = self.evm_edit_text(EditField::EvmSendAmount);

@@ -590,6 +590,38 @@ fn find_record(plain: &JournalPlain, network: BtcNetwork, txid: &Txid) -> Option
     current_record(&records, network, txid).cloned()
 }
 
+/// Recheck the current journal, frozen coins and amount evidence immediately before signing.
+fn check_signing_inputs(
+    meta: &BtcMeta,
+    related: &[BtcRecord],
+    plan: &SendPlan,
+) -> Result<(), BtcSignFailure> {
+    let network = plan.network();
+    let spent = confirmed_inputs(related, network);
+    if plan
+        .inputs()
+        .iter()
+        .any(|input| spent.contains(&input.outpoint))
+    {
+        return Err(BtcSignFailure::Sign(SignError::InputNotRecorded));
+    }
+    let mut recorded = meta.recorded_amounts();
+    recorded.extend(recorded_amounts(related, network));
+    if let Some(external) = plan.external() {
+        if plan
+            .inputs()
+            .iter()
+            .any(|input| meta.frozen_reason(&input.outpoint).is_some())
+        {
+            return Err(BtcSignFailure::Plan(yw_core::btc::PlanError::NotBumpable));
+        }
+        // Parent bytes verified by core, independently of the active UTXO set.
+        // Compare against *every* pre-existing record too.
+        recorded.extend_from_slice(external.recorded());
+    }
+    check_recorded_amounts(plan, &recorded).map_err(BtcSignFailure::Sign)
+}
+
 fn commit_journal(vault: &mut Vault, plain: &JournalPlain) -> Result<(), VaultError> {
     let bytes = plain
         .encode()
@@ -1391,6 +1423,13 @@ impl JournalState {
             return Err(BtcSignFailure::JournalDamaged);
         }
         let now_unix = now_unix_ms / 1_000;
+        if plan.external().is_some()
+            && plan
+                .replaces()
+                .is_none_or(|txid| find_record(&current, network, &txid).is_some())
+        {
+            return Err(BtcSignFailure::Plan(PlanError::NotBumpable));
+        }
         let mut trial = current;
         let mut rows = make_room(
             self.lang,
@@ -1411,24 +1450,14 @@ impl JournalState {
             .related(&all, &meta)
             .map_err(|_| BtcSignFailure::Sign(SignError::Derivation))?;
         check_plan_allowed(&records, plan).map_err(BtcSignFailure::Plan)?;
-        if plan.replaces().is_none() {
+        if plan.replaces().is_none() || plan.external().is_some() {
             check_plan_allowed(&related, plan).map_err(BtcSignFailure::Plan)?;
         }
         check_abandoned_conflicts(&related, plan, now_unix).map_err(BtcSignFailure::Plan)?;
         // An output a confirmed transaction of the account spent is gone for good (D32), even if
         // `verified` still lists it: never signed again (the node would refuse it, and the record
         // would then force every later send onto it, spec/08 §12.1).
-        let spent = confirmed_inputs(&related, network);
-        if plan
-            .inputs()
-            .iter()
-            .any(|input| spent.contains(&input.outpoint))
-        {
-            return Err(BtcSignFailure::Sign(SignError::InputNotRecorded));
-        }
-        let mut recorded = meta.recorded_amounts();
-        recorded.extend(recorded_amounts(&related, network));
-        check_recorded_amounts(plan, &recorded).map_err(BtcSignFailure::Sign)?;
+        check_signing_inputs(&meta, &related, plan)?;
         let signed = sign_step(vault, approved, plan, meta.account())?;
         let verified =
             verify_signed(&signed.raw, plan, meta.account()).map_err(BtcSignFailure::PostSign)?;

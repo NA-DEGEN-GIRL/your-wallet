@@ -72,6 +72,12 @@ crate::texts! {
     BALANCE_BASE(1) = "검증 잔액 {0} BTC 기준" / "based on the verified balance {0} BTC";
     BALANCE_UNKNOWN(1) = "알 수 없음 ({0})" / "unknown ({0})";
     /// Field `0x0609` (fee bump).
+    CANCEL_TITLE(1) = "[{0}] 다른 곳에서 보낸 대기 거래 취소" / "[{0}] Cancel a pending transaction sent elsewhere";
+    CANCEL_BACK = "모든 입력에서 수수료를 뺀 금액 전부를 이 계정의 받기 주소 0번으로 돌려보냅니다. 원래 거래가 먼저 확정되면 취소할 수 없습니다." / "All inputs minus the fee return to this account’s receive address 0. If the original confirms first, it cannot be cancelled.";
+    CANCEL_RBF = "원래 거래가 RBF 교체를 허용합니다. 교체 성공은 보장되지 않습니다." / "The original signals RBF. Replacement is not guaranteed.";
+    CANCEL_NO_RBF = "원래 거래가 RBF를 표시하지 않았습니다. 노드의 전체 RBF 정책을 알 수 없어 교체가 거부될 수 있습니다." / "The original does not signal RBF. The node’s full-RBF policy is unknown and replacement may be refused.";
+    CANCEL_RATE(2) = "기존 수수료율 {0} ({1} vB)" / "Original fee rate {0} ({1} vB)";
+    CANCEL_BALANCE = "확정 뒤 다시 조회합니다" / "Refresh after confirmation";
     REPLACES_DECREASED(2) = "수신 금액 감소(B06): {0} → {1} sats"
         / "Recipient amount reduced (B06): {0} → {1} sats";
     REPLACES_SAME_RECIPIENT = "수신자 변경 없음" / "Recipient unchanged";

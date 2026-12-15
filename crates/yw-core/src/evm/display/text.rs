@@ -40,6 +40,8 @@ crate::texts! {
     MULTICALL(1) = "묶음 호출 ({0}개)" / "Batch call ({0} calls)";
     UNINTERPRETED_LABEL(1) = "해석되지 않은 컨트랙트 호출 ({0})" / "Uninterpreted contract call ({0})";
     UNINTERPRETED = "해석되지 않은 컨트랙트 호출" / "Uninterpreted contract call";
+    EXTERNAL_TITLE(1) = "다른 곳에서 보낸 대기 거래 취소 (nonce {0})" / "Cancel a pending transaction sent elsewhere (nonce {0})";
+    EXTERNAL_COUNT(2) = "노드가 보고한 대기 nonce {0}개 중 가장 낮은 {1}만 교체합니다." / "Of {0} pending nonces reported by the node, only the lowest ({1}) is replaced.";
     CANCEL_TITLE(1) = "거래 취소 (nonce {0})" / "Cancel transaction (nonce {0})";
     SIWE_TITLE = "로그인 요청 (SIWE)" / "Sign-in request (SIWE)";
     MESSAGE_TITLE = "메시지 서명" / "Message signature";

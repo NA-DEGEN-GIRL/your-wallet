@@ -116,6 +116,7 @@
 | E41 | 주의 | L1 데이터 수수료를 확인하지 못했습니다 — 최대 수수료에 L1 수수료가 빠져 있습니다 | The L1 data fee could not be checked — the maximum fee does not include the L1 fee |
 | E42 | 고위험 | 보내려는 금액보다 많은 자산이 빠져나갑니다 — 자산을 빼가는 거래일 수 있습니다 | More assets leave than the amount you are sending — this may be a draining transaction |
 | E43 | 고위험 | 알고 있는 주소와 앞뒤가 같지만 다른 주소입니다 — 주소 오염 공격일 수 있습니다 | Same start and end as a known address, but a different address — this may be an address-poisoning attack |
+| E44 | 고위험 | 다른 곳에서 보낸 거래의 내용과 수수료를 이 기기에서 확인할 수 없습니다. 원래 거래가 먼저 포함되면 취소 거래는 폐기됩니다. | This device does not know the contents or fee of the transaction sent elsewhere. If the original is mined first, this cancellation is dropped. |
 | T01 | 차단 | typed data의 chainId가 현재 체인과 다릅니다 | The typed data chainId differs from the current chain |
 | T02 | 차단 | typed data 형식이 올바르지 않습니다 | The typed data is malformed |
 | T03 | 고위험 | 도메인에 chainId가 없습니다 — 다른 체인에서도 쓰일 수 있습니다 | The domain has no chainId — the signature may also be usable on other chains |
@@ -256,6 +257,12 @@
 | FEE_OVERRIDE | 상한 해제: 보내기 화면에서 수수료를 정확히 입력함 | Cap lifted: the exact fee was entered on the send screen |
 | BALANCE_BASE | 검증 잔액 {0} BTC 기준 | based on the verified balance {0} BTC |
 | BALANCE_UNKNOWN | 알 수 없음 ({0}) | unknown ({0}) |
+| CANCEL_TITLE | [{0}] 다른 곳에서 보낸 대기 거래 취소 | [{0}] Cancel a pending transaction sent elsewhere |
+| CANCEL_BACK | 모든 입력에서 수수료를 뺀 금액 전부를 이 계정의 받기 주소 0번으로 돌려보냅니다. 원래 거래가 먼저 확정되면 취소할 수 없습니다. | All inputs minus the fee return to this account’s receive address 0. If the original confirms first, it cannot be cancelled. |
+| CANCEL_RBF | 원래 거래가 RBF 교체를 허용합니다. 교체 성공은 보장되지 않습니다. | The original signals RBF. Replacement is not guaranteed. |
+| CANCEL_NO_RBF | 원래 거래가 RBF를 표시하지 않았습니다. 노드의 전체 RBF 정책을 알 수 없어 교체가 거부될 수 있습니다. | The original does not signal RBF. The node’s full-RBF policy is unknown and replacement may be refused. |
+| CANCEL_RATE | 기존 수수료율 {0} ({1} vB) | Original fee rate {0} ({1} vB) |
+| CANCEL_BALANCE | 확정 뒤 다시 조회합니다 | Refresh after confirmation |
 | REPLACES_DECREASED | 수신 금액 감소(B06): {0} → {1} sats | Recipient amount reduced (B06): {0} → {1} sats |
 | REPLACES_SAME_RECIPIENT | 수신자 변경 없음 | Recipient unchanged |
 | REPLACES | 교체 대상 {0}\n수수료 {1} → {2} sats (+{3})\n{4} | Replaces {0}\nFee {1} → {2} sats (+{3})\n{4} |
@@ -448,6 +455,8 @@
 | MULTICALL | 묶음 호출 ({0}개) | Batch call ({0} calls) |
 | UNINTERPRETED_LABEL | 해석되지 않은 컨트랙트 호출 ({0}) | Uninterpreted contract call ({0}) |
 | UNINTERPRETED | 해석되지 않은 컨트랙트 호출 | Uninterpreted contract call |
+| EXTERNAL_TITLE | 다른 곳에서 보낸 대기 거래 취소 (nonce {0}) | Cancel a pending transaction sent elsewhere (nonce {0}) |
+| EXTERNAL_COUNT | 노드가 보고한 대기 nonce {0}개 중 가장 낮은 {1}만 교체합니다. | Of {0} pending nonces reported by the node, only the lowest ({1}) is replaced. |
 | CANCEL_TITLE | 거래 취소 (nonce {0}) | Cancel transaction (nonce {0}) |
 | SIWE_TITLE | 로그인 요청 (SIWE) | Sign-in request (SIWE) |
 | MESSAGE_TITLE | 메시지 서명 | Message signature |
@@ -713,6 +722,8 @@
 | EXTERNAL_PENDING | 이 계정에서 다른 곳으로 보낸 대기 중 거래가 있습니다 | A pending transaction was sent from this account elsewhere |
 | NODE_BEHIND | RPC 노드가 이 계정의 확정된 거래(nonce {0})를 아직 모릅니다. 잠시 뒤 다시 시도하세요 | The RPC node does not know this account's confirmed transaction (nonce {0}) yet. Try again shortly |
 | JOURNAL_FULL | 거래 저널 공간이 부족합니다 | The transaction journal is full |
+| ORIGINAL_WON | 취소 실패 · 원래 거래 또는 다른 거래가 먼저 포함됨 | Cancellation lost · original or other transaction mined first |
+| REPLACED_ELSEWHERE | 다른 곳에서 교체됨 · 다른 거래가 이 nonce를 사용 | Replaced elsewhere · another transaction used this nonce |
 | CANCEL_ROW | 거래 취소 | Transaction cancelled |
 | RECORD_CORRUPT | 저널 손상 | Journal damaged |
 
@@ -1513,6 +1524,10 @@
 | CANCELLED | 작업을 취소했습니다 | The task was cancelled |
 | NO_ESTIMATE | 노드가 수수료 추정을 주지 않았습니다. 직접 입력하세요(하한 {0}) | The node gave no fee estimate. Enter the fee manually (floor {0}) |
 | BELOW_FLOOR | 수수료율이 노드 하한({0})보다 낮습니다 | The fee rate is below the node floor ({0}) |
+| OUTSIDE_INVALID | 다른 곳에서 보낸 거래가 아직 대기 중인지 또는 모든 입력을 검증할 수 없습니다. | Could not verify the pending transaction sent elsewhere or all its inputs. |
+| OUTSIDE_FOREIGN | 다른 계정의 입력이 섞인 거래는 이 계정에서 취소할 수 없습니다. | This transaction also spends inputs from another account and cannot be cancelled here. |
+| OUTSIDE_FROZEN | 동결된 입력이 있어 취소할 수 없습니다. | A frozen input prevents this cancellation. |
+| OUTSIDE_CAP | 취소 수수료가 상한을 넘습니다. 취소할 때는 상한을 해제할 수 없습니다. | The cancellation fee exceeds the cap. Cancellation cannot override the cap. |
 | NEEDS_TYPED_FEE | {0} 상한을 풀려면 수수료(sats)를 정확히 입력하세요: {1} sats | {0} To lift the cap, enter the exact fee (sats): {1} sats |
 | TIP_AHEAD | 노드 블록 높이({0})가 인덱서({1})보다 {2}블록 넘게 앞서 보내기를 멈췄습니다. 잠시 뒤 다시 검토하거나 노드(RPC) 설정을 확인하세요 | Sending stopped: the node block height ({0}) is more than {2} blocks ahead of the indexer ({1}). Review again in a moment or check the node (RPC) settings |
 
@@ -1620,6 +1635,7 @@
 |---|---|---|
 | NO_ENDPOINT | RPC 주소 없음 — 설정 → 네트워크(RPC)에서 이 네트워크의 RPC 주소를 넣으세요 | No RPC address — enter this network's RPC address in Settings → Network (RPC) |
 | FEE_OVERFLOW | 수수료 계산이 범위를 넘었습니다 | The fee calculation is out of range |
+| EXTERNAL_GONE | 대기 거래를 다시 확인할 수 없거나 취소 시도 한도에 도달했습니다. | The pending transaction could not be verified again or the cancellation attempt limit was reached. |
 | DAPP_NONCE | dApp이 지정한 nonce가 지갑의 nonce와 다릅니다 | The nonce set by the dApp differs from the wallet's nonce |
 | REPLACED_DONE | 대체할 거래가 이미 처리되었습니다 (nonce {0}) | The transaction to replace was already processed (nonce {0}) |
 | REPLACE_LIMIT | 같은 nonce의 대체 거래는 최대 {0} 번입니다 (nonce {1}) | At most {0} replacements per nonce (nonce {1}) |
@@ -1840,6 +1856,9 @@
 | TO_OWN | → 내 계정: {0} | → My account: {0} |
 | ROW_AMOUNT_TO | 받는 금액 {0} · 받는 주소{1} | Amount {0} · Recipient{1} |
 | ROW_TO | 받는 주소{0} | Recipient{0} |
+| CANCEL_EXTERNAL | 다른 곳에서 보낸 대기 거래 취소 | Cancel pending transaction sent elsewhere |
+| CANCEL_HELP | 입력을 모두 확인한 뒤 수수료를 빼고 이 계정으로 돌려보냅니다. 취소는 보장되지 않습니다. | After verifying every input, return the coins to this account minus the fee. Cancellation is not guaranteed. |
+| NEXT_EXTERNAL | 다음 대기 거래 | Next pending transaction |
 | BUMP_FEE | 수수료 올리기 | Bump fee |
 | REBROADCAST | 같은 바이트 다시 전송 | Resend the same bytes |
 | ABANDON | 포기 | Abandon |
@@ -2370,6 +2389,8 @@
 | SENT_TITLE | 보낸 거래 | Sent transactions |
 | SENT_NONE | 아직 보낸 거래가 없습니다. | No transactions sent yet. |
 | SPEED_UP | 수수료 올리기 | Speed up |
+| CANCEL_EXTERNAL | 다른 곳에서 보낸 대기 거래 취소 | Cancel pending transaction sent elsewhere |
+| RETRY_EXTERNAL | 더 높은 수수료로 취소 재검토 | Review cancellation at a higher fee |
 | CANCEL_TX | 취소 | Cancel |
 | RESEND | 재전송 | Rebroadcast |
 | DISCARD | 폐기 | Discard |
@@ -3775,7 +3796,7 @@
 | REC_FINAL | 확정 (블록 {0}) | Final (block {0}) |
 | REC_FINAL_FAILED | 확정 (실행 실패, 블록 {0}) | Final (execution failed, block {0}) |
 | REC_HASH_MISMATCH | RPC가 다른 거래 해시를 반환했습니다 (재전송·폐기) | The RPC returned a different transaction hash (rebroadcast/discard) |
-| REC_NONCE_USED | 다른 거래가 이 nonce를 사용 | Another transaction used this nonce |
+| PRICE_LOW | 노드가 수수료 부족으로 거부했습니다. 취소 시도가 남아 있으면 더 높은 수수료를 검토할 수 있습니다. | The node rejected the fee as too low. If attempts remain, you can review a higher fee. |
 | REC_SEND_FAILED | 전송 실패 — 재전송하거나 폐기하세요 | Send failed — rebroadcast or discard it |
 | REC_SIGNED | 서명됨 | Signed |
 | STATUS_SUCCEEDED | 성공 | Succeeded |
