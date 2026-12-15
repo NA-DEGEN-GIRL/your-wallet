@@ -10,8 +10,8 @@ yw_core::texts! {
     /// "주소 검색 미완료" (spec/08 §3.4).
     DISCOVERY_INCOMPLETE = "주소 검색 미완료" / "Address discovery not finished";
     /// The refresh's yes/no banner while the received history is off (spec/08 §4.7-2).
-    PENDING_INCOMING = "미확정 입금 있음 (0 확인, 미검증 — 바뀌거나 취소될 수 있습니다). 금액과 txid는 '받은 내역도 보기'를 켜면 보입니다."
-        / "Unconfirmed incoming funds (0 confirmations, unverified — they may change or be cancelled). Turn on 'Also show received' to see the amount and txid.";
+    PENDING_INCOMING = "미확정 입금 있음 (0 확인, 미검증 — 바뀌거나 취소될 수 있습니다). 금액과 txid는 '받은 내역 조회 켜기 (모든 체인)'를 켜면 보입니다."
+        / "Unconfirmed incoming funds (0 confirmations, unverified — they may change or be cancelled). Turn on 'Enable received history (all chains)' to see the amount and txid.";
     /// The same banner while the received history has not found everything yet.
     PENDING_INCOMING_UNREAD = "미확정 입금 있음 (0 확인, 미검증 — 바뀌거나 취소될 수 있습니다). 받은 내역에서 아직 다 찾지 못했습니다."
         / "Unconfirmed incoming funds (0 confirmations, unverified — they may change or be cancelled). The received history has not found all of them yet.";

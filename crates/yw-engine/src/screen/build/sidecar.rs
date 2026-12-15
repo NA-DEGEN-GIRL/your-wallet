@@ -18,6 +18,18 @@ use crate::screen::model::{Ctl, Item};
 use crate::wallet::app_sidecar::{JournalHold, RESET_WATCH_SECS, SendChain, text};
 use crate::wallet::{AppMode, Confirm, Screen};
 
+/// (2026-12-16: a wait or an unchecked acknowledgement used to be reported as
+/// an unavailable journal.) Keep the action here and the exact time in the band.
+pub(super) fn journal_reason(hold: Option<JournalHold>, unavailable: bool) -> Option<Text> {
+    use super::core::text as reason;
+    match hold {
+        Some(JournalHold::Closed) => Some(reason::JOURNAL_REOPEN),
+        Some(JournalHold::Wait(_)) => Some(reason::JOURNAL_WAIT),
+        Some(JournalHold::Check) => Some(reason::JOURNAL_CHECK),
+        None => unavailable.then_some(reason::JOURNAL_REQUIRED),
+    }
+}
+
 /// `YYYY-MM-DD HH:MM` in local time (spec/04 §2.6); UTC with a suffix if the conversion fails.
 fn local_time(facts: &dyn crate::screen::facts::ScreenFacts, unix_secs: u64) -> String {
     let unix_ms = unix_secs.saturating_mul(1_000);

@@ -1090,7 +1090,11 @@ impl Screen<'_> {
             Some(Block::Held) if self.sol_card_gate(source).is_some() => {
                 reason::CARD_REQUIRED.get(lang)
             }
-            Some(Block::Held) => reason::JOURNAL_REQUIRED.get(lang),
+            Some(Block::Held) => super::sidecar::journal_reason(
+                self.journal_hold(crate::wallet::app_sidecar::SendChain::Sol),
+                self.evm.journal.is_none() || self.sol_journal_damaged(),
+            )
+            .map_or(Block::Held.text_in(lang), |why| why.get(lang)),
             Some(Block::InputError) if form.recipient_error.is_some() => {
                 reason::ADDRESS_ERROR.get(lang)
             }

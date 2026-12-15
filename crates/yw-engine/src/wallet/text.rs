@@ -47,8 +47,8 @@ yw_core::texts! {
     BROWSER_WIPED = "앱 내 브라우저의 사이트 데이터(쿠키, 사이트 저장소, 캐시, 입력 기록)를 지웁니다. 브라우저가 열려 있으면 지금, 아니면 다음에 열 때 지웁니다. 지갑의 파일과 연결된 사이트 목록은 그대로입니다."
         / "The in-app browser's site data (cookies, site storage, cache, form data) is being cleared: now if the browser is open, otherwise the next time it opens. The wallet's files and the connected-site list stay as they are.";
     /// A bookmark was added (2026-12-07 A4-11, spec/15 §7.1; Android only).
-    BOOKMARK_ADDED = "북마크에 넣었습니다. 설정 → 브라우저·정보 → 앱 내 브라우저에서 열거나 지울 수 있습니다."
-        / "Bookmarked. You can open or delete it in Settings → Browser · info → In-app browser.";
+    BOOKMARK_ADDED = "북마크에 넣었습니다. 설정 → 연결·기타 → 브라우저·정보 → 앱 내 브라우저에서 열거나 지울 수 있습니다."
+        / "Bookmarked. You can open or delete it in Settings → Connections & more → Browser · info → In-app browser.";
     /// The page was already a bookmark.
     BOOKMARK_EXISTS = "이미 북마크에 있는 주소입니다." / "This address is already bookmarked.";
     /// The bookmark list is full: {0} the most.

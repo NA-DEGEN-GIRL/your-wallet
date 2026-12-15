@@ -24,7 +24,7 @@ use yw_core::lang::Lang;
 pub mod text {
     yw_core::texts! {
         /// The accessible name and tooltip of a copyable hash.
-        T_HASH_COPY = "해시 복사" / "Copy hash";
+        T_HASH_COPY = "거래 ID 복사" / "Copy transaction ID";
         /// The accessible name and tooltip of a copyable address.
         T_ADDRESS_COPY = "주소 복사" / "Copy address";
         /// `탐색기에서 열기` (↗).
@@ -53,7 +53,18 @@ pub fn push_hash_line(
     hash: &str,
     actions: Vec<Ctl>,
 ) {
-    let label = T_HASH_COPY.get(lang);
+    // (2026-12-16: the tooltip used to call every transaction ID a hash.)
+    let label = match copy {
+        Some(
+            Press::Sol(crate::cmd::SolPress::ActivityCopy(_))
+            | Press::Received(crate::cmd::ReceivedPress::CopyHash(
+                crate::received::RecvChain::Sol,
+                _,
+            )),
+        ) => super::sol::text::COPY_HASH,
+        _ => T_HASH_COPY,
+    }
+    .get(lang);
     push_value_line(items, copy, label, vec![(short_hash(hash), false)], actions);
     if let Some(Item::CopyLine { value, .. }) = items.last_mut() {
         value.tip = Some(format!("{label}: {hash}"));
@@ -196,6 +207,38 @@ impl Screen<'_> {
                     })
                     .collect(),
             ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::{ReceivedPress, Row, SolPress};
+    use crate::received::RecvChain;
+
+    #[test]
+    fn activity_copy_names_the_full_id_or_solana_signature() {
+        let hash = "0123456789abcdef0123456789abcdef";
+        let signature = super::super::sol::text::COPY_HASH;
+        for lang in Lang::ALL {
+            for (press, label) in [
+                (SolPress::ActivityCopy(Row(0)).into(), signature),
+                (
+                    ReceivedPress::CopyHash(RecvChain::Sol, Row(0)).into(),
+                    signature,
+                ),
+                (
+                    ReceivedPress::CopyHash(RecvChain::Evm, Row(0)).into(),
+                    T_HASH_COPY,
+                ),
+            ] {
+                let mut items = Vec::new();
+                push_hash_line(&mut items, lang, Some(press), hash, Vec::new());
+                let label = label.get(lang);
+                assert!(matches!(items.as_slice(), [Item::CopyLine { value, .. }]
+                    if value.text == label && value.tip == Some(format!("{label}: {hash}"))));
+            }
         }
     }
 }

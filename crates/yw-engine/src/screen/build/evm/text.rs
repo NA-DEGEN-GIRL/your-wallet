@@ -8,7 +8,7 @@ yw_core::texts! {
     QR_HINT = "상대 앱이 기본 QR을 읽지 못할 때만 주소 전용 QR을 쓰세요." / "Use the address-only QR only if the other app cannot read the default QR.";
     TOKENS_MORE(1) = "외 {0}개 · 토큰 전체 보기" / "{0} more · View all tokens";
     ZERO_HIDDEN(1) = "잔액이 0인 토큰 {0}개를 숨겼습니다." / "Hidden tokens with zero balance · {0}";
-    SUBMISSION_FAILED = "전송에 실패했습니다. 거래 상태를 확인하세요." / "Submission failed. Check the transaction status.";
+    SUBMISSION_MISMATCH = "네트워크 또는 거래 ID가 일치하지 않습니다. 다시 보내기 전에 네트워크와 거래 상태를 확인하세요." / "The network or transaction ID does not match. Check the network and transaction status before sending again.";
 
     // ----- S15 add row, S17 title -------------------------------------------------------------
     CHAIN_ADD_HELP = "다른 EVM 체인(L1·L2)은 여기서 추가합니다 — chainId·RPC 주소를 넣으면 chainId와 블록 0을 확인해 등록합니다."

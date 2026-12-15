@@ -1461,7 +1461,6 @@ impl Screen<'_> {
         // What `검토` waits for, or that it sends nothing yet (2026-11-12).
         // 2026-12-16: expand broad reasons only for display. The existing
         // blocker above remains the sole decision for the review button.
-        let send_block = self.btc.send_block(&ctx);
         let line = match blocker {
             Some(Block::Held) if self.mn_send_blocked(self.btc_backup_gate()) => {
                 reason::BACKUP_REQUIRED.get(lang)
@@ -1469,9 +1468,14 @@ impl Screen<'_> {
             Some(Block::Held) if self.btc_selected_card_gate().is_some() => {
                 reason::CARD_REQUIRED.get(lang)
             }
-            Some(Block::Held) => send_block
-                .as_deref()
-                .unwrap_or(reason::JOURNAL_REQUIRED.get(lang)),
+            Some(Block::Held) => super::sidecar::journal_reason(
+                self.journal_hold(crate::wallet::app_sidecar::SendChain::Btc),
+                false, // send_block above already names damage and the other Bitcoin gates.
+            )
+            .map_or_else(
+                || block.as_deref().unwrap_or(Block::Held.text_in(lang)),
+                |why| why.get(lang),
+            ),
             Some(Block::InputError) if form.recipient_error.is_some() => {
                 reason::ADDRESS_ERROR.get(lang)
             }

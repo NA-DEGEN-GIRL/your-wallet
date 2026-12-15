@@ -17,8 +17,11 @@ yw_core::texts! {
     CHECK_STATUS = "거래 상태를 확인하세요. 다시 보내기 전에 거래 내역을 확인하세요." / "Check the transaction status and history before sending again.";
     CLEAR_EXIT = "입력 지우고 나가기" / "Clear form and exit";
     BACKUP_REQUIRED = "복구 단어 백업 확인을 마쳐야 보낼 수 있습니다." / "Verify your recovery words backup before sending.";
-    CARD_REQUIRED = "설정 → YubiKey에서 카드의 PIN 상태를 확인하세요." / "Check the card PIN status in Settings → YubiKey.";
+    CARD_REQUIRED = "설정 → 보안·백업 → YubiKey에서 카드의 PIN 상태를 확인하세요." / "Check the card PIN status in Settings → Security & backup → YubiKey.";
     JOURNAL_REQUIRED = "거래 기록을 사용할 수 없습니다. 지갑 파일과 복구 안내를 확인하세요." / "The transaction journal is unavailable. Check wallet file and recovery notices.";
+    JOURNAL_REOPEN = "맨 위의 '선택 다시 보기'에서 거래 저널 복구 방법을 선택하세요." / "Use 'Show choices again' at the top to choose how to recover the transaction journal.";
+    JOURNAL_WAIT = "이중 송금을 막기 위해 위에 표시된 시각까지 기다리세요." / "Wait until the time shown above to avoid sending twice.";
+    JOURNAL_CHECK = "블록 탐색기에서 이전 거래를 확인한 뒤 위 확인란을 선택하세요." / "Check earlier transactions in the explorer, then tick the box above.";
     ADDRESS_ERROR = "받는 주소의 오류를 먼저 고치세요." / "Correct the recipient address first.";
     AMOUNT_ERROR = "금액의 오류를 먼저 고치세요." / "Correct the amount first.";
     FEE_ERROR = "수수료 설정과 계산 결과를 확인하세요." / "Check the fee settings and estimate.";
@@ -73,8 +76,8 @@ yw_core::texts! {
     BALANCE_FAILURE(2) = "RPC {0} ({1}) — 잔액을 갱신하지 못했습니다. 'RPC 테스트'로 원인을 확인하세요."
         / "RPC {0} ({1}) — the balance could not be updated. Use 'Test RPC' to find the cause.";
     /// The empty Zcash activity card: received deposits are not in the sent list.
-    T_ACTIVITY_RECEIVED = "받은 입금은 이 목록(보낸 거래)에 나오지 않습니다. 아래 '받은 내역도 보기'를 켜면 최근 받은 내역을 따로 보여 줍니다(기본 꺼짐)."
-        / "Received deposits do not appear in this list (sent transactions). Turn on 'Also show received' below to see recent deposits separately (off by default).";
+    T_ACTIVITY_RECEIVED = "받은 입금은 이 목록(보낸 거래)에 나오지 않습니다. 아래 '받은 내역 조회 켜기 (모든 체인)'를 켜면 최근 받은 내역을 따로 보여 줍니다(기본 꺼짐)."
+        / "Received deposits do not appear in this list (sent transactions). Turn on 'Enable received history (all chains)' below to see recent deposits separately (off by default).";
     /// T-ALT-PASS (every screen while `Wallet::passphrase_unverified`, spec/04 §2.1).
     T_ALT_PASS = "입력한 BIP39 추가 암호(passphrase)가 확인값과 일치하지 않습니다. 오타라면 이 지갑은 원래 지갑이 아닌 다른(빈) 지갑이고, 여기로 받은 자산은 지금 입력한 추가 암호와 대소문자·공백까지 정확히 같은 값을 다시 넣어야만 꺼낼 수 있습니다. 그래서 받기와 사이트 연결·서명을 막았습니다. 추가한 계정·계정 이름·주소록·연결 기록도 저장되지 않습니다. 잘못 입력했다면 잠그고 다시 여세요."
         / "This wallet was opened with a passphrase that does not match the passphrase check. If it was a typo, this is a different (empty) wallet, not your original one, and assets received here can only be taken out by entering exactly this passphrase again, including case and spaces. So receiving, site connections and signing are blocked. Added accounts, account names, address book entries and connection records are not saved either. If you mistyped, lock and open the wallet again.";
@@ -784,8 +787,8 @@ yw_core::texts! {
     BROWSER_NOTICE_ORIGIN = "주소창에서 사이트 주소를 확인하세요. 승인 화면에도 요청한 사이트의 주소가 나옵니다."
         / "Check the site's address in the address bar. The approval screen also shows the address of the site that asked.";
     /// What Safe Browsing sends (spec/15 §18 5).
-    BROWSER_NOTICE_SAFE_BROWSING = "Safe Browsing이 켜져 있으면(기본값), Google Play 서비스가 있는 기기에서는 여는 주소를 위험한 사이트 목록과 대조하려고 주소 해시의 앞부분이 Google로 갑니다. 설정 → 브라우저·정보 → 앱 내 브라우저에서 끌 수 있습니다."
-        / "While Safe Browsing is on (the default), on a device with Google Play services the start of a hash of each address you open goes to Google to check it against its list of dangerous sites. You can turn it off in Settings → Browser · info → In-app browser.";
+    BROWSER_NOTICE_SAFE_BROWSING = "Safe Browsing이 켜져 있으면(기본값), Google Play 서비스가 있는 기기에서는 여는 주소를 위험한 사이트 목록과 대조하려고 주소 해시의 앞부분이 Google로 갑니다. 설정 → 연결·기타 → 브라우저·정보 → 앱 내 브라우저에서 끌 수 있습니다."
+        / "While Safe Browsing is on (the default), on a device with Google Play services the start of a hash of each address you open goes to Google to check it against its list of dangerous sites. You can turn it off in Settings → Connections & more → Browser · info → In-app browser.";
     /// Button.
     BROWSER_NOTICE_OK = "확인하고 열기" / "I understand, open";
     /// Button.

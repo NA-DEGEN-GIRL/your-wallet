@@ -14,17 +14,18 @@ use yw_core::lang::Lang;
 use yw_core::vault::FileKind;
 use yw_engine::apikeys::ApiKeys;
 use yw_engine::app_store::{AppStore, SealedRead};
-use yw_engine::cmd::{Cmd, LlmPress, Press};
+use yw_engine::cmd::{Cmd, CorePress, LlmPress, Press};
 use yw_engine::events::EventQueue;
 use yw_engine::explain::PRIVACY_NOTICE_VERSION;
 use yw_engine::form::{EditField, PressInput};
 use yw_engine::screen::SettingsSection;
 use yw_engine::screen::facts::{PipeStatus, PlatformFlags, ScreenFacts};
+use yw_engine::screen::model::Item;
 use yw_engine::services::Services;
 use yw_engine::settings::Settings;
 use yw_engine::testkit::WalletTestExt;
 use yw_engine::wallet::app_llm::text;
-use yw_engine::wallet::{AppMode, Screen, Wallet};
+use yw_engine::wallet::{AppMode, Confirm, Screen, Wallet};
 
 const LOOPBACK: &str = "http://127.0.0.1:11434/v1/chat/completions";
 const HTTPS: &str = "https://llm.example.test/v1/chat/completions";
@@ -45,11 +46,13 @@ impl yw_platform::clock::Clock for TestClock {
     fn sleep_ms(&self, _ms: u64) {}
 }
 
-struct NoFiles;
+struct NoFiles {
+    writable: bool,
+}
 
 impl AppStore for NoFiles {
     fn write_settings(&self, _json: &[u8]) -> bool {
-        true
+        self.writable
     }
 
     fn read_sealed_keys(&self) -> SealedRead {
@@ -120,11 +123,19 @@ impl ScreenFacts for Facts {
 /// snapshot (so an effectively-on feature would start its worker), with an events queue; the
 /// factory counts its calls and gives no transport.
 fn make(loopback_ai: bool, settings: Settings) -> (Wallet, Arc<AtomicUsize>) {
+    make_with_store(loopback_ai, settings, true)
+}
+
+fn make_with_store(
+    loopback_ai: bool,
+    settings: Settings,
+    writable: bool,
+) -> (Wallet, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
     let clock = Arc::new(TestClock(AtomicU64::new(1_000_000)));
     let mut wallet = Wallet::new(
-        Box::new(NoFiles),
+        Box::new(NoFiles { writable }),
         Services {
             llm: Arc::new(move |_endpoint| {
                 counted.fetch_add(1, Ordering::SeqCst);
@@ -156,9 +167,9 @@ fn make(loopback_ai: bool, settings: Settings) -> (Wallet, Arc<AtomicUsize>) {
     (wallet, calls)
 }
 
-fn press(wallet: &mut Wallet, press: LlmPress) {
+fn press(wallet: &mut Wallet, press: impl Into<Press>) {
     wallet.on_cmd(Cmd::Press {
-        press: Press::Llm(press),
+        press: press.into(),
         input: PressInput::default(),
     });
     while wallet.next_effect().is_some() {}
@@ -186,6 +197,72 @@ fn on_with(endpoint: &str) -> Settings {
     "mock-model".clone_into(&mut settings.llm_explain.model);
     settings.llm_explain.privacy_notice_version = u64::from(PRIVACY_NOTICE_VERSION);
     settings
+}
+
+fn switch(wallet: &Wallet) -> Option<bool> {
+    wallet.screen(&Facts).iter().find_map(|item| match item {
+        Item::Row(row) => row
+            .iter()
+            .find(|ctl| ctl.sends(LlmPress::Enable(None).into()))
+            .and_then(|ctl| ctl.checked),
+        _ => None,
+    })
+}
+
+#[test]
+fn old_consent_needs_a_fresh_check_and_confirmation() {
+    use yw_engine::testkit::screen::llm::text as labels;
+    for lang in Lang::ALL {
+        let mut old = on_with(HTTPS);
+        old.language = lang;
+        old.llm_explain.privacy_notice_version = 1;
+        let (mut wallet, calls) = make(false, old);
+        wallet.llm_reconfigure();
+        assert_eq!(switch(&wallet), Some(false));
+        assert!(wallet.screen(&Facts).iter().any(
+            |item| matches!(item, Item::Text(line) if line == labels::STATUS_RECONFIRM.get(lang))
+        ));
+        press(&mut wallet, LlmPress::Enable(Some(true)));
+        assert_eq!(wallet.screen, Screen::Confirm(Confirm::LlmOn));
+        press(&mut wallet, LlmPress::NoticeCheck(Some(true)));
+        press(&mut wallet, CorePress::ConfirmNo);
+        assert_eq!(switch(&wallet), Some(false));
+        press(&mut wallet, LlmPress::Enable(Some(true)));
+        press(&mut wallet, CorePress::ConfirmYes);
+        assert_eq!(wallet.screen, Screen::Confirm(Confirm::LlmOn));
+        press(&mut wallet, LlmPress::NoticeCheck(Some(true)));
+        assert_eq!(wallet.settings.llm_explain.privacy_notice_version, 1);
+        assert!(!wallet.llm_running());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        press(&mut wallet, CorePress::ConfirmYes);
+        assert_eq!(
+            wallet.settings.llm_explain.privacy_notice_version,
+            u64::from(PRIVACY_NOTICE_VERSION)
+        );
+        assert_eq!(switch(&wallet), Some(true));
+        assert!(wallet.llm_running());
+        wallet.llm_shutdown();
+    }
+}
+
+#[test]
+fn failed_reconfirmation_write_leaves_ai_off() {
+    let mut old = on_with(HTTPS);
+    old.llm_explain.privacy_notice_version = 1;
+    let (mut wallet, calls) = make_with_store(true, old, false);
+    press(&mut wallet, LlmPress::Enable(Some(true)));
+    press(&mut wallet, LlmPress::NoticeCheck(Some(true)));
+    press(&mut wallet, CorePress::ConfirmYes);
+    assert_eq!(switch(&wallet), Some(false));
+    assert_eq!(
+        message(&wallet),
+        Some((
+            text::SAVE_FAILED.get(wallet.settings.language).to_owned(),
+            false
+        ))
+    );
+    assert!(!wallet.llm_running());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 /// `저장` on a shell without loopback AI: a loopback endpoint and a malformed one are refused

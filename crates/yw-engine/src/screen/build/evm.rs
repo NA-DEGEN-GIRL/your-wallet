@@ -1030,16 +1030,23 @@ impl Screen<'_> {
             Some(Block::Held) if self.evm_selected_card_gate().is_some() => {
                 reason::CARD_REQUIRED.get(lang)
             }
-            Some(Block::Held)
-                if form.quote_error.is_some()
-                    || form
-                        .quote
-                        .as_ref()
-                        .is_some_and(|q| q.cap_violation.is_some()) =>
-            {
-                reason::FEE_ERROR.get(lang)
+            Some(Block::Held) => {
+                // (2026-12-16: a stale quote error used to hide the journal hold.)
+                if let Some(why) = super::sidecar::journal_reason(
+                    self.journal_hold(crate::wallet::app_sidecar::SendChain::Evm),
+                    self.evm.journal.is_none() || self.evm.journal_damaged(),
+                ) {
+                    why.get(lang)
+                } else if form
+                    .quote
+                    .as_ref()
+                    .map_or(form.quote_error.is_some(), |q| q.cap_violation.is_some())
+                {
+                    reason::FEE_ERROR.get(lang)
+                } else {
+                    Block::Held.text_in(lang)
+                }
             }
-            Some(Block::Held) => reason::JOURNAL_REQUIRED.get(lang),
             Some(Block::InputError)
                 if form.recipient_error.is_some() || form.system_error.is_some() =>
             {
@@ -1103,21 +1110,24 @@ impl Screen<'_> {
                 || result::CHECK_STATUS.get(lang).to_owned(),
                 |rec| self.record_status(rec),
             );
+            // (2026-12-16: a refusal used to look final even while the signed
+            // transaction could still be sent. Keep mismatches conspicuous.)
+            let note = self.evm.notes.get(&sent.tx_hash);
             let (message, tone) = match record.map(|rec| rec.state) {
                 Some(TxState::Signed)
-                    if record.is_some_and(|rec| {
-                        rec.has_flag(FLAG_MANUAL_RESEND) || rec.has_flag(FLAG_RPC_HASH_MISMATCH)
-                    }) || matches!(
-                        self.evm.notes.get(&sent.tx_hash),
-                        Some(
-                            Outcome::HashMismatch
-                                | Outcome::Underpriced
-                                | Outcome::Rejected { known: false }
-                                | Outcome::ChainMismatch
-                        )
-                    ) =>
+                    if record.is_some_and(|rec| rec.has_flag(FLAG_RPC_HASH_MISMATCH))
+                        || matches!(note, Some(Outcome::HashMismatch | Outcome::ChainMismatch)) =>
                 {
-                    (text::SUBMISSION_FAILED, Tone::Danger)
+                    (text::SUBMISSION_MISMATCH, Tone::Danger)
+                }
+                Some(TxState::Signed)
+                    if record.is_some_and(|rec| rec.has_flag(FLAG_MANUAL_RESEND))
+                        || matches!(
+                            note,
+                            Some(Outcome::Underpriced | Outcome::Rejected { known: false })
+                        ) =>
+                {
+                    (result::CHECK_STATUS, Tone::Warn)
                 }
                 Some(TxState::Signed) => (result::SIGNED_CHECKING, Tone::Info),
                 Some(TxState::Broadcast) => (result::SENT_WAITING, Tone::Info),

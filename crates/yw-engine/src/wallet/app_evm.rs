@@ -130,7 +130,8 @@ pub mod text {
         /// 2026-11-23 (S4d E0b): was `ui::screens_evm::text` (the wallet's activity rows use it).
         PRICE_LOW = "노드가 수수료 부족으로 거부했습니다. 취소 시도가 남아 있으면 더 높은 수수료를 검토할 수 있습니다." / "The node rejected the fee as too low. If attempts remain, you can review a higher fee.";
         /// 2026-11-23 (S4d E0b): was `ui::screens_evm::text` (the wallet's activity rows use it).
-        REC_SEND_FAILED = "전송 실패 — 재전송하거나 폐기하세요" / "Send failed — rebroadcast or discard it";
+        REC_SEND_FAILED = "서명됨 · 전송 미확인 — 재전송하거나 폐기하기 전에 거래 내역을 확인하세요."
+            / "Signed · submission unconfirmed. Check the transaction history before rebroadcasting or discarding.";
         /// 2026-11-23 (S4d E0b): was `ui::screens_evm::text` (the wallet's activity rows use it).
         REC_SIGNED = "서명됨" / "Signed";
         /// 2026-11-23 (S4d E0b): was `ui::screens_evm::text` (the wallet's activity rows use it).

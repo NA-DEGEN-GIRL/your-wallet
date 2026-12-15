@@ -45,15 +45,15 @@ btc 17803 | Unlocked{alt_passphrase:false} | Main | items#d3487f20dad4587b | ban
 btc 17804 | Unlocked{alt_passphrase:false} | Main | items#d3487f20dad4587b | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
 btc = - : 14005 14006
 btc = refresh : 182 711 802 914 6600 10001 10012 13402 14009 14013 16603
-## zec | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key - | rpc - | launch 0 | -
+## zec | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 zec 512 | Unlocked{alt_passphrase:false} | Confirm(CopyOn) | items#00319f43998dcfb0 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 710 | Unlocked{alt_passphrase:false} | Confirm(LocalhostOn) | items#2ce28d448a5432ce | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 2104 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-zec 17800 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 17801 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 17802 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 17803 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 17804 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 2104 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
+zec 17800 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 17801 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 17802 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 17803 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 17804 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
 zec = - : 14005 14006
 zec = refresh : 182 711 802 914 6600 10001 10012 13402 14009 14013 16603
 ## set-security | Unlocked{alt_passphrase:false} | Settings(Security) | items#12b4fb1cab631f68 | banners - | info - | copied - | key - | rpc - | launch 0 | -
@@ -136,7 +136,7 @@ sol = refresh : 182 512 710 711 802 914 2104 6600 10001 10012 13402 14009 14013 
 ## btc | Unlocked{alt_passphrase:false} | Main | items#4be2ba3ff80eefb8 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 btc = - : 14005 14006 17800 17801 17802 17803 17804
 btc = refresh : 182 512 710 711 802 914 2104 6600 10001 10012 13402 14009 14013 16603
-## zec | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key - | rpc - | launch 0 | -
+## zec | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 zec = - : 14005 14006 17800 17801 17802 17803 17804
 zec = refresh : 182 512 710 711 802 914 2104 6600 10001 10012 13402 14009 14013 16603
 ## set-security | Unlocked{alt_passphrase:false} | Settings(Security) | items#12b4fb1cab631f68 | banners - | info - | copied - | key - | rpc - | launch 0 | -
@@ -203,13 +203,13 @@ btc 17803 | Unlocked{alt_passphrase:false} | Main | items#d3487f20dad4587b | ban
 btc 17804 | Unlocked{alt_passphrase:false} | Main | items#d3487f20dad4587b | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
 btc = - : 14005 14006
 btc = refresh : 182 512 710 711 802 914 6600 10001 10012 13402 14009 14013 16603
-## zec | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key - | rpc - | launch 0 | -
-zec 2104 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-zec 17800 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 17801 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 17802 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 17803 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 17804 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+## zec | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+zec 2104 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
+zec 17800 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 17801 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 17802 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 17803 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 17804 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
 zec = - : 14005 14006
 zec = refresh : 182 512 710 711 802 914 6600 10001 10012 13402 14009 14013 16603
 ## set-security | Unlocked{alt_passphrase:false} | Settings(Security) | items#12b4fb1cab631f68 | banners - | info - | copied - | key - | rpc - | launch 0 | -

@@ -1330,6 +1330,9 @@ impl App {
         if self.pickers_open() {
             return EscTarget::ClosePickers;
         }
+        if let Some(id) = cmd_table::escape_picker(&self.items()) {
+            return EscTarget::Press(id);
+        }
         let in_yubikey_flow = matches!(
             self.wallet.screen,
             Screen::Settings(SettingsSection::YubiKey)
@@ -2525,7 +2528,7 @@ impl App {
         // wallet's `close_pickers` called here; it answered whether one was open, which the
         // shell's `pickers_open` reads, as Esc's resolution does).
         let closed = !matches!(id, IDOK | IDCANCEL)
-            && !crate::ui::cmd_table::is_picker_button(id)
+            && !crate::ui::cmd_table::is_menu_button(id)
             && self.pickers_open();
         if closed {
             self.wallet.on_cmd(Cmd::Main(MainStep::ClosePickers));

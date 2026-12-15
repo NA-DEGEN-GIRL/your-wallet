@@ -362,8 +362,8 @@ pub mod text {
             / "The settings file was changed outside the app — check it";
         /// The banner when the AI explanation was on in `settings.json` without the user's
         /// consent for that endpoint host in the snapshot.
-        LLM_FORCED_OFF_TEXT = "AI 설명 설정이 앱 밖에서 바뀌어(동의한 주소와 다름) AI 설명을 껐습니다. 아무것도 보내지 않습니다. 쓰려면 설정 → AI 설명에서 주소를 확인하고 다시 켜세요."
-            / "The AI explanation settings were changed outside the app (a different address than the one you agreed to), so AI explanation was turned off. Nothing is sent. To use it, check the address in Settings → AI explanation and turn it on again.";
+        LLM_FORCED_OFF_TEXT = "현재 주소와 안내에 대한 동의를 확인할 수 없어 AI 설명을 껐습니다. 아무것도 보내지 않습니다. 사용하려면 설정 → 연결·기타 → AI 설명에서 주소를 확인하고 다시 켜세요."
+            / "AI explanations are off because consent for this address and the current notice could not be verified. Nothing is sent. Check the address in Settings → Connections & more → AI before turning it back on.";
         /// The banner when a genesis pin was missing or changed in `settings.json`.
         PIN_RESTORED_TEXT = "설정 파일의 체인 genesis 고정값이 앱 밖에서 지워지거나 바뀌어, 앱에 저장된 값으로 되돌렸습니다."
             / "A chain genesis pin in the settings file was removed or changed outside the app, so it was restored to the value saved in the app.";

@@ -151,8 +151,8 @@ first = refresh : 13457 13462 13463 13465 13466 13467 13490 13492 13493 13494 13
 first = refresh : 13525 13527 13530 13537 13606 13609 13610 13612 13613 13660 13667 13720 13721 13722 13723 13724
 first = refresh : 13725 13726 13920 13921 13922 13923 13924 13925 13926 14000 14001 14002 14007 14009 14012 14013
 first = refresh : 14016 14017 16001 16008 16010 16020 16083 16100 16200 16201 16601 16603 16703 16706 16711 16712
-first = refresh : 17000 17001 17002 17003 17004 17005 17006 17007 17008 17009 17010 17011 17012 17013 17014 17203
-first = refresh : 17220 17805 17806 17807 17808 17809 18400 18401 18402 18403
+first = refresh : 17000 17001 17002 17003 17004 17006 17007 17008 17010 17011 17012 17013 17014 17203 17220 17805
+first = refresh : 17806 17807 17808 17809 18400 18401 18402 18403
 first = refresh*2 : 9008 9035 9039 10007 16006 17800 17801 17802 17803 17804
 first = refresh*3 : 9102
 first = set_text 10002 len=41; refresh : 10017
@@ -312,8 +312,8 @@ locked = refresh : 13462 13463 13465 13466 13467 13490 13492 13493 13494 13495 1
 locked = refresh : 13527 13530 13537 13606 13609 13610 13612 13613 13660 13667 13720 13721 13722 13723 13724 13725
 locked = refresh : 13726 13920 13921 13922 13923 13924 13925 13926 14000 14001 14002 14007 14009 14012 14013 14016
 locked = refresh : 14017 16001 16008 16010 16020 16083 16100 16200 16201 16601 16603 16703 16706 16711 16712 17000
-locked = refresh : 17001 17002 17003 17004 17005 17006 17007 17008 17009 17010 17011 17012 17013 17014 17203 17220
-locked = refresh : 17805 17806 17807 17808 17809 18400 18401 18402 18403
+locked = refresh : 17001 17002 17003 17004 17006 17007 17008 17010 17011 17012 17013 17014 17203 17220 17805 17806
+locked = refresh : 17807 17808 17809 18400 18401 18402 18403
 locked = refresh*2 : 9008 9035 9039 10007 16006 17800 17801 17802 17803 17804
 locked = refresh*3 : 9102
 locked = set_text 10002 len=41; refresh : 10017
@@ -369,7 +369,7 @@ evm 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f82de32e |
 evm 2212 | Unlocked{alt_passphrase:false} | Main | items#a51197a1e5646f82 | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 evm 2359 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 evm 3200 | Unlocked{alt_passphrase:false} | Main | items#a8eede63aac742bf | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-evm 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+evm 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 evm 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 evm 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 evm 7001 | Unlocked{alt_passphrase:false} | Main | items#39d0a93377018d67 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
@@ -428,7 +428,7 @@ evm 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b90e9c6074 
 evm 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 evm 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 evm 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-evm 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+evm 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
 evm 13457 | Unlocked{alt_passphrase:false} | Main | items#1eb9fdcc0ff79e72 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 evm 13490 | Unlocked{alt_passphrase:false} | Main | items#7296132ac5df18c4 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 evm 13494 | Unlocked{alt_passphrase:false} | Main | items#c5a4b2c149b8d0cc | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
@@ -505,9 +505,8 @@ evm = refresh : 13381 13382 13383 13384 13385 13390 13392 13394 13395 13402 1340
 evm = refresh : 13466 13467 13492 13493 13495 13504 13520 13521 13522 13524 13525 13527 13530 13537 13606 13609
 evm = refresh : 13610 13612 13613 13660 13667 13720 13721 13722 13723 13724 13725 13726 13920 13921 13922 13923
 evm = refresh : 13924 13925 13926 14000 14001 14002 14007 14009 14012 14013 14016 14017 16001 16008 16010 16020
-evm = refresh : 16083 16100 16200 16201 16600 16601 16603 16706 16711 16712 17001 17002 17003 17004 17005 17006
-evm = refresh : 17007 17008 17009 17010 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809 18401
-evm = refresh : 18402 18403
+evm = refresh : 16083 16100 16200 16201 16600 16601 16603 16706 16711 16712 17001 17002 17003 17004 17006 17007
+evm = refresh : 17008 17010 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809 18401 18402 18403
 evm = refresh*2 : 9008 9032 9035 9039 9057 10007 16006
 evm = refresh*3 : 9102
 evm = set_text 10002 len=41; refresh : 10017
@@ -561,7 +560,7 @@ sol 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f82de32e |
 sol 2212 | Unlocked{alt_passphrase:false} | Main | items#8d638c66810b1645 | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 sol 2359 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 sol 3200 | Unlocked{alt_passphrase:false} | Main | items#39d0a93377018d67 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-sol 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+sol 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 sol 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 sol 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 sol 7000 | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
@@ -623,7 +622,7 @@ sol 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b90e9c6074 
 sol 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 sol 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 sol 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-sol 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+sol 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
 sol 13457 | Unlocked{alt_passphrase:false} | Main | items#39d0a93377018d67 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 sol 13500 | Unlocked{alt_passphrase:false} | YubiKey | items#6e9a9d70800b6968 | banners - | info - | copied - | key YkScan | rpc - | launch 0 | refresh*2
 sol 13523 | Unlocked{alt_passphrase:false} | Main | items#39d0a93377018d67 | banners - | info - | copied - | key HardwareKeys | rpc - | launch 0 | refresh*2
@@ -698,8 +697,8 @@ sol = refresh : 13466 13467 13490 13492 13493 13494 13495 13504 13520 13521 1352
 sol = refresh : 13606 13609 13610 13612 13613 13660 13667 13720 13721 13722 13723 13724 13725 13726 13920 13921
 sol = refresh : 13922 13923 13924 13925 13926 14000 14001 14002 14007 14009 14012 14013 14016 14017 16001 16008
 sol = refresh : 16010 16020 16083 16100 16200 16201 16600 16601 16603 16703 16706 16711 16712 17001 17002 17003
-sol = refresh : 17004 17005 17006 17007 17008 17009 17010 17011 17012 17013 17014 17203 17220 17805 17806 17807
-sol = refresh : 17808 17809 18400 18402 18403
+sol = refresh : 17004 17006 17007 17008 17010 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809
+sol = refresh : 18400 18402 18403
 sol = refresh*2 : 201 9008 9032 9035 9039 9057 10007 16006
 sol = refresh*3 : 9102
 sol = set_text 10002 len=41; refresh : 10017
@@ -753,7 +752,7 @@ btc 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f82de32e |
 btc 2212 | Unlocked{alt_passphrase:false} | Main | items#49b38bbd6db61f3c | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 btc 2359 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 btc 3200 | Unlocked{alt_passphrase:false} | Main | items#4be2ba3ff80eefb8 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-btc 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+btc 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 btc 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 btc 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 btc 7000 | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
@@ -813,7 +812,7 @@ btc 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b90e9c6074 
 btc 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 btc 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 btc 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-btc 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+btc 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
 btc 13457 | Unlocked{alt_passphrase:false} | Main | items#4be2ba3ff80eefb8 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 btc 13500 | Unlocked{alt_passphrase:false} | YubiKey | items#6e9a9d70800b6968 | banners - | info - | copied - | key YkScan | rpc - | launch 0 | refresh*2
 btc 13523 | Unlocked{alt_passphrase:false} | Main | items#4be2ba3ff80eefb8 | banners - | info - | copied - | key HardwareKeys | rpc - | launch 0 | refresh*2
@@ -887,8 +886,8 @@ btc = refresh : 13463 13464 13465 13466 13467 13490 13492 13493 13494 13495 1350
 btc = refresh : 13527 13530 13537 13606 13609 13610 13612 13613 13660 13667 13720 13721 13722 13723 13724 13725
 btc = refresh : 13726 13920 13921 13922 13923 13924 13925 13926 14000 14001 14002 14007 14009 14012 14013 14016
 btc = refresh : 14017 16001 16008 16010 16020 16083 16100 16200 16201 16600 16601 16603 16703 16706 16711 16712
-btc = refresh : 17000 17002 17003 17004 17005 17006 17007 17008 17009 17010 17011 17012 17013 17014 17203 17220
-btc = refresh : 17805 17806 17807 17808 17809 18400 18401 18402 18403
+btc = refresh : 17000 17002 17003 17004 17006 17007 17008 17010 17011 17012 17013 17014 17203 17220 17805 17806
+btc = refresh : 17807 17808 17809 18400 18401 18402 18403
 btc = refresh*2 : 201 9008 9032 9035 9039 9057 10007 16006
 btc = set_text 10002 len=41; refresh : 10017
 btc = set_text 10002 len=42; refresh : 10013 10016
@@ -897,75 +896,75 @@ btc = set_text 7020 len=43; refresh : 7030
 btc = set_text 7021 len=0; refresh : 7022
 btc = set_text 9021 len=0; refresh : 9022 9023 9024
 btc = set_text 910 len=42; refresh : 960
-## zec | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key - | rpc - | launch 0 | -
+## zec | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 zec 100 | Unlocked{alt_passphrase:false} | CreateIntro | items#471e783380586302 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 101 | Unlocked{alt_passphrase:false} | ImportIntro | items#2f6c9cdc8c789cf6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 110 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 110 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
 zec 111 | Unlocked{alt_passphrase:false} | FirstRun | items#c7257d5bae61fb28 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 120 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 120 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
 zec 130 | Unlocked{alt_passphrase:false} | Processing#ab88fe11 | items#959a000a316220f3 | banners - | info - | copied - | key CommitImport | rpc - | launch 0 | refresh
 zec 131 | Unlocked{alt_passphrase:false} | ImportIntro | items#760e9877157891ff | banners 1#c40c6cbe | info - | copied - | key DiscardImport | rpc - | launch 0 | refresh
-zec 140 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
-zec 150 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 140 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 150 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
 zec 151 | Locked | Locked | items#f02deff8bb053ad3 | banners - | info - | copied - | key Lock,Load | rpc BtcReset | launch 0 | refresh
 zec 160 | Unlocked{alt_passphrase:false} | Settings(Network) | items#1bed5e64b84ade60 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 180 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key RetryPassphrase | rpc - | launch 0 | -
+zec 180 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key RetryPassphrase | rpc - | launch 0 | -
 zec 190 | Unlocked{alt_passphrase:false} | Processing#f5e1b146 | items#470999f67a735d07 | banners - | info - | copied - | key ResolveSidecar | rpc - | launch 0 | refresh
 zec 191 | Unlocked{alt_passphrase:false} | Processing#5ba2b986 | items#1ef30c43bfd3b41c | banners - | info - | copied - | key ResolveSidecar | rpc - | launch 0 | refresh
 zec 200 | Unlocked{alt_passphrase:false} | Settings(Security) | items#12b4fb1cab631f68 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 205 | Unlocked{alt_passphrase:false} | Settings(Network) | items#7aebd4b255db839c | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 260 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key DeriveAddresses | rpc - | launch 0 | -
-zec 261 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
-zec 423 | Unlocked{alt_passphrase:false} | Main | items#9e23fedfde2c63a9 | banners - | info 5fbdc4d6 | copied - | key - | rpc - | launch 0 | refresh
+zec 260 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key DeriveAddresses | rpc - | launch 0 | -
+zec 261 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 423 | Unlocked{alt_passphrase:false} | Main | items#2ab13dedc5219a36 | banners - | info 5fbdc4d6 | copied - | key - | rpc - | launch 0 | refresh
 zec 500 | Unlocked{alt_passphrase:false} | Settings(Security) | items#12b4fb1cab631f68 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 501 | Unlocked{alt_passphrase:false} | Settings(Network) | items#7aebd4b255db839c | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 502 | Unlocked{alt_passphrase:false} | Settings(Other) | items#43dcbd74106fddb5 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 511 | Unlocked{alt_passphrase:false} | Main | items#2c269f31892b7498 | banners - | info 1f9e3e2a | copied - | key - | rpc - | launch 0 | refresh
+zec 511 | Unlocked{alt_passphrase:false} | Main | items#3d80216128a5f276 | banners - | info 1f9e3e2a | copied - | key - | rpc - | launch 0 | refresh
 zec 513 | Unlocked{alt_passphrase:false} | Confirm(RevealMnemonic) | items#b22443c4645a7ef7 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 514 | Unlocked{alt_passphrase:false} | Confirm(RevealKey) | items#1e6154fab633f442 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 515 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
-zec 517 | Unlocked{alt_passphrase:false} | Main | items#42402127871ec169 | banners - | info - | copied - | key SetLanguage | rpc - | launch 0 | refresh
-zec 528 | Unlocked{alt_passphrase:false} | Main | items#c4b8c08510493ebf | banners - | info d65ab430 | copied - | key - | rpc - | launch 0 | refresh
-zec 530 | Unlocked{alt_passphrase:false} | Main | items#0564465e4bfac632 | banners - | info f7862c11 | copied - | key - | rpc - | launch 0 | refresh
-zec 535 | Unlocked{alt_passphrase:false} | Main | items#dac9b7e00e699a8e | banners - | info 2a491f35 | copied - | key - | rpc - | launch 0 | refresh
+zec 515 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 517 | Unlocked{alt_passphrase:false} | Main | items#bd8caca34ec4da79 | banners - | info - | copied - | key SetLanguage | rpc - | launch 0 | refresh
+zec 528 | Unlocked{alt_passphrase:false} | Main | items#1914a2c40e243085 | banners - | info d65ab430 | copied - | key - | rpc - | launch 0 | refresh
+zec 530 | Unlocked{alt_passphrase:false} | Main | items#d8cf1f745190dc0b | banners - | info f7862c11 | copied - | key - | rpc - | launch 0 | refresh
+zec 535 | Unlocked{alt_passphrase:false} | Main | items#e3e5a00a0694413a | banners - | info 2a491f35 | copied - | key - | rpc - | launch 0 | refresh
 zec 801 | Unlocked{alt_passphrase:false} | Starting | items#9b50f00f0b30f617 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 900 | Unlocked{alt_passphrase:false} | Send | items#c58ca4555246e4c7 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 zec 901 | Unlocked{alt_passphrase:false} | Receive | items#6ed31e8af1413b15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 902 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | -
+zec 902 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | -
 zec 903 | Unlocked{alt_passphrase:false} | AddressBook | items#114116ff7813b917 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 904 | Unlocked{alt_passphrase:false} | TokenAdd | items#c7d077a5714d00a9 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 905 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 2104 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
+zec 2104 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
 zec 2200 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f82de32e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 2212 | Unlocked{alt_passphrase:false} | Main | items#3cd1ab3dfaf6029e | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
+zec 2212 | Unlocked{alt_passphrase:false} | Main | items#1a415d679aea45d3 | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 zec 2359 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 3200 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-zec 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+zec 3200 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
+zec 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 zec 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 7000 | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
 zec 7001 | Unlocked{alt_passphrase:false} | Main | items#39d0a93377018d67 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
 zec 7005 | Unlocked{alt_passphrase:false} | SolSend | items#f019b9854bb1707d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 7006 | Unlocked{alt_passphrase:false} | SolReceive | items#7902d86fcaf4b88d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 7009 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key SolKeys | rpc - | launch 0 | refresh
+zec 7009 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key SolKeys | rpc - | launch 0 | refresh
 zec 7010 | Unlocked{alt_passphrase:false} | SolScan | items#bac958afc22b5c3f | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 7027 | Unlocked{alt_passphrase:false} | SolSend | items#794c1926c69b9fc3 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
 zec 7028 | Unlocked{alt_passphrase:false} | SolSend | items#2286e02f6a2d3794 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 7070 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-zec 7071 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
+zec 7070 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
+zec 7071 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
 zec 7100 | Unlocked{alt_passphrase:false} | Settings(Solana) | items#02e7fcc7600527f2 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 7103 | Unlocked{alt_passphrase:false} | Main | items#4ef298ec33d5339c | banners - | info 09db3980 | copied - | key - | rpc - | launch 0 | refresh
+zec 7103 | Unlocked{alt_passphrase:false} | Main | items#b2942448dc347720 | banners - | info 09db3980 | copied - | key - | rpc - | launch 0 | refresh
 zec 7112 | Unlocked{alt_passphrase:false} | SolScan | items#bac958afc22b5c3f | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 8000 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key ZecPublicKey | rpc - | launch 0 | refresh
-zec 8001 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key ZecPublicKey | rpc - | launch 0 | refresh
-zec 8002 | Unlocked{alt_passphrase:false} | Main | items#0d6cbd23f7b09dd4 | banners - | info - | copied - | key ZecPublicKey | rpc - | launch 0 | refresh
+zec 8000 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key ZecPublicKey | rpc - | launch 0 | refresh
+zec 8001 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key ZecPublicKey | rpc - | launch 0 | refresh
+zec 8002 | Unlocked{alt_passphrase:false} | Main | items#c8db8594fa2e7620 | banners - | info - | copied - | key ZecPublicKey | rpc - | launch 0 | refresh
 zec 8003 | Unlocked{alt_passphrase:false} | Main | items#9a3484ce9cd2e17f | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 8009 | Unlocked{alt_passphrase:false} | Main | items#be2e201181658c69 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 8010 | Unlocked{alt_passphrase:false} | Main | items#a17b2967d59bac95 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 8011 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key ZecPublicKey | rpc - | launch 0 | -
-zec 8012 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key ZecPublicKey | rpc - | launch 0 | -
-zec 8050 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 8009 | Unlocked{alt_passphrase:false} | Main | items#d5f99bc4e024eac6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
+zec 8010 | Unlocked{alt_passphrase:false} | Main | items#3c144c2fd7b2cf6b | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
+zec 8011 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key ZecPublicKey | rpc - | launch 0 | -
+zec 8012 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key ZecPublicKey | rpc - | launch 0 | -
+zec 8050 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
 zec 9000 | Unlocked{alt_passphrase:false} | Main | items#fbd04b5b46f25dbe | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
 zec 9001 | Unlocked{alt_passphrase:false} | Settings(Bitcoin) | items#ef1262d85716d184 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
 zec 9003 | Unlocked{alt_passphrase:false} | BtcSend | items#496671ccd649bf08 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*3
@@ -974,45 +973,45 @@ zec 9005 | Unlocked{alt_passphrase:false} | BtcBump | items#ed8cfee653e0a47c | b
 zec 9042 | Unlocked{alt_passphrase:false} | BtcSend | items#496671ccd649bf08 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
 zec 9104 | Unlocked{alt_passphrase:false} | Confirm(Btc) | items#6a83518f042f9c25 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*3
 zec 9105 | Unlocked{alt_passphrase:false} | Confirm(Btc) | items#6a83518f042f9c25 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*3
-zec 9112 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key - | rpc BtcReset | launch 0 | refresh*2; set_text 9110 len=25; refresh
-zec 9113 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key - | rpc BtcEsploraTest | launch 0 | refresh*2
-zec 9122 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key - | rpc BtcReset | launch 0 | refresh*2; set_text 9120 len=34; refresh
-zec 9123 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key - | rpc BtcEsploraTest | launch 0 | refresh*2
+zec 9112 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key - | rpc BtcReset | launch 0 | refresh*2; set_text 9110 len=25; refresh
+zec 9113 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key - | rpc BtcEsploraTest | launch 0 | refresh*2
+zec 9122 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key - | rpc BtcReset | launch 0 | refresh*2; set_text 9120 len=34; refresh
+zec 9123 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key - | rpc BtcEsploraTest | launch 0 | refresh*2
 zec 10000 | Unlocked{alt_passphrase:false} | Settings(Ai) | items#a1f81676b4237919 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 11000 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-zec 12000 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
+zec 11000 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
+zec 12000 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
 zec 13000 | Unlocked{alt_passphrase:false} | KeyStartIntro | items#f28d6257ef351e26 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 13004 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 13004 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
 zec 13005 | Unlocked{alt_passphrase:false} | Processing#2e3cc350 | items#d9737339ead79592 | banners - | info - | copied - | key CommitKeyStart | rpc - | launch 0 | refresh
 zec 13006 | Unlocked{alt_passphrase:false} | KeyStartIntro | items#f28d6257ef351e26 | banners - | info - | copied - | key DiscardKeyStart | rpc - | launch 0 | refresh
-zec 13020 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
-zec 13026 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 13020 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 13026 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
 zec 13200 | Unlocked{alt_passphrase:false} | Settings(YubiKey) | items#1989c7ff1730541c | banners - | info - | copied - | key HardwareKeys | rpc - | launch 0 | refresh
 zec 13201 | Unlocked{alt_passphrase:false} | YubiKey | items#8d55a5b8dba907af | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 13203 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 13203 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
 zec 13204 | Unlocked{alt_passphrase:false} | FirstRun | items#c7257d5bae61fb28 | banners - | info - | copied - | key YkDiscard | rpc - | launch 0 | refresh
 zec 13257 | Unlocked{alt_passphrase:false} | Settings(YubiKey) | items#1989c7ff1730541c | banners - | info - | copied - | key YkDiscard | rpc - | launch 0 | refresh
 zec 13289 | Unlocked{alt_passphrase:false} | Settings(YubiKey) | items#1989c7ff1730541c | banners - | info - | copied - | key YkDiscard | rpc - | launch 0 | refresh
-zec 13366 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key HardwareKeys | rpc - | launch 0 | refresh
-zec 13368 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key HardwareKeys | rpc - | launch 0 | refresh
+zec 13366 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key HardwareKeys | rpc - | launch 0 | refresh
+zec 13368 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key HardwareKeys | rpc - | launch 0 | refresh
 zec 13389 | Unlocked{alt_passphrase:false} | Settings(YubiKey) | items#1989c7ff1730541c | banners - | info - | copied - | key HardwareKeys | rpc - | launch 0 | refresh
 zec 13400 | Unlocked{alt_passphrase:false} | Reset | items#1c2e17e1aaf22cd5 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 13410 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key LoadMeta | rpc - | launch 0 | refresh
+zec 13410 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key LoadMeta | rpc - | launch 0 | refresh
 zec 13420 | Unlocked{alt_passphrase:false} | Extension | items#20a5cdcc39af2d73 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 13450 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
+zec 13450 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 zec 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b90e9c6074 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 zec 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 zec 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 zec 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-zec 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
-zec 13457 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
+zec 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+zec 13457 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 zec 13500 | Unlocked{alt_passphrase:false} | YubiKey | items#6e9a9d70800b6968 | banners - | info - | copied - | key YkScan | rpc - | launch 0 | refresh*2
-zec 13523 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key HardwareKeys | rpc - | launch 0 | refresh*2
+zec 13523 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key HardwareKeys | rpc - | launch 0 | refresh*2
 zec 13600 | Unlocked{alt_passphrase:false} | Settings(Mnemonics) | items#124540ca3c68b198 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 13601 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
-zec 13602 | Unlocked{alt_passphrase:false} | Main | items#94e3f13dd816e7b5 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
-zec 13604 | Unlocked{alt_passphrase:false} | Main | items#1936a2aab01e30cf | banners - | info - | copied - | key MnDiscard | rpc - | launch 0 | refresh
-zec 13605 | Unlocked{alt_passphrase:false} | Main | items#9e23fedfde2c63a9 | banners - | info 5fbdc4d6 | copied - | key - | rpc - | launch 0 | refresh
+zec 13601 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 13602 | Unlocked{alt_passphrase:false} | Main | items#1cac8a164eac37b0 | banners 1#c40c6cbe | info - | copied - | key - | rpc - | launch 0 | -
+zec 13604 | Unlocked{alt_passphrase:false} | Main | items#6c332734aec0a274 | banners - | info - | copied - | key MnDiscard | rpc - | launch 0 | refresh
+zec 13605 | Unlocked{alt_passphrase:false} | Main | items#2ab13dedc5219a36 | banners - | info 5fbdc4d6 | copied - | key - | rpc - | launch 0 | refresh
 zec 13611 | Unlocked{alt_passphrase:false} | Settings(Mnemonics) | items#124540ca3c68b198 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 16702 | Unlocked{alt_passphrase:false} | Settings(Network) | items#1bed5e64b84ade60 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 16704 | Unlocked{alt_passphrase:false} | Sites | items#d3691b0e4c9ba314 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
@@ -1024,20 +1023,20 @@ zec 16710 | Unlocked{alt_passphrase:false} | Settings(Network) | items#542652770
 zec 16713 | Unlocked{alt_passphrase:false} | Settings(Network) | items#7aebd4b255db839c | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 16714 | Unlocked{alt_passphrase:false} | Settings(Network) | items#7aebd4b255db839c | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 16720 | Unlocked{alt_passphrase:false} | Settings(Network) | items#7aebd4b255db839c | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 17000 | Unlocked{alt_passphrase:false} | Main | items#1b0e1ffe0c473b74 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 17002 | Unlocked{alt_passphrase:false} | Main | items#f148772be17ccff4 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
+zec 17000 | Unlocked{alt_passphrase:false} | Main | items#6a47ce3de2fa99bd | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
+zec 17002 | Unlocked{alt_passphrase:false} | Main | items#6ec9223f3592fc5c | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 17018 | Unlocked{alt_passphrase:false} | Settings(Security) | items#12b4fb1cab631f68 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 17019 | Unlocked{alt_passphrase:false} | Settings(Network) | items#7aebd4b255db839c | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec 17020 | Unlocked{alt_passphrase:false} | Settings(Other) | items#43dcbd74106fddb5 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-zec 17204 | Unlocked{alt_passphrase:false} | Main | items#9fbb46950facf307 | banners - | info a77bf938 | copied - | key - | rpc - | launch 1 | refresh
-zec 17205 | Unlocked{alt_passphrase:false} | Main | items#cc5f6c558f2fc5e0 | banners - | info 44a0f19e | copied - | key - | rpc - | launch 1 | refresh
-zec 17208 | Unlocked{alt_passphrase:false} | Main | items#ea26ed07db7c86b8 | banners - | info 60105d81 | copied - | key - | rpc - | launch 1 | refresh
-zec 17800 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 17801 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 17802 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 17803 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 17804 | Unlocked{alt_passphrase:false} | Main | items#1b5044c78f4a9f2e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
-zec 18403 | Unlocked{alt_passphrase:false} | Main | items#7977b79622f5dbf7 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
+zec 17204 | Unlocked{alt_passphrase:false} | Main | items#7f111974799be65e | banners - | info a77bf938 | copied - | key - | rpc - | launch 1 | refresh
+zec 17205 | Unlocked{alt_passphrase:false} | Main | items#f2cc2ef7aa5cc0fb | banners - | info 44a0f19e | copied - | key - | rpc - | launch 1 | refresh
+zec 17208 | Unlocked{alt_passphrase:false} | Main | items#6f858cbf2f63cb44 | banners - | info 60105d81 | copied - | key - | rpc - | launch 1 | refresh
+zec 17800 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 17801 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 17802 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 17803 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 17804 | Unlocked{alt_passphrase:false} | Main | items#b3c490b953a86b05 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh*2
+zec 18403 | Unlocked{alt_passphrase:false} | Main | items#7132b2b0cd6ad0c5 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 zec = - : 1 2 170 181 206 207 248 422 516 527 529 531 532 542 672 673
 zec = - : 674 701 800 918 999 1113 2103 2210 2211 2324 2325 2326 2356 2357 2438 2453
 zec = - : 2454 2500 2501 2502 2503 2504 2505 2506 2507 2892 2893 2894 2895 2896 2897 2898
@@ -1079,9 +1078,9 @@ zec = refresh : 13382 13383 13384 13385 13390 13392 13394 13395 13402 13404 1342
 zec = refresh : 13467 13490 13492 13493 13494 13495 13504 13520 13521 13522 13524 13525 13527 13530 13537 13606
 zec = refresh : 13609 13610 13612 13613 13660 13667 13720 13721 13722 13723 13724 13725 13726 13920 13921 13922
 zec = refresh : 13923 13924 13925 13926 14000 14001 14002 14007 14009 14012 14013 14016 14017 16001 16008 16010
-zec = refresh : 16020 16083 16100 16200 16201 16600 16601 16603 16703 16706 16711 16712 17001 17003 17004 17005
-zec = refresh : 17006 17007 17008 17009 17010 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809
-zec = refresh : 18400 18401 18402
+zec = refresh : 16020 16083 16100 16200 16201 16600 16601 16603 16703 16706 16711 16712 17001 17003 17004 17006
+zec = refresh : 17007 17008 17010 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809 18400 18401
+zec = refresh : 18402
 zec = refresh*2 : 201 9008 9032 9035 9039 9057 10007 16006
 zec = refresh*3 : 9102
 zec = set_text 10002 len=41; refresh : 10017
@@ -1138,7 +1137,7 @@ set-security 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f
 set-security 2212 | Unlocked{alt_passphrase:false} | Settings(Security) | items#71c52cec44a2bc8f | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 set-security 2359 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-security 3200 | Unlocked{alt_passphrase:false} | Settings(Security) | items#12b4fb1cab631f68 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-set-security 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+set-security 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 set-security 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-security 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-security 7001 | Unlocked{alt_passphrase:false} | Settings(Security) | items#12b4fb1cab631f68 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
@@ -1202,7 +1201,7 @@ set-security 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b9
 set-security 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-security 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-security 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-set-security 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+set-security 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
 set-security 13457 | Unlocked{alt_passphrase:false} | Settings(Security) | items#12b4fb1cab631f68 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-security 13464 | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-security 13500 | Unlocked{alt_passphrase:false} | YubiKey | items#6e9a9d70800b6968 | banners - | info - | copied - | key YkScan | rpc - | launch 0 | refresh*2
@@ -1270,9 +1269,9 @@ set-security = refresh : 13380 13381 13382 13383 13384 13385 13390 13392 13394 1
 set-security = refresh : 13490 13492 13493 13494 13495 13504 13520 13521 13522 13524 13525 13527 13530 13537 13606 13609
 set-security = refresh : 13610 13612 13613 13660 13667 13720 13721 13722 13723 13724 13725 13726 13920 13921 13922 13923
 set-security = refresh : 13924 13925 13926 14000 14001 14002 14007 14009 14012 14013 14016 14017 16001 16008 16010 16020
-set-security = refresh : 16083 16100 16200 16201 16601 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17005
-set-security = refresh : 17006 17007 17008 17009 17010 17011 17012 17013 17014 17018 17203 17220 17805 17806 17807 17808
-set-security = refresh : 17809 18400 18401 18402 18403
+set-security = refresh : 16083 16100 16200 16201 16601 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17006
+set-security = refresh : 17007 17008 17010 17011 17012 17013 17014 17018 17203 17220 17805 17806 17807 17808 17809 18400
+set-security = refresh : 18401 18402 18403
 set-security = refresh*2 : 9008 9035 9039 10007 16006 17800 17801 17802 17803 17804
 set-security = refresh*3 : 9102
 set-security = set_text 10002 len=41; refresh : 10017
@@ -1333,7 +1332,7 @@ set-network 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f8
 set-network 2212 | Unlocked{alt_passphrase:false} | Settings(Network) | items#3127a95ebbbe5f89 | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 set-network 2359 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-network 3200 | Unlocked{alt_passphrase:false} | Settings(Network) | items#7aebd4b255db839c | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-set-network 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+set-network 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 set-network 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-network 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-network 7001 | Unlocked{alt_passphrase:false} | Settings(Network) | items#7aebd4b255db839c | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
@@ -1397,7 +1396,7 @@ set-network 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b90
 set-network 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-network 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-network 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-set-network 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+set-network 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
 set-network 13457 | Unlocked{alt_passphrase:false} | Settings(Network) | items#7aebd4b255db839c | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-network 13464 | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-network 13500 | Unlocked{alt_passphrase:false} | YubiKey | items#6e9a9d70800b6968 | banners - | info - | copied - | key YkScan | rpc - | launch 0 | refresh*2
@@ -1466,8 +1465,8 @@ set-network = refresh : 13384 13385 13390 13392 13394 13395 13402 13462 13463 13
 set-network = refresh : 13495 13504 13520 13521 13522 13524 13525 13527 13530 13537 13606 13609 13610 13612 13613 13660
 set-network = refresh : 13667 13720 13721 13722 13723 13724 13725 13726 13920 13921 13922 13923 13924 13925 13926 14000
 set-network = refresh : 14001 14002 14007 14009 14012 14013 14016 14017 16001 16008 16010 16020 16083 16100 16200 16201
-set-network = refresh : 16601 16603 16703 16706 16713 16714 16720 17000 17001 17002 17004 17005 17006 17007 17008 17009
-set-network = refresh : 17010 17011 17012 17013 17014 17019 17203 17805 17806 17807 17808 17809 18400 18401 18402 18403
+set-network = refresh : 16601 16603 16703 16706 16713 16714 16720 17000 17001 17002 17004 17006 17007 17008 17010 17011
+set-network = refresh : 17012 17013 17014 17019 17203 17805 17806 17807 17808 17809 18400 18401 18402 18403
 set-network = refresh*2 : 9008 9035 9039 10007 16006 17800 17801 17802 17803 17804
 set-network = refresh*3 : 9102
 set-network = set_text 10002 len=41; refresh : 10017
@@ -1526,7 +1525,7 @@ set-other 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f82d
 set-other 2212 | Unlocked{alt_passphrase:false} | Settings(Other) | items#e8a87e9ba059abb9 | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 set-other 2359 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-other 3200 | Unlocked{alt_passphrase:false} | Settings(Other) | items#43dcbd74106fddb5 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-set-other 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+set-other 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 set-other 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-other 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-other 7001 | Unlocked{alt_passphrase:false} | Settings(Other) | items#43dcbd74106fddb5 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
@@ -1590,7 +1589,7 @@ set-other 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b90e9
 set-other 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-other 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-other 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-set-other 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+set-other 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
 set-other 13457 | Unlocked{alt_passphrase:false} | Settings(Other) | items#43dcbd74106fddb5 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-other 13464 | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-other 13500 | Unlocked{alt_passphrase:false} | YubiKey | items#6e9a9d70800b6968 | banners - | info - | copied - | key YkScan | rpc - | launch 0 | refresh*2
@@ -1658,9 +1657,9 @@ set-other = refresh : 13382 13383 13384 13385 13390 13392 13394 13395 13402 1346
 set-other = refresh : 13493 13494 13495 13504 13520 13521 13522 13524 13525 13527 13530 13537 13606 13609 13610 13612
 set-other = refresh : 13613 13660 13667 13720 13721 13722 13723 13724 13725 13726 13920 13921 13922 13923 13924 13925
 set-other = refresh : 13926 14000 14001 14002 14007 14009 14012 14013 14016 14017 16001 16008 16010 16020 16083 16100
-set-other = refresh : 16200 16201 16601 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17005 17006 17007
-set-other = refresh : 17008 17009 17010 17011 17012 17013 17014 17020 17203 17220 17805 17806 17807 17808 17809 18400
-set-other = refresh : 18401 18402 18403
+set-other = refresh : 16200 16201 16601 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17006 17007 17008
+set-other = refresh : 17010 17011 17012 17013 17014 17020 17203 17220 17805 17806 17807 17808 17809 18400 18401 18402
+set-other = refresh : 18403
 set-other = refresh*2 : 9008 9035 9039 10007 16006 17800 17801 17802 17803 17804
 set-other = refresh*3 : 9102
 set-other = set_text 10002 len=41; refresh : 10017
@@ -1717,7 +1716,7 @@ set-chains 2104 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05
 set-chains 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f82de32e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-chains 2212 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#bfae9dc0f22da927 | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 set-chains 3200 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-set-chains 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+set-chains 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 set-chains 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-chains 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-chains 7001 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
@@ -1781,7 +1780,7 @@ set-chains 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b90e
 set-chains 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-chains 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-chains 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-set-chains 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+set-chains 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
 set-chains 13457 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#16d993dff3d3e0e0 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-chains 13464 | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-chains 13490 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#49c794e1bb1674b0 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
@@ -1853,9 +1852,8 @@ set-chains = refresh : 13380 13381 13382 13383 13384 13385 13390 13392 13394 133
 set-chains = refresh : 13494 13495 13504 13520 13521 13522 13524 13525 13527 13530 13537 13606 13609 13610 13612 13613
 set-chains = refresh : 13660 13667 13720 13721 13722 13723 13724 13725 13726 13920 13921 13922 13923 13924 13925 13926
 set-chains = refresh : 14000 14001 14002 14007 14009 14012 14013 14016 14017 16001 16008 16010 16020 16083 16100 16200
-set-chains = refresh : 16201 16601 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17005 17006 17007 17008
-set-chains = refresh : 17009 17010 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809 18400 18401 18402
-set-chains = refresh : 18403
+set-chains = refresh : 16201 16601 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17006 17007 17008 17010
+set-chains = refresh : 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809 18400 18401 18402 18403
 set-chains = refresh*2 : 9008 9035 9039 10007 16006 17800 17801 17802 17803 17804
 set-chains = refresh*3 : 9102
 set-chains = set_text 10002 len=41; refresh : 10017
@@ -1915,7 +1913,7 @@ set-solana 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f82
 set-solana 2212 | Unlocked{alt_passphrase:false} | Settings(Solana) | items#53a65f6c5338613b | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 set-solana 2359 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-solana 3200 | Unlocked{alt_passphrase:false} | Settings(Solana) | items#02e7fcc7600527f2 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-set-solana 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+set-solana 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 set-solana 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-solana 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-solana 7001 | Unlocked{alt_passphrase:false} | Settings(Solana) | items#02e7fcc7600527f2 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
@@ -1980,7 +1978,7 @@ set-solana 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b90e
 set-solana 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-solana 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-solana 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-set-solana 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+set-solana 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
 set-solana 13457 | Unlocked{alt_passphrase:false} | Settings(Solana) | items#02e7fcc7600527f2 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-solana 13464 | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-solana 13500 | Unlocked{alt_passphrase:false} | YubiKey | items#6e9a9d70800b6968 | banners - | info - | copied - | key YkScan | rpc - | launch 0 | refresh*2
@@ -2049,8 +2047,8 @@ set-solana = refresh : 13384 13385 13390 13392 13394 13395 13402 13462 13463 134
 set-solana = refresh : 13495 13504 13520 13521 13522 13524 13525 13527 13530 13537 13606 13609 13610 13612 13613 13660
 set-solana = refresh : 13667 13720 13721 13722 13723 13724 13725 13726 13920 13921 13922 13923 13924 13925 13926 14000
 set-solana = refresh : 14001 14002 14007 14009 14012 14013 14016 14017 16001 16008 16010 16020 16083 16100 16200 16201
-set-solana = refresh : 16601 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17005 17006 17007 17008 17009
-set-solana = refresh : 17010 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809 18400 18401 18402 18403
+set-solana = refresh : 16601 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17006 17007 17008 17010 17011
+set-solana = refresh : 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809 18400 18401 18402 18403
 set-solana = refresh*2 : 9008 9035 9039 10007 16006 17800 17801 17802 17803 17804
 set-solana = refresh*3 : 9102
 set-solana = set_text 10002 len=41; refresh : 10017
@@ -2109,7 +2107,7 @@ set-bitcoin 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f8
 set-bitcoin 2212 | Unlocked{alt_passphrase:false} | Settings(Bitcoin) | items#5624f77bff150484 | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 set-bitcoin 2359 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-bitcoin 3200 | Unlocked{alt_passphrase:false} | Settings(Bitcoin) | items#ef1262d85716d184 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-set-bitcoin 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+set-bitcoin 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 set-bitcoin 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-bitcoin 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-bitcoin 7001 | Unlocked{alt_passphrase:false} | Settings(Bitcoin) | items#ef1262d85716d184 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
@@ -2176,7 +2174,7 @@ set-bitcoin 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b90
 set-bitcoin 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-bitcoin 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-bitcoin 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-set-bitcoin 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+set-bitcoin 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
 set-bitcoin 13457 | Unlocked{alt_passphrase:false} | Settings(Bitcoin) | items#ef1262d85716d184 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-bitcoin 13464 | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-bitcoin 13500 | Unlocked{alt_passphrase:false} | YubiKey | items#6e9a9d70800b6968 | banners - | info - | copied - | key YkScan | rpc - | launch 0 | refresh*2
@@ -2245,8 +2243,8 @@ set-bitcoin = refresh : 13385 13390 13392 13394 13395 13402 13462 13463 13465 13
 set-bitcoin = refresh : 13504 13520 13521 13522 13524 13525 13527 13530 13537 13606 13609 13610 13612 13613 13660 13667
 set-bitcoin = refresh : 13720 13721 13722 13723 13724 13725 13726 13920 13921 13922 13923 13924 13925 13926 14000 14001
 set-bitcoin = refresh : 14002 14007 14009 14012 14013 14016 14017 16001 16008 16010 16020 16083 16100 16200 16201 16601
-set-bitcoin = refresh : 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17005 17006 17007 17008 17009 17010
-set-bitcoin = refresh : 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809 18400 18401 18402 18403
+set-bitcoin = refresh : 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17006 17007 17008 17010 17011 17012
+set-bitcoin = refresh : 17013 17014 17203 17220 17805 17806 17807 17808 17809 18400 18401 18402 18403
 set-bitcoin = refresh*2 : 9001 9008 9035 9039 10007 16006 17800 17801 17802 17803 17804
 set-bitcoin = set_text 10002 len=41; refresh : 10017
 set-bitcoin = set_text 10002 len=42; refresh : 10013 10016
@@ -2304,7 +2302,7 @@ set-ai 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f82de32
 set-ai 2212 | Unlocked{alt_passphrase:false} | Settings(Ai) | items#6e27e88b6b7e65c2 | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 set-ai 2359 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-ai 3200 | Unlocked{alt_passphrase:false} | Settings(Ai) | items#a1f81676b4237919 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-set-ai 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+set-ai 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 set-ai 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-ai 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-ai 7001 | Unlocked{alt_passphrase:false} | Settings(Ai) | items#a1f81676b4237919 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
@@ -2379,7 +2377,7 @@ set-ai 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b90e9c60
 set-ai 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-ai 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-ai 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-set-ai 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+set-ai 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
 set-ai 13457 | Unlocked{alt_passphrase:false} | Settings(Ai) | items#a1f81676b4237919 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-ai 13464 | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-ai 13500 | Unlocked{alt_passphrase:false} | YubiKey | items#6e9a9d70800b6968 | banners - | info - | copied - | key YkScan | rpc - | launch 0 | refresh*2
@@ -2447,8 +2445,8 @@ set-ai = refresh : 13390 13392 13394 13395 13402 13462 13463 13465 13466 13467 1
 set-ai = refresh : 13520 13521 13522 13524 13525 13527 13530 13537 13606 13609 13610 13612 13613 13660 13667 13720
 set-ai = refresh : 13721 13722 13723 13724 13725 13726 13920 13921 13922 13923 13924 13925 13926 14000 14001 14002
 set-ai = refresh : 14007 14009 14012 14013 14016 14017 16001 16008 16010 16020 16083 16100 16200 16201 16601 16603
-set-ai = refresh : 16703 16706 16711 16712 17000 17001 17002 17003 17004 17005 17006 17007 17008 17009 17010 17011
-set-ai = refresh : 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809 18400 18401 18402 18403
+set-ai = refresh : 16703 16706 16711 16712 17000 17001 17002 17003 17004 17006 17007 17008 17010 17011 17012 17013
+set-ai = refresh : 17014 17203 17220 17805 17806 17807 17808 17809 18400 18401 18402 18403
 set-ai = refresh*2 : 9008 9035 9039 16006 17800 17801 17802 17803 17804
 set-ai = refresh*3 : 9102
 set-ai = set_text 7020 len=43; refresh : 7030
@@ -2504,7 +2502,7 @@ set-yubikey 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f8
 set-yubikey 2212 | Unlocked{alt_passphrase:false} | Settings(YubiKey) | items#bccd15f1c8fba8ac | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 set-yubikey 2359 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-yubikey 3200 | Unlocked{alt_passphrase:false} | Settings(YubiKey) | items#1989c7ff1730541c | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-set-yubikey 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+set-yubikey 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 set-yubikey 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-yubikey 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-yubikey 7001 | Unlocked{alt_passphrase:false} | Settings(YubiKey) | items#1989c7ff1730541c | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
@@ -2568,7 +2566,7 @@ set-yubikey 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b90
 set-yubikey 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-yubikey 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-yubikey 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-set-yubikey 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+set-yubikey 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
 set-yubikey 13457 | Unlocked{alt_passphrase:false} | Settings(YubiKey) | items#1989c7ff1730541c | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-yubikey 13464 | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-yubikey 13500 | Unlocked{alt_passphrase:false} | YubiKey | items#6e9a9d70800b6968 | banners - | info - | copied - | key YkScan | rpc - | launch 0 | refresh*2
@@ -2637,9 +2635,8 @@ set-yubikey = refresh : 13382 13383 13384 13385 13390 13392 13394 13395 13402 13
 set-yubikey = refresh : 13493 13494 13495 13504 13520 13521 13522 13524 13525 13527 13530 13537 13606 13609 13610 13612
 set-yubikey = refresh : 13613 13660 13667 13720 13721 13722 13723 13724 13725 13726 13920 13921 13922 13923 13924 13925
 set-yubikey = refresh : 13926 14000 14001 14002 14007 14009 14012 14013 14016 14017 16001 16008 16010 16020 16083 16100
-set-yubikey = refresh : 16200 16201 16601 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17005 17006 17007
-set-yubikey = refresh : 17008 17009 17010 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809 18400 18401
-set-yubikey = refresh : 18402 18403
+set-yubikey = refresh : 16200 16201 16601 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17006 17007 17008
+set-yubikey = refresh : 17010 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809 18400 18401 18402 18403
 set-yubikey = refresh*2 : 9008 9035 9039 10007 16006 17800 17801 17802 17803 17804
 set-yubikey = refresh*3 : 9102
 set-yubikey = set_text 10002 len=41; refresh : 10017
@@ -2698,7 +2695,7 @@ set-mnemonics 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924
 set-mnemonics 2212 | Unlocked{alt_passphrase:false} | Settings(Mnemonics) | items#ae8533889c6a4997 | banners - | info a137caa7 | copied - | key - | rpc - | launch 0 | refresh
 set-mnemonics 2359 | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-mnemonics 3200 | Unlocked{alt_passphrase:false} | Settings(Mnemonics) | items#124540ca3c68b198 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
-set-mnemonics 3440 | Unlocked{alt_passphrase:false} | Send | items#22e18f889afc5b2a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
+set-mnemonics 3440 | Unlocked{alt_passphrase:false} | Send | items#cf5347663baab311 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*2
 set-mnemonics 6700 | Unlocked{alt_passphrase:false} | Sites | items#8396f64b8477fc9d | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-mnemonics 6701 | Unlocked{alt_passphrase:false} | Confirm(DisconnectAll) | items#045f39bc4887d5c6 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-mnemonics 7001 | Unlocked{alt_passphrase:false} | Settings(Mnemonics) | items#124540ca3c68b198 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | refresh
@@ -2762,7 +2759,7 @@ set-mnemonics 13451 | Unlocked{alt_passphrase:false} | HyperCore | items#b8c897b
 set-mnemonics 13452 | Unlocked{alt_passphrase:false} | HyperCore | items#1914d935d0815616 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-mnemonics 13453 | Unlocked{alt_passphrase:false} | HyperCore | items#fc42e048cdc3a45f | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-mnemonics 13454 | Unlocked{alt_passphrase:false} | HyperCore | items#e8e60a47faaa405a | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-set-mnemonics 13455 | Unlocked{alt_passphrase:false} | Send | items#bda98afe20ca6f23 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
+set-mnemonics 13455 | Unlocked{alt_passphrase:false} | Send | items#0ac7be8808a4bc98 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh*3
 set-mnemonics 13457 | Unlocked{alt_passphrase:false} | Settings(Mnemonics) | items#124540ca3c68b198 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 set-mnemonics 13464 | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 set-mnemonics 13500 | Unlocked{alt_passphrase:false} | YubiKey | items#6e9a9d70800b6968 | banners - | info - | copied - | key YkScan | rpc - | launch 0 | refresh*2
@@ -2829,9 +2826,9 @@ set-mnemonics = refresh : 13382 13383 13384 13385 13390 13392 13394 13395 13402 
 set-mnemonics = refresh : 13493 13494 13495 13504 13520 13521 13522 13524 13525 13527 13530 13537 13600 13606 13609 13610
 set-mnemonics = refresh : 13611 13612 13613 13660 13667 13720 13721 13722 13723 13724 13725 13726 13920 13921 13922 13923
 set-mnemonics = refresh : 13924 13925 13926 14000 14001 14002 14007 14009 14012 14013 14016 14017 16001 16008 16010 16020
-set-mnemonics = refresh : 16083 16100 16200 16201 16601 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17005
-set-mnemonics = refresh : 17006 17007 17008 17009 17010 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809
-set-mnemonics = refresh : 18400 18401 18402 18403
+set-mnemonics = refresh : 16083 16100 16200 16201 16601 16603 16703 16706 16711 16712 17000 17001 17002 17003 17004 17006
+set-mnemonics = refresh : 17007 17008 17010 17011 17012 17013 17014 17203 17220 17805 17806 17807 17808 17809 18400 18401
+set-mnemonics = refresh : 18402 18403
 set-mnemonics = refresh*2 : 9008 9035 9039 10007 16006 17800 17801 17802 17803 17804
 set-mnemonics = refresh*3 : 9102
 set-mnemonics = set_text 10002 len=41; refresh : 10017
@@ -2871,13 +2868,13 @@ alt-btc 7014 | Unlocked{alt_passphrase:true} | Main | items#00a85aaf972b31d7 | b
 alt-btc 9034 | Unlocked{alt_passphrase:true} | Main | items#00a85aaf972b31d7 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
 alt-btc 8005 | Unlocked{alt_passphrase:true} | Main | items#00a85aaf972b31d7 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
 alt-btc 8018 | Unlocked{alt_passphrase:true} | Main | items#00a85aaf972b31d7 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
-## alt-zec | Unlocked{alt_passphrase:true} | Main | items#65ff043db6e00d95 | banners - | info - | copied - | key - | rpc - | launch 0 | -
-alt-zec 17016 | Unlocked{alt_passphrase:true} | Main | items#9d9d2e5aabdf9585 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
-alt-zec 901 | Unlocked{alt_passphrase:true} | Main | items#9d9d2e5aabdf9585 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
-alt-zec 7006 | Unlocked{alt_passphrase:true} | Main | items#9d9d2e5aabdf9585 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
-alt-zec 9004 | Unlocked{alt_passphrase:true} | Main | items#9d9d2e5aabdf9585 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
-alt-zec 1000 | Unlocked{alt_passphrase:true} | Main | items#9d9d2e5aabdf9585 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
-alt-zec 7014 | Unlocked{alt_passphrase:true} | Main | items#9d9d2e5aabdf9585 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
-alt-zec 9034 | Unlocked{alt_passphrase:true} | Main | items#9d9d2e5aabdf9585 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
-alt-zec 8005 | Unlocked{alt_passphrase:true} | Main | items#9d9d2e5aabdf9585 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
-alt-zec 8018 | Unlocked{alt_passphrase:true} | Main | items#9d9d2e5aabdf9585 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
+## alt-zec | Unlocked{alt_passphrase:true} | Main | items#619fdb11515c4f97 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+alt-zec 17016 | Unlocked{alt_passphrase:true} | Main | items#05a051ac920a2354 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
+alt-zec 901 | Unlocked{alt_passphrase:true} | Main | items#05a051ac920a2354 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
+alt-zec 7006 | Unlocked{alt_passphrase:true} | Main | items#05a051ac920a2354 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
+alt-zec 9004 | Unlocked{alt_passphrase:true} | Main | items#05a051ac920a2354 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
+alt-zec 1000 | Unlocked{alt_passphrase:true} | Main | items#05a051ac920a2354 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
+alt-zec 7014 | Unlocked{alt_passphrase:true} | Main | items#05a051ac920a2354 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
+alt-zec 9034 | Unlocked{alt_passphrase:true} | Main | items#05a051ac920a2354 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
+alt-zec 8005 | Unlocked{alt_passphrase:true} | Main | items#05a051ac920a2354 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh
+alt-zec 8018 | Unlocked{alt_passphrase:true} | Main | items#05a051ac920a2354 | banners - | info 8aa28303 | copied - | key - | rpc - | launch 0 | refresh

@@ -79,6 +79,8 @@
 
 <!-- 아래 표는 print_spec14_tables 출력이다. -->
 
+(2026-12-16: 전에는 이전 AI 고지 동의와 전송 보류 사유를 구분하지 못했다. [04] §2.6–§2.11과 [06] §2.2, [15] §5.2에 맞춰 상태·동작·설정 경로와 기기 키 안내를 두 언어로 고쳤다.)
+
 <!-- catalogue: yw_core::evm::risk (rules) -->
 
 | ID | 등급 | 한국어 | English |
@@ -1997,8 +1999,11 @@
 | CHECK_STATUS | 거래 상태를 확인하세요. 다시 보내기 전에 거래 내역을 확인하세요. | Check the transaction status and history before sending again. |
 | CLEAR_EXIT | 입력 지우고 나가기 | Clear form and exit |
 | BACKUP_REQUIRED | 복구 단어 백업 확인을 마쳐야 보낼 수 있습니다. | Verify your recovery words backup before sending. |
-| CARD_REQUIRED | 설정 → YubiKey에서 카드의 PIN 상태를 확인하세요. | Check the card PIN status in Settings → YubiKey. |
+| CARD_REQUIRED | 설정 → 보안·백업 → YubiKey에서 카드의 PIN 상태를 확인하세요. | Check the card PIN status in Settings → Security & backup → YubiKey. |
 | JOURNAL_REQUIRED | 거래 기록을 사용할 수 없습니다. 지갑 파일과 복구 안내를 확인하세요. | The transaction journal is unavailable. Check wallet file and recovery notices. |
+| JOURNAL_REOPEN | 맨 위의 '선택 다시 보기'에서 거래 저널 복구 방법을 선택하세요. | Use 'Show choices again' at the top to choose how to recover the transaction journal. |
+| JOURNAL_WAIT | 이중 송금을 막기 위해 위에 표시된 시각까지 기다리세요. | Wait until the time shown above to avoid sending twice. |
+| JOURNAL_CHECK | 블록 탐색기에서 이전 거래를 확인한 뒤 위 확인란을 선택하세요. | Check earlier transactions in the explorer, then tick the box above. |
 | ADDRESS_ERROR | 받는 주소의 오류를 먼저 고치세요. | Correct the recipient address first. |
 | AMOUNT_ERROR | 금액의 오류를 먼저 고치세요. | Correct the amount first. |
 | FEE_ERROR | 수수료 설정과 계산 결과를 확인하세요. | Check the fee settings and estimate. |
@@ -2024,7 +2029,7 @@
 | UPDATE_FAILED | 갱신 실패 | update failed |
 | UPDATE_FAILED_SINCE | {0} 이후 갱신 실패 | update failed since {0} |
 | BALANCE_FAILURE | RPC {0} ({1}) — 잔액을 갱신하지 못했습니다. 'RPC 테스트'로 원인을 확인하세요. | RPC {0} ({1}) — the balance could not be updated. Use 'Test RPC' to find the cause. |
-| T_ACTIVITY_RECEIVED | 받은 입금은 이 목록(보낸 거래)에 나오지 않습니다. 아래 '받은 내역도 보기'를 켜면 최근 받은 내역을 따로 보여 줍니다(기본 꺼짐). | Received deposits do not appear in this list (sent transactions). Turn on 'Also show received' below to see recent deposits separately (off by default). |
+| T_ACTIVITY_RECEIVED | 받은 입금은 이 목록(보낸 거래)에 나오지 않습니다. 아래 '받은 내역 조회 켜기 (모든 체인)'를 켜면 최근 받은 내역을 따로 보여 줍니다(기본 꺼짐). | Received deposits do not appear in this list (sent transactions). Turn on 'Enable received history (all chains)' below to see recent deposits separately (off by default). |
 | T_ALT_PASS | 입력한 BIP39 추가 암호(passphrase)가 확인값과 일치하지 않습니다. 오타라면 이 지갑은 원래 지갑이 아닌 다른(빈) 지갑이고, 여기로 받은 자산은 지금 입력한 추가 암호와 대소문자·공백까지 정확히 같은 값을 다시 넣어야만 꺼낼 수 있습니다. 그래서 받기와 사이트 연결·서명을 막았습니다. 추가한 계정·계정 이름·주소록·연결 기록도 저장되지 않습니다. 잘못 입력했다면 잠그고 다시 여세요. | This wallet was opened with a passphrase that does not match the passphrase check. If it was a typo, this is a different (empty) wallet, not your original one, and assets received here can only be taken out by entering exactly this passphrase again, including case and spaces. So receiving, site connections and signing are blocked. Added accounts, account names, address book entries and connection records are not saved either. If you mistyped, lock and open the wallet again. |
 | T_MAINNET | 메인넷 — 실제 자산 | Mainnet — real assets |
 | T_ACCOUNTS_BACKUP | '가져온 개인키' 계정은 복구 단어로 복구되지 않습니다 — 그 개인키를 따로 백업하세요. | 'Imported private key' accounts are not restored from the recovery words — back up those private keys separately. |
@@ -2320,7 +2325,7 @@
 | BROWSER_NOTICE_TITLE | 앱 내 브라우저를 열기 전에 | Before you open the in-app browser |
 | BROWSER_NOTICE_APPROVAL | 웹 페이지 안의 어떤 단추도 승인이 아닙니다. 사이트가 연결이나 서명을 요청하면 이 앱의 승인 화면이 브라우저 위에 따로 뜨고, 승인은 그 화면에서만 합니다. 지갑처럼 보이는 페이지라도 그 안에 비밀번호나 복구 단어를 넣지 마세요. | No button inside a web page is an approval. When a site asks to connect or sign, this app's own approval screen opens over the browser, and you approve only there. Even if a page looks like the wallet, never type your password or recovery words into it. |
 | BROWSER_NOTICE_ORIGIN | 주소창에서 사이트 주소를 확인하세요. 승인 화면에도 요청한 사이트의 주소가 나옵니다. | Check the site's address in the address bar. The approval screen also shows the address of the site that asked. |
-| BROWSER_NOTICE_SAFE_BROWSING | Safe Browsing이 켜져 있으면(기본값), Google Play 서비스가 있는 기기에서는 여는 주소를 위험한 사이트 목록과 대조하려고 주소 해시의 앞부분이 Google로 갑니다. 설정 → 브라우저·정보 → 앱 내 브라우저에서 끌 수 있습니다. | While Safe Browsing is on (the default), on a device with Google Play services the start of a hash of each address you open goes to Google to check it against its list of dangerous sites. You can turn it off in Settings → Browser · info → In-app browser. |
+| BROWSER_NOTICE_SAFE_BROWSING | Safe Browsing이 켜져 있으면(기본값), Google Play 서비스가 있는 기기에서는 여는 주소를 위험한 사이트 목록과 대조하려고 주소 해시의 앞부분이 Google로 갑니다. 설정 → 연결·기타 → 브라우저·정보 → 앱 내 브라우저에서 끌 수 있습니다. | While Safe Browsing is on (the default), on a device with Google Play services the start of a hash of each address you open goes to Google to check it against its list of dangerous sites. You can turn it off in Settings → Connections & more → Browser · info → In-app browser. |
 | BROWSER_NOTICE_OK | 확인하고 열기 | I understand, open |
 | BROWSER_NOTICE_CLOSE | 닫기 | Close |
 | SAFE_BROWSING | Safe Browsing (위험한 사이트 경고) | Safe Browsing (warn about dangerous sites) |
@@ -2406,12 +2411,12 @@
 | 이름 | 한국어 | English |
 |---|---|---|
 | DEVICE_HELP | 다른 기기의 대기 거래 확인 안내 | About pending transactions on other devices |
-| KEY_LOST_TITLE | 기기 키를 사용할 수 없습니다. 백업을 확인하세요. | Device key unavailable. Check your backups. |
+| KEY_LOST_TITLE | 기기 키를 잃어 이 폰에서 지갑을 열 수 없습니다. 백업을 확인하세요. | The device key is lost. This phone can no longer open the wallet. Check your backups. |
 | KEY_LOST_TEXT | 이 폰의 지갑 파일은 이 폰의 기기 키(Android Keystore)로 한 번 더 감싸져 있습니다. 그 키가 없거나 쓸 수 없다는 같은 답을 폰을 다시 시작한 뒤에도, 폰의 잠금이 풀린 채로 받았습니다. 화면 잠금(PIN·패턴·비밀번호)을 없애면 일부 Android에서 이렇게 됩니다. 이 폰에서는 이 지갑 파일을 더 열 수 없습니다. | This phone's wallet files are wrapped once more with this phone's device key (Android Keystore). The same answer — the key is missing or cannot be used — came again after the phone was restarted, with the phone unlocked. On some Android versions this happens when the screen lock (PIN, pattern or password) is removed. These wallet files can no longer be opened on this phone. |
 | KEY_LOST_KEPT | 파일은 하나도 지우지 않았고, 이 화면도 아무것도 바꾸지 않습니다. | No file was deleted, and this screen changes nothing. |
 | KEY_LOST_ASSETS | 자산은 블록체인에 그대로 있습니다. 복구 단어로 지갑을 다시 만들면 그 단어의 계정이 돌아옵니다. 가져온 개인키는 복구 단어로 돌아오지 않으니 따로 백업한 키로 다시 가져오고, YubiKey의 키는 카드에 있으니 다시 연결하세요. 주소록·연결한 사이트·활동 기록은 돌아오지 않습니다. | Your assets stay on the blockchain. Making the wallet again from the recovery words brings back their accounts. Imported private keys do not come back with the recovery words: import them again from their own backups. YubiKey keys stay on the card: connect it again. The address book, connected sites and activity do not come back. |
-| KEY_LOST_HOW | '지갑 초기화 절차 보기…'은 지갑 초기화로 갑니다. 확인 문구를 넣고 2초 누르면 지문 잠금 해제 파일을 지운 뒤 옛 지갑 파일은 지우지 않고 앱 데이터 안에 따로 옮겨 두고(설정과 API 키도 함께 — 그것도 잃은 키로 감싸져 있습니다) 첫 화면으로 돌아갑니다. 그때 계정에 맞는 복구 방법을 고르세요. 옛 기기 키는 지우지도 덮어쓰지도 않지만, 이 폰에는 옮긴 파일을 되돌리거나 여는 화면이 없고 앱을 지우면 옮긴 파일도 함께 지워집니다. 그러니 이 지갑을 되살리는 길은 복구 단어, 가져온 개인키마다 따로 한 백업, YubiKey 다시 연결뿐입니다. | 'View wallet reset steps…' goes to the wallet reset. Type the confirmation phrase and hold for 2 seconds: fingerprint unlock's file is deleted, then the old wallet files are moved aside inside the app's data, not deleted (with the settings and API keys — they are wrapped with the lost key too), and the first screen comes back. Choose the recovery method for your account. The old device key is never deleted or overwritten, but this phone has no screen that brings the moved files back or opens them, and uninstalling the app deletes them too. So the only ways back to this wallet are the recovery words, a separate backup of each imported private key, and connecting a YubiKey again. |
-| RESTORE | 지갑 초기화 절차 보기… | View wallet reset steps… |
+| KEY_LOST_HOW | '지갑 초기화 화면 열기…'는 초기화 화면만 엽니다. 확인 문구를 넣고 2초 누르면 지문 잠금 해제 파일을 지운 뒤 옛 지갑 파일은 앱 데이터 안에 따로 옮겨 두고 첫 화면으로 돌아갑니다. API 키도 잃은 기기 키로 보호되므로 설정과 API 키가 함께 옮겨지도록 설정 확인란을 켜 두세요. 그때 계정에 맞는 복구 방법을 고르세요. 옛 기기 키는 지우지도 덮어쓰지도 않지만, 이 폰에는 옮긴 파일을 되돌리거나 여는 화면이 없고 앱을 지우면 옮긴 파일도 함께 지워집니다. 그러니 이 지갑을 되살리는 길은 복구 단어, 가져온 개인키마다 따로 한 백업, YubiKey 다시 연결뿐입니다. | 'Open wallet reset…' opens the reset screen. To reset, type the confirmation phrase and hold for 2 seconds. The app deletes the fingerprint unlock file, moves the old wallet files aside within the app’s data and returns to the first screen. Leave the settings box checked to move the settings and API keys too. The lost key also protects those API keys. Choose the recovery method for your account. The old device key is never deleted or overwritten, but this phone has no screen that brings the moved files back or opens them, and uninstalling the app deletes them too. So the only ways back to this wallet are the recovery words, a separate backup of each imported private key, and connecting a YubiKey again. |
+| RESTORE | 지갑 초기화 화면 열기… | Open wallet reset… |
 | KEY_CHECK_TITLE | 기기 키로 지갑 파일을 열지 못했습니다 | The wallet files did not open with the device key |
 | KEY_CHECK_TEXT | 이 폰의 기기 키(Android Keystore)가 없거나 쓸 수 없다고 답했습니다. 잠깐의 오류일 수 있어 아직 아무것도 하지 않았고, 파일은 그대로 있습니다. 폰을 다시 시작한 뒤 잠금을 풀고 이 앱을 여세요. 다시 시작한 뒤에도 같은 답이면 복원하는 길을 보입니다. | This phone's device key (Android Keystore) answered that it is missing or cannot be used. It may be a passing error, so nothing was done yet and the files are as they were. Restart the phone, unlock it and open this app again. If the same answer comes again after the restart, the way to restore is shown. |
 | PHONE_TITLE | 이 폰에서 쓰기 전에 | Before you use it on this phone |
@@ -2419,7 +2424,7 @@
 | PHONE_UNINSTALL | 앱을 지우면 지갑 파일도 사라집니다. 파일 백업·다른 폰으로 이전은 불가능합니다. 복구 단어와 가져온 개인키를 각각 안전하게 보관하세요. 주소록·사이트 연결·활동 기록은 복구되지 않습니다. | Uninstalling deletes the wallet files. They cannot be backed up or transferred. Keep recovery words and each imported key safe. Contacts, site connections and activity cannot be restored. |
 | DEVICE_KEY_LINE | 이 폰의 기기 키로 잠근 지갑 파일은 여기서만 열립니다. 일부 Android에서는 화면 잠금(PIN·패턴·비밀번호)을 없애면 기기 키를 잃습니다. 복구에는 계정별 복구 단어, 가져온 개인키의 별도 백업 또는 YubiKey 재연결이 필요합니다. | These wallet files need this phone’s device key. Removing the screen lock (PIN, pattern or password) can destroy the key on some Android devices. Restore with recovery words, individual backups of imported keys, or by reconnecting the YubiKey. |
 | PHONE_PACKAGE | 다른 앱이 패키지 이름(dev.yw.app)으로 지갑 설치 여부를 알 수 있습니다. | Other apps can detect this wallet by its package name (dev.yw.app). |
-| PHONE_DEBUG | 연결된 컴퓨터가 폰을 조작할 수 있으니 USB·무선 디버깅을 꺼 두세요. | Turn off USB and wireless debugging to prevent a connected computer controlling the phone. |
+| PHONE_DEBUG | 연결된 컴퓨터가 폰을 조작할 수 있으니 USB·무선 디버깅을 꺼 두세요. | Turn off USB and wireless debugging to prevent a connected computer from controlling the phone. |
 | BACKUP_DEVICE_KEY | 이 폰에서는 이 백업이 유일한 길입니다: 앱을 지우거나 기기 키를 잃으면 지갑 파일은 다시 열리지 않습니다. | On this phone this backup is the only way back: if the app is uninstalled or the device key is lost, the wallet files do not open again. |
 | KEY_NOT_MADE | 이 폰의 기기 키를 만들거나 쓰지 못해 지갑을 만들지 않았습니다. 폰의 화면 잠금(PIN·패턴·비밀번호)을 켠 뒤 다시 하세요. | The wallet was not made: this phone's device key could not be made or used. Turn on the phone's screen lock (PIN, pattern or password) and try again. |
 | KEY_KEPT | 이 폰의 기기 키로 열 수 없는 예전 지갑의 파일(설정의 API 키 포함)이 남아 있어 새 기기 키를 만들지 않았고, 지갑도 만들지 않았습니다. 첫 화면의 '남은 파일을 따로 옮기기…'로 설정까지 함께 옮긴 뒤 다시 하세요. | The wallet was not made: files of an earlier wallet that this phone's device key cannot open are still here (the settings' API keys among them), so no new device key was made. Move them aside with 'Move the leftover files aside…' on the first screen, the settings included, and try again. |
@@ -2437,7 +2442,7 @@
 | QR_HINT | 상대 앱이 기본 QR을 읽지 못할 때만 주소 전용 QR을 쓰세요. | Use the address-only QR only if the other app cannot read the default QR. |
 | TOKENS_MORE | 외 {0}개 · 토큰 전체 보기 | {0} more · View all tokens |
 | ZERO_HIDDEN | 잔액이 0인 토큰 {0}개를 숨겼습니다. | Hidden tokens with zero balance · {0} |
-| SUBMISSION_FAILED | 전송에 실패했습니다. 거래 상태를 확인하세요. | Submission failed. Check the transaction status. |
+| SUBMISSION_MISMATCH | 네트워크 또는 거래 ID가 일치하지 않습니다. 다시 보내기 전에 네트워크와 거래 상태를 확인하세요. | The network or transaction ID does not match. Check the network and transaction status before sending again. |
 | CHAIN_ADD_HELP | 다른 EVM 체인(L1·L2)은 여기서 추가합니다 — chainId·RPC 주소를 넣으면 chainId와 블록 0을 확인해 등록합니다. | Add other EVM chains (L1·L2) here — enter the chainId and RPC address, and the chainId and block 0 are checked before the chain is registered. |
 | CHAIN_ADD | EVM 체인 추가 | Add EVM chain |
 | CHAIN_EDIT_TITLE | EVM 체인 편집 | Edit EVM chain |
@@ -2716,7 +2721,7 @@
 
 | 이름 | 한국어 | English |
 |---|---|---|
-| T_HASH_COPY | 해시 복사 | Copy hash |
+| T_HASH_COPY | 거래 ID 복사 | Copy transaction ID |
 | T_ADDRESS_COPY | 주소 복사 | Copy address |
 | T_EXPLORER_OPEN | 탐색기에서 열기 | Open in explorer |
 | T_EXPLORER_COPY | 탐색기 링크 복사 | Copy explorer link |
@@ -2736,7 +2741,8 @@
 | CARD | AI 설명 (선택 기능) | AI explanation (optional) |
 | INTRO | 승인 창에 dApp 요청(거래·서명)을 AI가 한국어로 풀어 쓴 참고 설명을 따로 덧붙입니다. 기본은 꺼짐입니다. AI 설명은 틀릴 수 있고, 승인 버튼·위험 표시·경고에는 전혀 쓰이지 않습니다. | Adds a separate reference explanation of dApp requests (transactions, signatures), written by an AI in English, to the approval window. Off by default. AI explanations can be wrong and are never used for the approve button, the risk display or the warnings. |
 | STATUS_ON | 상태: 켜짐 — dApp 요청마다 {0}(으)로 요청 내용을 보냅니다 | Status: on — the request content is sent to {0} for every dApp request |
-| STATUS_UNUSABLE | 상태: 켜짐으로 저장됐지만 엔드포인트·모델이 없어 쓰지 않습니다 | Status: saved as on, but not used because the endpoint or the model is missing |
+| STATUS_RECONFIRM | 상태: 꺼짐 — 'AI 설명 사용'을 선택하고 변경된 안내에 다시 동의해야 켜집니다. | Status: off — select 'Use AI explanations' and accept the updated notice to turn it on. |
+| STATUS_UNUSABLE | 상태: 켜짐으로 저장됐지만 엔드포인트나 모델이 없거나 올바르지 않아 쓰지 않습니다 | Status: saved as on, but the endpoint or model is missing or invalid |
 | STATUS_LOCAL | 상태: 켜짐으로 저장됐지만 엔드포인트가 이 기기의 로컬 주소라 쓰지 않습니다(이 기기에서는 https:// 엔드포인트만 씁니다) | Status: saved as on, but not used because the endpoint is a local address on this device (this device uses https:// endpoints only) |
 | STATUS_OFF | 상태: 꺼짐 — 외부로 아무것도 보내지 않습니다 | Status: off — nothing is sent out |
 | ENABLE | AI 설명 사용 | Use AI explanations |
@@ -2941,7 +2947,7 @@
 | COUNTS | 브라우저 연결 {0}개 · WalletConnect 세션 {1}개 | Browser connections {0} · WalletConnect sessions {1} |
 | SEARCH | 사이트 주소로 찾기 | Find by site address |
 | NO_MATCH | 일치하는 브라우저 연결이 없습니다. | No matching browser connections. |
-| OPEN_BROWSER | 앱 내 브라우저에서 사이트를 여세요. 사이트가 지갑을 찾지 못하면 설정 → 브라우저·정보에서 호환 모드를 확인하세요. | Open the site in the in-app browser. If it cannot find the wallet, check compatibility mode in Settings → Browser · info. |
+| OPEN_BROWSER | 앱 내 브라우저에서 사이트를 여세요. 사이트가 지갑을 찾지 못하면 설정 → 연결·기타 → 브라우저·정보에서 호환 모드를 확인하세요. | Open the site in the in-app browser. If it cannot find the wallet, check compatibility mode in Settings → Connections & more → Browser · info. |
 | DISCONNECT | 연결 해제 | Disconnect |
 | PAGE_LINE | {0} / {1}쪽 (연결 {2}곳, 한 쪽에 {3}곳) | Page {0} / {1} ({2} connections, {3} per page) |
 | PREV_PAGE | 이전 쪽 | Previous page |
@@ -2961,6 +2967,7 @@
 | CONNECTED_AT | 연결 시각 | Connected at |
 | RIGHTS | 권한 | Permissions |
 | DISCONNECT_ALL | 브라우저와 WalletConnect 모두 연결 해제 | Disconnect all browser and WalletConnect connections |
+| DISCONNECT_UNFILTERED | 검색 결과에 없는 사이트를 포함해 모든 브라우저 연결과 WalletConnect 세션을 해제합니다. | This disconnects all browser sites and WalletConnect sessions, including sites outside the search results. |
 | PENDING_MORE |  외 {0}건 |  and {0} more |
 | PENDING | 잠금 해제를 기다리는 요청 {0}건: {1} | Requests waiting for unlock ({0}): {1} |
 
@@ -3634,7 +3641,7 @@
 |---|---|---|
 | NEWER_VERSION | settings.json은 더 새로운 버전({0})의 앱이 쓴 파일입니다 — 읽기 전용으로 열었고 이번 실행의 설정 변경은 저장되지 않습니다. 앱을 최신 버전으로 업데이트하세요 | settings.json was written by a newer app version ({0}) — it was opened read-only and settings changes in this run are not saved. Update the app to the latest version |
 | SETTINGS_TAMPERED_TEXT | 설정 파일이 앱 밖에서 바뀌었습니다 — 확인하세요 | The settings file was changed outside the app — check it |
-| LLM_FORCED_OFF_TEXT | AI 설명 설정이 앱 밖에서 바뀌어(동의한 주소와 다름) AI 설명을 껐습니다. 아무것도 보내지 않습니다. 쓰려면 설정 → AI 설명에서 주소를 확인하고 다시 켜세요. | The AI explanation settings were changed outside the app (a different address than the one you agreed to), so AI explanation was turned off. Nothing is sent. To use it, check the address in Settings → AI explanation and turn it on again. |
+| LLM_FORCED_OFF_TEXT | 현재 주소와 안내에 대한 동의를 확인할 수 없어 AI 설명을 껐습니다. 아무것도 보내지 않습니다. 사용하려면 설정 → 연결·기타 → AI 설명에서 주소를 확인하고 다시 켜세요. | AI explanations are off because consent for this address and the current notice could not be verified. Nothing is sent. Check the address in Settings → Connections & more → AI before turning it back on. |
 | PIN_RESTORED_TEXT | 설정 파일의 체인 genesis 고정값이 앱 밖에서 지워지거나 바뀌어, 앱에 저장된 값으로 되돌렸습니다. | A chain genesis pin in the settings file was removed or changed outside the app, so it was restored to the value saved in the app. |
 
 <!-- catalogue: yw_engine::wallet::app_bio::text -->
@@ -3702,7 +3709,7 @@
 |---|---|---|
 | BTC_IMPORT_NOTE | Bitcoin은 네이티브 세그윗(bc1q…, BIP84) 계정 0을 먼저 찾습니다. 탭루트·호환 세그윗·레거시 주소는 Bitcoin 탭의 “계정 추가”로 더하세요. | Bitcoin first looks for Native SegWit (bc1q…, BIP84) account 0. Add Taproot, Nested SegWit or Legacy addresses with “Add account” on the Bitcoin tab. |
 | DISCOVERY_INCOMPLETE | 주소 검색 미완료 | Address discovery not finished |
-| PENDING_INCOMING | 미확정 입금 있음 (0 확인, 미검증 — 바뀌거나 취소될 수 있습니다). 금액과 txid는 '받은 내역도 보기'를 켜면 보입니다. | Unconfirmed incoming funds (0 confirmations, unverified — they may change or be cancelled). Turn on 'Also show received' to see the amount and txid. |
+| PENDING_INCOMING | 미확정 입금 있음 (0 확인, 미검증 — 바뀌거나 취소될 수 있습니다). 금액과 txid는 '받은 내역 조회 켜기 (모든 체인)'를 켜면 보입니다. | Unconfirmed incoming funds (0 confirmations, unverified — they may change or be cancelled). Turn on 'Enable received history (all chains)' to see the amount and txid. |
 | PENDING_INCOMING_UNREAD | 미확정 입금 있음 (0 확인, 미검증 — 바뀌거나 취소될 수 있습니다). 받은 내역에서 아직 다 찾지 못했습니다. | Unconfirmed incoming funds (0 confirmations, unverified — they may change or be cancelled). The received history has not found all of them yet. |
 | APPROVAL_EXPIRED | 승인 시간이 지났습니다. 다시 검토하세요. | The approval timed out. Review again. |
 | BTC_PREPARING | 수수료를 계산하는 중… | Calculating the fee… |
@@ -3872,7 +3879,7 @@
 | REC_FINAL_FAILED | 확정 (실행 실패, 블록 {0}) | Final (execution failed, block {0}) |
 | REC_HASH_MISMATCH | RPC가 다른 거래 해시를 반환했습니다 (재전송·폐기) | The RPC returned a different transaction hash (rebroadcast/discard) |
 | PRICE_LOW | 노드가 수수료 부족으로 거부했습니다. 취소 시도가 남아 있으면 더 높은 수수료를 검토할 수 있습니다. | The node rejected the fee as too low. If attempts remain, you can review a higher fee. |
-| REC_SEND_FAILED | 전송 실패 — 재전송하거나 폐기하세요 | Send failed — rebroadcast or discard it |
+| REC_SEND_FAILED | 서명됨 · 전송 미확인 — 재전송하거나 폐기하기 전에 거래 내역을 확인하세요. | Signed · submission unconfirmed. Check the transaction history before rebroadcasting or discarding. |
 | REC_SIGNED | 서명됨 | Signed |
 | STATUS_SUCCEEDED | 성공 | Succeeded |
 | STATUS_FAILED | 실패 | Failed |
@@ -4322,7 +4329,7 @@
 | TIMEOUT_MNEMONICS | (설정 → 복구 단어에서 다시 볼 수 있습니다) | (Settings → Recovery shows them again) |
 | IDLE_WIPED | 오래 입력이 없어 입력하던 비밀번호·복구 단어·개인키를 지웠습니다. 처음부터 다시 진행하세요. | Nothing was typed for a long time, so the password, recovery words and private key being entered were erased. Start again from the beginning. |
 | BROWSER_WIPED | 앱 내 브라우저의 사이트 데이터(쿠키, 사이트 저장소, 캐시, 입력 기록)를 지웁니다. 브라우저가 열려 있으면 지금, 아니면 다음에 열 때 지웁니다. 지갑의 파일과 연결된 사이트 목록은 그대로입니다. | The in-app browser's site data (cookies, site storage, cache, form data) is being cleared: now if the browser is open, otherwise the next time it opens. The wallet's files and the connected-site list stay as they are. |
-| BOOKMARK_ADDED | 북마크에 넣었습니다. 설정 → 브라우저·정보 → 앱 내 브라우저에서 열거나 지울 수 있습니다. | Bookmarked. You can open or delete it in Settings → Browser · info → In-app browser. |
+| BOOKMARK_ADDED | 북마크에 넣었습니다. 설정 → 연결·기타 → 브라우저·정보 → 앱 내 브라우저에서 열거나 지울 수 있습니다. | Bookmarked. You can open or delete it in Settings → Connections & more → Browser · info → In-app browser. |
 | BOOKMARK_EXISTS | 이미 북마크에 있는 주소입니다. | This address is already bookmarked. |
 | BOOKMARK_FULL | 북마크는 {0}개까지입니다. 하나를 지운 뒤 다시 넣으세요. | There can be at most {0} bookmarks. Delete one, then add it again. |
 | BOOKMARK_REFUSED | 이 주소는 북마크에 넣을 수 없습니다. https 주소만 넣을 수 있습니다. | This address cannot be bookmarked. Only https addresses can be. |

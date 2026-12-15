@@ -800,6 +800,7 @@ impl Screen<'_> {
             ));
         }
         items.push(Item::Help(text::FEE_NOTE.get(lang).to_owned()));
+        let hold = self.journal_hold(crate::wallet::app_sidecar::SendChain::Zec);
         let can_send = unlocked
             && account.is_some()
             && !self.zec.busy
@@ -808,9 +809,7 @@ impl Screen<'_> {
             && !self.mn_send_blocked(backup_gate)
             // spec/10 §9.3: the YubiKey is still on its factory PINs (the band says so).
             && self.zec_card_gate().is_none()
-            && self
-                .journal_hold(crate::wallet::app_sidecar::SendChain::Zec)
-                .is_none()
+            && hold.is_none()
             && (self.zec.look_alike.is_none() || self.zec.ack);
         // What `검토`, the approval, signing and sending ended with, next to the button (the
         // tab's own band is several cards above it).
@@ -855,10 +854,14 @@ impl Screen<'_> {
                 reason::BACKUP_REQUIRED
             } else if self.zec_card_gate().is_some() {
                 reason::CARD_REQUIRED
+            } else if let Some(why) =
+                super::sidecar::journal_reason(hold, self.zec_journal_damaged())
+            {
+                why
             } else if self.zec.look_alike.is_some() && !self.zec.ack {
                 block::BLOCK_NEEDS_ACK
             } else {
-                reason::JOURNAL_REQUIRED
+                block::BLOCK_HELD
             };
             items.push(Item::Help(why.get(lang).to_owned()));
         }

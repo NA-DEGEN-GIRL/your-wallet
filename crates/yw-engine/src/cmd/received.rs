@@ -8,7 +8,7 @@ use crate::received::RecvChain;
 /// A press on a received-history card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceivedPress {
-    /// `받은 내역도 보기` of `chain`'s card (one setting for every card).
+    /// `받은 내역 조회 켜기 (모든 체인)` of `chain`'s card (one setting for every card).
     Toggle {
         /// The card.
         chain: RecvChain,

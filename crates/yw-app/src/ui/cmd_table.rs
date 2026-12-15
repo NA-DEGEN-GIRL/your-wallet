@@ -124,14 +124,47 @@ pub const fn id_of(press: Press) -> u16 {
     }
 }
 
-/// Whether `id` is the selector of a drop-down (an account one or S10's network one): the shell's
-/// Enter and Esc resolution asks it (`App::on_command`). 2026-11-24 (spec/15 §11.4 S5-4): moved
+/// Whether `id` selects an account or S10's network. Only these menus close on unrelated clicks.
+/// 2026-11-24 (spec/15 §11.4 S5-4): moved
 /// here from `ui::screens_links` (`App::is_picker_button`), unchanged, when the screens stopped
 /// naming control ids. (2026-11-24 S5-4 review: `pub(crate)`, as it was on `App`; the move had
 /// made it `pub`.)
 #[must_use]
-pub(crate) fn is_picker_button(id: u16) -> bool {
+pub(crate) fn is_menu_button(id: u16) -> bool {
     screens_links::ids::FIXED.contains(&id) || id == screens_evm::ids::NETWORK_PICKER
+}
+
+/// (2026-12-16: Esc used to miss the new drop-downs.) Panels can contain edits
+/// and actions, so closing one must not consume a click inside it.
+pub(crate) fn is_picker_button(id: u16) -> bool {
+    use screens::ids;
+    is_menu_button(id)
+        || matches!(
+            id,
+            ids::ASSET_PICKER
+                | ids::PAIRING_TOGGLE
+                | ids::UTXOS_TOGGLE
+                | ids::ZEC_SETTINGS
+                | ids::EXPLORER_TOGGLE
+        )
+}
+
+/// Close only a visible, expanded selector that the user could also click.
+/// A held pairing link and an explorer edit force their panels open.
+pub(crate) fn escape_picker(items: &[crate::ui::main_window::Item]) -> Option<u16> {
+    use crate::ui::main_window::{Face, GLYPH_UP, Item};
+    items.iter().find_map(|item| {
+        let (Item::Row(row) | Item::LabeledRow(_, row) | Item::Toolbar(_, row)) = item else {
+            return None;
+        };
+        row.iter()
+            .find(|ctl| {
+                ctl.enabled
+                    && is_picker_button(ctl.id)
+                    && ctl.face == Some(Face::Entry(Some(GLYPH_UP)))
+            })
+            .map(|ctl| ctl.id)
+    })
 }
 
 /// The 58 plain edits and their control ids (S3 B5).
@@ -477,6 +510,8 @@ mod tests {
             CorePress::BrowserWipe,
             CorePress::BrowserNoticeOk,
             CorePress::BrowserNoticeCancel,
+            CorePress::BookmarksToggle,
+            CorePress::DeviceHelp,
         ]
         .into_iter()
         .chain(
@@ -533,6 +568,8 @@ mod tests {
                             | CorePress::BrowserWipe
                             | CorePress::BrowserNoticeOk
                             | CorePress::BrowserNoticeCancel
+                            | CorePress::BookmarksToggle
+                            | CorePress::DeviceHelp
                             | CorePress::BookmarkOpen(_)
                             | CorePress::BookmarkRemove(_)
                             | CorePress::BackgroundLock(_)
@@ -542,6 +579,41 @@ mod tests {
                 ),
                 "{id}"
             );
+        }
+    }
+
+    #[test]
+    fn escape_targets_only_open_enabled_windows_pickers() {
+        use crate::ui::main_window::{Ctl, Item};
+        use yw_engine::cmd::CorePress;
+        let controls = ControlSet::default();
+        for press in [
+            CorePress::AssetPicker,
+            CorePress::PairingToggle,
+            CorePress::UtxosToggle,
+            CorePress::ZecSettings,
+            CorePress::ExplorerToggle,
+        ] {
+            let id = id_of(Press::Core(press));
+            assert_eq!(press_of(id, &controls), Some(Press::Core(press)));
+            assert!(is_picker_button(id));
+            let closed = Ctl::picker(id, "", false);
+            let open = Ctl::picker(id, "", true);
+            assert_eq!(
+                escape_picker(&[Item::Row(vec![closed, open.clone().enabled(false)])]),
+                None
+            );
+            assert_eq!(
+                escape_picker(&[Item::LabeledRow(String::new(), vec![open])]),
+                Some(id)
+            );
+        }
+        for press in [
+            CorePress::BookmarksToggle,
+            CorePress::DeviceHelp,
+            CorePress::FeeDetails,
+        ] {
+            assert!(!is_picker_button(id_of(Press::Core(press))));
         }
     }
 

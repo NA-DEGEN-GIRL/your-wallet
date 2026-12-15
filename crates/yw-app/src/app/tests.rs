@@ -458,6 +458,162 @@ fn unlocked_at(dir: &std::path::Path, alt_passphrase: bool) -> App {
     app
 }
 
+#[test]
+fn review_help_distinguishes_recovery_wait_check_and_fee_errors() {
+    use yw_engine::events::JournalView;
+    use yw_engine::testkit::screen::core::text;
+
+    let (mut app, dir) = unlocked_app("review-reasons", false);
+    app.screen = Screen::Send;
+    app.evm.send.to_text = "0x52908400098527886e0f7030069857d2e4169ee7".to_owned();
+    app.evm.send.amount_text = "1".to_owned();
+    app.validate_send(false);
+    app.evm.send.quote_error = Some(yw_engine::errors::ErrorCode::Rpc003);
+    let check = |app: &App, reason: yw_core::lang::Text| {
+        let items = app.items();
+        assert!(has_text(&items, reason.ko), "missing {}", reason.ko);
+        if reason.ko != text::JOURNAL_REQUIRED.ko {
+            assert!(!has_text(&items, text::JOURNAL_REQUIRED.ko));
+        }
+    };
+    app.sidecar.journal_closed = true;
+    check(&app, text::JOURNAL_REOPEN);
+    assert!(!has_text(&app.items(), text::FEE_ERROR.ko));
+    app.sidecar.journal_closed = false;
+    check(&app, text::JOURNAL_REQUIRED);
+    app.evm.journal = Some(JournalView::default());
+    check(&app, text::FEE_ERROR);
+    app.meta.as_mut().unwrap().security.journal_reset_at = u64::MAX;
+    app.screen = Screen::SolSend;
+    check(&app, text::JOURNAL_WAIT);
+    s3_census::btc_wallet(&mut app);
+    app.screen = Screen::BtcSend;
+    check(&app, text::JOURNAL_CHECK);
+    app.sidecar.reset_ack = true;
+    assert!(!has_text(&app.items(), text::JOURNAL_CHECK.ko));
+    s3_census::zec_wallet(&mut app);
+    app.screen = Screen::Main;
+    check(&app, text::JOURNAL_WAIT);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn signed_result_warns_on_refusal_until_the_journal_advances() {
+    use yw_core::journal::evm::{
+        FLAG_MANUAL_RESEND, FLAG_RPC_HASH_MISMATCH, ReceiptStatus, TxState,
+    };
+    use yw_engine::events::JournalView;
+    use yw_engine::flow::evm::track::BroadcastOutcome as Outcome;
+    use yw_engine::testkit::screen::{core::text, evm::text::SUBMISSION_MISMATCH};
+    use yw_engine::wallet::app_evm::SentInfo;
+
+    let (mut app, dir) = unlocked_app("result-states", false);
+    let mut rec = evm::record(0);
+    let hash = rec.tx_hash;
+    app.evm.sent = Some(SentInfo {
+        chain_id: rec.chain_id,
+        tx_hash: hash,
+    });
+    app.screen = Screen::SendResult;
+    let check = |app: &App, label: yw_core::lang::Text, tone: Tone| {
+        assert!(
+            app.items()
+                .iter()
+                .any(|item| matches!(item, Item::Banner(line, t)
+            if *t == tone && line == label.ko)),
+            "missing {}",
+            label.ko
+        );
+    };
+    check(&app, text::CHECK_STATUS, Tone::Warn);
+    app.evm.journal = Some(JournalView {
+        records: vec![rec.clone()],
+        ..JournalView::default()
+    });
+    check(&app, text::SIGNED_CHECKING, Tone::Info);
+    for note in [Outcome::Underpriced, Outcome::Rejected { known: false }] {
+        app.evm.notes.insert(hash, note);
+        check(&app, text::CHECK_STATUS, Tone::Warn);
+    }
+    for note in [Outcome::HashMismatch, Outcome::ChainMismatch] {
+        app.evm.notes.insert(hash, note);
+        check(&app, SUBMISSION_MISMATCH, Tone::Danger);
+    }
+    app.evm.notes.clear();
+    rec.flags = FLAG_RPC_HASH_MISMATCH;
+    app.evm.journal.as_mut().unwrap().records = vec![rec.clone()];
+    check(&app, SUBMISSION_MISMATCH, Tone::Danger);
+    rec.flags = FLAG_MANUAL_RESEND;
+    app.evm.journal.as_mut().unwrap().records = vec![rec.clone()];
+    check(&app, text::CHECK_STATUS, Tone::Warn);
+    app.evm.notes.insert(hash, Outcome::Underpriced);
+    rec.state = TxState::Broadcast;
+    app.evm.journal.as_mut().unwrap().records.push(rec.clone());
+    check(&app, text::SENT_WAITING, Tone::Info);
+    rec.state = TxState::Finalized;
+    rec.receipt_status = ReceiptStatus::Success;
+    app.evm.journal.as_mut().unwrap().records.push(rec.clone());
+    check(&app, text::CONFIRMED_TX, Tone::Success);
+    rec.receipt_status = ReceiptStatus::Failure;
+    app.evm.journal.as_mut().unwrap().records.push(rec);
+    check(&app, text::EXECUTION_FAILED, Tone::Danger);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn search_warns_about_disconnect_all_even_without_matches() {
+    use crate::ui::screens_sites::ids::{SITES_OPEN, SITES_REVOKE_ALL};
+    use yw_engine::testkit::screen::sites::text::DISCONNECT_UNFILTERED;
+    let (mut app, dir) = unlocked_app("site-search", false);
+    s3_census::search_lists(&mut app);
+    app.on_command(SITES_OPEN);
+    assert!(ctl(&app.items(), ids::SITE_SEARCH).is_some());
+    for query in ["  ", "example", "no matches", ""] {
+        app.controls.type_text(ids::SITE_SEARCH, query);
+        app.on_edit_notify(ids::SITE_SEARCH);
+        let items = app.items();
+        assert_eq!(
+            has_text(&items, DISCONNECT_UNFILTERED.ko),
+            !query.trim().is_empty()
+        );
+        assert!(ctl(&items, SITES_REVOKE_ALL).is_some());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn escape_closes_a_drawn_panel_before_leaving_its_screen() {
+    use yw_engine::screen::SettingsSection;
+    let _census = s3_census::Census::new("panel-escape");
+    let (mut app, dir) = unlocked_app("panel-escape", false);
+    for (screen, id) in [
+        (Screen::Send, ids::ASSET_PICKER),
+        (Screen::SolSend, ids::ASSET_PICKER),
+        (Screen::Sites, ids::PAIRING_TOGGLE),
+        (
+            Screen::Settings(SettingsSection::Network),
+            ids::EXPLORER_TOGGLE,
+        ),
+        (Screen::Main, ids::UTXOS_TOGGLE),
+        (Screen::Main, ids::ZEC_SETTINGS),
+    ] {
+        if id == ids::UTXOS_TOGGLE {
+            s3_census::btc_wallet(&mut app);
+        } else if id == ids::ZEC_SETTINGS {
+            s3_census::zec_wallet(&mut app);
+        }
+        app.set_screen(screen.clone());
+        app.drain();
+        assert!(ctl(&app.items(), id).is_some(), "{id}");
+        app.on_command(id);
+        assert_eq!(crate::ui::cmd_table::escape_picker(&app.items()), Some(id));
+        app.on_command(super::IDCANCEL);
+        assert_eq!(app.screen, screen);
+        assert_eq!(crate::ui::cmd_table::escape_picker(&app.items()), None);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Item 3: a mistyped-passphrase session blocks every `받기` and shows T-ALT-PASS everywhere.
 #[test]
 fn unverified_passphrase_blocks_receive_and_shows_the_banner_everywhere() {

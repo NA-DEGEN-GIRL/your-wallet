@@ -19,7 +19,8 @@ use crate::effect::Effect;
 use crate::events::UiEvent;
 use crate::explain::config::DraftNotes;
 use crate::explain::config::{
-    KEY_REENTER_TEXT, StoredKey, effectively_enabled, parse_endpoint, valid_api_key, valid_model,
+    KEY_REENTER_TEXT, StoredKey, effectively_enabled, enabled_with_consent, parse_endpoint,
+    valid_api_key, valid_model,
 };
 use crate::explain::input::RequestKind;
 use crate::explain::panel::Ended;
@@ -436,9 +437,9 @@ impl Wallet {
 impl Wallet {
     fn llm_toggle(&mut self, checked: Option<bool>) {
         let checked = checked.unwrap_or(false);
-        let enabled = self.settings.llm_explain.enabled;
-        if checked && !enabled {
-            let saved = &self.settings.llm_explain;
+        // (2026-12-16: a saved 'on' with old consent used to require an off/on cycle.)
+        let saved = &self.settings.llm_explain;
+        if checked && !enabled_with_consent(saved) {
             if parse_endpoint(&saved.endpoint).is_none() || !valid_model(&saved.model) {
                 self.llm_message(text::SAVE_FIRST, false);
                 return;
@@ -454,7 +455,7 @@ impl Wallet {
             }
             self.llm_ui.notice_checked = false;
             self.set_screen(Screen::Confirm(Confirm::LlmOn));
-        } else if !checked && enabled {
+        } else if !checked && saved.enabled {
             let mut settings = self.settings.clone();
             settings.llm_explain.enabled = false;
             self.save_settings(settings, "llm_explain");
@@ -513,12 +514,14 @@ impl Wallet {
         self.screen = Screen::Settings(SettingsSection::Ai);
         self.save_settings(settings, "llm_explain");
         self.llm_reconfigure();
-        let message = if self.settings.llm_explain.enabled {
+        // A failed write can leave the old 'enabled' bit set without the new consent.
+        let on = effectively_enabled(&self.settings.llm_explain);
+        let message = if on {
             text::TURNED_ON
         } else {
             text::SAVE_FAILED
         };
-        self.llm_message(message, self.settings.llm_explain.enabled);
+        self.llm_message(message, on);
     }
 
     /// `저장` of the S15 form with the current drafts.

@@ -54,12 +54,12 @@ book-evm 5 check 14005 true | Unlocked{alt_passphrase:false} | AddressBook | ite
 book-evm 6 check 14006 true | Unlocked{alt_passphrase:false} | AddressBook | items#f6793e1cdba70626 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 book-evm 7 press 14007 | Unlocked{alt_passphrase:false} | AddressBook | items#b9ecc3a186ba54d3 | banners - | info - | copied - | key SaveMeta | rpc - | launch 0 | clear_text 14003; clear_text 14004; refresh
 book-evm 8 press 900 | Unlocked{alt_passphrase:false} | Send | items#2c65cb7fcd34e93d | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
-book-evm 9 press 14020 | Unlocked{alt_passphrase:false} | Send | items#713c5b1628f20f98 | banners - | info - | copied - | key - | rpc - | launch 0 | set_text 910 len=42; refresh
-book-evm 10 press 913 | Unlocked{alt_passphrase:false} | Send | items#5f187634be7e3608 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
-book-evm 11 press 960 | Unlocked{alt_passphrase:false} | Send | items#713c5b1628f20f98 | banners - | info - | copied - | key - | rpc - | launch 0 | set_text 910 len=42; refresh
-book-evm 12 type 911 len=5 | Unlocked{alt_passphrase:false} | Send | items#53d7aa047a59aec3 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh; timer.start send 40
-book-evm 13 enter 911 | Unlocked{alt_passphrase:false} | Send | items#53d7aa047a59aec3 | banners - | info - | copied - | key - | rpc - | launch 0 | -
-book-evm 14 enter 910 | Unlocked{alt_passphrase:false} | Send | items#53d7aa047a59aec3 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+book-evm 9 press 14020 | Unlocked{alt_passphrase:false} | Send | items#f64e7140b6655d39 | banners - | info - | copied - | key - | rpc - | launch 0 | set_text 910 len=42; refresh
+book-evm 10 press 913 | Unlocked{alt_passphrase:false} | Send | items#9b7e43cf0fef6022 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
+book-evm 11 press 960 | Unlocked{alt_passphrase:false} | Send | items#f64e7140b6655d39 | banners - | info - | copied - | key - | rpc - | launch 0 | set_text 910 len=42; refresh
+book-evm 12 type 911 len=5 | Unlocked{alt_passphrase:false} | Send | items#c0e06f06d96002b3 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh; timer.start send 40
+book-evm 13 enter 911 | Unlocked{alt_passphrase:false} | Send | items#c0e06f06d96002b3 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+book-evm 14 enter 910 | Unlocked{alt_passphrase:false} | Send | items#c0e06f06d96002b3 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 book-cancel 0 setup | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 book-cancel 1 press 903 | Unlocked{alt_passphrase:false} | AddressBook | items#114116ff7813b917 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 book-cancel 2 press 14017 | Unlocked{alt_passphrase:false} | AddressBook | items#61d2c35e0bd35569 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
@@ -110,6 +110,6 @@ btc-esplora 6 press 9122 | Unlocked{alt_passphrase:false} | Settings(Bitcoin) | 
 evm-send-max 0 setup | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 evm-send-max 1 press 900 | Unlocked{alt_passphrase:false} | Send | items#c58ca4555246e4c7 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 evm-send-max 2 call quote | Unlocked{alt_passphrase:false} | Send | items#27a8b2cd92ded9b4 | banners - | info - | copied - | key - | rpc - | launch 0 | -
-evm-send-max 3 press 912 | Unlocked{alt_passphrase:false} | Send | items#ad759d93329f3b3b | banners - | info - | copied - | key - | rpc - | launch 0 | set_text 911 len=8; refresh
+evm-send-max 3 press 912 | Unlocked{alt_passphrase:false} | Send | items#e1bb5bd541b94f90 | banners - | info - | copied - | key - | rpc - | launch 0 | set_text 911 len=8; refresh
 hc-max 0 setup | Unlocked{alt_passphrase:false} | HyperCore | items#dc6bde6ff2b4c5e9 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 hc-max 1 press 13468 | Unlocked{alt_passphrase:false} | HyperCore | items#234c75a097600f60 | banners - | info - | copied - | key - | rpc - | launch 0 | set_text 13461 len=3; refresh

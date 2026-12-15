@@ -264,13 +264,18 @@ pub fn valid_api_key(text: &str) -> bool {
         && text.bytes().all(|byte| (0x21..=0x7E).contains(&byte))
 }
 
+/// (2026-12-16: the switch used to show the saved bit even after a notice change.)
+/// A saved request to enable AI counts only with consent to the current notice.
+pub(crate) fn enabled_with_consent(settings: &LlmSettings) -> bool {
+    settings.enabled && settings.privacy_notice_version >= u64::from(PRIVACY_NOTICE_VERSION)
+}
+
 /// Whether the settings ask for explanations and can make them (§2.1 first bullet).
 #[must_use]
 pub fn effectively_enabled(settings: &LlmSettings) -> bool {
-    settings.enabled
+    enabled_with_consent(settings)
         && parse_endpoint(&settings.endpoint).is_some()
         && valid_model(&settings.model)
-        && settings.privacy_notice_version >= u64::from(PRIVACY_NOTICE_VERSION)
 }
 
 /// The `{host}` phrase of the notice and the settings status: loopback endpoints read

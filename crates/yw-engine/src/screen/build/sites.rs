@@ -94,7 +94,7 @@ pub mod text {
         COUNTS(2) = "브라우저 연결 {0}개 · WalletConnect 세션 {1}개" / "Browser connections {0} · WalletConnect sessions {1}";
         SEARCH = "사이트 주소로 찾기" / "Find by site address";
         NO_MATCH = "일치하는 브라우저 연결이 없습니다." / "No matching browser connections.";
-        OPEN_BROWSER = "앱 내 브라우저에서 사이트를 여세요. 사이트가 지갑을 찾지 못하면 설정 → 브라우저·정보에서 호환 모드를 확인하세요." / "Open the site in the in-app browser. If it cannot find the wallet, check compatibility mode in Settings → Browser · info.";
+        OPEN_BROWSER = "앱 내 브라우저에서 사이트를 여세요. 사이트가 지갑을 찾지 못하면 설정 → 연결·기타 → 브라우저·정보에서 호환 모드를 확인하세요." / "Open the site in the in-app browser. If it cannot find the wallet, check compatibility mode in Settings → Connections & more → Browser · info.";
 
         DISCONNECT = "연결 해제" / "Disconnect";
         /// `{0}` page, `{1}` pages, `{2}` connections, `{3}` cards per page.
@@ -124,6 +124,8 @@ pub mod text {
         CONNECTED_AT = "연결 시각" / "Connected at";
         RIGHTS = "권한" / "Permissions";
         DISCONNECT_ALL = "브라우저와 WalletConnect 모두 연결 해제" / "Disconnect all browser and WalletConnect connections";
+        DISCONNECT_UNFILTERED = "검색 결과에 없는 사이트를 포함해 모든 브라우저 연결과 WalletConnect 세션을 해제합니다."
+            / "This disconnects all browser sites and WalletConnect sessions, including sites outside the search results.";
         PENDING_MORE(1) = " 외 {0}건" / " and {0} more";
         /// T-UNLOCK-PENDING (`{0}` count, `{1}` origins).
         PENDING(2) = "잠금 해제를 기다리는 요청 {0}건: {1}" / "Requests waiting for unlock ({0}): {1}";
@@ -268,13 +270,16 @@ impl Screen<'_> {
         }
         self.chain_site_cards(&mut page, grants.len(), &sol_grants, &btc_grants, items);
         drop(page);
-        if all == 0 && self.wc.sessions.is_empty() {
-            return;
+        if all > 0 || !self.wc.sessions.is_empty() {
+            // (2026-12-16: the search filters rows only. State the full scope beside the action.)
+            if !query.trim().is_empty() {
+                items.push(Item::Help(text::DISCONNECT_UNFILTERED.get(lang).to_owned()));
+            }
+            items.push(Item::Row(vec![Ctl::danger(
+                SitesPress::RevokeAll,
+                text::DISCONNECT_ALL.get(lang),
+            )]));
         }
-        items.push(Item::Row(vec![Ctl::danger(
-            SitesPress::RevokeAll,
-            text::DISCONNECT_ALL.get(lang),
-        )]));
     }
 
     /// The Solana and Bitcoin cards of S13 on `page` (their place in the combined list follows

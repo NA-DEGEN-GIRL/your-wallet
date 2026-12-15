@@ -279,7 +279,7 @@ pub mod ids {
     pub const EXPLORER_TOGGLE: u16 = 17_003;
     /// Pairing toggle.
     pub const PAIRING_TOGGLE: u16 = 17_004;
-    /// Bookmarks toggle.
+    /// Android-only placeholder for `id_of`, outside `FIXED` (2026-12-16: was routable).
     pub const BOOKMARKS_TOGGLE: u16 = 17_005;
     /// Fee details.
     pub const FEE_DETAILS: u16 = 17_006;
@@ -287,7 +287,7 @@ pub mod ids {
     pub const ASSET_PICKER: u16 = 17_007;
     /// Book more.
     pub const BOOK_MORE: u16 = 17_008;
-    /// Device help.
+    /// Android-only placeholder for `id_of`, outside `FIXED` (2026-12-16: was routable).
     pub const DEVICE_HELP: u16 = 17_009;
     /// Book all.
     pub const BOOK_ALL: u16 = 17_010;
@@ -352,11 +352,9 @@ pub mod ids {
         ZEC_SETTINGS,
         EXPLORER_TOGGLE,
         PAIRING_TOGGLE,
-        BOOKMARKS_TOGGLE,
         FEE_DETAILS,
         ASSET_PICKER,
         BOOK_MORE,
-        DEVICE_HELP,
         BOOK_ALL,
         BOOK_FAVORITES,
         BOOK_EVM,
@@ -485,11 +483,9 @@ pub mod ids {
             ZEC_SETTINGS => CorePress::ZecSettings,
             EXPLORER_TOGGLE => CorePress::ExplorerToggle,
             PAIRING_TOGGLE => CorePress::PairingToggle,
-            BOOKMARKS_TOGGLE => CorePress::BookmarksToggle,
             FEE_DETAILS => CorePress::FeeDetails,
             ASSET_PICKER => CorePress::AssetPicker,
             BOOK_MORE => CorePress::BookMore,
-            DEVICE_HELP => CorePress::DeviceHelp,
             BOOK_ALL => CorePress::BookAll,
             BOOK_FAVORITES => CorePress::BookFavorites,
             BOOK_EVM => CorePress::BookEvm,

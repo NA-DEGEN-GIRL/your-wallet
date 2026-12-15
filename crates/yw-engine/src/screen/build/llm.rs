@@ -11,7 +11,9 @@ use super::Screen;
 use crate::apikeys::KeyName;
 use crate::cmd::LlmPress;
 use crate::explain::config::DraftNotes;
-use crate::explain::config::{effectively_enabled, host_phrase, parse_endpoint, privacy_notice};
+use crate::explain::config::{
+    effectively_enabled, enabled_with_consent, host_phrase, parse_endpoint, privacy_notice,
+};
 use crate::explain::{ReasoningEffort, ResponseFormatMode};
 use crate::form::{CredField, EditField};
 use crate::screen::Tone;
@@ -48,8 +50,10 @@ pub mod text {
             / "Adds a separate reference explanation of dApp requests (transactions, signatures), written by an AI in English, to the approval window. Off by default. AI explanations can be wrong and are never used for the approve button, the risk display or the warnings.";
         STATUS_ON(1) = "상태: 켜짐 — dApp 요청마다 {0}(으)로 요청 내용을 보냅니다"
             / "Status: on — the request content is sent to {0} for every dApp request";
-        STATUS_UNUSABLE = "상태: 켜짐으로 저장됐지만 엔드포인트·모델이 없어 쓰지 않습니다"
-            / "Status: saved as on, but not used because the endpoint or the model is missing";
+        STATUS_RECONFIRM = "상태: 꺼짐 — 'AI 설명 사용'을 선택하고 변경된 안내에 다시 동의해야 켜집니다."
+            / "Status: off — select 'Use AI explanations' and accept the updated notice to turn it on.";
+        STATUS_UNUSABLE = "상태: 켜짐으로 저장됐지만 엔드포인트나 모델이 없거나 올바르지 않아 쓰지 않습니다"
+            / "Status: saved as on, but the endpoint or model is missing or invalid";
         /// 2026-12-12 A7-5 review (spec/15 §12, §18 125 (3)): a saved endpoint that names this
         /// device on a shell that takes `https://` only (`Wallet::llm_loopback_refused`; before,
         /// `STATUS_UNUSABLE`, whose reason was false there).
@@ -118,8 +122,11 @@ impl Screen<'_> {
         // 2026-12-12 A7-5 (spec/15 §12, §18 57, D8): a saved loopback endpoint on a shell that
         // takes `https://` only is not used (`Wallet::llm_loopback_refused`); since the A7-5
         // review (the same day) its status says why (before, `STATUS_UNUSABLE`).
+        let consented = enabled_with_consent(settings);
         let status = if settings.enabled && self.llm_loopback_refused() {
             t(text::STATUS_LOCAL)
+        } else if settings.enabled && !consented {
+            t(text::STATUS_RECONFIRM)
         } else if effectively_enabled(settings) {
             text::STATUS_ON.fill(
                 lang,
@@ -136,7 +143,7 @@ impl Screen<'_> {
         items.push(Item::Row(vec![Ctl::check(
             LlmPress::Enable(None),
             text::ENABLE.get(lang),
-            settings.enabled,
+            consented,
         )]));
         items.push(Item::Help(t(text::ENABLE_HELP)));
         if let Some((message, ok)) = &form.message {
