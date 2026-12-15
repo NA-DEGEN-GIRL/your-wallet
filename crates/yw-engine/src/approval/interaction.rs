@@ -236,10 +236,9 @@ impl ApprovalInteraction {
     /// Whether `event` may complete a High hold that has run its 2 s
     /// ([`Self::complete_holds_at_release`]: only the release of the hold's own source).
     fn completes_on(&self, event: InteractionEvent) -> bool {
-        if !self.release_completes {
-            return true;
-        }
+        // 2026-12-15: a reject or unrelated press must never finish a hold.
         match event {
+            InteractionEvent::Tick => !self.release_completes,
             InteractionEvent::PointerReleased { .. } => {
                 self.hold_source() == Some(HoldSource::Pointer)
             }
@@ -308,8 +307,7 @@ impl ApprovalInteraction {
             self.reset_for_event(event);
             return self.status;
         }
-        // 2026-11-28 (A3-9 review): with `release_completes` only the hold's own release
-        // completes it (`completes_on`); before, and still on Windows, any event did.
+        // 2026-12-15: only a matching release or a Windows tick can finish a hold.
         if self.hold_completed(now_ms) && self.completes_on(event) {
             self.approve();
             return self.status;
@@ -435,7 +433,8 @@ impl ApprovalInteraction {
             InteractionEvent::SpacePressed { .. } | InteractionEvent::SpaceReleased { .. } => {
                 self.reset_input_attempt(HoldSource::Space);
             }
-            InteractionEvent::FocusLost
+            InteractionEvent::OtherPress
+            | InteractionEvent::FocusLost
             | InteractionEvent::ForegroundLost
             | InteractionEvent::CancelMode => {
                 if let Some((source, _)) = self.active_hold {
@@ -488,7 +487,8 @@ impl ApprovalInteraction {
             | InteractionEvent::FocusLost
             | InteractionEvent::ForegroundLost
             | InteractionEvent::CaptureLost
-            | InteractionEvent::CancelMode => true,
+            | InteractionEvent::CancelMode
+            | InteractionEvent::OtherPress => true,
             InteractionEvent::PointerPressed {
                 inside,
                 click_through,

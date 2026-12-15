@@ -735,3 +735,17 @@ fn without_the_flag_only_the_shown_windows_metrics_narrow() {
     }
     assert_eq!(finals[0], finals[1], "the same final state");
 }
+
+#[test]
+fn review2_failed_open_advances_the_queue() {
+    let mut wallet = wallet();
+    ask(&mut wallet);
+    let shown = wallet.open_unanswered().unwrap();
+    ask(&mut wallet);
+    wallet.on_cmd(Cmd::ApprovalOpened {
+        shown,
+        outcome: OpenOutcome::Failed(ErrorCode::App009),
+        wide: false,
+    });
+    assert_ne!(wallet.open_unanswered().unwrap(), shown);
+}

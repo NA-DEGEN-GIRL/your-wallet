@@ -713,12 +713,11 @@ fn map_approval(msg: &Msg, facts: Option<Facts>, signals: TrustedSignals) -> Map
         Msg::MouseUp { .. } => approval_release(facts),
         Msg::KeyDown { vk, repeat } => mapped(map_key(vk, repeat, facts), Reply::Handled(0)),
         Msg::KeyUp { vk } => {
-            let steps =
-                if vk == VK_SPACE && facts.is_some_and(|facts| facts.focus == Focus::Approve) {
-                    vec![Step::Sampled(Trusted::SpaceReleased)]
-                } else {
-                    Vec::new()
-                };
+            let steps = if vk == VK_SPACE && facts.is_some() {
+                vec![Step::Sampled(Trusted::SpaceReleased)]
+            } else {
+                Vec::new()
+            };
             mapped(steps, Reply::Handled(0))
         }
         Msg::Wheel(delta) => mapped(vec![Step::Wheel(delta)], Reply::Handled(0)),
@@ -798,7 +797,15 @@ fn approval_release(facts: Option<Facts>) -> Mapped {
     let hits = facts.hits;
     let mut steps = vec![Step::Release, Step::Unpress];
     match facts.pressed {
-        Some(Pressed::Approve) => steps.push(Step::Sampled(Trusted::PointerReleased)),
+        Some(Pressed::Approve) => {
+            // 2026-12-15: the last move may not have reached the window.
+            if !hits.approve {
+                steps.push(Step::Event(InteractionEvent::PointerMoved {
+                    inside: false,
+                }));
+            }
+            steps.push(Step::Sampled(Trusted::PointerReleased));
+        }
         Some(Pressed::Reject) if hits.reject => {
             steps.push(Step::Event(InteractionEvent::RejectActivated));
         }

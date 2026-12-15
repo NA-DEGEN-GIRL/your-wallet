@@ -768,7 +768,7 @@ impl Wallet {
         // here: the same gate, the same `now`).
         let Ok(mut flow) = ApprovalFlow::open(shown, lang, item, connect, ai_reserved, now) else {
             self.approval_open_failed();
-            self.run_after_open(after);
+            self.show_next_approval_with(after);
             return;
         };
         // 2026-11-28 (A3-7 review, spec/15 §8.5): a shell with the platform flag `seen_all`
@@ -853,6 +853,8 @@ impl Wallet {
                     }));
                 }
                 self.approval_open_failed();
+                // The failed item has left the queue. Advance as on rejection.
+                self.show_next_approval();
             }
         }
     }
@@ -2597,6 +2599,16 @@ impl Wallet {
 
     /// `다시 시도` / `시뮬레이션 다시 실행` of the shown window (`ApprovalSignal::Retry`).
     fn retry_action(&mut self) {
+        // 2026-12-15: C1 covers retries during submission, including a refused prompt.
+        if self.bio.confirm.is_some()
+            || self
+                .evm
+                .approval
+                .as_ref()
+                .is_none_or(ApprovalFlow::submitting)
+        {
+            return;
+        }
         let failed_retryable = self.evm.approval.as_ref().is_some_and(|flow| {
             matches!(
                 flow.gate().prepare,

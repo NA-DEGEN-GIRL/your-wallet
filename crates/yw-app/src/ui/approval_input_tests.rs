@@ -256,15 +256,16 @@ fn row_captured_move_and_release() {
                 Msg::MouseUp { x: 1, y: 1 },
                 facts(Focus::Approve, Some(Pressed::Approve), hits)
             ),
-            steps(
-                &[
-                    Step::Release,
-                    Step::Unpress,
-                    Step::Sampled(Trusted::PointerReleased),
-                    Step::Invalidate,
-                ],
-                Reply::Handled(0),
-            )
+            {
+                let mut expected = vec![Step::Release, Step::Unpress];
+                if !inside {
+                    expected.push(Step::Event(InteractionEvent::PointerMoved {
+                        inside: false,
+                    }));
+                }
+                expected.extend([Step::Sampled(Trusted::PointerReleased), Step::Invalidate]);
+                steps(&expected, Reply::Handled(0))
+            }
         );
     }
     // A move with another button pressed, or none, is nothing.
@@ -330,13 +331,20 @@ fn row_space_on_approve() {
             physical_down: true
         }
     );
-    // Space released elsewhere, or another key released, is nothing.
-    for (vk, focus) in [(VK_SPACE, Focus::Reject), (VK_RETURN, Focus::Approve)] {
-        assert_eq!(
-            a01(Msg::KeyUp { vk }, facts(focus, None, NO_HIT)),
-            steps(&[], Reply::Handled(0))
-        );
-    }
+    assert_eq!(
+        a01(
+            Msg::KeyUp { vk: VK_SPACE },
+            facts(Focus::Reject, None, NO_HIT)
+        ),
+        steps(&[Step::Sampled(Trusted::SpaceReleased)], Reply::Handled(0))
+    );
+    assert_eq!(
+        a01(
+            Msg::KeyUp { vk: VK_RETURN },
+            facts(Focus::Approve, None, NO_HIT)
+        ),
+        steps(&[], Reply::Handled(0))
+    );
 }
 
 /// Row 4: Enter with the focus on `승인` → `ApproveActivated { physical }`, `physical` = Enter in
@@ -1010,11 +1018,15 @@ fn approving_events_come_only_from_samples() {
                     ),
                     "{case}"
                 ),
-                Trusted::PointerReleased => assert_eq!(
-                    steps.get(..at),
-                    Some(&[Step::Release, Step::Unpress][..]),
-                    "{case}"
-                ),
+                Trusted::PointerReleased => {
+                    let mut expected = vec![Step::Release, Step::Unpress];
+                    if state.is_some_and(|facts| !facts.hits.approve) {
+                        expected.push(Step::Event(InteractionEvent::PointerMoved {
+                            inside: false,
+                        }));
+                    }
+                    assert_eq!(steps.get(..at), Some(expected.as_slice()), "{case}");
+                }
                 Trusted::SpacePressed { .. } | Trusted::SpaceReleased | Trusted::ApproveEnter => {}
             }
             if !sampled.contains(trusted) {

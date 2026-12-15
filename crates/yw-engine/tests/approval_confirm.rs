@@ -978,3 +978,19 @@ fn a_simulation_gone_stale_during_the_prompt_is_simulated_again() {
         }
     }
 }
+
+#[test]
+fn review2_retry_waits_for_confirmation() {
+    for schedule in SCHEDULES {
+        let mut run = Run::new(true, Some(BioConfirm::On), schedule);
+        let rpc = run.evm_send();
+        let _ = run.jobs();
+        run.approve();
+        assert!(ask_of(&run.jobs()).is_some());
+        run.send(ApprovalSignal::Retry);
+        assert!(
+            rpc.try_iter()
+                .all(|job| !matches!(job, RpcJob::Resimulate(_)))
+        );
+    }
+}

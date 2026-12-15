@@ -1970,3 +1970,28 @@ fn fuzz_lite_approval_never_without_its_conditions() {
         "approvals: {standard} standard, {high} high"
     );
 }
+
+#[test]
+fn review2_reject_and_other_press_take_priority_over_a_hold() {
+    for source in [HoldSource::Pointer, HoldSource::Space] {
+        for now in [1_100, 3_000] {
+            let mut s = high_checked(500);
+            s.event(1_000, press_of(source));
+            assert_eq!(
+                s.event(now, InteractionEvent::OtherPress),
+                InteractionStatus::Pending
+            );
+            assert_eq!(s.interaction().hold_source(), None);
+            assert_eq!(
+                s.event(3_100, InteractionEvent::Tick),
+                InteractionStatus::Pending
+            );
+        }
+        let mut s = high_checked(500);
+        s.event(1_000, press_of(source));
+        assert_eq!(
+            s.event(3_000, InteractionEvent::RejectActivated),
+            InteractionStatus::Rejected
+        );
+    }
+}

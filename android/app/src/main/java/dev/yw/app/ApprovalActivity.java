@@ -480,6 +480,13 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
             });
         }
 
+        // 2026-12-15: forward generic actions with the original obscuration flags.
+        @Override
+        public boolean dispatchGenericMotionEvent(MotionEvent event) {
+            touch(event);
+            return super.dispatchGenericMotionEvent(event);
+        }
+
         @Override
         public boolean onFilterTouchEventForSecurity(MotionEvent event) {
             touch(event);

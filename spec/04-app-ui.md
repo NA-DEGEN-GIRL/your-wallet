@@ -846,6 +846,8 @@ App 항목(이 앱의 보내기·가속·취소·수수료 올리기)은 dApp �
 - 금액은 [03] `format_units`·`format_amount` 결과 그대로 그린다. 글리프 없는 문자는 대체 사각형으로 보인다(숨기지 않는다).
 
 ### 3.4 버튼과 상호작용
+
+(2026-12-15: 고위험 누르기 완료는 같은 입력의 해제 또는 Windows 타이머에서만 판정한다. 거부가 우선이며 다른 누름은 진행 중인 누르기를 끊는다. 전에는 다른 이벤트에서도 시간이 차면 승인할 수 있었다. 제출 중에는 재시도도 무시한다.)
 `ApprovalInteraction`을 이식한다(`archive/spec-v2.4:crates/approval-ui/src/lib.rs:140-475`, 테스트 `lib.rs:580-1006`) → `yw_app::ui::interaction`(순수 모듈; 2026-11-17 [15] §11.4 S2부터 `yw_engine::approval::interaction`, yw-app은 옛 경로로 재수출; 2026-11-23 S4d E3b: 재수출 없어짐, yw-app도 `yw_engine::approval::interaction`). 바꿀 점:
 1. 위험 사상: [03] `Info`·`Caution` → 이식 `Standard`, `High` → `High`, `Blocked` → 상호작용 없음(승인 버튼 비활성, 거부만). `sim_state`가 `Ok`·`None`이 아니면 등급과 무관하게 `High`로 사상한다(방어 중복, D15). 만료는 `ApprovalGate.deadline`으로 판정하고, `read_request`·`write_response`(`lib.rs:477-506`)와 one-shot `PRESENTED`는 버린다.
 2. `armed: bool`과 `set_armed(now, bool)`을 추가한다. `armed == false`면 `ApproveActivated`와 hold 시작을 무시하고, 진행 중인 hold를 지우고 그 입력원을 block한다.
@@ -883,8 +885,8 @@ pub fn can_approve(g: &ApprovalGate, now: Instant) -> bool {
 | Win32 입력 | `InteractionEvent` |
 |---|---|
 | `승인` 위 `WM_LBUTTONDOWN`(+`SetCapture`) | `PointerPressed { inside, click_through: !창이 전경이었음, physical_down }` |
-| 캡처 중 `WM_MOUSEMOVE` / `WM_LBUTTONUP`(+`ReleaseCapture`) | `PointerMoved { inside }` / `PointerReleased { physical_down }` |
-| `승인` 포커스에서 `WM_KEYDOWN VK_SPACE` / `WM_KEYUP VK_SPACE` | `SpacePressed { repeat: lParam bit 30, physical_down }` / `SpaceReleased { physical_down }` |
+| 캡처 중 `WM_MOUSEMOVE` / `WM_LBUTTONUP`(+`ReleaseCapture`) | `PointerMoved { inside }` / 버튼 밖에서 놓으면 먼저 `PointerMoved { inside: false }`, 이어서 안팎 모두 `PointerReleased { physical_down }` (2026-12-15: 전에는 해제 위치를 확인하지 않았다) |
+| `승인` 포커스에서 `WM_KEYDOWN VK_SPACE` / 모든 포커스에서 `WM_KEYUP VK_SPACE` (2026-12-15: 전에는 승인에 초점이 있을 때만) | `SpacePressed { repeat: lParam bit 30, physical_down }` / `SpaceReleased { physical_down }` |
 | `승인` 포커스에서 Enter | `ApproveActivated { physical }`(High에서는 무시). `physical` = 그 메시지의 키 상태에서 Enter가 눌려 있음(`GetKeyState`, `input::is_down_in_message`) **그리고** 주입 입력이 아님(`input::injected`). 다른 프로그램이 `PostMessage`·`SendMessage`로 넣은 `WM_KEYDOWN`은 키 상태를 바꾸지 않으므로 `physical == false` → 승인하지 않고 누름으로만 센다(Space·포인터의 `is_down` 대조와 같은 취지, 보안 검토 L5) |
 | `거부` 클릭, `거부` 포커스에서 Enter·Space, Esc, X, Alt+F4 | `RejectActivated`. Enter는 자동 반복이 아닐 때만(2026-11-12: 보내기 양식의 `검토`를 Enter로 눌러 연 창에, 아직 누르고 있는 그 Enter의 반복이 처음 포커스인 `거부`로 와서 창을 닫으면 안 된다; 확인 체크·원문 보기의 Enter 토글도 같다. 반복도 누름으로는 센다 — 대기 재시작) |
 | `WM_KILLFOCUS`(다른 창으로) / `WM_ACTIVATEAPP(0)` / 예기치 않은 `WM_CAPTURECHANGED` / `WM_CANCELMODE` | `FocusLost` / `ForegroundLost` / `CaptureLost` / `CancelMode` |
@@ -936,6 +938,8 @@ pub fn can_approve(g: &ApprovalGate, now: Instant) -> bool {
 - (2026-12-03 A3-13e 검토, 주인 위임 결정(2026-12-03), [15] §18 91 (5); Android판만) 접기·펴기처럼 승인 창이 다른 디스플레이로 옮겨지는 일은 열린 승인을 `Rejected`로 끝낸다(앱은 뒤로 간 것으로 잠긴다). 창은 새 디스플레이에서 다시 만들어지거나 이어지지 않고 승인·전송은 없다 — 닫힌 쪽의 의도한 동작이며, 사용자는 다시 요청한다. 정본은 [15] §8.4 2026-12-03 메모다. Windows 창 동작은 바뀌지 않는다.
 
 ### 3.7 큐
+
+(2026-12-15: 승인 창을 열지 못하면 해당 건을 거부하고 다음 건을 바로 연다. 전에는 실패 후 대기열 진행이 멎을 수 있었다.)
 - 창은 한 번에 하나, 순서는 도착 순(FIFO, [05] §8.4). App 항목은 현재 창 바로 다음에 넣는다.
 - 한도: origin당 16, 전체 64(표시 중 포함, [05] §8.4). 넘으면 즉시 `TooManyPending`. 같은 origin 연결 창 중복은 [05] §4.2(-32002).
 - `Locked`·`PassphraseRequired`·`Unlocking`: 꺼내지 않는다. 큐가 비어 있지 않으면 W02를 연다(§2.5). `BackupPending`: Site 서명·연결 항목은 즉시 `NotReady`([05] §4.2·§8.4).
