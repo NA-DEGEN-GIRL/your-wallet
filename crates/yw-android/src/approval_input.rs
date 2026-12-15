@@ -63,11 +63,6 @@
 //! not kept, so no fact of an older drawing counts against it; before, "names its positions",
 //! and a new view under the same revision took the old drawing's reports and taps).
 //!
-//! Seen regions (spec/15 §8.5): a scroll report of the current revision marks every line rect of
-//! [`HitMap::regions`] wholly inside the viewport (bar and bands are outside it), while the window
-//! is focused and its last touch was not obscured; a region whose every line was seen goes to the
-//! engine once, as `ApprovalSignal::Seen` of the map's `view_rev`. A line taller than the viewport
-//! is never seen (the layout splits regions into lines; fail closed).
 //!
 //! yw-app source check `android_approval_input_is_built_only_by_the_mapper` (Android's S8):
 //! in this crate's production code only this file names an approving or holding event, an
@@ -77,9 +72,7 @@
 #![forbid(unsafe_code)]
 
 use yw_engine::approval::flow::{ApprovalInput, ApprovalSignal, ShownId};
-use yw_engine::approval::interaction::{
-    APPROVE_ARM_DELAY_MS, HIGH_RISK_HOLD_MS, InteractionEvent, RegionSet,
-};
+use yw_engine::approval::interaction::{APPROVE_ARM_DELAY_MS, HIGH_RISK_HOLD_MS, InteractionEvent};
 
 /// The oldest a fact may be when it is handled (uptime ms between its event time and the host's
 /// handling) and still act.
@@ -90,10 +83,6 @@ pub const MAX_GAP_MS: u64 = 250;
 pub const MAX_SAMPLES: usize = 64;
 /// Bounds of a [`HitMap`] (a map past them is refused: no touch acts).
 pub const MAX_ZONES: usize = 1_024;
-/// The most critical regions of a [`HitMap`].
-pub const MAX_REGIONS: usize = 4_096;
-/// The most line rects of all regions of a [`HitMap`].
-pub const MAX_LINES: usize = 65_536;
 
 /// The Android values Java reports unchanged (`MotionEvent`, `InputDevice`, `KeyEvent`).
 pub mod raw {
@@ -215,10 +204,6 @@ impl Rect {
         self.left <= self.right && self.top <= self.bottom
     }
 
-    const fn width(self) -> i32 {
-        self.right.saturating_sub(self.left)
-    }
-
     const fn height(self) -> i32 {
         self.bottom.saturating_sub(self.top)
     }
@@ -269,10 +254,10 @@ pub struct Zone {
 /// by the approval host from `approval::layout`, A3-8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HitMap {
-    /// The revision Java draws and sends back with each touch and scroll report; it names this
+    /// The revision Java draws and sends back with each touch; it names this
     /// exact map, and another map needs a greater one (module doc, [`ApprovalTouch::set_map`]).
     pub rev: u64,
-    /// The flow's view revision the layout was made from (`ToggleAccount`, `Seen`).
+    /// The flow's view revision the layout was made from (`ToggleAccount`).
     pub view_rev: u64,
     /// The request is High risk: a release needs a 2 s press by event time.
     pub high: bool,
@@ -282,31 +267,16 @@ pub struct HitMap {
     pub content_height: i32,
     /// The touchable zones; the window's are found before the content's.
     pub zones: Vec<Zone>,
-    /// The critical regions (`approval::view::seen_regions` order), each its line rects in
-    /// content coordinates.
-    pub regions: Vec<Vec<Rect>>,
 }
 
 impl HitMap {
-    /// Whether the map is within its bounds and every rectangle is well formed (a region has at
-    /// least one line). The mapper keeps no map that is not.
+    /// All remaining geometry and the zone count must be valid.
     #[must_use]
     pub fn check(&self) -> bool {
-        let lines = self
-            .regions
-            .iter()
-            .map(Vec::len)
-            .fold(0_usize, usize::saturating_add);
         self.zones.len() <= MAX_ZONES
-            && self.regions.len() <= MAX_REGIONS
-            && lines <= MAX_LINES
             && self.viewport.valid()
             && self.content_height >= 0
             && self.zones.iter().all(|zone| zone.rect.valid())
-            && self
-                .regions
-                .iter()
-                .all(|region| !region.is_empty() && region.iter().all(|line| line.valid()))
     }
 
     /// The largest scroll position.
@@ -438,10 +408,6 @@ struct Press {
 /// The input map of one approval window (module doc). Its outputs go, in order, to the wallet as
 /// `Cmd::Approval`.
 #[derive(Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts of the window: resumed, focused, shown whole, last touch obscured"
-)]
 pub struct ApprovalTouch {
     shown: ShownId,
     map: Option<HitMap>,
@@ -460,71 +426,6 @@ pub struct ApprovalTouch {
     last_key_ms: u64,
     last_sent_ms: Option<u64>,
     last_now_ms: Option<u64>,
-    /// An obscured motion has not yet been followed by an unobscured touch.
-    obscured: bool,
-    /// Per region of the map, per line: seen.
-    seen: Vec<Vec<bool>>,
-    /// Per region: already sent as seen.
-    reported: Vec<bool>,
-    /// What the last scroll report did (the debug log line, [`Self::seen_counts`]).
-    scroll_note: ScrollNote,
-}
-
-/// What a scroll report did (2026-11-30 A3-13, spec/15 §8.5: the debug log line `approval.scroll`
-/// that finds a region the user saw but the map did not count).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScrollNote {
-    /// No report yet.
-    None,
-    /// No map is kept (none yet, or the last one was refused).
-    NoMap,
-    /// The report names another revision than the map's.
-    OtherRev,
-    /// Its scroll is outside the map's range.
-    OutOfRange,
-    /// The window was not resumed and focused.
-    NotForeground,
-    /// The last touch was obscured.
-    Obscured,
-    /// It counted.
-    Taken,
-}
-
-impl ScrollNote {
-    /// The log word.
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::NoMap => "no_map",
-            Self::OtherRev => "other_rev",
-            Self::OutOfRange => "out_of_range",
-            Self::NotForeground => "not_foreground",
-            Self::Obscured => "obscured",
-            Self::Taken => "taken",
-        }
-    }
-}
-
-/// The seen state of the map kept (the debug log lines `approval.map` and `approval.scroll`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SeenCounts {
-    /// The map's revision.
-    pub rev: u64,
-    /// Its view revision.
-    pub view_rev: u64,
-    /// Line rects of all its regions.
-    pub lines: usize,
-    /// Of them, seen.
-    pub lines_seen: usize,
-    /// Its critical regions.
-    pub regions: usize,
-    /// Of them, sent as seen.
-    pub regions_sent: usize,
-    /// Its greatest scroll.
-    pub max_scroll: i32,
-    /// What the last scroll report did.
-    pub note: ScrollNote,
 }
 
 impl ApprovalTouch {
@@ -545,37 +446,7 @@ impl ApprovalTouch {
             last_key_ms: 0,
             last_sent_ms: None,
             last_now_ms: None,
-            obscured: false,
-            seen: Vec::new(),
-            reported: Vec::new(),
-            scroll_note: ScrollNote::None,
         }
-    }
-
-    /// The seen state of the map kept, `None` while none is (2026-11-30 A3-13: the debug log).
-    #[must_use]
-    pub fn seen_counts(&self) -> Option<SeenCounts> {
-        let map = self.map.as_ref()?;
-        Some(SeenCounts {
-            rev: map.rev,
-            view_rev: map.view_rev,
-            lines: self.seen.iter().map(Vec::len).sum(),
-            lines_seen: self
-                .seen
-                .iter()
-                .map(|region| region.iter().filter(|mark| **mark).count())
-                .sum(),
-            regions: self.reported.len(),
-            regions_sent: self.reported.iter().filter(|sent| **sent).count(),
-            max_scroll: map.max_scroll(),
-            note: self.scroll_note,
-        })
-    }
-
-    /// What the last scroll report did.
-    #[must_use]
-    pub const fn scroll_note(&self) -> ScrollNote {
-        self.scroll_note
     }
 
     /// The window.
@@ -709,10 +580,9 @@ impl ApprovalTouch {
             )
     }
 
-    /// A new layout of the window (A3-8): a different map breaks a press under way and forgets
-    /// the lines seen. A map past its bounds is not kept (no touch acts until the next one).
+    /// A new map breaks a press. No touch acts if the map is outside its bounds.
     /// 2026-11-28 (A3-9 review): a revision names one exact map — the map Java drew and sends
-    /// back with each touch and scroll report. A different map is kept only with a revision
+    /// back with each touch. A different map is kept only with a revision
     /// greater than every one given before (refused maps included); one that reuses or goes back
     /// to an earlier revision is not kept either, so a report or a tap of an older drawing can
     /// never count against a newer view (before, a new `view_rev` or region set under the same
@@ -726,16 +596,8 @@ impl ApprovalTouch {
         let fresh = self.top_rev.is_none_or(|top| map.rev > top);
         self.top_rev = Some(self.top_rev.map_or(map.rev, |top| top.max(map.rev)));
         if fresh && map.check() {
-            self.seen = map
-                .regions
-                .iter()
-                .map(|region| vec![false; region.len()])
-                .collect();
-            self.reported = vec![false; map.regions.len()];
             self.map = Some(map);
         } else {
-            self.seen.clear();
-            self.reported.clear();
             self.map = None;
         }
         out
@@ -766,21 +628,6 @@ impl ApprovalTouch {
             & (raw::FLAG_WINDOW_IS_OBSCURED | raw::FLAG_WINDOW_IS_PARTIALLY_OBSCURED)
             != 0;
         let canceled = touch.flags & raw::FLAG_CANCELED != 0;
-        // 2026-12-15 (§8.6): checking only the action let generic moves clear the block.
-        // Checking only the dispatch path then let a hover marked as a touch clear it.
-        let touch_action = matches!(
-            touch.action,
-            raw::ACTION_DOWN
-                | raw::ACTION_UP
-                | raw::ACTION_MOVE
-                | raw::ACTION_CANCEL
-                | raw::ACTION_POINTER_DOWN
-                | raw::ACTION_POINTER_UP
-                | raw::ACTION_OUTSIDE
-        );
-        if obscured || (!touch.generic && touch_action) {
-            self.obscured = obscured;
-        }
         let facts = Facts {
             times_ok,
             current: self.map.as_ref().is_some_and(|map| {
@@ -1126,76 +973,6 @@ impl ApprovalTouch {
     #[must_use]
     pub const fn ai_paint(&self) -> ApprovalInput {
         self.input(false, ApprovalSignal::AiPaint)
-    }
-
-    /// Java drew revision `rev` scrolled to `scroll`: the regions whose every line was then
-    /// wholly in the viewport, newly complete, go out as `Seen` (module doc). Nothing while the
-    /// window is not in the foreground, its last touch was obscured, or `rev` is not the map's.
-    /// 2026-12-01 (A3-13 review): a refused report is kept nowhere, so nothing stale ever counts
-    /// later; Java reports the same draw again once the window's focus or resume came back, or a
-    /// touch cleared the obscured state (`DrawnScroll.again`, after that fact was sent). Before,
-    /// Java marked such a report as made and never sent it again, so lines drawn while the report
-    /// was refused stayed unseen.
-    pub fn scrolled(&mut self, rev: u64, scroll: i32) -> Vec<ApprovalInput> {
-        let mut out = Vec::new();
-        let Some(map) = self.map.as_ref() else {
-            self.scroll_note = ScrollNote::NoMap;
-            return out;
-        };
-        let note = if map.rev != rev {
-            ScrollNote::OtherRev
-        } else if !(0..=map.max_scroll()).contains(&scroll) {
-            ScrollNote::OutOfRange
-        } else if !self.foreground() {
-            ScrollNote::NotForeground
-        } else if self.obscured {
-            ScrollNote::Obscured
-        } else {
-            ScrollNote::Taken
-        };
-        self.scroll_note = note;
-        if note != ScrollNote::Taken {
-            return out;
-        }
-        let top = scroll;
-        let bottom = scroll.saturating_add(map.viewport.height());
-        let width = map.viewport.width();
-        let mut complete: Vec<usize> = Vec::new();
-        for (index, (region, seen)) in map.regions.iter().zip(self.seen.iter_mut()).enumerate() {
-            for (line, mark) in region.iter().zip(seen.iter_mut()) {
-                if line.left >= 0 && line.right <= width && line.top >= top && line.bottom <= bottom
-                {
-                    *mark = true;
-                }
-            }
-            if seen.iter().all(|mark| *mark)
-                && self.reported.get(index).is_some_and(|reported| !reported)
-            {
-                complete.push(index);
-            }
-        }
-        let view_rev = map.view_rev;
-        let mut sets: Vec<RegionSet> = Vec::new();
-        for index in complete {
-            if let Some(reported) = self.reported.get_mut(index) {
-                *reported = true;
-            }
-            let base = index - index % 64;
-            let (Ok(base), Ok(bit)) = (u32::try_from(base), u32::try_from(index % 64)) else {
-                continue;
-            };
-            match sets.iter_mut().find(|set| set.base == base) {
-                Some(set) => set.bits |= 1_u64 << bit,
-                None => sets.push(RegionSet {
-                    base,
-                    bits: 1_u64 << bit,
-                }),
-            }
-        }
-        for regions in sets {
-            self.signal(&mut out, ApprovalSignal::Seen { view_rev, regions });
-        }
-        out
     }
 }
 

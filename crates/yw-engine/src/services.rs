@@ -20,7 +20,7 @@
 //! `"windows"`).
 //!
 //! 2026-11-28 (A3-7 review, spec/15 §8.5): also the one platform fact the approval flow needs
-//! before the window exists, [`Services::seen_all`].
+//! before the window exists, the touch approval rules.
 
 use core::fmt;
 use std::sync::Arc;
@@ -70,16 +70,9 @@ pub struct Services {
     /// The last word of the relay user agent (`wc-2/rust-yourwallet-{version}/{word}`,
     /// spec/13 §4; Windows `"windows"`).
     pub ua_platform: &'static str,
-    /// The platform flag `PlatformFlags::seen_all` of this shell (2026-11-28 A3-7 review,
-    /// spec/15 §8.5; Android `true`, Windows `false`): its approval window is laid out from its
-    /// monospace columns and reports them with `ApprovalSignal::Metrics` and the regions seen
-    /// with `ApprovalSignal::Seen`. Every approval flow is then opened with the "모두 본 뒤 arm"
-    /// rule on and never arms before the window's first `Metrics`
-    /// (`ApprovalSession::await_display_facts`). 2026-11-28 (A3-9 review, spec/15 §8.6 (c)):
-    /// and its High holds complete only at their release
-    /// (`ApprovalSession::complete_holds_at_release`; the touch map judges a release by its own
-    /// event times). Only narrows; not in `Debug`.
-    pub seen_all: bool,
+    /// Android waits for measured columns and completes holds only on release.
+    /// 2026-12-16 (§8.5, §8.6): previously tied to scroll tracking.
+    pub touch_approval: bool,
     /// Fingerprint unlock may be offered (2026-12-04 A5-4, spec/15 §6.1; Android `true`,
     /// Windows `false`): the settings card `지문 잠금 해제` and the lock screen's fingerprint
     /// button exist only then, and the wallet sends no fingerprint job otherwise (the key

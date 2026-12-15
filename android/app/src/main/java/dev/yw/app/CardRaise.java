@@ -27,6 +27,11 @@ final class CardRaise {
     private boolean waiting;
     private boolean raised;
 
+    /** The same Rust wait that controls automatic foregrounding. */
+    boolean waiting() {
+        return waiting;
+    }
+
     /**
      * Rust's {@code card_wait} frame: {@code on}, with whether only {@code :browser} is in front now and whether a
      * secret or approval window is live, starting or pending.

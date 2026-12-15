@@ -93,7 +93,7 @@ fn host_with(
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
             ua_platform: "android",
-            seen_all: true,
+            touch_approval: true,
             biometrics: false,
             session_localhost: false,
             in_app_browser: false,

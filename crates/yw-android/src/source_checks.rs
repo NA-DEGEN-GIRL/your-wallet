@@ -975,10 +975,8 @@ fn the_relay_socket_checks_the_host_name() {
 fn the_scanner_window_keeps_its_words_clear_of_the_bars() {
     let files = java_sources();
     for (file, root) in [
-        (
-            "QrScanActivity.java",
-            "FrameLayout root = new FrameLayout(this);",
-        ),
+        // The preview now fits itself to this field again after each layout.
+        ("QrScanActivity.java", "root = new FrameLayout(this);"),
         ("SecretActivity.java", "Root root = new Root(this);"),
     ] {
         let code = files

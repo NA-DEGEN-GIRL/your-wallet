@@ -29,7 +29,7 @@ use yw_engine::wallet::app_browser::{BrowserUi, GrantWrite, SiteRows};
 use yw_engine::wallet::app_evm::QueuedItem;
 use yw_platform::http::{EndpointUrl, HttpError};
 
-use super::{ACCOUNT_A, Hit, Lab, drawn_models, see_and_wait, texts};
+use super::{ACCOUNT_A, Hit, Lab, ack_and_wait, drawn_models, texts};
 
 /// The mock chain's answer (`scripts/mock-chain.mjs` `llmAnswer`).
 const ANSWER: &[u8] = br#"{"id":"mock","object":"chat.completion","created":1700000000,"model":"mock-model","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"summary\":\"Mock explanation.\",\"actions\":[],\"unknowns\":[]}","refusal":null}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
@@ -205,9 +205,8 @@ fn panel_state(lab: &Lab) -> Option<String> {
     Some(format!("{:?}", ai.panel.state()))
 }
 
-/// The approve button's rectangle in the window (the bar does not scroll) and the critical
-/// regions of the drawn map.
-fn fixed(lab: &Lab) -> (yw_engine::approval::flow::ShownId, String, String) {
+/// The approve button stays anchored in the window while the AI panel changes.
+fn fixed(lab: &Lab) -> (yw_engine::approval::flow::ShownId, String) {
     let map = lab.map();
     let approve = map
         .zones
@@ -215,11 +214,11 @@ fn fixed(lab: &Lab) -> (yw_engine::approval::flow::ShownId, String, String) {
         .find(|zone| zone.hit == Hit::Approve)
         .map(|zone| format!("{:?} {:?}", zone.frame, zone.rect))
         .unwrap();
-    (lab.shown().unwrap(), approve, format!("{:?}", map.regions))
+    (lab.shown().unwrap(), approve)
 }
 
 #[test]
-fn the_ai_panel_never_arms_moves_the_approve_button_or_counts_as_seen() {
+fn the_ai_panel_never_arms_moves_the_approve_button() {
     let mut lab = Lab::new();
     let replies = with_llm(&mut lab);
     opened_site(&mut lab);
@@ -234,14 +233,14 @@ fn the_ai_panel_never_arms_moves_the_approve_button_or_counts_as_seen() {
         requesting,
         "a failed explanation moves nothing"
     );
-    assert_eq!(lab.host.approval().armed_since(), None, "nothing seen yet");
+    assert_eq!(lab.host.approval().armed_since(), None, "initial delay");
     // A tap on the panel and on its retry: no approval, no key job, the window stays.
     let _ = lab.tap(Hit::AiBody);
     let _ = lab.tap(Hit::AiRetry);
     assert!(lab.shown().is_some() && lab.key_jobs() == jobs);
-    // Seen and past the second: armed. The retried request's answer then comes: the arm, the
-    // button and the regions stay.
-    see_and_wait(&mut lab);
+    // Past the second: armed. The retried request's answer then comes: the arm, the
+    // button stay.
+    ack_and_wait(&mut lab);
     let armed = lab.host.approval().armed_since().expect("armed");
     let before = fixed(&lab);
     replies.send(Ok(ok())).unwrap();
@@ -345,7 +344,7 @@ fn a_high_risk_panel_waits_for_the_ack_and_a_late_failure_keeps_the_arm() {
     let mut lab = Lab::new();
     let replies = with_llm(&mut lab);
     opened_site_with(&mut lab, &[0xff, 0xfe, 0x00, 0x80]);
-    see_and_wait(&mut lab);
+    ack_and_wait(&mut lab);
     let armed = lab.host.approval().armed_since().expect("armed");
     let before = fixed(&lab);
     replies.send(Err(HttpError::Timeout)).unwrap();

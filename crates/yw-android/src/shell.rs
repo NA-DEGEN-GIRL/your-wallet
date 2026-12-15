@@ -356,9 +356,8 @@ fn start_screen(folder: &Path) {
                 p256_verify,
             ))),
             ua_platform: "android",
-            // 2026-11-28 (A3-7 review, spec/15 §8.5): every approval flow opens with the
-            // "모두 본 뒤 arm" rule on and waits for the window's first display facts.
-            seen_all: crate::ui_host::ANDROID_FLAGS.seen_all,
+            // 2026-12-16 (§8.5): keep the first measurement and release-only holds.
+            touch_approval: true,
             biometrics: true,
             session_localhost: true,
             in_app_browser: true,

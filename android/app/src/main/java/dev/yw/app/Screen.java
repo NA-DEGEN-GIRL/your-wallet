@@ -121,6 +121,10 @@ final class Screen {
     private static final StartFrom<Activity> TOP = new StartFrom<>();
     /** The main screen in front for a YubiKey wait asked from the in-app browser (2026-12-09 android-a6 phase review). */
     private static final CardRaise CARD = new CardRaise();
+
+    static boolean cardWaiting() {
+        return CARD.waiting();
+    }
     /**
      * The pairing link another app or {@code :browser} handed over, until Rust reads it (2026-12-11 A7-3, spec/15
      * §12.2; {@link PairLink}).
@@ -640,6 +644,9 @@ final class Screen {
                 Boolean on = Json.bool(frame, "on");
                 if (on != null) {
                     card(CARD.wait(on, COUNT.browserOnly(), windowsBusy()));
+                    if (on && shown != null) {
+                        shown.showCardWait();
+                    }
                 }
                 break;
             }

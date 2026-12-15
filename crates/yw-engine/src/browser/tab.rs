@@ -30,6 +30,7 @@ pub mod text {
         /// The tab list button: open tabs of the most.
         TABS(2) = "탭 {0}/{1}" / "Tabs {0}/{1}";
         /// Opens an empty tab.
+        WALLET = "지갑" / "Wallet";
         NEW_TAB = "새 탭" / "New tab";
         /// Closes a tab in the tab list.
         CLOSE_TAB = "닫기" / "Close";

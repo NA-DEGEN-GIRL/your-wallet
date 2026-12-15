@@ -55,7 +55,6 @@ public final class JvmTests {
         run("the app is in the background only with no Activity started, in either process", RelayTests::startedCount);
         run("the main screen shows only after the check of its own front", JvmTests::frontGate);
         run("the WalletConnect service runs from a start until its end or three minutes", JvmTests::wcServiceRule);
-        run("an approval scroll report names only what a draw put on the screen", JvmTests::drawnScroll);
         run("approval window facts are the bytes Rust decodes", JvmTests::approvalFacts);
         run("a long batch of samples is split in order, none lost", JvmTests::approvalTouchSplit);
         run("the pinned approval model is read and positioned as Rust lays it out", JvmTests::approvalModel);
@@ -623,48 +622,6 @@ public final class JvmTests {
         check(!gate.shown(1) && gate.hidden(), "still the earlier one");
         check(gate.shown(2) && !gate.hidden(), "its own front");
         check(gate.shown(1), "an old one later changes nothing");
-    }
-
-    /**
-     * 2026-11-30 A3-13 (spec/15 §8.5): a report is the revision and scroll of the last draw, once; a scroll moved after
-     * that draw is not reported before it is drawn; nothing is reported for revision 0 (nothing drawn, or hidden).
-     * 2026-12-01 (A3-13 review): the same draw is reported again after focus or resume came back, or a touch cleared the
-     * obscured state.
-     */
-    private static void drawnScroll() {
-        DrawnScroll drawn = new DrawnScroll();
-        check(drawn.take() == null && drawn.rev() == 0, "nothing before a draw");
-        check(!drawn.drew(0, 0) || drawn.take() == null, "revision 0 is never reported");
-        check(drawn.drew(3, 0), "a first draw is due");
-        long[] first = drawn.take();
-        check(first != null && first[0] == 3 && first[1] == 0, "the first draw");
-        check(drawn.take() == null, "once");
-        check(!drawn.drew(3, 0), "the same draw again is not due");
-        check(drawn.drew(3, 400), "a scrolled draw is due");
-        // A touch moves the live scroll to 900 after this draw; the report still names 400, what was drawn.
-        long[] second = drawn.take();
-        check(second != null && second[0] == 3 && second[1] == 400, "the drawn scroll, not a later one");
-        check(drawn.drew(4, 400) && drawn.rev() == 4, "a new revision at the same scroll is due");
-        check(drawn.take()[0] == 4, "the new revision");
-        drawn.hidden();
-        check(drawn.rev() == 0, "hidden: revision 0");
-        check(drawn.drew(0, 400) && drawn.take() == null, "hidden is never reported");
-        check(drawn.drew(4, 400), "drawn again after the gate");
-        long[] again = drawn.take();
-        check(again != null && again[0] == 4 && again[1] == 400, "reported again after being hidden");
-        // 2026-12-01 A3-13 review: Rust refused that report (not in the foreground); focus comes back.
-        check(!drawn.drew(4, 400) && drawn.take() == null, "the same draw is not due by itself");
-        drawn.again();
-        check(drawn.drew(4, 400), "after again() the same draw is due");
-        long[] refocused = drawn.take();
-        check(refocused != null && refocused[0] == 4 && refocused[1] == 400, "the same draw reported again");
-        check(drawn.take() == null, "again, once");
-        check(!drawn.touched(0), "an unobscured touch after an unobscured one asks nothing");
-        check(!drawn.touched(DrawnScroll.OBSCURED_FLAGS & 0x2), "an obscured touch asks nothing");
-        check(!drawn.touched(0x1), "another obscured touch asks nothing");
-        check(drawn.touched(0x20), "an unobscured touch after an obscured one asks for the draw again");
-        check(drawn.drew(4, 400) && drawn.take()[1] == 400, "and the same draw is reported");
-        check(!drawn.touched(0), "only once");
     }
 
     /** 2026-11-25 A2-7 (spec/15 §9.2): the four text layers hold exactly printable ASCII; words and letters a-z. */
@@ -1783,7 +1740,6 @@ public final class JvmTests {
             check(text(ApprovalWire.life(2, event)).equals("{\"t\":\"a_life\",\"win\":2,\"e\":\"" + event + "\"}"), "life " + event);
         }
         check(text(ApprovalWire.tick(2, 1000, 1001)).equals("{\"t\":\"a_tick\",\"win\":2,\"at\":1000,\"sent\":1001}"), "tick");
-        check(text(ApprovalWire.scroll(2, 4, 120)).equals("{\"t\":\"a_scroll\",\"win\":2,\"rev\":4,\"y\":120}"), "scroll");
         check(text(ApprovalWire.back(2)).equals("{\"t\":\"a_back\",\"win\":2}"), "back");
         check(text(ApprovalWire.gone(3, 2)).equals("{\"t\":\"a_gone\",\"shown\":3,\"win\":2}"), "gone");
         // Display facts as Rust takes them.

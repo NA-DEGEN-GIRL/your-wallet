@@ -145,6 +145,10 @@ impl ScreenFacts for Facts<'_> {
         self.0.version_text(lang)
     }
 
+    fn main_version_text(&self, lang: Lang) -> String {
+        self.0.main_version_text(lang)
+    }
+
     fn flags(&self) -> PlatformFlags {
         self.0.flags()
     }

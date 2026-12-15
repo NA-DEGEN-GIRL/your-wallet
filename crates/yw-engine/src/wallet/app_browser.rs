@@ -468,6 +468,7 @@ impl Wallet {
         let Some(browser) = self.browser.as_mut() else {
             return;
         };
+        browser.dapp_unlock = false;
         browser.locking = true;
         self.sync_browser();
     }
@@ -515,9 +516,9 @@ impl Wallet {
     /// 잠금") that `Lock` writes it before its wipe (`KeyQueue::take_saves_before`). From F16
     /// until F22 the worker kept it only if it had taken it before that `Lock`, which cancelled
     /// what was still queued.
-    /// 2026-11-26 (A3-1b, F-1; spec/05 §4.4, spec/15 §5.2): that write can be refused (on Android
-    /// the device key is not usable once the phone is locked, which a screen-off lock races; it is
-    /// logged `meta.lock_save_failed` and its answer, of an older epoch, is dropped). The revokes
+    /// 2026-12-16 (spec/05 §4.4, spec/15 §5.2): a screen-off lock can race the device key.
+    /// The worker now keeps the sealed document and sends `MetaDeferred` across the lock.
+    /// Other errors still log `meta.lock_save_failed` and lose their old-epoch answer. The revokes
     /// stay revoked anyway: the dispatcher's lock (`BrowserCore::lock_wallet`, reached from
     /// [`Wallet::sync_browser`]) remembers every grant the session held and no longer holds, and
     /// the next unlock in this process drops it from the meta it reads and writes meta again.
@@ -813,7 +814,17 @@ impl Wallet {
         if let Some(browser) = self.browser.as_mut() {
             browser.dapp_unlock = true;
         }
-        self.open_input(SecretKind::Unlock, crate::wallet::Purpose::Unlock, true);
+        // 2026-12-16 (spec/15 §6.2): formerly opened the password window directly.
+        // Share one peek/prompt for all waiting sites, including an S07 prompt already up.
+        if self.services.biometrics {
+            self.bio.unlock_after_peek = false;
+            if !self.bio.prompting && !self.bio.dapp_peek {
+                self.bio.dapp_peek = true;
+                self.bio_ask();
+            }
+        } else {
+            self.open_input(SecretKind::Unlock, crate::wallet::Purpose::Unlock, true);
+        }
     }
 
     /// The dApp unlock window was dismissed (`나중에`): every waiting site item is rejected.

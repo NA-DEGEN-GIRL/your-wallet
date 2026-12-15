@@ -80,7 +80,7 @@ impl AppStore for NoFiles {
     }
 }
 
-/// An unlocked wallet with no workers on `clock` (Android: `seen_all`).
+/// An unlocked wallet with no workers on `clock` (Android: `touch_approval`).
 fn wallet_on(clock: &Arc<ManualClock>) -> Wallet {
     let shared: Arc<dyn Clock> = Arc::clone(clock) as _;
     let mut wallet = Wallet::new(
@@ -89,7 +89,7 @@ fn wallet_on(clock: &Arc<ManualClock>) -> Wallet {
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
             ua_platform: "android",
-            seen_all: true,
+            touch_approval: true,
             biometrics: false,
             session_localhost: false,
             in_app_browser: false,
@@ -305,15 +305,6 @@ impl Lab {
                 Frame::Content => (cx + map.viewport.left, cy + map.viewport.top),
             }
         })
-    }
-
-    fn scroll(&mut self, y: i32) -> Vec<String> {
-        let (win, rev) = (self.win, self.map().rev);
-        self.later(1);
-        let frames = self.send(&format!(
-            r#"{{"t":"a_scroll","win":{win},"rev":{rev},"y":{y}}}"#
-        ));
-        self.answer(frames)
     }
 
     /// The 50 ms tick (Java answers the widths a new bar text asks for at once).
@@ -595,7 +586,6 @@ fn the_layout_waits_for_its_widths() {
     assert!(!models.is_empty(), "{frames:?}");
     let map = lab.map();
     assert!(map.check());
-    assert!(!map.regions.is_empty() && map.regions.iter().all(|region| !region.is_empty()));
     assert!(map.zones.iter().any(|zone| zone.hit == Hit::Approve));
     assert!(map.zones.iter().any(|zone| zone.hit == Hit::Reject));
     // `거부` bottom left, `승인` opposite (spec/15 §8.1).
@@ -670,11 +660,9 @@ fn a_tap_on_reject_rejects() {
     );
 }
 
-/// spec/15 §8.5, §8.6: no approval before every critical region was on screen (a scroll report of
-/// the current revision), the 1 s after it, and a press made after the host saw the bar armed;
-/// then a clean press approves and signs once.
+/// No scroll report is needed, even when content extends below the fold.
 #[test]
-fn a_touch_approves_only_after_seen_and_armed() {
+fn a_touch_approves_only_after_arming_without_scroll() {
     let mut lab = Lab::new();
     let _ = lab.opened(20_000);
     let jobs = lab.key_jobs();
@@ -682,34 +670,8 @@ fn a_touch_approves_only_after_seen_and_armed() {
     if lab.zone(Hit::Ack).is_some() {
         let _ = lab.tap(Hit::Ack);
     }
-    // Ticks for 2 s with nothing seen: never armed.
-    for _ in 0..40 {
-        let _ = lab.tick();
-    }
-    assert_eq!(lab.host.approval().armed_since(), None, "nothing seen");
-    // A press now does nothing.
-    let point = lab.zone(Hit::Approve).unwrap();
-    lab.later(5);
-    let down = lab.now;
-    let _ = lab.touch_at(0, point, down, 0);
-    lab.later(40);
-    let _ = lab.touch_at(1, point, down, 0);
-    assert!(lab.shown().is_some() && lab.key_jobs() == jobs);
-    // A scroll report of an older revision counts nothing.
-    let (win, rev) = (lab.win, lab.map().rev);
-    lab.later(1);
-    let _ = lab.send(&format!(
-        r#"{{"t":"a_scroll","win":{win},"rev":{},"y":0}}"#,
-        rev - 1
-    ));
-    for _ in 0..30 {
-        let _ = lab.tick();
-    }
-    assert_eq!(lab.host.approval().armed_since(), None);
-    // The current one: every region was on screen (the window is tall enough).
-    let _ = lab.scroll(0);
-    let seen_at = lab.now;
-    while lab.now < seen_at + 950 {
+    let started = lab.now;
+    while lab.now < started + 950 {
         let _ = lab.tick();
         assert_eq!(lab.host.approval().armed_since(), None, "within the second");
     }
@@ -717,12 +679,13 @@ fn a_touch_approves_only_after_seen_and_armed() {
         let _ = lab.tick();
     }
     let armed = lab.host.approval().armed_since().unwrap();
-    assert!(armed >= seen_at + 1_000);
+    assert!(armed >= started + 1_000);
     // An obscured press does nothing; 2026-11-28 A5-1 (spec/15 §8.2): it also brings the overlay
-    // band, a display change — a new layout, the arm and the regions seen start again.
+    // band, a display change — a new layout, the arm starts again.
     let rev = lab.map().rev;
     lab.later(30);
     let down = lab.now;
+    let point = lab.zone(Hit::Approve).unwrap();
     let frames = lab.touch_at(0, point, down, 1);
     let after = lab.answer(frames);
     assert!(
@@ -738,8 +701,7 @@ fn a_touch_approves_only_after_seen_and_armed() {
         None,
         "the arm starts again"
     );
-    // A clean touch first (after an obscured one no scroll report counts, spec/15 §8.2): on the
-    // content's first pixel row, which no control takes.
+    // Clean touch on the first pixel row of content.
     let viewport = lab.map().viewport;
     lab.later(5);
     let down = lab.now;
@@ -751,7 +713,6 @@ fn a_touch_approves_only_after_seen_and_armed() {
         let _ = lab.tap(Hit::Ack);
     }
     let point = lab.zone(Hit::Approve).unwrap();
-    let _ = lab.scroll(0);
     // Past the 1 s after any press, a clean one approves.
     for _ in 0..25 {
         let _ = lab.tick();
@@ -964,7 +925,6 @@ fn a_display_change_measures_again() {
 fn the_countdown_keeps_the_revision() {
     let mut lab = Lab::new();
     let _ = lab.opened(20_000);
-    let _ = lab.scroll(0);
     let rev = lab.map().rev;
     let mut bars = 0;
     for _ in 0..300 {
@@ -1155,16 +1115,15 @@ fn a_resync_after_lost_widths_asks_again_and_draws() {
 fn an_arm_whose_bar_waits_for_widths_is_not_seen() {
     let mut lab = Lab::new();
     let _ = lab.opened(20_000);
-    let _ = lab.scroll(0);
-    let seen_at = lab.now;
-    while lab.now < seen_at + 900 {
+    let started = lab.now;
+    while lab.now < started + 900 {
         let _ = lab.tick();
     }
     assert_eq!(lab.host.approval().armed_since(), None);
     // Every width is needed again (as if never answered): the next bar waits for them.
     lab.host.approval_mut().forget_widths();
     let mut asked = Vec::new();
-    while lab.now < seen_at + 1_500 {
+    while lab.now < started + 1_500 {
         lab.later(50);
         let (win, at) = (lab.win, lab.now);
         let frames = lab.send(&format!(
@@ -1211,7 +1170,6 @@ fn a_high_risk_hold_keeps_the_revision_on_a_narrow_window() {
         assert!(lab.map().high, "{width}");
         let jobs = lab.key_jobs();
         let _ = lab.tap(Hit::Ack);
-        let _ = lab.scroll(0);
         for _ in 0..30 {
             let _ = lab.tick();
         }
@@ -1410,12 +1368,11 @@ fn settle(lab: &mut Lab) -> Vec<String> {
     frames
 }
 
-/// Seen and past the 1 s: the window arms (a checkbox ticked first when it has one).
-fn see_and_wait(lab: &mut Lab) {
+/// Past the 1 s: the window arms (a checkbox ticked first when it has one).
+fn ack_and_wait(lab: &mut Lab) {
     if lab.zone(Hit::Ack).is_some() {
         let _ = lab.tap(Hit::Ack);
     }
-    let _ = lab.scroll(0);
     for _ in 0..25 {
         let _ = lab.tick();
     }
@@ -1438,8 +1395,8 @@ fn drawn_models(frames: &[String]) -> Vec<String> {
 
 /// 2026-12-03 A3-13f (spec/15 §8.2, §18 93): a window the listener reports not shown whole (a
 /// picture-in-picture window over a part of it) is covered — the overlay band, out of the
-/// foreground: no arm, no approve (a 2.7 s hold on `승인`), no reject tap, no region seen; shown
-/// whole again, the band goes and the regions and the arm start again; then a clean press
+/// foreground: no arm, no approve (a 2.7 s hold on `승인`), no reject tap, shown
+/// whole again, the band goes and the arm start again; then a clean press
 /// approves once.
 #[test]
 fn a_window_not_shown_whole_never_approves_and_arms_again_when_shown() {
@@ -1447,7 +1404,7 @@ fn a_window_not_shown_whole_never_approves_and_arms_again_when_shown() {
     let mut lab = Lab::new();
     let _ = lab.opened(20_000);
     let jobs = lab.key_jobs();
-    see_and_wait(&mut lab);
+    ack_and_wait(&mut lab);
     assert!(
         lab.host.approval().armed_since().is_some(),
         "armed while shown whole"
@@ -1464,8 +1421,8 @@ fn a_window_not_shown_whole_never_approves_and_arms_again_when_shown() {
     );
     assert!(lab.map().rev > rev, "laid out again with the band");
     assert_eq!(lab.host.approval().armed_since(), None, "not armed");
-    // Covered: a scroll report, the 1 s and more, a long hold and a reject tap do nothing.
-    see_and_wait(&mut lab);
+    // Covered: the 1 s and more, a long hold and a reject tap do nothing.
+    ack_and_wait(&mut lab);
     for _ in 0..20 {
         let _ = lab.tick();
     }
@@ -1487,7 +1444,7 @@ fn a_window_not_shown_whole_never_approves_and_arms_again_when_shown() {
     assert!(drawn_models(&frames).is_empty(), "{frames:?}");
     assert_eq!(lab.map().rev, covered);
     // Shown whole again: the `on` settles first (2026-12-03 A3-13f review: still covered, nothing
-    // drawn again); then the band goes, and nothing is seen or armed until seen again.
+    // drawn again); then the band goes, and the arm delay restarts.
     let frames = present(&mut lab, "on");
     assert!(
         drawn_models(&frames)
@@ -1503,15 +1460,8 @@ fn a_window_not_shown_whole_never_approves_and_arms_again_when_shown() {
         "{frames:?}"
     );
     assert!(lab.map().rev > covered);
-    for _ in 0..30 {
-        let _ = lab.tick();
-    }
-    assert_eq!(
-        lab.host.approval().armed_since(),
-        None,
-        "the regions seen start again"
-    );
-    see_and_wait(&mut lab);
+    assert_eq!(lab.host.approval().armed_since(), None, "re-arming");
+    ack_and_wait(&mut lab);
     assert!(lab.host.approval().armed_since().is_some(), "armed again");
     let frames = hold_approve(&mut lab);
     assert_eq!(lab.shown(), None, "approved: {frames:?}");
@@ -1520,8 +1470,8 @@ fn a_window_not_shown_whole_never_approves_and_arms_again_when_shown() {
 
 /// 2026-12-03 A3-13f review (spec/15 §8.2, §18 93): after an obscured touch the overlay band
 /// stays, so a later `off` and `on` change no band — each is still a display change: a new map,
-/// no arm, and the regions must be seen again before the window arms. (Before, both kept the map,
-/// the regions seen and the checkbox, and the window armed 1 s after the `on`.)
+/// no arm until the delay has elapsed. (Before, both kept the map,
+/// the checkbox, and the window armed 1 s after the `on`.)
 #[test]
 fn off_and_on_after_an_obscured_touch_are_display_changes() {
     let mut lab = Lab::new();
@@ -1535,7 +1485,7 @@ fn off_and_on_after_an_obscured_touch_are_display_changes() {
     lab.later(40);
     let _ = lab.touch_at(1, point, down, 1);
     assert!(lab.shown().is_some());
-    // A clean touch on the content's first pixel row, then seen and past the 1 s: armed.
+    // A clean touch on the content's first pixel row, then past the 1 s: armed.
     let viewport = lab.map().viewport;
     let corner = (viewport.left + 1, viewport.top + 1);
     lab.later(5);
@@ -1543,7 +1493,7 @@ fn off_and_on_after_an_obscured_touch_are_display_changes() {
     let _ = lab.touch_at(0, corner, down, 0);
     lab.later(40);
     let _ = lab.touch_at(1, corner, down, 0);
-    see_and_wait(&mut lab);
+    ack_and_wait(&mut lab);
     assert!(lab.host.approval().armed_since().is_some(), "armed");
     let armed_rev = lab.map().rev;
     let _ = present(&mut lab, "off");
@@ -1556,20 +1506,8 @@ fn off_and_on_after_an_obscured_touch_are_display_changes() {
     let _ = present(&mut lab, "on");
     let _ = settle(&mut lab);
     assert!(lab.map().rev > covered_rev, "on: laid out again");
-    for _ in 0..40 {
-        let _ = lab.tick();
-    }
-    assert_eq!(
-        lab.host.approval().armed_since(),
-        None,
-        "not armed until the regions are seen again"
-    );
-    let _ = hold_approve(&mut lab);
-    assert!(
-        lab.shown().is_some() && lab.key_jobs() == jobs,
-        "no approval"
-    );
-    see_and_wait(&mut lab);
+    assert_eq!(lab.host.approval().armed_since(), None, "re-arming");
+    ack_and_wait(&mut lab);
     assert!(lab.host.approval().armed_since().is_some(), "armed again");
     let frames = hold_approve(&mut lab);
     assert_eq!(lab.shown(), None, "approved: {frames:?}");
@@ -1579,13 +1517,13 @@ fn off_and_on_after_an_obscured_touch_are_display_changes() {
 /// 2026-12-03 A3-13f review (spec/15 §8.2, §18 93): the measured picture-in-picture entry on API
 /// 37 — `off` at the launch, then `on` for up to 1.9 s while the system's enter overlay lies over
 /// the window, then `off` — never shows the window: the `on` only settles, so nothing is drawn
-/// again, no region is seen, nothing arms and a long hold on `승인` does nothing.
+/// again, nothing arms and a long hold on `승인` does nothing.
 #[test]
 fn a_short_on_after_an_off_never_shows_the_window() {
     let mut lab = Lab::new();
     let _ = lab.opened(20_000);
     let jobs = lab.key_jobs();
-    see_and_wait(&mut lab);
+    ack_and_wait(&mut lab);
     assert!(lab.host.approval().armed_since().is_some(), "armed");
     let _ = present(&mut lab, "off");
     for _ in 0..10 {
@@ -1601,7 +1539,6 @@ fn a_short_on_after_an_off_never_shows_the_window() {
         "{frames:?}"
     );
     let on_at = lab.now;
-    let _ = lab.scroll(0);
     let _ = hold_approve(&mut lab);
     assert!(
         lab.shown().is_some() && lab.key_jobs() == jobs,
@@ -1624,10 +1561,10 @@ fn a_short_on_after_an_off_never_shows_the_window() {
     }
     assert_eq!(lab.map().rev, covered, "an off ends the settle");
     assert_eq!(lab.host.approval().armed_since(), None);
-    // Gone for good: settles, then the regions and the arm, then one approval.
+    // Gone for good: settles, then the arm, then one approval.
     let _ = present(&mut lab, "on");
     let _ = settle(&mut lab);
-    see_and_wait(&mut lab);
+    ack_and_wait(&mut lab);
     assert!(lab.host.approval().armed_since().is_some(), "armed again");
     let _ = hold_approve(&mut lab);
     assert_eq!(lab.shown(), None);
@@ -1660,7 +1597,7 @@ fn a_window_is_covered_until_its_first_on() {
         let _ = lab.send(&format!(r#"{{"t":"a_life","win":{win},"e":"{life}"}}"#));
     }
     let jobs = lab.key_jobs();
-    see_and_wait(&mut lab);
+    ack_and_wait(&mut lab);
     for _ in 0..20 {
         let _ = lab.tick();
     }
@@ -1668,7 +1605,7 @@ fn a_window_is_covered_until_its_first_on() {
     let _ = hold_approve(&mut lab);
     assert!(lab.shown().is_some() && lab.key_jobs() == jobs);
     let _ = present(&mut lab, "on");
-    see_and_wait(&mut lab);
+    ack_and_wait(&mut lab);
     assert!(
         lab.host.approval().armed_since().is_some(),
         "armed once shown"
@@ -1711,7 +1648,7 @@ fn a_register_failure_covers_for_good_and_a_stale_report_closes_its_window() {
     let frames = present(&mut lab, "on");
     assert!(drawn_models(&frames).is_empty(), "{frames:?}");
     assert_eq!(lab.map().rev, failed);
-    see_and_wait(&mut lab);
+    ack_and_wait(&mut lab);
     assert_eq!(lab.host.approval().armed_since(), None);
     let _ = hold_approve(&mut lab);
     assert!(lab.shown().is_some() && lab.key_jobs() == jobs);
@@ -1768,7 +1705,7 @@ fn below_api_35_a_window_is_not_watched() {
 }
 
 /// 2026-12-04 A5-6 (spec/15 §9.1): a screenshot or recording signal brings its band (after every
-/// other band) and, as every band change, is a display change: the regions seen and the arm start
+/// other band) and, as every band change, is a display change: the arm starts
 /// again. The same signal again changes nothing; another window's is no signal. The model names
 /// the reject region (the one node an accessibility service may act on, as Back).
 #[test]
@@ -1791,7 +1728,7 @@ fn a_capture_signal_bands_and_is_a_display_change() {
         )),
         "{model}"
     );
-    see_and_wait(&mut lab);
+    ack_and_wait(&mut lab);
     assert!(lab.host.approval().armed_since().is_some());
     let before = lab.map().rev;
     let win = lab.win;
@@ -1838,4 +1775,33 @@ fn a_capture_signal_bands_and_is_a_display_change() {
     let shot = model.find(&captured).unwrap();
     assert!(shot < model.find(&recorded).unwrap(), "{model}");
     assert!(lab.shown().is_some());
+}
+
+#[test]
+fn short_windows_keep_body_space_or_refuse_to_show_approval_controls() {
+    let mut cover = Lab::new();
+    cover.width = 1080;
+    cover.mono = 23;
+    let _ = cover.opened(2200);
+    let viewport = cover.map().viewport;
+    assert!(viewport.bottom - viewport.top >= 3 * 60);
+    assert!(2200 - viewport.bottom <= 880);
+    assert!(cover.zone(Hit::Approve).is_some());
+    assert!(cover.map().content_height > viewport.bottom - viewport.top);
+    ack_and_wait(&mut cover);
+    assert!(cover.host.approval().armed_since().is_some());
+
+    let mut short = Lab::new();
+    let frames = short.opened(900);
+    assert!(short.zone(Hit::Approve).is_none(), "{frames:?}");
+    assert!(
+        frames
+            .iter()
+            .any(|line| line
+                .contains(yw_engine::approval::text::UNFOLD.get(yw_core::lang::Lang::Ko)))
+    );
+    for _ in 0..30 {
+        let _ = short.tick();
+    }
+    assert!(short.host.approval().armed_since().is_none());
 }

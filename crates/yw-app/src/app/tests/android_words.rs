@@ -34,7 +34,6 @@ const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     browser_extension: false,
     in_app_browser: true,
     open_folders: false,
-    seen_all: true,
     loopback_ai: false,
     key_shortcuts: false,
     wc_phone_pairing: true,

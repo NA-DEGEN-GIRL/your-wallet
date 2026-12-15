@@ -55,10 +55,8 @@ yw_core::texts! {
     HOLD_EARLY = "2초가 되기 전에 놓았습니다 — 다시 2초 동안 누르세요"
         / "Released before 2 seconds — hold it again for 2 seconds";
     CONNECT_PICK = "연결할 계정을 하나 이상 고르세요" / "Choose at least one account to connect";
-    // Narrow screens (spec/15 §8.5; 2026-11-28 A3-7, only on a shell that reports its display
-    // facts): the approve button's label while a critical region was not seen yet, and the
-    // status line below the narrowest width.
-    SEEN_ALL = "끝까지 내려 보세요" / "Scroll to the end";
+    // Narrow or short windows on Android (spec/15 §8.5).
+    UNFOLD = "화면을 펼치거나 돌리세요" / "Unfold or rotate the screen";
     WIDEN = "창을 넓히거나 글꼴을 줄이세요" / "Widen the window or use a smaller font";
 
     // Header badges (spec/04 §3.2, app chrome only).

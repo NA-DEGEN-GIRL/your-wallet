@@ -775,13 +775,9 @@ impl Wallet {
             self.show_next_approval_with(after);
             return;
         };
-        // 2026-11-28 (A3-7 review, spec/15 §8.5): a shell with the platform flag `seen_all`
-        // (Android) has the "모두 본 뒤 arm" rule on from the open, and nothing arms before its
-        // first `ApprovalSignal::Metrics` (before, both narrow-screen rules came on only with that
-        // signal, so a window ready before it was approvable without them). Windows: off.
-        // 2026-11-28 (A3-9 review, spec/15 §8.6 (c)): the same shell's High holds complete only
-        // at their release (its touch map judges the release by its own event times).
-        if self.services.seen_all {
+        // 2026-12-16 (§8.5): scrolling no longer affects approval. Keep the initial
+        // width check and release-only High holds independent of screen rendering.
+        if self.services.touch_approval {
             flow.await_display_facts(now);
             flow.complete_holds_at_release();
         }
@@ -2215,32 +2211,13 @@ impl Wallet {
             ApprovalSignal::AiPaint => self.hold_shown_ai_for_ack(),
             // Taken above, before the id check.
             ApprovalSignal::TimerTail => {}
-            // 2026-11-28 (A3-7, spec/15 §8.5): a display change with the window's columns (the
-            // session's hold, checkbox, arm delay and regions seen reset), then a new view for
-            // them; Windows never sends it. 2026-11-28 (A3-7 review): no platform flag here (the
-            // rule is on from the open, `Services::seen_all`).
+            // A display change resets the hold, checkbox and delay, then rebuilds the view.
             ApprovalSignal::Metrics { mono_columns } => {
                 let now = self.clock.now_ms();
                 if let Some(flow) = self.evm.approval.as_mut() {
                     flow.metrics(mono_columns, now);
                 }
                 self.rebuild_view();
-            }
-            // 2026-11-28 (A3-7, spec/15 §8.5): regions of the view at `view_rev` seen; when that
-            // completed the view's regions the arm delay restarted and the bar changes. Windows
-            // never sends it.
-            ApprovalSignal::Seen { view_rev, regions } => {
-                let now = self.clock.now_ms();
-                let current = self.evm.approval.as_ref().map(ApprovalFlow::view_rev);
-                let completed = self
-                    .evm
-                    .approval
-                    .as_mut()
-                    .is_some_and(|flow| flow.mark_seen(view_rev, regions, now));
-                seen_log(view_rev, current, completed);
-                if completed {
-                    self.emit(Effect::Approval(ApprovalEffect::RepaintBar { shown }));
-                }
             }
         }
     }
@@ -2875,30 +2852,4 @@ fn site_fee_warning(lang: Lang, site: &SiteRequest) -> Vec<yw_core::approval::Wa
         }
         _ => Vec::new(),
     }
-}
-
-/// Which `ApprovalSignal::Seen` counted, at debug level (2026-11-30 A3-13, spec/15 §8.5, §17
-/// 'A3-12 부분'): the report's view revision, the flow's and a word; the Android shell's
-/// `approval.scroll` line says what it saw. Windows never sends the signal.
-fn seen_log(view_rev: u64, current: Option<u64>, completed: bool) {
-    let result = if completed {
-        "completed"
-    } else if current == Some(view_rev) {
-        "marked"
-    } else {
-        "other_view"
-    };
-    crate::logging::log(
-        crate::logging::LogLevel::Debug,
-        "approval",
-        "approval.seen",
-        &[
-            ("view_rev", crate::logging::Field::Num(view_rev)),
-            (
-                "current",
-                crate::logging::Field::Num(current.unwrap_or(u64::MAX)),
-            ),
-            ("result", crate::logging::Field::Word(result)),
-        ],
-    );
 }

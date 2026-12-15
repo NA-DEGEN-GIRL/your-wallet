@@ -20,7 +20,7 @@ import java.util.List;
  *   <li>{@code a_widths}: the answer to an {@code a_chars} (each asked code point's advance and the role's line height);
  *   <li>{@code a_touch}: one MotionEvent (its batched samples oldest first; more than {@link #SAMPLES_MAX} are sent as
  *       several facts in order, {@link #touches});
- *   <li>{@code a_key}, {@code a_life}, {@code a_tick}, {@code a_scroll}, {@code a_back}, {@code a_gone}.
+ *   <li>{@code a_key}, {@code a_life}, {@code a_tick}, {@code a_back}, {@code a_gone}.
  * </ul>
  *
  * <p>Frames ({@code a_open}, {@code a_close}, {@code a_close_win}, {@code a_keep}, {@code a_chars}, {@code a_model},
@@ -176,11 +176,6 @@ final class ApprovalWire {
     /** {@code {"t":"a_tick","win":W,"at":T,"sent":T}}. */
     static byte[] tick(int win, long at, long sent) {
         return utf8("{\"t\":\"a_tick\",\"win\":" + win + ",\"at\":" + at + ",\"sent\":" + sent + "}");
-    }
-
-    /** {@code {"t":"a_scroll","win":W,"rev":R,"y":Y}}. */
-    static byte[] scroll(int win, long rev, int y) {
-        return utf8("{\"t\":\"a_scroll\",\"win\":" + win + ",\"rev\":" + rev + ",\"y\":" + Math.max(0, y) + "}");
     }
 
     /** {@code {"t":"a_back","win":W}}. */

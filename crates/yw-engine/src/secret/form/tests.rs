@@ -26,7 +26,7 @@ use yw_core::keyimport::ImportChain;
 use yw_core::lang::Lang;
 use yw_core::secret::{SecretString, Zeroizing};
 
-/// An input window on Windows (every platform flag set but `seen_all`).
+/// An input window on Windows (Windows flags).
 fn input(kind: SecretKind, lang: Lang, now_ms: u64, capture_excluded: bool) -> SecretForm {
     SecretForm::new(kind, lang, now_ms, capture_excluded, PlatformFlags::WINDOWS)
 }

@@ -128,6 +128,9 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         drawBands(App.loaded() ? Wire.bands(Native.call(DeviceFacts.input(this))) : null);
+        if (Screen.cardWaiting()) {
+            showCardWait();
+        }
         Screen.send(TimeZones.input());
         Screen.started(this);
         Screen.attach(this);
@@ -195,6 +198,9 @@ public final class MainActivity extends Activity {
         // follow a language change at once and fresh facts (before, only at onStart: after switching to English the
         // main screen kept its Korean bands until the app was started again).
         drawBands(App.loaded() ? Wire.bands(Native.call(DeviceFacts.input(this))) : null);
+        if (Screen.cardWaiting()) {
+            showCardWait();
+        }
     }
 
     /**
@@ -216,6 +222,25 @@ public final class MainActivity extends Activity {
         boolean on = text != null && !text.isEmpty() && shownNow;
         browser.setText(on ? text : "");
         browser.setVisibility(on ? android.view.View.VISIBLE : android.view.View.GONE);
+    }
+
+    // 2026-12-16 (§10): before, an early USB touch could type an OTP and press
+    // the focused button with Enter. Only intercept hardware input on this screen.
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        int key = event.getKeyCode();
+        if (Screen.cardWaiting() && event.getDeviceId() != android.view.KeyCharacterMap.VIRTUAL_KEYBOARD
+                && key != android.view.KeyEvent.KEYCODE_BACK
+                && (event.getSource() & android.view.InputDevice.SOURCE_KEYBOARD)
+                        == android.view.InputDevice.SOURCE_KEYBOARD) {
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    void showCardWait() {
+        pendingScroll = -1;
+        scroll.post(() -> scroll.scrollTo(0, 0));
     }
 
     /** A field, reveal or top frame. */

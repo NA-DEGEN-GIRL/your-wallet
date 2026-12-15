@@ -45,7 +45,7 @@
 //! what [`ApprovalHost::fact`] returns.
 //!
 //! **Display change** (spec/15 §8.4, §8.5). `a_metrics` (size, density, font scale, posture,
-//! split) is `Metrics` to the flow (hold, checkbox and regions seen reset, the arm delay restarts),
+//! split) is `Metrics` to the flow (hold and checkbox reset, the arm delay restarts),
 //! the tables are measured again and the old drawing is replaced by an empty one until then.
 //! Pause and focus loss are `ForegroundLost`, resume with focus `Activated`; Back and the
 //! window's destruction are the close box (rejected); a lock closes the window (the flow's
@@ -57,7 +57,7 @@
 //! first touch with an obscured flag adds the overlay band for the rest of the window's life (the
 //! input map already made it an unarmed press and cut any hold). A change of the bands moves the
 //! content, so it is a display change as `a_metrics` is: the flow gets `Metrics` (hold, checkbox
-//! and regions seen reset, the arm delay restarts) and the old drawing is replaced by an empty
+//! reset, the arm delay restarts) and the old drawing is replaced by an empty
 //! one until the new layout is drawn.
 //!
 //! **Shown whole** (2026-12-03 A3-13f, spec/15 §8.2, §18 93). A window opened with facts of API
@@ -65,7 +65,7 @@
 //! first reports it shown whole (`a_present` `on`); `off` covers it again and `fail` (the listener
 //! could not be registered) for good (`crate::presentation`). While covered it carries the
 //! overlay band and is out of the input map's foreground — as a paused window: `ForegroundLost`,
-//! no arm, no approve, no region seen, and no tap acts — and shown again in front it is
+//! no arm, no approve, and no tap acts — and shown again in front it is
 //! `Activated`, so the arm delay runs again. Each change of it is a display change, whether or
 //! not the bands change (2026-12-03 A3-13f review: before, only through the band, so after an
 //! obscured touch, whose band stays, none). Another app's picture-in-picture window, which is neither hidden nor reported by an
@@ -245,7 +245,7 @@ impl OpenWin {
     /// `bands` and a display change whether or not they differ (2026-12-03 A3-13f review, spec/15
     /// §8.2, §18 93: each change of the window's shown-whole state is one; before, only one that
     /// changed the bands was, so after an obscured touch, whose band stays, an `off` and `on`
-    /// kept the regions seen and the checkbox) — the layout is made again from an empty drawing
+    /// kept the checkbox) — the layout is made again from an empty drawing
     /// (the caller sends the flow `Metrics`).
     fn relaid(&mut self, bands: Vec<Band>) {
         self.bands = bands;
@@ -665,11 +665,7 @@ impl ApprovalHost {
                 Plan::Map(map) => self
                     .open
                     .as_mut()
-                    .map(|open| {
-                        let inputs = open.touch.set_map(map);
-                        seen_log("approval.map", &open.touch, 0, -1);
-                        inputs
-                    })
+                    .map(|open| open.touch.set_map(map))
                     .unwrap_or_default(),
             },
             Step::Fact(Fact::Ready {
@@ -754,8 +750,7 @@ impl ApprovalHost {
                         }
                     }
                     // 2026-12-03 A3-13f (spec/15 §8.2, §18 93): the trusted-presentation
-                    // listener. Covered is out of the foreground (no arm, no approve, no region
-                    // seen) with the overlay band; shown again, the band goes — both a display
+                    // listener. Covered is out of the foreground (no arm, no approve) with the overlay band; shown again, the band goes — both a display
                     // change — and `Activated` comes once it is in front, so the arm delay runs.
                     // 2026-12-03 A3-13f review: a display change even when the bands stay (an
                     // obscured touch's band): before, it was one only through `rebanded`. An `on`
@@ -796,15 +791,9 @@ impl ApprovalHost {
                         inputs.extend(open.touch.tick(stamp, now_up));
                         inputs
                     }
-                    Fact::Scroll { rev, y, .. } => {
-                        let inputs = open.touch.scrolled(rev, y);
-                        seen_log("approval.scroll", &open.touch, inputs.len(), y);
-                        inputs
-                    }
                     Fact::Back { .. } => open.touch.back(),
                     // 2026-12-04 A5-6 (spec/15 §9.1): a capture signal's band, a warning only —
-                    // and, as every band change, a display change (the arm delay, hold, check and
-                    // regions seen start over).
+                    // and, as every band change, a display change (the arm delay, hold and check start over).
                     Fact::Capture { signal, .. } => {
                         if open.captures.take(signal) {
                             logging::info("approval", "approval.capture_signal", &[]);
@@ -943,7 +932,7 @@ impl ApprovalHost {
         let bar_armed = input.bar.armed;
         let laid = match open.laid.take() {
             Some((view_rev, mut laid)) if !full && view_rev == paint.view_rev => {
-                let (bar, missing) = layout::bar_only(&input, &open.fonts);
+                let (bar, missing) = layout::bar_only(&input, &open.fonts, laid.top_height);
                 laid.bar = bar;
                 (laid, missing)
             }
@@ -971,7 +960,6 @@ impl ApprovalHost {
                 viewport: Rect::new(0, 0, width, 0),
                 content_height: 0,
                 zones: Vec::new(),
-                regions: Vec::new(),
             };
             let empty = Value::Array(Vec::new());
             frames.push(model_frame(&ModelParts {
@@ -1010,15 +998,9 @@ impl ApprovalHost {
             viewport: laid.viewport(width, height),
             content_height: laid.content.height,
             zones: laid.zones(height),
-            regions: laid.content.regions.clone(),
         };
         let blank = open.sent.as_ref().is_none_or(|sent| sent.blank);
-        // 2026-11-30 (A3-13, spec/15 §8.5, §17 'A3-12 부분'): a new view replacing one on the
-        // screen starts at the top of its content, as its regions seen start over (판마다
-        // 처음부터): an empty model goes first, which puts Java's scroll at the top, as it already
-        // did whenever the new view needed widths. Before, a new view whose widths were all known
-        // kept the scroll: a person at the end of the content saw `끝까지 내려 보세요` while the
-        // regions not yet seen again were above (A3-12: four windows expired so).
+        // Start each new view at the top, even when the previous one was scrolled.
         let restart = open
             .sent
             .as_ref()
@@ -1082,7 +1064,7 @@ impl ApprovalHost {
             items,
             bar,
             fonts_known: known,
-            armed: bar_armed,
+            armed: bar_armed && !laid.bar.zones.is_empty(),
         });
         open.dirty = false;
         open.bar_dirty = false;
@@ -1143,40 +1125,6 @@ const fn failed(shown: ShownId) -> Cmd {
         outcome: OpenOutcome::Failed(ErrorCode::App009),
         wide: false,
     }
-}
-
-/// The seen state of the window's map at debug level (2026-11-30 A3-13, spec/15 §8.5, §17
-/// 'A3-12 부분'): its revisions, the lines and regions seen, the largest scroll and what the
-/// last scroll report did (with its scroll `y`; -1 for a new map), so a region the user saw but
-/// the map did not count can be found.
-/// Counts and words only.
-fn seen_log(event: &'static str, touch: &ApprovalTouch, signals: usize, y: i32) {
-    let num = |value: usize| logging::Field::Num(u64::try_from(value).unwrap_or(u64::MAX));
-    let note = ("note", logging::Field::Word(touch.scroll_note().word()));
-    let Some(counts) = touch.seen_counts() else {
-        logging::log(logging::LogLevel::Debug, "approval", event, &[note]);
-        return;
-    };
-    logging::log(
-        logging::LogLevel::Debug,
-        "approval",
-        event,
-        &[
-            ("rev", logging::Field::Num(counts.rev)),
-            ("view_rev", logging::Field::Num(counts.view_rev)),
-            ("lines", num(counts.lines)),
-            ("lines_seen", num(counts.lines_seen)),
-            ("regions", num(counts.regions)),
-            ("regions_sent", num(counts.regions_sent)),
-            (
-                "max_scroll",
-                logging::Field::Int(i64::from(counts.max_scroll)),
-            ),
-            note,
-            ("signals", num(signals)),
-            ("y", logging::Field::Int(i64::from(y))),
-        ],
-    );
 }
 
 #[cfg(test)]

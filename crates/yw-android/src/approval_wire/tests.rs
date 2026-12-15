@@ -144,14 +144,6 @@ fn the_java_facts() {
         })
     );
     assert_eq!(
-        decode(br#"{"t":"a_scroll","win":2,"rev":4,"y":120}"#),
-        Some(Fact::Scroll {
-            win: 2,
-            rev: 4,
-            y: 120
-        })
-    );
-    assert_eq!(
         decode(br#"{"t":"a_back","win":2}"#),
         Some(Fact::Back { win: 2 })
     );

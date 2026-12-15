@@ -111,8 +111,12 @@ struct Run {
 }
 
 impl Run {
-    #[expect(clippy::unwrap_used, reason = "test setup: fixed origin and address")]
     fn new(schedule: Schedule) -> Self {
+        Self::with_biometrics(schedule, false)
+    }
+
+    #[expect(clippy::unwrap_used, reason = "fixed origin and address")]
+    fn with_biometrics(schedule: Schedule, biometrics: bool) -> Self {
         let h = Harness::with(VaultView::Unlocked, &Settings::default());
         let account = parse_address(A0).unwrap();
         let origin = BrowserOrigin::parse(SITE).unwrap();
@@ -128,8 +132,8 @@ impl Run {
                 llm: Arc::new(|_endpoint| None),
                 walletconnect: None,
                 ua_platform: "test",
-                seen_all: false,
-                biometrics: false,
+                touch_approval: false,
+                biometrics,
                 session_localhost: false,
                 in_app_browser: false,
                 card_tap: false,
@@ -535,5 +539,62 @@ fn closed_with_keys_the_queue_does_not_hold() {
         assert_eq!(run.shown(), Some(shown), "{schedule:?}");
         assert_eq!(run.queued(), before, "{schedule:?}");
         assert_eq!(run.responses(), 0, "{schedule:?}");
+    }
+}
+
+#[test]
+fn locked_sites_share_one_fingerprint_attempt_and_fall_back_to_password() {
+    use yw_engine::events::{KeyJob, KeyOutcome, KeyResult, UiEvent};
+    use yw_engine::testkit::WalletTestExt;
+    use yw_engine::workers::key::bio::{BioJob, BioOutcome, BioPeek, BioUnlockEnd};
+    for schedule in [Schedule::Immediate, Schedule::Deferred] {
+        for end in [
+            None,
+            Some(BioUnlockEnd::Back),
+            Some(BioUnlockEnd::Unavailable),
+            Some(BioUnlockEnd::Blocked),
+        ] {
+            let mut run = Run::with_biometrics(schedule, true);
+            run.wallet.mode = AppMode::Locked;
+            run.ask(Side::A, 1);
+            run.ask(Side::B, 2);
+            let pop = |wallet: &Wallet| {
+                assert!(!wallet.key_queue.is_empty());
+                wallet.key_queue.pop().map(|(_, job)| job)
+            };
+            assert!(matches!(pop(&run.wallet), Some(KeyJob::Bio(BioJob::Peek))));
+            assert!(run.wallet.key_queue.is_empty());
+            let answer = |run: &mut Run, outcome| {
+                run.shell.entry(&mut run.wallet, |wallet| {
+                    let epoch = wallet.lock_epoch();
+                    wallet.worker_event(UiEvent::Key(Box::new(KeyResult {
+                        epoch,
+                        outcome: KeyOutcome::Bio(outcome),
+                    })));
+                });
+            };
+            answer(
+                &mut run,
+                BioOutcome::Peeked {
+                    offer: if end.is_some() {
+                        BioPeek::Ready
+                    } else {
+                        BioPeek::Off
+                    },
+                    file: end.is_some(),
+                },
+            );
+            if let Some(reason) = end {
+                assert!(!run.wallet.secret_open());
+                assert!(matches!(
+                    pop(&run.wallet),
+                    Some(KeyJob::Bio(BioJob::Unlock { .. }))
+                ));
+                answer(&mut run, BioOutcome::UnlockEnded(reason));
+            }
+            assert!(run.wallet.secret_open(), "{schedule:?}");
+            assert!(run.wallet.key_queue.is_empty());
+            assert_eq!(run.wallet.mode, AppMode::Locked);
+        }
     }
 }

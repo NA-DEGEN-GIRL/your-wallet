@@ -132,7 +132,7 @@ fn make(loopback_ai: bool, settings: Settings) -> (Wallet, Arc<AtomicUsize>) {
             }),
             walletconnect: None,
             ua_platform: "test",
-            seen_all: !loopback_ai,
+            touch_approval: !loopback_ai,
             biometrics: false,
             session_localhost: false,
             in_app_browser: false,

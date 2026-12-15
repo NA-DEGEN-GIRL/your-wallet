@@ -625,7 +625,7 @@ pub fn windows_services() -> Services {
         walletconnect: Some(Box::new(crate::wc_platform::WinWcPlatform)),
         ua_platform: "windows",
         // 2026-11-28 (A3-7 review, spec/15 §8.5, §18 4): off, so the approval flows are as before.
-        seen_all: PlatformFlags::WINDOWS.seen_all,
+        touch_approval: false,
         biometrics: false,
         session_localhost: false,
         in_app_browser: false,
@@ -2179,7 +2179,7 @@ impl DisplayHost for WinDisplayHost<'_> {
         }
     }
 
-    /// Windows offers every platform feature but `seen_all` (2026-11-24, S5-8).
+    /// Windows offers the Windows platform features (2026-11-24, S5-8).
     fn flags(&self) -> PlatformFlags {
         PlatformFlags::WINDOWS
     }

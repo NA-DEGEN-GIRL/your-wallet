@@ -101,7 +101,7 @@ dependencies {
 def jvmPureSources = ['ProcessRule.java', 'Wire.java', 'IoFrame.java', 'Json.java', 'UiWire.java', 'SecretWire.java',
         'KeyLayout.java', 'KeyTracker.java', 'HeldButtons.java', 'BandFit.java', 'SecretWindows.java', 'FrontGate.java',
         'HttpFrame.java', 'TimeZones.java', 'ApprovalWire.java', 'ApprovalModel.java', 'StartFrom.java',
-        'A11yList.java', 'Obscured.java', 'DrawnScroll.java', 'Presentation.java', 'BioFrame.java', 'A11yNodes.java',
+        'A11yList.java', 'Obscured.java', 'Presentation.java', 'BioFrame.java', 'A11yNodes.java',
         'ClipText.java', 'CaptureRule.java', 'RelayFrame.java', 'PageText.java', 'OriginRule.java', 'StartedCount.java',
         'DocGenerations.java', 'LinkCore.java', 'RelayBudget.java', 'PageRate.java', 'PageWire.java',
         'BrowserTexts.java', 'BrowserUrl.java', 'TabList.java', 'WipeMarker.java', 'CardCipher.java',

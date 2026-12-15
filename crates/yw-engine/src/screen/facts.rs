@@ -42,8 +42,7 @@ pub enum Wording {
 /// window offers: an item it guards is drawn only when the flag is set **and** every condition
 /// that guards it today holds (the user's settings, the secret window's kind, its input state).
 /// No flag turns anything on that Windows does not offer today, and none is read by the approval
-/// gate (critic C10 of the S5 plan). [`PlatformFlags::WINDOWS`] sets every flag but
-/// [`PlatformFlags::seen_all`], so Windows draws what it draws today. 2026-11-28 (A3-5b): also the
+/// gate (critic C10 of the S5 plan). These also include the
 /// platform's [`Wording`], which is no flag: it picks words, never what is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
@@ -74,20 +73,6 @@ pub struct PlatformFlags {
     /// A3-5b) the data folder's path line (S09, `정보`) — a platform that opens no folder shows no
     /// folder path; before, the log buttons of T-META-FAILED and T-WAIT-STALLED were not guarded.
     pub open_folders: bool,
-    /// The narrow-screen "모두 본 뒤 arm" rule (spec/15 §8.5, `seen_all`). Declared, not wired
-    /// (2026-11-24 S5-2 review: plan O-9's recommended scope; the S5-2 commit left it out):
-    /// nothing reads it, the approval gate included, and Windows leaves it off — whether Windows
-    /// applies it is spec/15 §18 4, open, and turning it on there changes spec/04 §3.4. When it is
-    /// wired it can only add a condition to approving, never remove one. 2026-11-28 (A3-7
-    /// review): the screens still do not read it; the Android shell hands the same value to the
-    /// wallet as `Services::seen_all` (`ANDROID_FLAGS.seen_all`), with which every approval flow
-    /// opens with the rule on and unarmed until the window's first `ApprovalSignal::Metrics`
-    /// (`ApprovalSession::await_display_facts`; it only narrows `can_approve`). The Android
-    /// approval window that sends `Metrics` and `Seen` comes with A3-8; until then Android's
-    /// approval opens fail (E-APP-009). Windows passes `false`, so this flag changes nothing
-    /// there. (Before the review this said the flow took it inside `Metrics`, which no shell
-    /// sent.)
-    pub seen_all: bool,
     /// The platform connects the AI explanation to a local model on a loopback `http://` endpoint
     /// (D21): the `빠른 입력` buttons of Ollama and LM Studio (2026-11-28 A3-5b review, spec/15
     /// §18 49, D8 of the A3 plan: Android connects only to `https://`, since any app on a phone can
@@ -124,7 +109,7 @@ pub struct PlatformFlags {
 }
 
 impl PlatformFlags {
-    /// Windows: every flag set but `seen_all` (today's screens and approval window).
+    /// Windows screen features.
     pub const WINDOWS: Self = Self {
         secret_copy: true,
         secret_word_paste: true,
@@ -132,7 +117,6 @@ impl PlatformFlags {
         browser_extension: true,
         in_app_browser: false,
         open_folders: true,
-        seen_all: false,
         loopback_ai: true,
         key_shortcuts: true,
         wc_phone_pairing: false,
@@ -175,6 +159,11 @@ pub trait ScreenFacts {
     fn pipe(&self) -> PipeStatus;
     /// The version line of `정보` (version and install record) in `lang`.
     fn version_text(&self, lang: yw_core::lang::Lang) -> String;
+
+    /// Short build line for the main toolbar. Android identifies the APK by its version code.
+    fn main_version_text(&self, lang: yw_core::lang::Lang) -> String {
+        self.version_text(lang)
+    }
     /// The platform flags.
     fn flags(&self) -> PlatformFlags;
     /// The device's protection (2026-12-11 A7-4, spec/15 §1.1): `None` on a platform without
@@ -188,7 +177,7 @@ mod tests {
     use super::{PipeStatus, PlatformFlags, Wording};
 
     #[test]
-    fn windows_sets_every_flag_but_seen_all() {
+    fn windows_features() {
         let PlatformFlags {
             secret_copy,
             secret_word_paste,
@@ -196,7 +185,6 @@ mod tests {
             browser_extension,
             in_app_browser,
             open_folders,
-            seen_all,
             loopback_ai,
             key_shortcuts,
             wc_phone_pairing,
@@ -218,10 +206,6 @@ mod tests {
         assert!(
             !in_app_browser,
             "Windows has the extension, not an in-app browser"
-        );
-        assert!(
-            !seen_all,
-            "spec/15 §18 4 is open: Windows does not apply it"
         );
         assert!(
             !wc_phone_pairing,

@@ -207,6 +207,7 @@ pub mod text {
         /// §9.2, spec/15 §10). 2026-12-09 A6-4 review: says that a PIN already sent finishes;
         /// before, "120 s after the approval it ends without signing", which a job past its
         /// VERIFY at the bound does not do (spec/10 §10).
+        WAIT_NOW = "지금 YubiKey를 연결하고 터치하세요" / "Connect and touch your YubiKey now";
         WAIT_BAND = "YubiKey를 기다리는 중입니다. 승인 뒤 120초 안에 YubiKey에 닿지 않으면 서명하지 않고 끝냅니다(PIN이 이미 YubiKey에 갔다면 서명이 끝납니다)."
             / "Waiting for the YubiKey. If it is not reached within 120 s of the approval, the wait ends without signing (if the PIN already reached the YubiKey, the signing finishes).";
         /// The band's button.

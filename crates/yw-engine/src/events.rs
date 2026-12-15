@@ -949,6 +949,8 @@ pub enum KeyOutcome {
     Meta(Result<MetaLoaded, VaultError>),
     /// Meta saved.
     MetaSaved(Result<(), VaultError>),
+    /// A device-locked meta write is sealed in this worker for the next unlock.
+    MetaDeferred,
     /// The E-VLT-006 choice of `kind` ran: what moved, or why nothing (or not all) did.
     SidecarResolved {
         /// `meta.ywm` or `journal.ywj`.
@@ -1036,6 +1038,8 @@ pub fn accept_result(result: &KeyResult, current_epoch: u64) -> bool {
     matches!(
         result.outcome,
         KeyOutcome::LockDone
+            // The flush was queued before the lock. Only the notice crosses epochs.
+            | KeyOutcome::MetaDeferred
             | KeyOutcome::WalletReset(_)
             | KeyOutcome::SignedEvm(_)
             | KeyOutcome::SignedMessage(_)

@@ -119,7 +119,7 @@ const SEEDS: [&str; 13] = [
     r#"{"t":"a_key","win":2,"code":4,"down":true,"rep":0,"at":900,"sent":905}"#,
     r#"{"t":"a_life","win":2,"e":"resume"}"#,
     r#"{"t":"a_tick","win":2,"at":1000,"sent":1001}"#,
-    r#"{"t":"a_scroll","win":2,"rev":4,"y":120}"#,
+    r#"{"t":"a_present","win":2,"e":"off"}"#,
     r#"{"t":"a_back","win":2}"#,
     r#"{"t":"a_gone","shown":3,"win":2}"#,
     r#"{"t":"a_facts","win":2,"sdk":35,"patch":"2026-10-01","adb":true,"adbw":false,"a11yn":2,"a11y":["Rea\u202eder",""]}"#,
@@ -150,7 +150,6 @@ fn check(fact: &Fact) {
             assert!(touch.samples.len() <= MAX_SAMPLES);
             assert!(touch.scroll >= 0 && (0..=255).contains(&touch.action));
         }
-        Fact::Scroll { y, .. } => assert!(*y >= 0),
         Fact::Key { .. }
         | Fact::Life { .. }
         | Fact::Tick { .. }
@@ -235,7 +234,7 @@ fn host(clock: &Arc<ManualClock>) -> UiHost {
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
             ua_platform: "android",
-            seen_all: true,
+            touch_approval: true,
             biometrics: false,
             session_localhost: false,
             in_app_browser: false,
@@ -466,16 +465,7 @@ fn fuzz_lite_android_approval_host() {
         };
         let input = match mutator.below(12) {
             0..=3 => harmless_touch(&mut mutator, target, rev, now, point),
-            4 | 5 => format!(r#"{{"t":"a_tick","win":{target},"at":{now},"sent":{now}}}"#),
-            6 => format!(
-                r#"{{"t":"a_scroll","win":{target},"rev":{},"y":{}}}"#,
-                if mutator.chance(80) {
-                    rev
-                } else {
-                    rev.saturating_sub(1)
-                },
-                mutator.below(4_000)
-            ),
+            4..=6 => format!(r#"{{"t":"a_tick","win":{target},"at":{now},"sent":{now}}}"#),
             7 => format!(
                 r#"{{"t":"a_life","win":{target},"e":"{}"}}"#,
                 ["resume", "pause", "focus", "blur"][mutator.below(4)]

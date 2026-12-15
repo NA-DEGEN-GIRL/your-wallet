@@ -218,8 +218,8 @@ pub mod text {
             / "Connection approved. Go back to the dApp. See the WalletConnect session card below.";
         /// The QR scanner's window (spec/15 §12.2 ④): its title, help and button.
         SCAN_TITLE = "WalletConnect QR 스캔" / "Scan a WalletConnect QR code";
-        SCAN_HELP = "dApp의 WalletConnect QR을 비추세요. 폰을 QR과 나란히, QR이 화면을 거의 채울 만큼 가까이 드세요. 이 화면은 캡처되지 않고 카메라 영상은 저장하지 않습니다. 읽은 주소는 미리 채워지기만 합니다."
-            / "Point the camera at the dApp's WalletConnect QR code. Hold the phone square to the code and close enough that it nearly fills the screen. This screen cannot be captured and no camera image is kept. The link read is only filled in.";
+        SCAN_HELP = "dApp의 WalletConnect QR을 비추세요. 폰을 QR과 나란히 15–25 cm 떨어뜨려 드세요. 이 화면은 캡처되지 않고 카메라 영상은 저장하지 않습니다. 읽은 주소는 미리 채워지기만 합니다."
+            / "Point the camera at the dApp's WalletConnect QR code. Hold the phone parallel to the code, 15–25 cm away. This screen cannot be captured and no camera image is kept. The link read is only filled in.";
         SCAN_CANCEL = "취소" / "Cancel";
         CAMERA_DENIED = "카메라 권한이 없어 QR을 읽을 수 없습니다. 권한은 'QR 스캔'을 누를 때만 묻습니다. 대신 붙여넣기를 쓸 수 있습니다."
             / "Without the camera permission the QR code cannot be read. It is asked only when you press 'Scan QR'. You can paste instead.";

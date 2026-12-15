@@ -1373,7 +1373,7 @@
 | HOLD_NOW | '승인'을 2초 동안 누르고 있으세요 | Hold down 'Approve' for 2 seconds |
 | HOLD_EARLY | 2초가 되기 전에 놓았습니다 — 다시 2초 동안 누르세요 | Released before 2 seconds — hold it again for 2 seconds |
 | CONNECT_PICK | 연결할 계정을 하나 이상 고르세요 | Choose at least one account to connect |
-| SEEN_ALL | 끝까지 내려 보세요 | Scroll to the end |
+| UNFOLD | 화면을 펼치거나 돌리세요 | Unfold or rotate the screen |
 | WIDEN | 창을 넓히거나 글꼴을 줄이세요 | Widen the window or use a smaller font |
 | BADGE_DEVNET | Solana devnet (테스트) — 실제 자산이 아닙니다 | Solana devnet (test) — not real assets |
 | BADGE_TESTNET | 테스트넷 — 실제 자산이 아닙니다 | Testnet — not real assets |
@@ -1465,6 +1465,7 @@
 | FORWARD | 앞으로 | Forward |
 | RELOAD | 새로 고침 | Reload |
 | TABS | 탭 {0}/{1} | Tabs {0}/{1} |
+| WALLET | 지갑 | Wallet |
 | NEW_TAB | 새 탭 | New tab |
 | CLOSE_TAB | 닫기 | Close |
 | TAB_LIST | 열린 탭 | Open tabs |
@@ -3710,6 +3711,7 @@
 | TAP_NFC_ON | PIN을 낸 뒤 YubiKey를 휴대폰 뒷면에 대거나(NFC) USB-C로 연결하세요. | After you submit the PIN, hold the YubiKey to the back of the phone (NFC) or connect it by USB-C. |
 | TAP_NFC_OFF | PIN을 낸 뒤 YubiKey를 USB-C로 연결하세요. NFC 서명은 꺼져 있습니다(설정 → YubiKey). | After you submit the PIN, connect the YubiKey by USB-C. NFC signing is off (Settings → YubiKey). |
 | TAP_UNCONFIRMED | 이 휴대폰의 YubiKey 연결(NFC·USB-C)은 아직 실제 카드로 확인하지 않았습니다. | YubiKey over NFC and USB-C on this phone has not been checked with a real card yet. |
+| WAIT_NOW | 지금 YubiKey를 연결하고 터치하세요 | Connect and touch your YubiKey now |
 | WAIT_BAND | YubiKey를 기다리는 중입니다. 승인 뒤 120초 안에 YubiKey에 닿지 않으면 서명하지 않고 끝냅니다(PIN이 이미 YubiKey에 갔다면 서명이 끝납니다). | Waiting for the YubiKey. If it is not reached within 120 s of the approval, the wait ends without signing (if the PIN already reached the YubiKey, the signing finishes). |
 | WAIT_STOP | YubiKey 기다림 취소 | Stop waiting for the YubiKey |
 | WAIT_STOPPING | 멈추는 중… PIN이 이미 YubiKey에 갔다면 서명이 끝납니다. | Stopping… If the PIN already reached the YubiKey, the signing finishes. |
@@ -4210,6 +4212,7 @@
 
 | 이름 | 한국어 | English |
 |---|---|---|
+| META_DEFERRED | 폰이 잠겨 저장을 미뤘습니다. 앱을 닫기 전에 지갑 잠금을 풀면 다시 저장합니다. | Saving paused because the phone locked. Unlock the wallet before closing the app to retry. |
 | T_CLIP_NOT_CLEARED | 복사한 복구 단어·개인키를 클립보드에서 지우지 못했습니다(다른 프로그램이 클립보드를 쓰고 있습니다). 아직 클립보드에 남아 있을 수 있으니 다른 텍스트를 복사해 덮어쓰세요. | The copied recovery words or private key could not be cleared from the clipboard (another program is using it). They may still be on the clipboard, so copy some other text over them. |
 | T_CLIP_CLEARED_LATE | 클립보드에 남아 있던 복구 단어·개인키를 지웠습니다. | The recovery words or private key left on the clipboard were cleared. |
 | PASSWORD_CHANGED | 비밀번호를 바꾸고 지갑의 암호화 키도 새로 만들었습니다. 이제부터 더하거나 고치는 내용은 바꾸기 전에 만든 지갑 파일 사본(백업한 vault.ywv, 격리된 손상 파일)과 예전 비밀번호로 열 수 없습니다. 그 사본 자체는 예전 비밀번호로 계속 열리고 그 안에 이미 있던 복구 단어·개인키가 드러납니다. 예전 비밀번호가 약했다면 그 사본은 나중에 오프라인으로 풀릴 수 있습니다 — 예전 비밀번호와 사본이 함께 샜을 수 있다면 사본을 지우고 자산을 새로 만든 별도 지갑으로 옮기세요. | The password was changed and the wallet's encryption key was renewed. From now on, what you add or change cannot be opened with wallet file copies made before the change (a backed-up vault.ywv, quarantined damaged files) and the old password. Those copies themselves still open with the old password and reveal the recovery words and private keys they already hold. If the old password was weak, such a copy may be cracked offline later — if the old password and a copy may have leaked together, delete the copy and move your assets to a new, separate wallet. |
@@ -4308,7 +4311,7 @@
 | TURN_OFF | 끄기 | Turn off |
 | CONNECTED_GO_BACK | 연결을 승인했습니다. dApp으로 돌아가세요. 아래 WalletConnect 세션 카드에서 확인할 수 있습니다. | Connection approved. Go back to the dApp. See the WalletConnect session card below. |
 | SCAN_TITLE | WalletConnect QR 스캔 | Scan a WalletConnect QR code |
-| SCAN_HELP | dApp의 WalletConnect QR을 비추세요. 폰을 QR과 나란히, QR이 화면을 거의 채울 만큼 가까이 드세요. 이 화면은 캡처되지 않고 카메라 영상은 저장하지 않습니다. 읽은 주소는 미리 채워지기만 합니다. | Point the camera at the dApp's WalletConnect QR code. Hold the phone square to the code and close enough that it nearly fills the screen. This screen cannot be captured and no camera image is kept. The link read is only filled in. |
+| SCAN_HELP | dApp의 WalletConnect QR을 비추세요. 폰을 QR과 나란히 15–25 cm 떨어뜨려 드세요. 이 화면은 캡처되지 않고 카메라 영상은 저장하지 않습니다. 읽은 주소는 미리 채워지기만 합니다. | Point the camera at the dApp's WalletConnect QR code. Hold the phone parallel to the code, 15–25 cm away. This screen cannot be captured and no camera image is kept. The link read is only filled in. |
 | SCAN_CANCEL | 취소 | Cancel |
 | CAMERA_DENIED | 카메라 권한이 없어 QR을 읽을 수 없습니다. 권한은 'QR 스캔'을 누를 때만 묻습니다. 대신 붙여넣기를 쓸 수 있습니다. | Without the camera permission the QR code cannot be read. It is asked only when you press 'Scan QR'. You can paste instead. |
 | NO_CAMERA | 카메라를 열 수 없습니다. 대신 붙여넣기를 쓰세요. | The camera cannot be opened. Paste instead. |

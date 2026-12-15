@@ -502,6 +502,9 @@ journal_key = HKDF-SHA256(salt = 없음,                   ikm = DEK, info = "yo
 
 ### 5.3 meta JSON (`schema = "yw-meta/3"`)
 
+(2026-12-16: 주인 위임 결정(2026-11-23), [15] §5.2) **화면이 꺼질 때 미룬 저장.** 전에는 기기 잠금이 meta 저장과 겹치면 권한 철회 외의 변경이 사라질 수 있었다. 키 작업자는 정상 세션의 `SaveMeta`에서 기기 키가 `DEVICE_LOCKED`를 답한 경우에만 최종 문서 전체(이름·숨김·`android_other_device`, 저널 반영분과 카드 nonce 기록 포함)를 현재 DEK의 meta 키와 새 nonce로 봉해 한 벌만 메모리에 둔다. 평문·DEK는 잠금 너머 보관하지 않으며 파일·스키마 추가가 없다. 앱 프로세스가 끝나면 이 사본도 없어진다.
+다음 일반 잠금 해제(비밀번호 또는 지문)가 UI에 전달되기 전, meta를 읽어 해석하고 지갑 ID·키·세대를 대조한다. 같은 내용이 이미 그 세대로 저장됐으면 끝낸다. 아니면 원래 세대가 그대로인 경우에만 통상 저장 절차(회전 완료, 새 nonce, 세대 대조, 기기 키 감쌈)로 다시 쓴 뒤 `LoadMeta`를 진행한다. 실패하면 잠그고 덮어쓰지 않는다. 다른 passphrase 세션에서는 쓰지 않는다. 초기화가 성공하면 미룬 사본도 버린다. 오래된 작업 결과 중 이 안내만 잠금 뒤에도 받는다. 기존 권한 철회 병합은 그대로다.
+
 최상위 객체. 중복 키와 필수 키 10개(`schema`, `evm_accounts`, `evm_raw_accounts`, `sol_accounts`, `btc`, `address_book`, `connected_sites`, `tokens`, `activity`, `prefs`)의 누락은 거부한다. 나머지 키는 모두 선택 키다: 아래 표의 선택 키와, 다른 문서가 정한 `btc_accounts_ext`·`btc_accounts_mn`([08] §12.3b·§12.3c), `hw_accounts`([10](10-yubikey.md) §8), `zcash`([12](12-zcash.md) §12.3), `walletconnect`([13](13-walletconnect.md) §8). 아래 표에 없는 **최상위** 키는 같은 `schema`의 새 부 버전이 더한 키로 보고 보존해 다음 쓰기에서 알려진 키 뒤에 그대로 쓴다([04](04-app-ui.md) §6.6). 레코드·객체 안의 알 수 없는 키는 거부한다(`prefs`는 기본값으로 되돌림, [04] §6.4). 정수는 JSON 정수(소수·지수 금지), 64비트 금액은 10진 문자열(각 체인 문서).
 
 | 키 | 타입 | 규칙 |

@@ -143,7 +143,7 @@ use crate::tz::TzTable;
 use crate::{approval_wire, device, pairing, qr_scan, secret_keys, secret_wire, tz};
 
 /// What the Android build offers (spec/15 §11.3, §9.3–§9.4, §8.5): no secret copy, no word paste,
-/// no `rpc.json`, no Chrome extension, no folders; the narrow-screen `seen_all` rule on; and
+/// no `rpc.json`, no Chrome extension, no folders; and
 /// (2026-11-28 A3-5b, spec/15 §18 49) the Android words (`yw_engine::wording`); since the A3-5b
 /// review (the same day) also no loopback AI endpoint presets (D8) and no keyboard shortcut list.
 pub const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
@@ -153,7 +153,6 @@ pub const ANDROID_FLAGS: PlatformFlags = PlatformFlags {
     browser_extension: false,
     in_app_browser: true,
     open_folders: false,
-    seen_all: true,
     loopback_ai: false,
     key_shortcuts: false,
     wc_phone_pairing: true,
@@ -272,6 +271,21 @@ impl ScreenFacts for AndroidFacts {
         PipeStatus {
             server: false,
             error: None,
+        }
+    }
+
+    /// S10 shows the APK version name and code.
+    fn main_version_text(&self, lang: Lang) -> String {
+        // 2026-12-16: reuse the APK build inputs, with the existing About line as fallback.
+        let gradle = include_str!("../../../android/app/build.gradle");
+        let value = |key: &str| {
+            gradle
+                .lines()
+                .find_map(|line| line.trim().strip_prefix(key))
+        };
+        match (value("versionName = "), value("versionCode = ")) {
+            (Some(name), Some(code)) => format!("v{} ({code})", name.trim_matches('\'')),
+            _ => self.version_text(lang),
         }
     }
 

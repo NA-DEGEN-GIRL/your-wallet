@@ -603,6 +603,72 @@ fn remove_key(payload: &mut Payload, id: &[u8; 16]) -> Option<ImportChain> {
     }
 }
 
+/// A refused meta write, held as authenticated ciphertext only until the next
+/// normal unlock (2026-12-16, spec/02 §5.3, spec/15 §5.2). Never serialized.
+/// The private bytes bind the wallet, file kind and intended generation.
+pub struct DeferredMeta(Vec<u8>);
+
+impl core::fmt::Debug for DeferredMeta {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DeferredMeta").finish_non_exhaustive()
+    }
+}
+
+impl DeferredMeta {
+    /// Seal a snapshot against the same authenticated generation as the failed save.
+    ///
+    /// # Errors
+    /// Refuses unknown or unreadable metadata and every sealing failure.
+    pub fn seal(vault: &Vault, plaintext: &[u8]) -> Result<Self, VaultError> {
+        vault.require_public()?;
+        let kind = FileKind::Meta;
+        let index = sidecar_index(kind)?;
+        let generation = match vault.sidecar_generations.get().get(index) {
+            Some(Known::Generation(last)) => last.checked_add(1).ok_or(INTERNAL)?,
+            Some(Known::Absent) => 1,
+            _ => return Err(VaultError::InvalidState),
+        };
+        let nonce = random_array_with::<24>(&mut OsRandom)?;
+        format::seal_sidecar(
+            kind,
+            &vault.id.ok_or(VaultError::InvalidState)?,
+            generation,
+            &nonce,
+            slot_dek(vault.slot.as_ref())?,
+            plaintext,
+        )
+        .map(Self)
+    }
+
+    /// Retry after authenticating and parsing the current meta. Use the ordinary
+    /// save path, including rotation, a fresh nonce and the storage generation check.
+    ///
+    /// # Errors
+    /// A different key, wallet, generation or any read or write failure refuses the retry.
+    pub fn retry(&self, vault: &mut Vault) -> Result<(), VaultError> {
+        vault.require_public()?;
+        let kind = FileKind::Meta;
+        let (generation, plaintext) = format::open_sidecar(
+            kind,
+            &self.0,
+            &vault.id.ok_or(VaultError::InvalidState)?,
+            slot_dek(vault.slot.as_ref())?,
+        )?;
+        let current = vault.open_sidecar(kind)?;
+        if let Some((found, body)) = &current
+            && *found == generation
+            && bool::from(body.expose().ct_eq(plaintext.as_slice()))
+        {
+            // The storage commit landed but its acknowledgement was lost.
+            return Ok(());
+        }
+        if current.map_or(0, |(found, _)| found).checked_add(1) != Some(generation) {
+            return Err(VaultError::Storage(StorageError::GenerationConflict));
+        }
+        vault.save_sidecar(kind, &plaintext).map(|_| ())
+    }
+}
+
 impl Vault {
     /// Classifies the files on disk (spec/02 §6.3). Orphan `.tmp` files are removed by the
     /// storage implementation when it is created.
