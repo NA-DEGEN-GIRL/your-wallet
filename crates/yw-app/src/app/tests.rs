@@ -1063,7 +1063,10 @@ fn first_setup_connects_quicknode_in_one_step() {
     assert!(ctl(&items, ids::DONE_QN_EDIT).is_some());
     assert!(ctl(&items, ids::DONE_CONTINUE).is_some());
     app.on_command(ids::DONE_CONNECT);
-    assert_eq!(app.done_error.as_deref(), Some("주소를 붙여넣으세요."));
+    assert_eq!(
+        app.done_error.as_deref(),
+        Some("QuickNode 주소를 붙여넣으세요.")
+    );
     app.controls.type_text(
         ids::DONE_QN_EDIT,
         &format!("https://my-node.quiknode.pro/{TOKEN}/"),
@@ -1297,6 +1300,7 @@ fn key_start_creates_a_key_only_wallet() {
     assert_eq!(meta.prefs.tab, Tab::Sol);
     // Solana tab: the imported account with its badge, no derivation controls; it signs as an
     // imported key.
+    h.app.on_command(ids::KEYS_TOGGLE);
     let items = h.app.items();
     // The account card's own-address line (2026-11-11: whole, no spaces).
     assert!(texts(&items).iter().any(|text| text == SOL_ADDRESS));
@@ -1366,7 +1370,11 @@ fn key_start_creates_a_key_only_wallet() {
             .and_then(|view| view.label.as_deref()),
         Some("Bitcoin 1")
     );
-    assert!(has_text(&items, "Bitcoin 1"));
+    assert!(
+        controls(&items)
+            .iter()
+            .any(|ctl| ctl.text.starts_with("Bitcoin 1 · "))
+    );
     let ids_now = control_ids(&items);
     assert!(ids_now.contains(&key_ids::BTC_REVEAL) && ids_now.contains(&key_ids::BTC_REMOVE));
     assert!(ids_now.contains(&key_ids::BTC_IMPORT));
@@ -1436,6 +1444,7 @@ fn imports_into_a_mnemonic_wallet() {
     h.app.on_command(ids::DONE_CONTINUE);
     assert!(!h.app.key_only());
     // EVM tab: 계정 추가 on the account card and 개인키 가져오기 on the wallet card.
+    h.app.on_command(ids::KEYS_TOGGLE);
     let items = h.app.items();
     assert!(control_ids(&items).contains(&ids::ADD_ACCOUNT));
     assert!(control_ids(&items).contains(&ids::IMPORT_KEY));
@@ -1547,6 +1556,7 @@ fn key_start_with_a_bitcoin_key() {
         .unwrap();
     assert_eq!(address.as_str(), view.address);
     // The Bitcoin tab (no RPC URL here: the E-KEY-005 banner) lists the imported account.
+    h.app.on_command(ids::KEYS_TOGGLE);
     let items = h.app.items();
     // The account drop-down's button names the selected account (2026-11-11).
     assert!(controls(&items).iter().any(|ctl| {
@@ -1865,7 +1875,8 @@ fn llm_presets_fill_the_draft_and_the_effort_is_saved() {
     };
     app.meta = Some(Meta::default());
     app.settings.llm_explain.enabled = true;
-    app.settings.llm_explain.privacy_notice_version = 1;
+    app.settings.llm_explain.privacy_notice_version =
+        u64::from(yw_engine::explain::PRIVACY_NOTICE_VERSION);
     app.open_llm_settings();
     app.llm_ui.format = ResponseFormatMode::JsonObject;
     assert!(app.on_llm_command(ids::PRESET_CLAUDE));
@@ -2000,13 +2011,14 @@ fn llm_endpoint_swapped_in_the_file_needs_a_new_consent() {
             enabled: true,
             endpoint: LLM_A.to_owned(),
             model: "m".to_owned(),
-            privacy_notice_version: 1,
+            privacy_notice_version: u64::from(yw_engine::explain::PRIVACY_NOTICE_VERSION),
             ..yw_engine::settings::LlmSettings::default()
         },
         ..Settings::default()
     };
     app.settings.llm_explain.enabled = true;
-    app.settings.llm_explain.privacy_notice_version = 1;
+    app.settings.llm_explain.privacy_notice_version =
+        u64::from(yw_engine::explain::PRIVACY_NOTICE_VERSION);
     std::fs::write(app.paths.apikeys(), &blob).unwrap();
     let (keys, _) = super::load_apikeys(&app.paths, &app.settings);
     assert_eq!(keys.llm_host(), None);
@@ -2143,7 +2155,7 @@ fn consented_llm(endpoint: &str) -> Settings {
             enabled: true,
             endpoint: endpoint.to_owned(),
             model: "m".to_owned(),
-            privacy_notice_version: 1,
+            privacy_notice_version: u64::from(yw_engine::explain::PRIVACY_NOTICE_VERSION),
             ..yw_engine::settings::LlmSettings::default()
         },
         ..Settings::default()
@@ -2240,7 +2252,8 @@ fn a_failed_settings_write_keeps_the_values_and_shows_e_app_002() {
     let (mut app, dir) = llm_app("reconcile-fail", LLM_B);
     let shared = fake_store(&mut app, FakeStoreState::default());
     app.settings.llm_explain.enabled = true;
-    app.settings.llm_explain.privacy_notice_version = 1;
+    app.settings.llm_explain.privacy_notice_version =
+        u64::from(yw_engine::explain::PRIVACY_NOTICE_VERSION);
     let _ = app.reconcile_settings(Some(yw_engine::settings::SecuritySnapshot::of(
         &consented_llm(LLM_A),
     )));
@@ -2290,7 +2303,8 @@ fn the_llm_transport_comes_only_from_the_injected_services_and_never_by_a_worker
     app.llm_reconfigure();
     assert!(!app.llm_running());
     app.settings.llm_explain.enabled = true;
-    app.settings.llm_explain.privacy_notice_version = 1;
+    app.settings.llm_explain.privacy_notice_version =
+        u64::from(yw_engine::explain::PRIVACY_NOTICE_VERSION);
     app.llm_reconfigure();
     assert!(!app.llm_running());
     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -2362,7 +2376,8 @@ fn the_settings_check_starts_the_llm_worker_only_with_its_consent() {
     let on = |tag: &str| {
         let (mut app, dir) = llm_app(tag, "http://127.0.0.1:9/v1/chat/completions");
         app.settings.llm_explain.enabled = true;
-        app.settings.llm_explain.privacy_notice_version = 1;
+        app.settings.llm_explain.privacy_notice_version =
+            u64::from(yw_engine::explain::PRIVACY_NOTICE_VERSION);
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
         app.services_mut().llm = Arc::new(move |_endpoint| {
@@ -2416,7 +2431,7 @@ fn a_new_app_runs_no_llm_worker_before_its_check() {
         enabled: false,
         endpoint: format!("http://127.0.0.1:{port}/v1/chat/completions"),
         model: "mock-model".to_owned(),
-        privacy_notice_version: 1,
+        privacy_notice_version: u64::from(yw_engine::explain::PRIVACY_NOTICE_VERSION),
         ..yw_engine::settings::LlmSettings::default()
     };
     let cases = [
@@ -3008,6 +3023,8 @@ fn walletconnect_panel_asks_for_the_project_id_first() {
     use crate::ui::screens_walletconnect::ids as wc;
     let (mut app, dir) = unlocked_app("wc-panel", false);
     app.screen = Screen::Sites;
+    assert!(ctl(&app.items(), wc::PROJECT_EDIT).is_none());
+    app.on_command(ids::PAIRING_TOGGLE);
     let items = app.items();
     assert!(ctl(&items, wc::PROJECT_EDIT).is_some());
     assert!(ctl(&items, wc::URI_EDIT).is_none());
@@ -4457,6 +4474,8 @@ fn send_picker_tucks_hidden_tokens_away() {
         },
     );
     app.set_screen(Screen::Send);
+    assert!(ctl(&app.items(), SEND_ASSET_BASE).is_none());
+    app.on_command(ids::ASSET_PICKER);
     let items = app.items();
     assert!(ctl(&items, scam_radio).is_none());
     assert!(
@@ -4647,6 +4666,8 @@ fn sol_token_card_hides_allowlist_rows_per_cluster() {
     );
     // The send form keeps every allowlisted token.
     app.set_screen(Screen::SolSend);
+    assert!(ctl(&app.items(), SEND_ASSET_BASE + 1).is_none());
+    app.on_command(ids::ASSET_PICKER);
     assert!(ctl(&app.items(), SEND_ASSET_BASE + 1).is_some());
     app.set_screen(Screen::Main);
     app.on_command(TOKEN_HIDE_BASE);
@@ -6346,21 +6367,21 @@ fn yubikey_badge_is_chrome_and_the_solana_note() {
     };
     assert_eq!(
         card_badge(yw_core::lang::Lang::Ko, (&records, &[]), role, 1),
-        "YubiKey로 서명 · #7700011 · 터치 1회"
+        "YubiKey로 서명 예정 · #7700011 · 터치 1회"
     );
     assert_eq!(
         card_badge(yw_core::lang::Lang::Ko, (&[], &[]), role, 3),
-        "YubiKey로 서명 · 터치 3회"
+        "YubiKey로 서명 예정 · 터치 3회"
     );
     // A named card (2026-11-15): its name with the serial — still chrome, outside the digest.
     let names = [(7_700_011, "메인".to_owned())];
     assert_eq!(
         card_badge(yw_core::lang::Lang::Ko, (&records, &names), role, 1),
-        "YubiKey로 서명 · 메인 (#7700011) · 터치 1회"
+        "YubiKey로 서명 예정 · 메인 (#7700011) · 터치 1회"
     );
     assert_eq!(
         card_badge(yw_core::lang::Lang::En, (&records, &names), role, 2),
-        "Signed with YubiKey · 메인 (#7700011) · 2 touch(es)"
+        "YubiKey required to sign · 메인 (#7700011) · 2 touch(es)"
     );
     let chain = yw_core::evm::chain::sepolia();
     let tx = yw_core::evm::tx::Eip1559Tx {

@@ -314,9 +314,9 @@ pub mod text {
         /// Banner tag of [`super::Tone::Success`].
         TONE_SUCCESS = "완료" / "Done";
         /// The EIP-681 choice.
-        QR_WALLET_APP = "지갑 앱용 QR (네트워크 포함)" / "QR for wallet apps (with network)";
+        QR_WALLET_APP = "네트워크 포함 QR (기본)" / "QR with network (default)";
         /// The bare-address choice.
-        QR_ADDRESS_ONLY = "주소만 QR (거래소 앱용)" / "Address-only QR (for exchange apps)";
+        QR_ADDRESS_ONLY = "주소만 담은 QR" / "Address-only QR";
         /// The source of an account of the wallet's only recovery words (shown when the list
         /// mixes kinds of account).
         SOURCE_WORDS = "복구 단어" / "Recovery words";

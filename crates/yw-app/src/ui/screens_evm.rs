@@ -52,6 +52,8 @@ pub mod ids {
     /// Picker span.
     pub const SEND_PICK_SPAN: u16 = yw_engine::wallet::app_evm::SEND_PICK_ROWS;
     /// 주소 복사.
+    pub const RESULT_COPY: u16 = 17_023;
+    /// Copy the selected address.
     pub const COPY_ADDRESS: u16 = 1_000;
     /// Receive QR: EIP-681 (`yw_engine::screen::EvmQrKind::Eip681`).
     pub const QR_EIP681: u16 = 1_001;
@@ -137,7 +139,7 @@ pub mod ids {
     /// Activity `이전 활동 n건 더 보기 ▸` / `접기 ▾`.
     pub const ACTIVITY_MORE: u16 = 3_560;
     /// Activity rows drawn before `이전 활동 n건 더 보기`.
-    pub const ACTIVITY_FIRST: usize = 10;
+    pub const ACTIVITY_FIRST: usize = 5;
     /// T-CHAIN-REPIN-ACK check.
     pub const REPIN_CHECK: u16 = 6_600;
 
@@ -196,6 +198,7 @@ pub mod ids {
         CANCEL_EXTERNAL,
         SEND_CANCEL,
         SEND_HIDDEN_TOGGLE,
+        RESULT_COPY,
         COPY_ADDRESS,
         QR_EIP681,
         QR_PLAIN,
@@ -252,6 +255,7 @@ pub mod ids {
             SEND_REVIEW => EvmPress::SendReview,
             SEND_CANCEL => EvmPress::SendCancel,
             SEND_HIDDEN_TOGGLE => EvmPress::SendHiddenToggle,
+            RESULT_COPY => EvmPress::ResultCopy,
             COPY_ADDRESS => EvmPress::CopyAddress,
             QR_EIP681 => EvmPress::QrEip681,
             QR_PLAIN => EvmPress::QrPlain,
@@ -335,6 +339,7 @@ pub mod ids {
             EvmPress::SendReview => SEND_REVIEW,
             EvmPress::SendCancel => SEND_CANCEL,
             EvmPress::SendHiddenToggle => SEND_HIDDEN_TOGGLE,
+            EvmPress::ResultCopy => RESULT_COPY,
             EvmPress::CopyAddress => COPY_ADDRESS,
             EvmPress::QrEip681 => QR_EIP681,
             EvmPress::QrPlain => QR_PLAIN,

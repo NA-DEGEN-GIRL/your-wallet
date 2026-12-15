@@ -522,6 +522,26 @@ struct ImportFlow {
     password_sent: bool,
 }
 
+// 2026-12-16: independent, session-only disclosure and filter state. Previously
+// the fee breakdown shared the settings preference and long cards stayed open.
+#[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent disclosures on separate screens"
+)]
+pub(crate) struct Panels {
+    pub(crate) keys: bool,
+    pub(crate) utxos: bool,
+    pub(crate) zec_settings: bool,
+    pub(crate) explorers: bool,
+    pub(crate) pairing: bool,
+    pub(crate) bookmarks: bool,
+    pub(crate) fee: bool,
+    pub(crate) assets: bool,
+    pub(crate) contacts: bool,
+    pub(crate) device_help: bool,
+    pub(crate) book_filter: Option<CorePress>,
+}
 /// The wallet state (UI thread; 2026-11-21, S4 W2, spec/15 §11.4 S4, plan §3.3): everything the
 /// app holds except the Windows shell's own state ([`App`]'s other fields). Before W2 these were
 /// fields of `App` itself. The logic still runs as `impl App` (preflight §3.0: the fns become
@@ -608,6 +628,7 @@ pub struct Wallet {
     pub(crate) overwrite_checked: bool,
     /// 고급 설정 보기 (technical settings and fee details shown).
     pub show_advanced: bool,
+    pub(crate) panels: Panels,
     pub rename: Option<EvmAccountPref>,
     pub pending_remove: Option<RecordId>,
     pub replace_target: Option<NetworkId>,
@@ -839,6 +860,7 @@ impl Wallet {
             mismatch_checked: false,
             overwrite_checked: false,
             show_advanced: false,
+            panels: Panels::default(),
             rename: None,
             pending_remove: None,
             replace_target: None,
@@ -1559,6 +1581,8 @@ impl Wallet {
     /// `Effect::ScrollMemoryClear`, `Effect::AwaitKeyLock`). Returns whether a vault is present
     /// (read before the lock changes anything), for [`Self::lock_after_wait`].
     pub fn lock_steps(&mut self, reason: LockReason) -> bool {
+        self.panels = Panels::default();
+        self.activity_all = false;
         // 2026-12-13 (A7-11 review, spec/03 §4.4, spec/05 §5): the dApp broadcasts whose "not
         // sent" waits for the journal are answered with the hash first, while the grants still
         // stand: no journal answer is read after the lock. Before, `evm_lock` answered them,
@@ -3874,7 +3898,9 @@ impl Wallet {
         match field {
             F::WcUri | F::WcFile | F::WcProject => self.on_wc_edit(field, text),
             F::ResetPhrase => self.on_reset_edit(field, text),
-            F::BookAddress | F::BookLabel | F::BookPromptLabel => self.on_book_edit(field, text),
+            F::BookSearch | F::SiteSearch | F::BookAddress | F::BookLabel | F::BookPromptLabel => {
+                self.on_book_edit(field, text)
+            }
             F::MnRemoveTyped => self.on_mn_edit(field, text),
             F::HcTo | F::HcAmount | F::HcApi => self.on_hc_edit(field, text),
             F::ZecSendTo | F::ZecSendAmount => self.on_zec_edit(field, text),
@@ -4002,7 +4028,13 @@ impl Wallet {
                     self.set_screen(Screen::BackupPending);
                 } else if self.meta.is_some() {
                     // `← 메인으로` is a way back (where S10 was left); `지갑 열기` opens it.
-                    if press == CorePress::DoneContinue {
+                    if press == CorePress::SwitchAccount {
+                        self.set_screen(Screen::Main);
+                        let picker = crate::cmd::LinksPress::PickerEvm.into();
+                        self.account_menu = Some(picker);
+                        self.refresh();
+                        self.emit(Effect::Reveal(RevealTarget::Press(picker)));
+                    } else if press == CorePress::DoneContinue {
                         self.set_screen(Screen::Main);
                     } else {
                         self.return_to(Screen::Main);
@@ -4051,13 +4083,14 @@ impl Wallet {
             }
             // `설정` (and Ctrl+,) opens the section last opened in this run (2026-11-10).
             CorePress::OpenSettings => self.set_screen(Screen::Settings(self.settings_last)),
-            CorePress::SectionSecurity => {
+            CorePress::SectionSecurity | CorePress::SecurityGroup => {
                 self.set_screen(Screen::Settings(SettingsSection::Security));
             }
             CorePress::DoneRpc | CorePress::DoneRpcJson | CorePress::DoneWc => {
                 // S08's '처음 설정' card: the opened screen's back link returns to S08.
                 self.done_return = true;
                 if press == CorePress::DoneWc {
+                    self.panels.pairing = true;
                     self.set_screen(Screen::Sites);
                 } else {
                     self.set_screen(Screen::Settings(SettingsSection::Network));
@@ -4108,7 +4141,79 @@ impl Wallet {
             CorePress::SolRpcRow => {
                 self.open_rpc_row(NetworkId::Solana(self.settings.solana.cluster), false);
             }
-            CorePress::SectionOther => self.set_screen(Screen::Settings(SettingsSection::Other)),
+            CorePress::SectionOther | CorePress::OtherGroup => {
+                self.set_screen(Screen::Settings(SettingsSection::Other));
+            }
+            CorePress::KeysToggle => {
+                self.panels.keys = !self.panels.keys;
+                self.refresh();
+            }
+            CorePress::UtxosToggle => {
+                self.panels.utxos = !self.panels.utxos;
+                self.refresh();
+            }
+            CorePress::ZecSettings => {
+                self.panels.zec_settings = !self.panels.zec_settings;
+                self.refresh();
+            }
+            CorePress::ExplorerToggle => {
+                self.panels.explorers = !self.panels.explorers;
+                self.refresh();
+            }
+            CorePress::PairingToggle => {
+                self.panels.pairing = !self.panels.pairing;
+                self.refresh();
+            }
+            CorePress::BookmarksToggle => {
+                self.panels.bookmarks = !self.panels.bookmarks;
+                self.refresh();
+            }
+            CorePress::FeeDetails => {
+                self.panels.fee = !self.panels.fee;
+                self.refresh();
+            }
+            CorePress::AssetPicker => {
+                self.panels.assets = !self.panels.assets;
+                self.refresh();
+            }
+            CorePress::BookMore => {
+                self.panels.contacts = !self.panels.contacts;
+                self.refresh();
+            }
+            CorePress::DeviceHelp => {
+                self.panels.device_help = !self.panels.device_help;
+                self.refresh();
+            }
+            CorePress::BookAll
+            | CorePress::BookFavorites
+            | CorePress::BookEvm
+            | CorePress::BookSol
+            | CorePress::BookBtc => {
+                self.panels.book_filter = (press != CorePress::BookAll).then_some(press);
+                self.panels.contacts = false;
+                self.refresh();
+            }
+            CorePress::NetworksGroup => self.set_screen(Screen::Settings(SettingsSection::Network)),
+            CorePress::ZecSendJump => self.emit(Effect::Reveal(RevealTarget::Press(
+                crate::cmd::ZecPress::SendMax.into(),
+            ))),
+            CorePress::ZecReceiveJump => self.emit(Effect::Reveal(RevealTarget::Press(
+                crate::cmd::ZecPress::CopyAddress.into(),
+            ))),
+            CorePress::TokensJump => {
+                let target = self
+                    .evm_token_rows(self.settings.evm_chain_id)
+                    .into_iter()
+                    .find(|row| row.place == crate::token_view::RowPlace::Shown)
+                    .and_then(|row| {
+                        crate::screen::rows::row(row.index, crate::screen::rows::EVM_TOKEN_COPIES)
+                    })
+                    .map_or(
+                        crate::cmd::EvmPress::TokenOpen,
+                        crate::cmd::EvmPress::TokenCopy,
+                    );
+                self.emit(Effect::Reveal(RevealTarget::Press(target.into())));
+            }
             CorePress::AdvancedToggle => {
                 self.show_advanced = !self.show_advanced;
                 self.refresh();

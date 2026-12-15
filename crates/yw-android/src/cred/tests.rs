@@ -564,11 +564,11 @@ fn lock_background_and_screen_change_wipe_the_buffers() {
     let _ = open(&mut host, CredField::QnName, 1);
     typed(&mut host, 1, "node");
     let _ = host.on_secret_key(field_token(1, 0), 0x0D);
-    let other = slot_of(&host, Act::Press(Press::Core(CorePress::SectionOther)));
+    let other = slot_of(&host, Act::Press(Press::Core(CorePress::OtherGroup)));
     let _ = send(&mut host, "press", other);
     assert_eq!(host.cred().len(CredField::QnName), 0);
     // Back on the network section, the edit is empty (no dots frame).
-    let network = slot_of(&host, Act::Press(Press::Core(CorePress::SectionNetwork)));
+    let network = slot_of(&host, Act::Press(Press::Core(CorePress::NetworksGroup)));
     let (_, frames) = send(&mut host, "press", network);
     assert!(
         !frames

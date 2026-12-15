@@ -713,9 +713,12 @@ pub(crate) fn compare(name: &str, generated: &str, committed: &str) {
 }
 
 #[test]
-fn edit_ids_are_the_65_fixed_edits() {
+fn edit_ids_are_the_67_fixed_edits() {
     let mut seen = std::collections::BTreeSet::new();
-    for id in EDIT_IDS {
+    // EDIT_IDS and the S3 typing helpers are frozen. The two directory
+    // searches are drawn only when the directory is populated (wire.rs).
+    let searches = [screens::ids::BOOK_SEARCH, screens::ids::SITE_SEARCH];
+    for id in EDIT_IDS.into_iter().chain(searches) {
         assert!(seen.insert(id), "{id} twice");
         assert!(
             fixed().iter().any(|(_, ids)| ids.contains(&id)),
@@ -729,7 +732,7 @@ fn edit_ids_are_the_65_fixed_edits() {
         let (app, _rx) = census.state(base);
         for ctl in super::controls(&app.items()) {
             if matches!(ctl.kind, yw_win::ui::controls::ControlKind::Edit { .. }) {
-                assert!(EDIT_IDS.contains(&ctl.id), "{base:?}: edit {}", ctl.id);
+                assert!(seen.contains(&ctl.id), "{base:?}: edit {}", ctl.id);
             }
         }
     }
@@ -1943,4 +1946,29 @@ fn wall_time_and_set_aside_names_are_redacted() {
         "vault.ywv.corrupt-<time> 그리고 meta.ywm.corrupt-<time>"
     );
     assert_eq!(redact_wall_time("no time"), "no time");
+}
+
+/// Both searches need populated lists. Only made-up names, with no pipe or worker.
+pub(crate) fn search_lists(app: &mut App) {
+    use yw_core::policy::{BrowserOrigin, ConnectedSite};
+    use yw_engine::meta::{BookChain, Contact};
+
+    app.browser = Some(headless_browser());
+    let meta = app.meta.as_mut().unwrap();
+    meta.add_contact(&Contact {
+        chain: BookChain::Evm,
+        label: "Friend".to_owned(),
+        address: "0x1111111111111111111111111111111111111111".to_owned(),
+        verified: false,
+        added_at_unix_ms: 1,
+    })
+    .unwrap();
+    let grant = ConnectedSite::new(
+        BrowserOrigin::parse("https://app.example.org").unwrap(),
+        vec![yw_core::evm::address::Address::from_bytes([0x11; 20])],
+        11_155_111,
+        1_800_000_000_000,
+    )
+    .unwrap();
+    meta.connected_sites = yw_engine::browser::grants::sites_to_values(&[grant]);
 }

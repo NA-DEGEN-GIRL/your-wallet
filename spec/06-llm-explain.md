@@ -36,7 +36,9 @@ D21의 세부 명세다. 이 기능은 승인 창에 참고용 문장을 덧붙�
 
 ### 2.2 켜기 절차와 개인정보 고지
 
-토글을 켜면 모달로 아래 고지를 앱 언어로 보여준다. "이해했습니다" 체크 후 "켜기"를 눌러야 `enabled=true`, `privacy_notice_version=1`을 저장한다. 취소하면 아무것도 저장하지 않는다. 문구를 바꾸면 `PRIVACY_NOTICE_VERSION`을 올린다(영어 고지는 같은 내용의 번역이라 버전이 같다, 2026-11-14). `{host}`는 설정의 host[:port]이고 loopback이면 "이 PC의 로컬 서버({host})" / "the local server on this PC ({host})"로 쓴다.
+(2026-12-16: 주인 위임 결정(2026-11-23). 전에는 고지 버전 1에서 ‘니모닉’이라고 했다. ‘복구 단어’로 통일하고 고지 버전을 2로 올린다. 버전 1의 동의로는 AI 설명을 요청하지 않는다. 보내는 정보와 보내지 않는 정보의 범위는 그대로다.)
+
+토글을 켜면 모달로 아래 고지를 앱 언어로 보여준다. "이해했습니다" 체크 후 "켜기"를 눌러야 `enabled=true`, `privacy_notice_version=2`을 저장한다. 취소하면 아무것도 저장하지 않는다. 문구를 바꾸면 `PRIVACY_NOTICE_VERSION`을 올린다(영어 고지는 같은 내용의 번역이라 버전이 같다, 2026-11-14). `{host}`는 설정의 host[:port]이고 loopback이면 "이 PC의 로컬 서버({host})" / "the local server on this PC ({host})"로 쓴다.
 
 ```text
 AI 설명을 켜면 dApp 요청마다 다음 정보가 {host}(으)로 전송됩니다.
@@ -45,7 +47,7 @@ AI 설명을 켜면 dApp 요청마다 다음 정보가 {host}(으)로 전송됩�
 - 시뮬레이션 상태와, 성공했을 때 그 결과(자산 변화, 권한 변경)
 - 서명 요청 내용(personal_sign 텍스트, 로그인(SIWE) 문구, 타입 데이터 필드)
 공급자는 이 정보와 IP 주소를 기록·보관할 수 있고, 내 주소와 거래 활동을 연결할 수 있습니다.
-니모닉·개인키·비밀번호·RPC 접속 주소(토큰)는 보내지 않습니다.
+복구 단어·개인키·비밀번호·RPC 주소(토큰)는 보내지 않습니다.
 AI 설명은 틀릴 수 있으며 승인 판단과 위험 표시에 쓰이지 않습니다.
 ```
 
@@ -255,7 +257,7 @@ yw-app이 코어 해석 결과([03](03-evm.md) §7–§9)와 시뮬레이션 상
 pub const REQUEST_DEADLINE_MS: u64 = 10_000;   pub const MAX_REQUEST_BODY: usize = 49_152;
 pub const MAX_RESPONSE_BODY: usize = 16_384;   pub const MAX_REQUESTS_PER_APPROVAL: u8 = 3;
 pub const MAX_CONCURRENT_REQUESTS: usize = 1;  pub const UNTRUSTED_TOTAL_SCALARS: usize = 6_144;
-pub const PRIVACY_NOTICE_VERSION: u32 = 1;
+pub const PRIVACY_NOTICE_VERSION: u32 = 2;
 
 pub enum ResponseFormatMode { JsonSchema, JsonObject }
 pub enum ReasoningEffort { Low, Medium, High }

@@ -29,17 +29,16 @@ use crate::screen::model::{Ctl, Item};
 use crate::screen::rows;
 
 /// Rows shown before `더 보기`.
-pub const FIRST_ROWS: usize = 10;
+pub const FIRST_ROWS: usize = 5;
 
 /// The received-history texts (spec/04 §2.6; English spec/14).
 pub mod text {
     yw_core::texts! {
         /// The switch's label.
-        RECEIVED_TOGGLE = "받은 내역도 보기" / "Also show received";
+        RECEIVED_TOGGLE = "받은 내역 조회 켜기 (모든 체인)" / "Enable received history (all chains)";
         /// The EVM card's label while the whole `HyperCore` card is above it: that card has no
         /// switch of its own (2026-11-12).
-        RECEIVED_TOGGLE_HC = "받은 내역도 보기 (위 HyperCore 카드 포함)"
-            / "Also show received (including the HyperCore card above)";
+        RECEIVED_TOGGLE_HC = "받은 내역 조회 켜기 (모든 체인 · HyperCore 포함)" / "Enable received history (all chains including HyperCore)";
         /// The help line at the top of the section (address poisoning).
         RECEIVED_HELP = "받은 내역은 참고용입니다. 여기의 주소를 복사해 보내지 마세요 — 보낼 주소는 주소록이나 상대에게 직접 받은 값을 쓰세요."
             / "The received history is for reference. Do not copy an address from here to send to — use your address book or an address you got directly from the other person.";
@@ -79,7 +78,7 @@ pub mod text {
         CONFIRMED = "상태: 확인됨" / "Status: confirmed";
         SENDER(1) = "보낸 주소{0}" / "Sender{0}";
         NO_SENDER = "보낸 주소 -" / "Sender -";
-        TITLE = "받은 내역" / "Received";
+        TITLE(1) = "받은 내역 · {0}" / "Received · {0}";
         NOT_LOADED = "받은 내역을 아직 불러오지 않았습니다." / "The received history is not loaded yet.";
         LOAD_FAILED(1) = "받은 내역을 불러오지 못했습니다: {0}" / "Could not load the received history: {0}";
         LOADING = "받은 내역을 불러오는 중…" / "Loading the received history…";
@@ -353,7 +352,19 @@ impl Screen<'_> {
                 return;
             }
         }
-        items.push(Item::Subtitle(text::TITLE.get(lang).to_owned()));
+        let label = match chain {
+            RecvChain::Evm | RecvChain::Hc => self
+                .selected_account()
+                .map(|(_, src, label)| self.evm_account_title(src, &label)),
+            RecvChain::Sol => self
+                .sol_selected()
+                .map(|(id, label, _)| self.sol_title(id, &label)),
+            RecvChain::Btc => Some(self.btc_active_label(&self.btc_ctx())),
+            RecvChain::Zec => self.zec_account().map(|a| self.zec_source_name(a.source)),
+        };
+        items.push(Item::Subtitle(
+            text::TITLE.fill(lang, [label.as_deref().unwrap_or("—")]),
+        ));
         items.push(Item::Help(text::RECEIVED_HELP.get(lang).to_owned()));
         if chain == RecvChain::Evm {
             items.push(Item::Muted(text::EVM_NATIVE.get(lang).to_owned()));
@@ -400,18 +411,22 @@ impl Screen<'_> {
             .get(usize::from(chain.slot()))
             .copied()
             .unwrap_or(false);
-        let shown = if open {
-            list.entries.len()
-        } else {
-            list.entries.len().min(FIRST_ROWS)
-        };
-        for (row, entry) in list.entries.iter().take(shown).enumerate() {
-            if row > 0 {
+        let mut completed = 0_usize;
+        let mut indexed: Vec<_> = list.entries.iter().enumerate().collect();
+        indexed.sort_by_key(|(_, entry)| !entry.pending);
+        for (position, (row, entry)) in indexed.into_iter().enumerate() {
+            if !entry.pending {
+                completed += 1;
+                if !open && completed > FIRST_ROWS {
+                    continue;
+                }
+            }
+            if position > 0 {
                 items.push(Item::Rule);
             }
             self.received_row(chain, row, entry, items);
         }
-        let folded = list.entries.len().saturating_sub(FIRST_ROWS);
+        let folded = completed.saturating_sub(FIRST_ROWS);
         if folded > 0 {
             items.push(Item::Row(vec![Ctl::link(
                 ReceivedPress::More(chain),

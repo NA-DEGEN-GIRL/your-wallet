@@ -4,6 +4,7 @@
 //! (UI-M4-15) and the activity bounds of `meta.json` (spec/02 §5.3).
 
 mod common;
+mod wire_support;
 
 use common::FakeClock;
 use common::evm::{NEW, S2_UNIX_MS, TestResult, USER, address, fake, send_intent, world};
@@ -849,4 +850,58 @@ fn activity_upsert_replaces_orders_and_bounds() {
     // The bytes round-trip.
     let parsed = yw_engine::meta::parse(&meta.to_json()).map(|parsed| parsed.meta);
     assert_eq!(parsed.ok(), Some(meta));
+}
+
+/// The S11 result must never infer success from a signature or just a receipt.
+#[test]
+fn send_result_only_shows_success_for_a_successful_receipt() -> TestResult {
+    use yw_core::journal::evm::ReceiptStatus;
+    use yw_core::lang::Lang;
+    use yw_engine::events::JournalView;
+    use yw_engine::screen::{Tone, model::Item};
+    use yw_engine::wallet::{AppMode, Screen, app_evm::SentInfo};
+
+    let mut wallet = wire_support::first_run_wallet();
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.screen = Screen::SendResult;
+    wallet.settings.language = Lang::En;
+    let mut rec = record(11_155_111, TxState::Signed)?;
+    wallet.evm.sent = Some(SentInfo {
+        chain_id: rec.chain_id,
+        tx_hash: rec.tx_hash,
+    });
+    for (state, receipt, prefix, tone) in [
+        (TxState::Signed, rec.receipt_status, "Signed.", Tone::Info),
+        (TxState::Broadcast, rec.receipt_status, "Sent.", Tone::Info),
+        (
+            TxState::Finalized,
+            ReceiptStatus::Failure,
+            "Transaction execution failed",
+            Tone::Danger,
+        ),
+        (
+            TxState::Finalized,
+            ReceiptStatus::Success,
+            "Transaction confirmed.",
+            Tone::Success,
+        ),
+        (
+            TxState::Dropped,
+            rec.receipt_status,
+            "Check the transaction",
+            Tone::Warn,
+        ),
+    ] {
+        rec.state = state;
+        rec.receipt_status = receipt;
+        wallet.evm.journal = Some(JournalView {
+            records: vec![rec.clone()],
+            ..JournalView::default()
+        });
+        let items = wallet.screen(&wire_support::Facts);
+        assert!(items.iter().any(|item| matches!(item, Item::Banner(line, color) if line.starts_with(prefix) && *color == tone)), "{state:?}");
+    }
+    Ok(())
 }

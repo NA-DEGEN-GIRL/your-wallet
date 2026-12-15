@@ -37,7 +37,7 @@ pub const EVM_TOKEN_COPIES: u16 = 120;
 pub const EVM_SEND_ASSETS: u16 = 200;
 /// The latest EVM activity rows shown before `더 보기` (a row still in flight is never folded
 /// away).
-pub const EVM_ACTIVITY_FIRST: usize = 10;
+pub const EVM_ACTIVITY_FIRST: usize = 5;
 /// The user chains of settings → 체인 (`EvmPress::ChainRow`).
 pub const EVM_CHAIN_ROWS: u16 = 46;
 /// The chains of the fee-cap card (`EvmPress::CapsChain`).

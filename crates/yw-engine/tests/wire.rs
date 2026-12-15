@@ -1401,7 +1401,7 @@ fn a_press_reads_only_its_drawn_credential_fields() {
     let _ = wallet.draw(&Facts);
     let rev = wallet.drawn().map_or(0, Drawn::rev);
     recorder.0.borrow_mut().clear();
-    let section = slot_of(&wallet, Act::Press(Press::Core(CorePress::SectionOther)));
+    let section = slot_of(&wallet, Act::Press(Press::Core(CorePress::OtherGroup)));
     assert_eq!(
         wallet.on_input_with(press(rev, section), &Facts, &recorder),
         InputOutcome::Done
@@ -1425,4 +1425,86 @@ fn review2_book_checks_request_the_next_model() {
             Some(true)
         );
     }
+}
+
+fn has_slot(wallet: &Wallet, act: Act) -> bool {
+    wallet
+        .drawn()
+        .and_then(|drawn| drawn.slots_of(act).next())
+        .is_some()
+}
+
+#[test]
+fn a_filtered_contact_keeps_its_original_row() {
+    use yw_engine::cmd::{BookRowAction, Row};
+    use yw_engine::meta::{BookChain, Contact, Meta};
+
+    let mut wallet = book_form_wallet();
+    wallet.book.form.open = false;
+    let mut meta = Meta::default();
+    for i in 0..6 {
+        meta.add_contact(&Contact {
+            chain: BookChain::Evm,
+            address: format!("0x{i:040x}"),
+            label: format!("Contact {i}"),
+            verified: false,
+            added_at_unix_ms: 1,
+        })
+        .unwrap();
+    }
+    wallet.meta = Some(meta);
+    let row = |index| Act::Press(Press::Book(BookPress::Row(Row(index), BookRowAction::Edit)));
+    let _ = wallet.draw(&Facts);
+    assert!(has_slot(&wallet, row(0)));
+    assert!(has_slot(&wallet, row(4)));
+    assert!(!has_slot(&wallet, row(5)));
+    assert!(has_slot(
+        &wallet,
+        Act::Press(Press::Core(CorePress::BookMore))
+    ));
+    let search = slot_of(&wallet, Act::Field(EditField::BookSearch));
+    rendered(&mut wallet, 1, None);
+    assert_eq!(
+        wallet.on_input(edit(1, search, "CONTACT 5"), &Facts),
+        InputOutcome::Done
+    );
+    assert!(take_all(&mut wallet).contains(&Effect::Render));
+    let _ = wallet.draw(&Facts);
+    assert!(has_slot(&wallet, row(5)));
+    assert!(!has_slot(&wallet, row(0)));
+    assert!(!has_slot(
+        &wallet,
+        Act::Press(Press::Core(CorePress::BookMore))
+    ));
+}
+
+#[test]
+fn manual_rpc_does_not_offer_provider_actions() {
+    let mut wallet = network_wallet();
+    wallet.settings.rpc_template = RpcTemplate::Manual;
+    let _ = wallet.draw(&Facts);
+    assert!(!has_slot(&wallet, Act::Cred(CredField::QnName)));
+    assert!(!has_slot(&wallet, Act::Cred(CredField::AlchemyKey)));
+    assert!(!has_slot(
+        &wallet,
+        Act::Press(Press::Core(CorePress::TemplateSave))
+    ));
+    assert!(has_slot(
+        &wallet,
+        Act::Press(Press::Core(CorePress::Template(RpcTemplate::QuickNode)))
+    ));
+}
+
+#[test]
+fn new_pairing_expands_the_project_form() {
+    let mut wallet = network_wallet();
+    wallet.screen = Screen::Sites;
+    let _ = wallet.draw(&Facts);
+    let field = Act::Field(EditField::WcProject);
+    assert!(!has_slot(&wallet, field));
+    let slot = slot_of(&wallet, Act::Press(Press::Core(CorePress::PairingToggle)));
+    assert_eq!(wallet.on_input(press(1, slot), &Facts), InputOutcome::Done);
+    assert!(take_all(&mut wallet).contains(&Effect::Render));
+    let _ = wallet.draw(&Facts);
+    assert!(has_slot(&wallet, field));
 }

@@ -708,6 +708,16 @@ impl Wallet {
     /// them.
     pub(crate) fn on_book_edit(&mut self, field: EditField, text: &str) -> bool {
         match field {
+            // Both directory searches use the form's typed value, with
+            // the first page of matches shown after each change.
+            EditField::BookSearch | EditField::SiteSearch => {
+                if field == EditField::BookSearch {
+                    self.panels.contacts = false;
+                } else if let Some(browser) = self.browser.as_mut() {
+                    browser.site_rows.page = 0;
+                }
+                self.refresh();
+            }
             EditField::BookAddress => {
                 let text = text.to_owned();
                 // A look-alike note and its acknowledgement belong to the address they were

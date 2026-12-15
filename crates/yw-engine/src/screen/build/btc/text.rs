@@ -3,6 +3,12 @@
 //! Korean literals in `screens_btc.rs` before, with the same Korean bytes.
 
 yw_core::texts! {
+    CANCEL_RESULT = "대기 거래 취소 요청 결과" / "Pending transaction cancellation result";
+    CANCEL_RACE = "원래 거래가 먼저 처리되면 취소되지 않습니다." / "If the original transaction is processed first, it will not be cancelled.";
+
+    NETWORK_SETTINGS = "Bitcoin 네트워크 설정" / "Bitcoin network settings";
+    COINS(1) = "사용 가능한 코인 관리 (UTXO {0}개)" / "Manage available coins ({0} UTXOs)";
+
     /// The received history's unconfirmed deposits under the balance (`{0}` amount; shared with
     /// the Zcash card).
     PENDING_LINE(1) = "미확정 입금 {0} (0 확인 — 바뀌거나 취소될 수 있습니다, 아직 쓸 수 없음)"
@@ -65,7 +71,7 @@ yw_core::texts! {
     /// The account card (2026-11-15: `내 Bitcoin 계정`, the shared card; the subtitle
     /// `Bitcoin 계정` and the badges `가져온 키`, `EVM 계정 {0} 키` before, now the sources of
     /// `screen::build::accounts`).
-    MY_ACCOUNTS = "내 Bitcoin 계정" / "My Bitcoin accounts";
+    MY_ACCOUNTS = "계정 관리" / "Manage accounts";
     RENAME = "이름 바꾸기" / "Rename";
     HIDE = "숨기기" / "Hide";
     ADD_ACCOUNT = "계정 추가" / "Add account";
@@ -108,7 +114,7 @@ yw_core::texts! {
         / "{0} UTXOs are not listed (display limit {1}).";
 
     /// The activity card (`{1}` of the row lines is ` → …` or empty).
-    ACTIVITY_TITLE = "보낸 거래" / "Sent transactions";
+    ACTIVITY_TITLE(1) = "보낸 거래 · {0}" / "Sent transactions · {0}";
     NO_ACTIVITY = "아직 보낸 거래가 없습니다." / "No sent transactions yet.";
     TO_BOOK(1) = "→ 주소록: {0}" / "→ Address book: {0}";
     TO_OWN(1) = "→ 내 계정: {0}" / "→ My account: {0}";
@@ -118,7 +124,7 @@ yw_core::texts! {
     CANCEL_EXTERNAL = "다른 곳에서 보낸 대기 거래 취소" / "Cancel pending transaction sent elsewhere";
     CANCEL_HELP = "입력을 모두 확인한 뒤 수수료를 빼고 이 계정으로 돌려보냅니다. 취소는 보장되지 않습니다." / "After verifying every input, return the coins to this account minus the fee. Cancellation is not guaranteed.";
     NEXT_EXTERNAL = "다음 대기 거래" / "Next pending transaction";
-    BUMP_FEE = "수수료 올리기" / "Bump fee";
+    BUMP_FEE = "수수료 올리기" / "Raise fee";
     REBROADCAST = "같은 바이트 다시 전송" / "Resend the same bytes";
     ABANDON = "포기" / "Abandon";
     ESPLORA_SEND = "Esplora로 전송" / "Send via Esplora";
@@ -193,7 +199,7 @@ yw_core::texts! {
     REVIEW = "검토" / "Review";
 
     /// The fee-bump form.
-    BUMP_TITLE(1) = "수수료 올리기 — {0}" / "Bump fee — {0}";
+    BUMP_TITLE(1) = "수수료 올리기 — {0}" / "Raise fee — {0}";
     REPLACED_TX = "교체 대상 거래" / "Transaction to replace";
     STATUS(1) = "상태: {0}" / "Status: {0}";
     CURRENT_FEE(2) = "현재 수수료 {0} · {1}" / "Current fee {0} · {1}";
@@ -213,7 +219,7 @@ yw_core::texts! {
         / "Signed and written to the journal. The hash below is the value this wallet computed.";
     FINISHED_SEE_ACTIVITY = "종결 (활동 참고)" / "Finished (see activity)";
     RESULT_STATUS(2) = "상태: {0} ({1})" / "Status: {0} ({1})";
-    COPY_HASH = "해시 복사" / "Copy hash";
+    COPY_HASH = "거래 ID 복사" / "Copy transaction ID";
     NOT_SENT_KEPT = "전송하지 않았습니다. 입력은 보내기 화면에 남아 있으니 수수료를 바꿔 다시 검토하세요."
         / "Not sent. Your input is still on the send screen: change the fee and review again.";
     TO_SEND_SCREEN = "보내기 화면으로" / "Back to send";
@@ -238,11 +244,9 @@ yw_core::texts! {
     GO_NETWORK = "네트워크(RPC) 설정으로" / "Network (RPC) settings";
     INDEXER_CARD = "주소 조회 서버(인덱서)" / "Address lookup server (indexer)";
     INDEXER = "인덱서" / "Indexer";
-    INDEXER_HELP = "Esplora: 무료·키 없음(기본 mempool.space). bb-rpc: Core URL의 bb_* (QuickNode BTC Blockbook 유료 애드온). bb-rest: Core URL의 /api/v2/ (알케미 UTXO API)."
-        / "Esplora: free, no key (default mempool.space). bb-rpc: bb_* on the Core URL (QuickNode BTC Blockbook paid add-on). bb-rest: /api/v2/ on the Core URL (Alchemy UTXO API).";
+    INDEXER_HELP = "Esplora는 무료이며 키가 필요 없습니다(기본 mempool.space). Blockbook RPC는 QuickNode BTC의 유료 Blockbook 추가 기능이고 Blockbook REST는 알케미 UTXO API입니다. 두 방식 모두 Core 주소를 사용합니다." / "Esplora is free and needs no key (default mempool.space). Blockbook RPC uses the paid QuickNode BTC Blockbook add-on. Blockbook REST uses the Alchemy UTXO API. Both use the Core URL.";
     SAVE = "저장" / "Save";
     DEFAULT = "기본값으로" / "Default";
     TEST = "테스트" / "Test";
-    ESPLORA_TEST_HELP = "`테스트`는 입력 칸의 값(비어 있으면 저장된 값)으로 GET /block-height/0을 한 번 보냅니다. 주소를 보내지 않으므로 잠긴 상태에서도 됩니다. `저장`은 테스트를 요구하지 않으며 쓰기 전에 연결 검사가 다시 확인합니다."
-        / "`Test` sends one GET /block-height/0 with the value in the field (the saved value if empty). It sends no address, so it also works while locked. `Save` does not require a test; the connection check verifies again before use.";
+    ESPLORA_TEST_HELP = "‘테스트’로 입력한 주소(빈칸이면 저장된 값)의 네트워크를 확인하세요. 지갑 주소를 보내지 않아 잠긴 상태에서도 됩니다. 테스트 없이 저장해도 사용 전에 연결을 다시 확인합니다." / "Select Test to check the network at the entered URL or the saved URL if blank. No wallet address is sent, so this works while locked. You can save without testing. The connection is checked again before use.";
 }

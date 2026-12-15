@@ -11,9 +11,9 @@ yw_core::texts! {
     TITLE_CONFIRM_PASSWORD = "비밀번호 확인" / "Confirm password";
     TITLE_CHANGE_PASSWORD = "비밀번호 변경" / "Change password";
     TITLE_MNEMONIC = "복구 단어 입력" / "Enter recovery words";
-    TITLE_PASSPHRASE = "passphrase 입력" / "Enter passphrase";
+    TITLE_PASSPHRASE = "BIP39 추가 암호(passphrase) 입력" / "Enter passphrase";
     TITLE_PRIVATE_KEY = "개인키 가져오기" / "Import private key";
-    TITLE_SHOW_MNEMONIC = "복구 단어 (니모닉)" / "Recovery words (mnemonic)";
+    TITLE_SHOW_MNEMONIC = "복구 단어" / "Recovery words";
     TITLE_SHOW_KEY = "개인키 보기" / "View private key";
     TITLE_BACKUP = "백업 확인" / "Backup check";
     TITLE_ADMIN_PIN = "YubiKey 관리자 PIN" / "YubiKey admin PIN";
@@ -38,7 +38,7 @@ yw_core::texts! {
     LABEL_NEW_PASSWORD = "새 비밀번호" / "New password";
     LABEL_NEW_PASSWORD_AGAIN = "새 비밀번호 확인" / "Confirm new password";
     LABEL_WORDS = "복구 단어" / "Recovery words";
-    LABEL_PASSPHRASE_AGAIN = "passphrase 확인" / "Confirm passphrase";
+    LABEL_PASSPHRASE_AGAIN = "BIP39 추가 암호 확인" / "Confirm passphrase";
     LABEL_EVM_KEY = "개인키 (16진수 64자리)" / "Private key (64 hex digits)";
     LABEL_SOL_KEY = "Solana 개인키 (base58 keypair 또는 JSON 배열)"
         / "Solana private key (base58 keypair or JSON array)";
@@ -56,17 +56,16 @@ yw_core::texts! {
     LABEL_WORD(1) = "{0}번째 단어" / "Word {0}";
 
     // Intro lines.
-    PASSWORD_RULE = "비밀번호는 영문·숫자·기호(ASCII) 12–128자입니다. 단어 4개 이상을 이은 긴 문장을 권장합니다. 잊으면 복구 단어(니모닉)로만 복구할 수 있습니다."
-        / "The password is 12–128 letters, digits and symbols (ASCII). A long phrase of four or more words is recommended. If you forget it, you can recover only with the recovery words (mnemonic).";
+    PASSWORD_RULE = "비밀번호는 영문·숫자·기호(ASCII) 12–128자입니다. 단어 4개 이상을 이은 긴 문장을 권장합니다. 비밀번호는 찾아드릴 수 없습니다. 복구 단어로 만든 계정은 복구 단어가, 가져온 계정은 해당 개인키의 별도 백업이 필요합니다. YubiKey 계정은 카드를 다시 연결하세요." / "Use 12–128 ASCII characters. A long phrase of four or more words is recommended. We cannot recover your password. Restore accounts with their recovery words, imported accounts with their own private key backups, and YubiKey accounts by reconnecting the card.";
     CHANGE_PASSWORD_NOTE = "비밀번호를 바꾸면 암호화 키도 새로 만들어, 바꾼 뒤의 내용은 예전 사본으로 열 수 없습니다. 바꾸기 전에 만든 지갑 파일 사본(백업한 vault.ywv 등)은 예전 비밀번호로 계속 열리고 그때의 내용이 드러납니다(예전 비밀번호가 약했다면 나중에 오프라인으로 풀릴 수 있습니다)."
         / "Changing the password also makes a new encryption key, so what is stored after the change cannot be opened with older copies. Copies of the wallet file made before the change (such as a backed-up vault.ywv) still open with the old password and reveal what they held then (if the old password was weak, it may be cracked offline later).";
     UNLOCK_INTRO = "지갑을 열려면 비밀번호를 입력하세요." / "Enter your password to open the wallet.";
     CONFIRM_INTRO = "계속하려면 비밀번호를 다시 입력하세요." / "Enter your password again to continue.";
-    MNEMONIC_INTRO = "다른 지갑에서 쓰던 영어 복구 단어(BIP39 니모닉) 12·15·18·21·24개를 순서대로 입력하세요. 공백 또는 Tab으로 다음 칸으로 넘어갑니다. 목록에 없는 단어는 빨간색으로 표시합니다."
-        / "Enter the 12, 15, 18, 21 or 24 English recovery words (BIP39 mnemonic) you used in another wallet, in order. Space or Tab moves to the next box. Words that are not in the list are shown in red.";
-    PASSPHRASE_CONFIRM_INTRO = "이전 지갑에서 쓰던 BIP39 passphrase를 두 번 입력하세요. ASCII만 지원합니다."
+    MNEMONIC_INTRO = "다른 지갑에서 쓰던 영어 복구 단어(BIP39) 12·15·18·21·24개를 순서대로 입력하세요. 공백 또는 Tab으로 다음 칸으로 넘어갑니다. 목록에 없는 단어는 빨간색으로 표시합니다."
+        / "Enter the 12, 15, 18, 21 or 24 English recovery words (BIP39) you used in another wallet, in order. Space or Tab moves to the next box. Words that are not in the list are shown in red.";
+    PASSPHRASE_CONFIRM_INTRO = "이전 지갑에서 쓰던 BIP39 추가 암호(passphrase)를 두 번 입력하세요. ASCII만 지원합니다."
         / "Enter the BIP39 passphrase you used in your previous wallet twice. Only ASCII is supported.";
-    PASSPHRASE_INTRO = "이 지갑의 BIP39 passphrase를 입력하세요." / "Enter this wallet's BIP39 passphrase.";
+    PASSPHRASE_INTRO = "이 지갑의 BIP39 추가 암호(passphrase)를 입력하세요." / "Enter this wallet's BIP39 passphrase.";
     EVM_KEY_INPUT = "가져올 EVM 개인키(16진수 64자리, 0x 선택)를 입력하세요."
         / "Enter the EVM private key to import (64 hex digits, 0x optional).";
     /// W07 help of a Solana key (spec/04 §2.18).
@@ -160,9 +159,8 @@ yw_core::texts! {
     ERR_NEW_SAME(1) = "새 {0}이(가) 현재 값과 같습니다." / "The new {0} is the same as the current value.";
 
     // Form content.
-    PASSPHRASE_CHECKBOX = "BIP39 passphrase 사용" / "Use a BIP39 passphrase";
-    PASSPHRASE_NOTE = "이전 지갑에서 BIP39 passphrase(25번째 단어)를 썼을 때만 켜세요. ASCII만 지원합니다."
-        / "Turn this on only if you used a BIP39 passphrase (25th word) in your previous wallet. Only ASCII is supported.";
+    PASSPHRASE_CHECKBOX = "BIP39 추가 암호(passphrase) 사용" / "Use a BIP39 passphrase";
+    PASSPHRASE_NOTE = "BIP39 추가 암호(passphrase)는 이전 지갑에서 사용한 경우에만 입력하세요. 지갑 비밀번호와 다릅니다. ASCII만 지원합니다." / "Enter a BIP39 passphrase only if your previous wallet used one. It differs from your wallet password. Only ASCII is supported.";
     UNLISTED_WORD(1) = "{0}번째 칸의 단어가 BIP39 단어 목록에 없습니다. 오타인지, 종이의 철자를 다시 보세요."
         / "Word {0} is not in the BIP39 word list. Check for a typo, and check the spelling on your paper again.";
     /// W08 countdown: minutes, seconds (two digits).
@@ -176,7 +174,7 @@ yw_core::texts! {
         / "The window is inactive, so its content is hidden. Click the window to show it again.";
     FIRST_ADDRESS = "첫 주소 (계정 1) — 함께 적어 두면 복구할 때 맞는지 확인할 수 있습니다"
         / "First address (account 1) — write it down too, so you can check it when you recover";
-    PASSPHRASE_REVEAL_NOTE = "이 지갑은 passphrase를 사용합니다. passphrase는 저장되지 않으므로 따로 보관해야 합니다."
+    PASSPHRASE_REVEAL_NOTE = "이 지갑은 BIP39 추가 암호(passphrase)를 사용합니다. 추가 암호는 저장되지 않으므로 따로 보관해야 합니다."
         / "This wallet uses a passphrase. The passphrase is not stored, so you must keep it separately.";
     /// W05 counter: words, characters, limit.
     WORDS_TYPED(3) = "{0}단어 입력 · {1}/{2}" / "{0} words entered · {1}/{2}";
@@ -208,7 +206,7 @@ yw_core::texts! {
         / "The clipboard was emptied after pasting. If your keyboard app keeps its own clipboard history, delete that entry too.";
     /// T-PASTE-EDGE-SPACE on Android (spec/04 §4.7-3; Windows: yw-app `PASTE_EDGE_SPACE`, the
     /// same words).
-    PASTE_EDGE_SPACE = "앞/뒤 공백이 포함되어 있습니다. 공백도 그대로 비밀번호·passphrase의 일부가 됩니다."
+    PASTE_EDGE_SPACE = "앞/뒤 공백이 포함되어 있습니다. 공백도 그대로 비밀번호·추가 암호의 일부가 됩니다."
         / "It starts or ends with a space. Spaces become part of the password or passphrase as they are.";
     /// An Android paste found no text on the clipboard (spec/15 §9.4; 2026-12-04 A5-6).
     PASTE_EMPTY = "클립보드에 붙여넣을 글자가 없습니다." / "The clipboard holds no text to paste.";

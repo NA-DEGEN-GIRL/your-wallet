@@ -135,7 +135,7 @@ pub(crate) fn is_picker_button(id: u16) -> bool {
 }
 
 /// The 58 plain edits and their control ids (S3 B5).
-const FIELDS: [(EditField, u16); 58] = {
+const FIELDS: [(EditField, u16); 60] = {
     use crate::ui::{
         screens_book as book, screens_btc as btc, screens_evm as evm, screens_explorer as explorer,
         screens_hypercore as hc, screens_llm as llm, screens_mnemonics as mn,
@@ -143,6 +143,8 @@ const FIELDS: [(EditField, u16); 58] = {
         screens_yubikey as yk, screens_zec as zec,
     };
     [
+        (EditField::BookSearch, screens::ids::BOOK_SEARCH),
+        (EditField::SiteSearch, screens::ids::SITE_SEARCH),
         (EditField::CoreRename, screens::ids::RENAME_EDIT),
         (EditField::CoreAutoLock, screens::ids::AUTOLOCK_EDIT),
         (EditField::BookAddress, book::ids::ADDR_EDIT),
@@ -1833,7 +1835,7 @@ mod tests {
             assert!(!seen.contains(&id), "{id} twice");
             seen.push(id);
         }
-        assert_eq!(seen.len(), 65);
+        assert_eq!(seen.len(), 67);
         // No other id is an edit field.
         for id in every_id() {
             assert_eq!(

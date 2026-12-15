@@ -254,7 +254,7 @@ impl Screen<'_> {
     /// The selected account's name (meta `btc_account_view`, default `Bitcoin N`; 2026-11-15:
     /// its type and number `네이티브 세그윗 계정 0` before), `Bitcoin 계정` before BTC has one.
     /// Its node and type are the line under it (`active_detail`).
-    fn btc_active_label(&self, ctx: &BtcCtx<'_>) -> String {
+    pub(super) fn btc_active_label(&self, ctx: &BtcCtx<'_>) -> String {
         ctx.btc_meta().map_or_else(
             || text::ACCOUNT_FALLBACK.get(ctx.lang).to_owned(),
             |meta| self.btc_label_of(meta),
@@ -325,12 +325,7 @@ impl Screen<'_> {
         };
         text::STATUS_LINE.fill(
             lang,
-            [
-                &crate::btc::network_id(net).to_string(),
-                &rpc,
-                indexer,
-                checked.get(lang),
-            ],
+            [net.display_name_in(lang), &rpc, indexer, checked.get(lang)],
         )
     }
 
@@ -391,7 +386,7 @@ impl Screen<'_> {
     /// `{type} 계정 {n} · {badge} · {type (prefix)} · {balance}`; the selected account's whole
     /// address, type and balance are the card above (`btc_selected_card`).
     #[expect(clippy::too_many_lines, reason = "one block per part of the card")]
-    fn btc_account_items(&self, ctx: &BtcCtx<'_>, items: &mut Vec<Item>) {
+    fn btc_account_items(&self, ctx: &BtcCtx<'_>, hero: usize, items: &mut Vec<Item>) {
         use crate::screen::build::accounts::{AccountCard, AccountItem, SelectedLine};
         let net = ctx.net();
         let lang = ctx.lang;
@@ -487,6 +482,7 @@ impl Screen<'_> {
         }
         self.push_account_card(
             items,
+            hero,
             AccountCard {
                 title: text::MY_ACCOUNTS.get(lang).to_owned(),
                 picker: LinksPress::PickerBtc.into(),
@@ -621,7 +617,6 @@ impl Screen<'_> {
 
     fn btc_balance_items(&self, ctx: &BtcCtx<'_>, items: &mut Vec<Item>) {
         let lang = ctx.lang;
-        items.push(Item::Subtitle(self.btc_active_label(ctx)));
         items.push(Item::Help(active_detail(ctx)));
         // U7, as on the EVM and Solana tabs: the account's phrase waits for its backup quiz;
         // a YubiKey on its factory PINs likewise (spec/10 §9.3).
@@ -693,14 +688,28 @@ impl Screen<'_> {
 
     fn btc_utxo_items(&self, ctx: &BtcCtx<'_>, items: &mut Vec<Item>) {
         let lang = ctx.lang;
+        let utxos = self.btc.utxos(ctx);
+        items.push(Item::Row(vec![Ctl::picker(
+            crate::cmd::CorePress::UtxosToggle,
+            &text::COINS.fill(lang, [&utxos.len().to_string()]),
+            self.panels.utxos,
+        )]));
         items.push(Item::Subtitle(text::UTXO_TITLE.get(lang).to_owned()));
         items.push(Item::Help(text::UTXO_HELP.get(lang).to_owned()));
-        let utxos = self.btc.utxos(ctx);
         if utxos.is_empty() {
             items.push(Item::Help(text::NO_UTXOS.get(lang).to_owned()));
         }
         let can_freeze = self.btc_unlocked() && ctx.mismatch().is_none();
         for (row, utxo) in utxos.iter().take(usize::from(rows::BTC_UTXOS)).enumerate() {
+            // A fold must not conceal a warning or change a freeze button's row.
+            if !self.panels.utxos
+                && utxo.frozen.is_none()
+                && !utxo.in_flight
+                && !utxo.hint_mismatch
+                && !utxo.indexer_only
+            {
+                continue;
+            }
             let mut line = format!(
                 "{} · {}",
                 BtcUi::amount_text(utxo.value),
@@ -753,7 +762,9 @@ impl Screen<'_> {
         let lang = ctx.lang;
         items.push(Item::Badged(
             Badge::bitcoin(ctx.net()),
-            Box::new(Item::Subtitle(text::ACTIVITY_TITLE.get(lang).to_owned())),
+            Box::new(Item::Subtitle(
+                text::ACTIVITY_TITLE.fill(lang, [&self.btc_active_label(ctx)]),
+            )),
         ));
         let mut prompt_drawn = false;
         let rows = self.btc.activity_rows(ctx);
@@ -769,7 +780,16 @@ impl Screen<'_> {
         } else {
             Vec::new()
         };
-        for (index, row) in rows.iter().enumerate() {
+        let mut history = super::evm::History::default();
+        let mut indexed: Vec<_> = rows.iter().enumerate().collect();
+        indexed.sort_by_key(|(_, row)| !row.pending);
+        for (index, row) in indexed {
+            if !history.shows(
+                row.pending || row.note.is_some() || row.can_esplora,
+                self.activity_all,
+            ) {
+                continue;
+            }
             let act = |action| BtcPress::Activity(Row(u16::try_from(index).unwrap_or(0)), action);
             // The status at the end of the first line (2026-11-12: a line of its own before).
             items.push(Item::Text(format!(
@@ -911,6 +931,7 @@ impl Screen<'_> {
             }
             items.push(Item::Gap(4));
         }
+        history.finish(lang, self.activity_all, items);
     }
 
     /// The tab while Bitcoin is off (`설정 → Bitcoin`; a key-only wallet without a Bitcoin key
@@ -964,6 +985,10 @@ impl Screen<'_> {
             net.banner_in(lang).to_owned(),
             network_tone(net),
         ));
+        items.push(Item::Row(vec![Ctl::link(
+            BtcPress::SectionBtc,
+            text::NETWORK_SETTINGS.get(lang),
+        )]));
         let gate = ctx.gate();
         if let Err(reason) = gate {
             Self::btc_gate_items(lang, reason, items);
@@ -1016,18 +1041,14 @@ impl Screen<'_> {
         if ctx.btc_meta().is_none() && !ctx.has_mnemonic {
             // No Bitcoin key yet: the account list and wallet keys, no balance or activity.
             if show_accounts {
-                self.btc_account_items(&ctx, items);
+                self.btc_account_items(&ctx, items.len(), items);
             }
             return;
         }
         // Same order as the EVM and Solana tabs (spec/04 §2.6): the selected account's balance
         // with `보내기`·`받기` first, then the account list.
+        let hero = items.len() + 1;
         self.btc_selected_card(&ctx, usable, items);
-        // The account card: a mnemonic wallet once BIP84 account 0 exists, a key-only wallet
-        // always (its imported keys are its accounts).
-        if show_accounts {
-            self.btc_account_items(&ctx, items);
-        }
         items.push(Item::CardStart(None));
         self.btc_utxo_items(&ctx, items);
         items.push(Item::CardEnd);
@@ -1035,6 +1056,11 @@ impl Screen<'_> {
         self.btc_activity_items(&ctx, items);
         self.received_items(crate::received::RecvChain::Btc, items);
         items.push(Item::CardEnd);
+        if show_accounts {
+            self.btc_account_items(&ctx, hero, items);
+        } else {
+            items.insert(hero, Item::Subtitle(self.btc_active_label(&ctx)));
+        }
     }
 
     /// The selected account card, in one layout with the other tabs (2026-11-11): name, path
@@ -1256,6 +1282,8 @@ impl Screen<'_> {
     /// S11 for Bitcoin (spec/08 §7–§8, spec/04 §2.7).
     #[expect(clippy::too_many_lines, reason = "the Bitcoin S11 fields in order")]
     pub fn btc_send_screen(&self, items: &mut Vec<Item>) {
+        use super::core::text as reason;
+        use crate::wallet::app_sol::ReviewBlocker as Block;
         let ctx = self.btc_ctx();
         let net = ctx.net();
         let lang = ctx.lang;
@@ -1425,12 +1453,33 @@ impl Screen<'_> {
         let blocker = self.btc_review_blocker();
         items.push(Item::Row(vec![
             Ctl::primary(BtcPress::SendReview, text::REVIEW.get(lang)).enabled(blocker.is_none()),
-            Ctl::button(BtcPress::SendCancel, text::CANCEL.get(lang)),
+            Ctl::button(
+                BtcPress::SendCancel,
+                super::core::text::CLEAR_EXIT.get(lang),
+            ),
         ]));
         // What `검토` waits for, or that it sends nothing yet (2026-11-12).
-        items.push(Item::Help(
-            crate::wallet::app_sol::ReviewBlocker::line(self.settings.language, blocker).to_owned(),
-        ));
+        // 2026-12-16: expand broad reasons only for display. The existing
+        // blocker above remains the sole decision for the review button.
+        let send_block = self.btc.send_block(&ctx);
+        let line = match blocker {
+            Some(Block::Held) if self.mn_send_blocked(self.btc_backup_gate()) => {
+                reason::BACKUP_REQUIRED.get(lang)
+            }
+            Some(Block::Held) if self.btc_selected_card_gate().is_some() => {
+                reason::CARD_REQUIRED.get(lang)
+            }
+            Some(Block::Held) => send_block
+                .as_deref()
+                .unwrap_or(reason::JOURNAL_REQUIRED.get(lang)),
+            Some(Block::InputError) if form.recipient_error.is_some() => {
+                reason::ADDRESS_ERROR.get(lang)
+            }
+            Some(Block::InputError) if form.fee.error.is_some() => reason::FEE_ERROR.get(lang),
+            Some(Block::InputError) => reason::AMOUNT_ERROR.get(lang),
+            _ => Block::line(lang, blocker),
+        };
+        items.push(Item::Help(line.to_owned()));
     }
 
     /// Whether the send form's `검토` is enabled: the controller's checks, an account whose
@@ -1546,11 +1595,73 @@ impl Screen<'_> {
             items.push(Item::Muted(text::BUMP_HELP.get(lang).to_owned()));
         }
         self.btc_fee_items(&form.fee, true, items);
+        if !self.btc_can_review_bump() {
+            let reason = if let Err(gate) = ctx.gate() {
+                gate.text(lang)
+            } else if ctx.journal_damaged() {
+                text::JOURNAL_DAMAGED.get(lang).to_owned()
+            } else if self.btc.slot || form.preparing.is_some() {
+                crate::wallet::app_sol::text::BLOCK_IN_FLIGHT
+                    .get(lang)
+                    .to_owned()
+            } else if form.fee.error.is_some()
+                || (form.fee.choice == BtcFeeChoice::Manual && form.fee.manual.is_none())
+            {
+                super::core::text::FEE_ERROR.get(lang).to_owned()
+            } else {
+                texts::NOT_BUMPABLE.get(lang).to_owned()
+            };
+            items.push(Item::Help(reason));
+        }
         items.push(Item::Row(vec![
             Ctl::primary(BtcPress::BumpReview, text::REVIEW.get(lang))
                 .enabled(self.btc_can_review_bump()),
             Ctl::button(BtcPress::BumpCancel, text::CANCEL.get(lang)),
         ]));
+    }
+
+    fn btc_result_band(
+        &self,
+        items: &mut Vec<Item>,
+        ctx: &BtcCtx<'_>,
+        record: Option<&yw_core::journal::btc::BtcRecord>,
+    ) {
+        use super::core::text as result;
+        use yw_core::journal::btc::{BTC_FINAL_CONFIRMATIONS, BtcTxState};
+        let lang = ctx.lang;
+        let Some(rec) = record else {
+            items.push(Item::Banner(
+                result::CHECK_STATUS.get(lang).to_owned(),
+                Tone::Warn,
+            ));
+            return;
+        };
+        let (message, tone) = match rec.state {
+            BtcTxState::Signed | BtcTxState::Broadcasting => (result::SIGNED_CHECKING, Tone::Info),
+            BtcTxState::Confirmed
+                if rec.confirmations(self.btc_tip(ctx)) >= BTC_FINAL_CONFIRMATIONS =>
+            {
+                (result::CONFIRMED_TX, Tone::Success)
+            }
+            BtcTxState::Submitted | BtcTxState::InMempool | BtcTxState::Confirmed => {
+                (result::SENT_WAITING, Tone::Info)
+            }
+            BtcTxState::Rejected
+            | BtcTxState::Replaced
+            | BtcTxState::Conflicted
+            | BtcTxState::Abandoned => {
+                items.push(Item::Banner(
+                    record_status(lang, rec, self.btc_tip(ctx)),
+                    Tone::Warn,
+                ));
+                return;
+            }
+            BtcTxState::BroadcastUnknown => (result::CHECK_STATUS, Tone::Warn),
+        };
+        items.push(Item::Banner(message.get(lang).to_owned(), tone));
+        if self.btc.result_cancel {
+            items.push(Item::Help(text::CANCEL_RACE.get(lang).to_owned()));
+        }
     }
 
     /// The S11 result for Bitcoin: the local txid, status and the post-sign flow.
@@ -1563,7 +1674,9 @@ impl Screen<'_> {
             .as_ref()
             .is_some_and(|record| record.replaces.is_some());
         items.push(Item::Title(
-            if bump {
+            if self.btc.result_cancel {
+                text::CANCEL_RESULT
+            } else if bump {
                 text::RESULT_BUMP
             } else {
                 text::RESULT_SEND
@@ -1580,10 +1693,8 @@ impl Screen<'_> {
             )]));
             return;
         };
-        items.push(Item::Banner(
-            text::SIGNED_BANNER.get(lang).to_owned(),
-            Tone::Success,
-        ));
+        self.btc_result_band(items, &ctx, record.as_ref());
+        items.push(Item::Help(text::SIGNED_BANNER.get(lang).to_owned()));
         items.push(Item::Mono(txid.to_display_hex()));
         let status = record.as_ref().map_or_else(
             || text::FINISHED_SEE_ACTIVITY.get(lang).to_owned(),
@@ -1784,7 +1895,7 @@ impl Screen<'_> {
                 text::RPC_NONE.fill(lang, [ErrorCode::Key005.code()])
             };
             items.push(Item::Help(
-                text::RPC_LINE.fill(lang, [&network.to_string(), &state]),
+                text::RPC_LINE.fill(lang, [known.display_name_in(lang), &state]),
             ));
         }
         items.push(Item::Row(vec![Ctl::button(
@@ -1807,13 +1918,13 @@ impl Screen<'_> {
                 ),
                 Ctl::radio(
                     BtcPress::IdxBbRpc,
-                    "Blockbook JSON-RPC (bb-rpc)",
+                    "Blockbook JSON-RPC",
                     indexer == BtcIndexer::BbRpc,
                     false,
                 ),
                 Ctl::radio(
                     BtcPress::IdxBbRest,
-                    "Blockbook REST (bb-rest)",
+                    "Blockbook REST",
                     indexer == BtcIndexer::BbRest,
                     false,
                 ),

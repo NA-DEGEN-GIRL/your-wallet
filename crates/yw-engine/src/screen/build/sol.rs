@@ -66,13 +66,11 @@ pub mod text {
         NETWORK = "네트워크" / "Network";
         JOURNAL_DAMAGED = "거래 저널의 Solana 기록이 손상되어 Solana 보내기를 멈췄습니다. (E-VLT-006)"
             / "The Solana records of the transaction journal are damaged, so Solana sending is stopped. (E-VLT-006)";
-        RPC_NONE = "RPC 주소 없음 (E-KEY-005)" / "No RPC address (E-KEY-005)";
+        RPC_NONE = "설정된 RPC 주소가 없습니다. 아래에서 ‘RPC 설정하기’를 누르세요. (E-KEY-005)" / "No RPC URL set. Select Set up RPC below. (E-KEY-005)";
         RPC_CONNECTED = "연결됨 (genesis 확인)" / "Connected (genesis verified)";
         RPC_UNCHECKED = "확인 전" / "Not checked yet";
-        LAMPORTS_FINALIZED(1) = "{0} lamports · RPC finalized 기준(참고)"
-            / "{0} lamports · RPC finalized (reference)";
-        LAMPORTS_FINALIZED_READ(2) = "{0} lamports · RPC finalized 기준(참고) · {1}"
-            / "{0} lamports · RPC finalized (reference) · {1}";
+        LAMPORTS_FINALIZED = "확정 잔액" / "Finalized balance";
+        LAMPORTS_FINALIZED_READ(1) = "확정 잔액 · {0}" / "Finalized balance · {0}";
         BALANCE_DASH = "잔액 —" / "Balance —";
         TOKEN_UNCHECKED(1) = "{0} 확인할 수 없음" / "{0} cannot be checked";
         TOKENS(1) = "토큰: {0}" / "Tokens: {0}";
@@ -80,7 +78,7 @@ pub mod text {
         RECEIVE = "받기" / "Receive";
         RPC_SETUP = "RPC 설정하기" / "Set up RPC";
         REFRESH = "새로고침" / "Refresh";
-        MY_ACCOUNTS = "내 Solana 계정" / "My Solana accounts";
+        MY_ACCOUNTS = "계정 관리" / "Manage accounts";
         CREATING = "Solana 계정을 만드는 중…" / "Creating a Solana account…";
         NO_ACCOUNTS = "Solana 계정이 없습니다." / "There is no Solana account.";
         SAVE = "저장" / "Save";
@@ -93,7 +91,7 @@ pub mod text {
         SCAN = "다른 경로 스캔" / "Scan other paths";
         SCAN_HINT = "안 보이는 계정은 '다른 경로 스캔'으로 찾습니다."
             / "Find accounts that are not shown with 'Scan other paths'.";
-        SENT_TXS = "보낸 거래" / "Sent transactions";
+        SENT_TXS = "보낸 거래 · 이 네트워크의 모든 계정" / "Sent transactions · all accounts on this network";
         TO_RAW(1) = "받는 주소 {0}" / "Recipient {0}";
         NO_SENT = "아직 보낸 거래가 없습니다." / "No sent transactions yet.";
         TO_LINE = "받는 주소" / "Recipient";
@@ -160,11 +158,11 @@ pub mod text {
 
         // ----- result, resend ------------------------------------------------------------------
         RESULT_TITLE = "보내기 결과" / "Send result";
-        RESULT_SENT = "서명하고 저널에 기록한 뒤 전송했습니다." / "Signed, recorded in the journal, then sent.";
+
         RESULT_ENDED = "종결 (활동 참고)" / "Ended (see activity)";
         STATUS = "상태" / "Status";
         SIGNATURE = "서명(거래 ID)" / "Signature (transaction ID)";
-        COPY_HASH = "해시 복사" / "Copy hash";
+        COPY_HASH = "거래 서명 복사" / "Copy transaction signature";
         BACK_MAIN = "메인으로" / "Back to main";
         SCAN_BACK = "스캔 결과로" / "Back to scan results";
         SEND_AGAIN = "다시 보내기" / "Send again";
@@ -370,7 +368,10 @@ impl Screen<'_> {
                 text::RPC_UNCHECKED
             }
             .get(lang);
-            items.push(Item::Help(format!("RPC ({network}): {rpc}")));
+            items.push(Item::Help(format!(
+                "RPC ({}): {rpc}",
+                cluster.display_name_in(lang)
+            )));
         }
         items.push(Item::CardEnd);
         let unlocked = matches!(self.mode, AppMode::Unlocked { .. });
@@ -379,9 +380,9 @@ impl Screen<'_> {
             self.no_accounts_card(yw_core::keyimport::ImportChain::Sol, items);
             return;
         }
-        if let Some((id, label, address)) = &selected {
+        let hero = items.len() + usize::from(selected.is_some());
+        if let Some((id, _, address)) = &selected {
             items.push(Item::CardStart(None));
-            items.push(Item::Subtitle(self.sol_title(*id, label)));
             items.push(Item::Help(id.path_text_in(lang)));
             self.mn_signing_banner(
                 self.mn_backup_gate(
@@ -416,9 +417,9 @@ impl Screen<'_> {
                         self.sol.balance_at.get(&cluster).copied(),
                     );
                     items.push(Item::Help(if read.is_empty() {
-                        text::LAMPORTS_FINALIZED.fill(lang, [&format_raw(lamports)])
+                        text::LAMPORTS_FINALIZED.get(lang).to_owned()
                     } else {
-                        text::LAMPORTS_FINALIZED_READ.fill(lang, [&format_raw(lamports), &read])
+                        text::LAMPORTS_FINALIZED_READ.fill(lang, [&read])
                     }));
                 }
                 (None, _) if no_endpoint => {
@@ -494,8 +495,127 @@ impl Screen<'_> {
                 );
             }
             items.push(Item::Row(row));
+            if !unlocked {
+                items.push(Item::Help(
+                    crate::wallet::app_sol::text::BLOCK_LOCKED
+                        .get(lang)
+                        .to_owned(),
+                ));
+            }
             items.push(Item::CardEnd);
         }
+        if let Some((_, _, address)) = self.sol_selected() {
+            self.sol_token_card(items, &address, unlocked && !no_endpoint);
+        }
+        items.push(Item::CardStart(None));
+        items.push(Item::Badged(
+            Badge::solana(cluster),
+            Box::new(Item::Subtitle(text::SENT_TXS.get(lang).to_owned())),
+        ));
+        let mut history = super::evm::History::default();
+        let mut prompt_drawn = false;
+        let counterparties = self.sol_activity_counterparties();
+        // 2026-12-15: apply the current preference without changing a saved title.
+        let hidden_tag = crate::wallet::app_evm::text::HIDDEN_TOKEN_TAG.get(lang);
+        let mut indexed: Vec<_> = self
+            .sol_records()
+            .into_iter()
+            .filter(|record| record.cluster == cluster)
+            .enumerate()
+            .collect();
+        let mut shown = indexed.len();
+        indexed.sort_by_key(|(_, record)| {
+            (
+                record.state.is_terminal(),
+                core::cmp::Reverse(record.signed_at_ms),
+            )
+        });
+        for (index, record) in indexed {
+            if !history.shows(!record.state.is_terminal(), self.activity_all) {
+                continue;
+            }
+            let core = record.core();
+            // A dApp send (journal version 3) has no transfer of its own: its signer and the
+            // site (spec/07 §20.9).
+            let (from, mut title) = match (core, record.dapp.as_ref()) {
+                (Some(core), _) => (
+                    self.sol_label(&core.from.to_base58()),
+                    yw_core::sol::display::transfer_title_in(lang, record.cluster, &core),
+                ),
+                (None, Some(dapp)) => (
+                    self.sol_label(&SolAddress::from_bytes(dapp.public).to_base58()),
+                    crate::wallet::app_sol_dapp::dapp_record_title(lang, &record),
+                ),
+                (None, None) => (String::new(), String::new()),
+            };
+            if let Some(transfer) = core
+                && let SolAsset::Spl(entry) = transfer.asset
+                && self.sol_token_hidden(entry)
+            {
+                title.push_str(hidden_tag);
+            }
+            // The status at the end of the first line (2026-11-12: a line of its own before).
+            items.push(Item::Text(format!(
+                "{} · {} · {} · {}",
+                local_time(&self.facts(), record.signed_at_ms),
+                from,
+                title,
+                self.sol_record_status(&record)
+            )));
+            if let Some(core) = core {
+                self.sol_recipient_items(index, &core.to, &counterparties, items);
+            }
+            let tx_id = record.tx_id();
+            self.sol_activity_actions(index, &tx_id, &counterparties, &mut prompt_drawn, items);
+        }
+        if let Some(meta) = self.meta.as_ref() {
+            for entry in meta.activity_of(cluster.network_id()) {
+                if shown >= crate::wallet::app_sol::SOL_MAX_ACTIVITY_ROWS {
+                    break;
+                }
+                if !history.shows(false, self.activity_all) {
+                    shown = shown.saturating_add(1);
+                    continue;
+                }
+                let tag = if meta
+                    .token_view
+                    .is_hidden(cluster.network_id(), &entry.asset)
+                {
+                    hidden_tag
+                } else {
+                    ""
+                };
+                items.push(Item::Text(format!(
+                    "{} · {} · {}{tag} · {}",
+                    local_time(&self.facts(), entry.time_unix_ms),
+                    self.sol_label(&entry.account),
+                    entry.title,
+                    status_word(lang, &entry.status)
+                )));
+                match SolAddress::parse(&entry.counterparty) {
+                    Ok(address) => {
+                        self.sol_recipient_items(shown, &address, &counterparties, items);
+                    }
+                    Err(_) => {
+                        items.push(Item::Help(text::TO_RAW.fill(lang, [&entry.counterparty])));
+                    }
+                }
+                self.sol_activity_actions(
+                    shown,
+                    &entry.tx_id,
+                    &counterparties,
+                    &mut prompt_drawn,
+                    items,
+                );
+                shown = shown.saturating_add(1);
+            }
+        }
+        if shown == 0 {
+            items.push(Item::Help(text::NO_SENT.get(lang).to_owned()));
+        }
+        history.finish(lang, self.activity_all, items);
+        self.received_items(crate::received::RecvChain::Sol, items);
+        items.push(Item::CardEnd);
         // The shared account card (2026-11-15, `screen::build::accounts`, as EVM's): items
         // `label · source`, the selected account's actions under the drop-down (2026-11-12: its
         // path, balance and address are the hero card's and are not said again here).
@@ -588,6 +708,7 @@ impl Screen<'_> {
         }
         self.push_account_card(
             items,
+            hero,
             AccountCard {
                 title: text::MY_ACCOUNTS.get(lang).to_owned(),
                 picker: LinksPress::PickerSol.into(),
@@ -611,101 +732,6 @@ impl Screen<'_> {
             },
         );
         self.wallet_keys_card(yw_core::keyimport::ImportChain::Sol, false, items);
-        if let Some((_, _, address)) = self.sol_selected() {
-            self.sol_token_card(items, &address, unlocked && !no_endpoint);
-        }
-        items.push(Item::CardStart(None));
-        items.push(Item::Badged(
-            Badge::solana(cluster),
-            Box::new(Item::Subtitle(text::SENT_TXS.get(lang).to_owned())),
-        ));
-        let mut shown = 0_usize;
-        let mut prompt_drawn = false;
-        let counterparties = self.sol_activity_counterparties();
-        // 2026-12-15: apply the current preference without changing a saved title.
-        let hidden_tag = crate::wallet::app_evm::text::HIDDEN_TOKEN_TAG.get(lang);
-        for record in self.sol_records() {
-            if record.cluster != cluster {
-                continue;
-            }
-            let core = record.core();
-            // A dApp send (journal version 3) has no transfer of its own: its signer and the
-            // site (spec/07 §20.9).
-            let (from, mut title) = match (core, record.dapp.as_ref()) {
-                (Some(core), _) => (
-                    self.sol_label(&core.from.to_base58()),
-                    yw_core::sol::display::transfer_title_in(lang, record.cluster, &core),
-                ),
-                (None, Some(dapp)) => (
-                    self.sol_label(&SolAddress::from_bytes(dapp.public).to_base58()),
-                    crate::wallet::app_sol_dapp::dapp_record_title(lang, &record),
-                ),
-                (None, None) => (String::new(), String::new()),
-            };
-            if let Some(transfer) = core
-                && let SolAsset::Spl(entry) = transfer.asset
-                && self.sol_token_hidden(entry)
-            {
-                title.push_str(hidden_tag);
-            }
-            // The status at the end of the first line (2026-11-12: a line of its own before).
-            items.push(Item::Text(format!(
-                "{} · {} · {} · {}",
-                local_time(&self.facts(), record.signed_at_ms),
-                from,
-                title,
-                self.sol_record_status(&record)
-            )));
-            if let Some(core) = core {
-                self.sol_recipient_items(shown, &core.to, &counterparties, items);
-            }
-            let tx_id = record.tx_id();
-            self.sol_activity_actions(shown, &tx_id, &counterparties, &mut prompt_drawn, items);
-            shown = shown.saturating_add(1);
-        }
-        if let Some(meta) = self.meta.as_ref() {
-            for entry in meta.activity_of(cluster.network_id()) {
-                if shown >= crate::wallet::app_sol::SOL_MAX_ACTIVITY_ROWS {
-                    break;
-                }
-                let tag = if meta
-                    .token_view
-                    .is_hidden(cluster.network_id(), &entry.asset)
-                {
-                    hidden_tag
-                } else {
-                    ""
-                };
-                items.push(Item::Text(format!(
-                    "{} · {} · {}{tag} · {}",
-                    local_time(&self.facts(), entry.time_unix_ms),
-                    self.sol_label(&entry.account),
-                    entry.title,
-                    status_word(lang, &entry.status)
-                )));
-                match SolAddress::parse(&entry.counterparty) {
-                    Ok(address) => {
-                        self.sol_recipient_items(shown, &address, &counterparties, items);
-                    }
-                    Err(_) => {
-                        items.push(Item::Help(text::TO_RAW.fill(lang, [&entry.counterparty])));
-                    }
-                }
-                self.sol_activity_actions(
-                    shown,
-                    &entry.tx_id,
-                    &counterparties,
-                    &mut prompt_drawn,
-                    items,
-                );
-                shown = shown.saturating_add(1);
-            }
-        }
-        if shown == 0 {
-            items.push(Item::Help(text::NO_SENT.get(lang).to_owned()));
-        }
-        self.received_items(crate::received::RecvChain::Sol, items);
-        items.push(Item::CardEnd);
     }
 
     /// The recipient lines of activity row `row` (2026-11-10, like EVM's U11): "받는 주소" with,
@@ -777,6 +803,8 @@ impl Screen<'_> {
             .partition(|(_, entry)| self.sol_token_hidden(entry));
         if shown.is_empty() {
             items.push(Item::Help(text::NO_VISIBLE_TOKENS.get(lang).to_owned()));
+        } else if !can_send {
+            items.push(self.token_send_help());
         }
         // The EVM token card's list rows (2026-11-11): symbol and balance on one line, then
         // the pinned mint whole (a click copies it) with `보내기`·`숨기기` at the right end.
@@ -795,7 +823,13 @@ impl Screen<'_> {
                 value,
                 dim: false,
             });
-            if !matches!(holding, Some(TokenHolding::Active(_))) {
+            if matches!(holding, Some(TokenHolding::Frozen(_))) {
+                items.push(Item::Help(text::FROZEN.fill(lang, [entry.symbol])));
+            } else if matches!(holding, Some(TokenHolding::Active(0))) {
+                items.push(Item::Help(
+                    super::core::text::TOKEN_ZERO.get(lang).to_owned(),
+                ));
+            } else if !matches!(holding, Some(TokenHolding::Active(_))) {
                 items.push(Item::Help(note));
             }
             let send = SolPress::TokenSend(Row(u16::try_from(index).unwrap_or(0)));
@@ -880,6 +914,8 @@ impl Screen<'_> {
     /// The SOL/SPL send form.
     #[expect(clippy::too_many_lines, reason = "the send-form fields in order")]
     pub fn sol_send_screen(&self, items: &mut Vec<Item>) {
+        use super::core::text as reason;
+        use crate::wallet::app_sol::ReviewBlocker as Block;
         let lang = self.settings.language;
         let cluster = self.sol_cluster();
         items.push(crate::screen::build::core::back_main(lang));
@@ -1038,12 +1074,87 @@ impl Screen<'_> {
         let blocker = self.sol_review_blocker();
         items.push(Item::Row(vec![
             Ctl::primary(SolPress::SendReview, text::REVIEW.get(lang)).enabled(blocker.is_none()),
-            Ctl::button(SolPress::SendCancel, text::CANCEL.get(lang)),
+            Ctl::button(
+                SolPress::SendCancel,
+                super::core::text::CLEAR_EXIT.get(lang),
+            ),
         ]));
         // What `검토` waits for, or that it sends nothing yet (2026-11-12).
-        items.push(Item::Help(
-            crate::wallet::app_sol::ReviewBlocker::line(lang, blocker).to_owned(),
+        // 2026-12-16: expand broad reasons only for display. The existing
+        // blocker above remains the sole decision for the review button.
+
+        let line = match blocker {
+            Some(Block::Held) if self.mn_send_blocked(self.sol_backup_gate(source)) => {
+                reason::BACKUP_REQUIRED.get(lang)
+            }
+            Some(Block::Held) if self.sol_card_gate(source).is_some() => {
+                reason::CARD_REQUIRED.get(lang)
+            }
+            Some(Block::Held) => reason::JOURNAL_REQUIRED.get(lang),
+            Some(Block::InputError) if form.recipient_error.is_some() => {
+                reason::ADDRESS_ERROR.get(lang)
+            }
+            Some(Block::InputError) if !self.sol_move_target_ok() => {
+                crate::wallet::app_sol::text::MOVE_TARGET.get(lang)
+            }
+            Some(Block::InputError) => reason::AMOUNT_ERROR.get(lang),
+            _ => Block::line(lang, blocker),
+        };
+        items.push(Item::Help(line.to_owned()));
+    }
+
+    // Keep the selected quantity and the mint's pinned facts visible
+    // independently of the disclosure that holds the asset choices.
+    fn sol_asset_picker(&self, items: &mut Vec<Item>, from: &SolAddress, asset: SolAsset) {
+        let lang = self.settings.language;
+        let (selection, token_note) = match asset {
+            SolAsset::Sol => (
+                self.sol_balance(from).map_or_else(
+                    || text::SOL_HOLDING_UNREAD.get(lang).to_owned(),
+                    |lamports| text::SOL_HOLDING.fill(lang, [&Wallet::sol_text(lamports)]),
+                ),
+                None,
+            ),
+            SolAsset::Spl(entry) => {
+                let (value, note) =
+                    token_holding_text(lang, entry, self.sol_token_holding(from, entry));
+                (
+                    text::SPL_HOLDING.fill(lang, [entry.symbol, &value]),
+                    Some((entry, note)),
+                )
+            }
+        };
+        items.push(Item::LabeledRow(
+            text::ASSET.get(lang).to_owned(),
+            vec![Ctl::picker(
+                CorePress::AssetPicker,
+                &selection,
+                self.panels.assets,
+            )],
         ));
+        if self.panels.assets {
+            let radios: Vec<Ctl> = self
+                .sol_assets()
+                .into_iter()
+                .take(usize::from(rows::SOL_SEND_ASSETS))
+                .enumerate()
+                .map(|(index, choice)| {
+                    Ctl::radio(
+                        SolPress::SendAsset(Row(u16::try_from(index).unwrap_or(0))),
+                        choice.symbol(),
+                        choice == asset,
+                        index == 0,
+                    )
+                })
+                .collect();
+            items.push(Item::Row(radios));
+        }
+        // The mint and its pinned facts remain visible with the picker folded.
+        if let Some((entry, note)) = token_note {
+            items.push(Item::Help(note));
+            items.push(Item::Help(text::MINT_PINNED.get(lang).to_owned()));
+            items.push(Item::Mono(grouped(&entry.mint)));
+        }
     }
 
     /// The "보낼 자산과 금액" card: asset radios (SOL and the cluster's allowlisted tokens), the
@@ -1053,39 +1164,7 @@ impl Screen<'_> {
         let form = &self.sol.send;
         let asset = form.asset();
         items.push(Item::CardStart(Some(text::ASSET_CARD.get(lang).to_owned())));
-        let radios: Vec<Ctl> = self
-            .sol_assets()
-            .into_iter()
-            .take(usize::from(rows::SOL_SEND_ASSETS))
-            .enumerate()
-            .map(|(index, choice)| {
-                Ctl::radio(
-                    SolPress::SendAsset(Row(u16::try_from(index).unwrap_or(0))),
-                    choice.symbol(),
-                    choice == asset,
-                    index == 0,
-                )
-            })
-            .collect();
-        items.push(Item::LabeledRow(text::ASSET.get(lang).to_owned(), radios));
-        // The SOL holding next to the amount like a token's (2026-11-12; only in the sender
-        // card before).
-        if asset == SolAsset::Sol {
-            items.push(Item::Help(self.sol_balance(from).map_or_else(
-                || text::SOL_HOLDING_UNREAD.get(lang).to_owned(),
-                |lamports| text::SOL_HOLDING.fill(lang, [&Wallet::sol_text(lamports)]),
-            )));
-        }
-        if let SolAsset::Spl(entry) = asset {
-            let (value, note) =
-                token_holding_text(lang, entry, self.sol_token_holding(from, entry));
-            items.push(Item::Help(
-                text::SPL_HOLDING.fill(lang, [entry.symbol, &value]),
-            ));
-            items.push(Item::Help(note));
-            items.push(Item::Help(text::MINT_PINNED.get(lang).to_owned()));
-            items.push(Item::Mono(grouped(&entry.mint)));
-        }
+        self.sol_asset_picker(items, from, asset);
         let mut amount_row = vec![
             Ctl::edit(EditField::SolSendAmount, &form.amount_text, 260, false, 32)
                 .enabled(!form.send_max),
@@ -1168,19 +1247,41 @@ impl Screen<'_> {
         let lang = self.settings.language;
         items.push(Item::Title(text::RESULT_TITLE.get(lang).to_owned()));
         if let Some((cluster, signature)) = self.sol.sent {
-            items.push(Item::Banner(
-                text::RESULT_SENT.get(lang).to_owned(),
-                Tone::Success,
-            ));
-            items.push(Item::CardStart(None));
-            let status = self
-                .sol_records()
+            use super::core::text as result;
+            use yw_core::journal::sol::SolTxState;
+            let records = self.sol_records();
+            let record = records
                 .iter()
-                .find(|record| record.signature() == signature)
-                .map_or_else(
-                    || text::RESULT_ENDED.get(lang).to_owned(),
-                    |record| self.sol_record_status(record),
-                );
+                .find(|rec| rec.cluster == cluster && rec.signature() == signature);
+            let status = record.map_or_else(
+                || text::RESULT_ENDED.get(lang).to_owned(),
+                |rec| self.sol_record_status(rec),
+            );
+            // 2026-12-16: maybe_sent includes a transport timeout. Only a processed
+            // status proves network visibility before the terminal journal update.
+            let track = self.sol.tracking.get(&signature);
+            let (message, tone) = match record.map(|rec| rec.state) {
+                Some(SolTxState::Landed) => (result::CONFIRMED_TX, Tone::Success),
+                Some(SolTxState::FailedOnChain) => (result::EXECUTION_FAILED, Tone::Danger),
+                Some(SolTxState::Pending)
+                    if track.is_some_and(|t| {
+                        t.state.anomaly
+                            || t.state.preflight_err.is_some()
+                            || t.halt.is_some()
+                            || t.save_failed
+                            || t.error.is_some()
+                    }) =>
+                {
+                    (result::CHECK_STATUS, Tone::Warn)
+                }
+                Some(SolTxState::Pending) if track.is_some_and(|t| t.state.processing) => {
+                    (result::SENT_WAITING, Tone::Info)
+                }
+                Some(SolTxState::Pending) => (result::SIGNED_CHECKING, Tone::Info),
+                _ => (result::CHECK_STATUS, Tone::Warn),
+            };
+            items.push(Item::Banner(message.get(lang).to_owned(), tone));
+            items.push(Item::CardStart(None));
             items.push(Item::Badged(
                 Badge::solana(cluster),
                 Box::new(Item::Field(
@@ -1389,7 +1490,7 @@ impl Screen<'_> {
             ScanStage::Notice => {
                 items.push(Item::Text(text::SCAN_NOTICE.get(lang).to_owned()));
                 items.push(Item::Banner(
-                    text::SCAN_PRIVACY.fill(lang, [self.sol_cluster().network_id()]),
+                    text::SCAN_PRIVACY.fill(lang, [self.sol_cluster().display_name_in(lang)]),
                     Tone::Warn,
                 ));
                 items.push(Item::Row(vec![

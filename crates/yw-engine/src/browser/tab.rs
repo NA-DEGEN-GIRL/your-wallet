@@ -26,7 +26,7 @@ pub mod text {
         /// Forward in the tab's history.
         FORWARD = "앞으로" / "Forward";
         /// Reload the page.
-        RELOAD = "새로 고침" / "Reload";
+        RELOAD = "새로고침" / "Reload";
         /// The tab list button: open tabs of the most.
         TABS(2) = "탭 {0}/{1}" / "Tabs {0}/{1}";
         /// Brings the wallet to the front without closing the current tab.
@@ -104,8 +104,7 @@ pub mod text {
         /// address to the wallet, which keeps it in its locked data.
         BOOKMARK = "북마크" / "Bookmark";
         /// The note after it was sent (the wallet's screen says whether it was added).
-        BOOKMARK_SENT = "지갑으로 보냈습니다. 넣었는지는 지갑 화면에 나옵니다."
-            / "Sent to the wallet. The wallet's screen says whether it was added.";
+        BOOKMARK_SENT = "저장 요청을 보냈습니다. 지갑에서 결과를 확인하세요." / "Save request sent. Check the result in the wallet.";
         /// The note when the tab has no https address to bookmark.
         BOOKMARK_NONE = "https 주소의 페이지만 북마크에 넣을 수 있습니다."
             / "Only a page with an https address can be bookmarked.";

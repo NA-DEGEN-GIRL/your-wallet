@@ -23,7 +23,7 @@ pub mod text {
         NO_PHRASES = "이 지갑에는 아직 복구 단어가 없습니다(개인키·YubiKey로 시작한 지갑). 복구 단어를 더하면 그 계정이 계정 목록에 생깁니다."
             / "This wallet has no recovery phrase yet (it was started from a private key or a YubiKey). When you add one, its accounts appear in the account list.";
         WORDS(1) = "{0}단어" / "{0} words";
-        PASSPHRASE_USED = "passphrase 사용" / "passphrase used";
+        PASSPHRASE_USED = "BIP39 추가 암호(passphrase) 사용" / "passphrase used";
         ACCOUNTS(4) = "계정: EVM {0} · Solana {1} · Bitcoin {2} · Zcash {3}"
             / "Accounts: EVM {0} · Solana {1} · Bitcoin {2} · Zcash {3}";
         PRIMARY = "처음 만든(가져온) 복구 단어 · 지울 수 없음"
@@ -51,7 +51,7 @@ pub mod text {
         DELETE_THIS = "이 복구 단어 지우기" / "Delete this recovery phrase";
         ZEC_ACCOUNT(1) = "Zcash 계정 ({0})" / "Zcash account ({0})";
         PREVIEW_TITLE = "가져올 복구 단어" / "Recovery phrase to import";
-        PREVIEW_HELP = "이 복구 단어의 첫 계정(m/44'/60'/0'/0/0) 주소입니다. 다른 지갑에서 보던 주소와 같은지 확인하세요. 다르면 단어나 passphrase가 틀렸습니다."
+        PREVIEW_HELP = "이 복구 단어의 첫 계정(m/44'/60'/0'/0/0) 주소입니다. 다른 지갑에서 보던 주소와 같은지 확인하세요. 다르면 단어나 BIP39 추가 암호(passphrase)가 틀렸습니다."
             / "This is the address of this recovery phrase's first account (m/44'/60'/0'/0/0). Check that it matches the address you saw in your other wallet. If it differs, the words or the passphrase are wrong.";
         YK_SAME(1) = "이 복구 단어는 이 지갑에 등록된 YubiKey {0}의 키를 만든 단어입니다. 가져오면 그 단어가 이 PC의 vault에 저장됩니다."
             / "These words made the keys of YubiKey {0} enrolled in this wallet. Importing them stores the words in this PC's vault.";

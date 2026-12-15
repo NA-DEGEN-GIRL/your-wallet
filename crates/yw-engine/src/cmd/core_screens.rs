@@ -111,7 +111,7 @@ pub enum CorePress {
     OpenSettings,
     /// `← 메인으로`.
     BackMain,
-    /// The send forms' `다른 계정으로 바꾸기 (메인)` (the action of `BackMain`).
+    /// Return to the main account picker.
     SwitchAccount,
     /// A `네트워크(RPC) 설정으로` button inside a settings section.
     GoNetwork,
@@ -123,6 +123,49 @@ pub enum CorePress {
     SettingsRestore,
     /// `고급 설정 보기 ▸` / `고급 설정 숨기기 ▾`.
     AdvancedToggle,
+    /// Keys toggle.
+    KeysToggle,
+    /// Utxos toggle.
+    UtxosToggle,
+    /// Zec settings.
+    ZecSettings,
+    /// Explorer toggle.
+    ExplorerToggle,
+    /// Pairing toggle.
+    PairingToggle,
+    /// Bookmarks toggle.
+    BookmarksToggle,
+    /// Fee details.
+    FeeDetails,
+    /// Asset picker.
+    AssetPicker,
+    /// Book more.
+    BookMore,
+    /// Device help.
+    DeviceHelp,
+    /// Book all.
+    BookAll,
+    /// Book favorites.
+    BookFavorites,
+    /// Book evm.
+    BookEvm,
+    /// Book sol.
+    BookSol,
+    /// Book btc.
+    BookBtc,
+    /// Zec send jump.
+    ZecSendJump,
+    /// Zec receive jump.
+    ZecReceiveJump,
+    /// Tokens jump.
+    TokensJump,
+    /// Security group.
+    SecurityGroup,
+    /// Networks group.
+    NetworksGroup,
+    /// Other group.
+    OtherGroup,
+
     /// `계정 추가`.
     AddAccount,
     /// `개인키 가져오기`.

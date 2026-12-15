@@ -58,8 +58,7 @@ pub mod text {
             / "The word count must be 12, 15, 18, 21 or 24.";
         INP004 = "{n}번째 단어가 BIP39 영어 단어 목록에 없습니다."
             / "Word {n} is not in the BIP39 English word list.";
-        INP005 = "니모닉이 올바르지 않습니다. 단어 철자와 순서를 확인하세요."
-            / "The recovery words are not valid. Check the spelling and order of the words.";
+        INP005 = "복구 단어가 올바르지 않습니다. 철자와 순서를 확인하세요." / "Invalid recovery words. Check the spelling and order.";
         INP006 = "개인키는 16진수 64자리여야 합니다."
             / "A private key must be 64 hexadecimal characters.";
         INP007 = "사용할 수 없는 개인키입니다."
@@ -72,7 +71,7 @@ pub mod text {
             / "Names must be 1–32 characters, without leading or trailing spaces, control characters or invisible characters.";
         INP018 = "붙여넣은 내용에 허용되지 않는 문자가 있거나 너무 깁니다."
             / "The pasted text contains characters that are not allowed, or is too long.";
-        INP019 = "passphrase는 영문·숫자·기호(ASCII) 1–256자여야 합니다."
+        INP019 = "BIP39 추가 암호(passphrase)는 영문·숫자·기호(ASCII) 1–256자여야 합니다."
             / "The passphrase must be 1–256 letters, digits or symbols (ASCII).";
         INP020 = "Solana 개인키는 base58 64바이트 keypair(Phantom·Solflare 내보내기) 또는 숫자 64개의 JSON 배열(solana-keygen 파일)이어야 합니다."
             / "A Solana private key must be a base58 64-byte keypair (Phantom or Solflare export) or a JSON array of 64 numbers (solana-keygen file).";
@@ -96,18 +95,18 @@ pub mod text {
             / "The saved RPC addresses and API keys cannot be read. This is expected if the data folder came from another PC or Windows user (only the user who saved this file can open it). Enter them again in Settings → Network (RPC).";
         KEY002 = "공급자 템플릿 입력 형식이 올바르지 않습니다. QuickNode는 대시보드의 엔드포인트 주소 https://<이름>.<체인>.quiknode.pro/<토큰>/ 에서 첫 '.' 앞의 <이름>과 '.quiknode.pro/' 바로 뒤의 <토큰>을 넣고, 알케미는 대시보드의 API Key를 넣으세요."
             / "The provider template input is not in the right format. For QuickNode, take the dashboard endpoint address https://<name>.<chain>.quiknode.pro/<token>/ and enter the <name> before the first '.' and the <token> right after '.quiknode.pro/'; for Alchemy, enter the dashboard API Key.";
-        KEY003 = "RPC URL은 https:// 로 시작하는 올바른 주소여야 합니다."
+        KEY003 = "RPC 주소는 https:// 로 시작하는 올바른 주소여야 합니다."
             / "The RPC URL must be a valid address that starts with https://.";
         KEY004 = "선택한 RPC 공급자의 자격 정보가 저장되어 있지 않습니다. 설정 → 네트워크(RPC) → “RPC 공급자”에서 먼저 저장하세요."
             / "No credentials are saved for the selected RPC provider. Save them first in Settings → Network (RPC) → “RPC provider”.";
         KEY005 = "RPC 주소가 없습니다. 설정 → 네트워크(RPC) → “네트워크별 RPC 주소”에서 입력하거나 “저장하고 RPC 주소 만들기”로 만드세요."
-            / "There is no RPC address. Enter one in Settings → Network (RPC) → “RPC address per network” or create it with “Save and create RPC addresses”.";
+            / "There is no RPC address. Enter one in Settings → Network (RPC) → “RPC addresses by network” or create it with “Save and create RPC addresses”.";
         RPC001 = "네트워크에 연결할 수 없습니다. 인터넷 연결을 확인하고, 계속되면 설정 → 네트워크(RPC)에서 이 네트워크의 테스트를 눌러 보세요."
             / "Cannot connect to the network. Check your internet connection; if it continues, press Test for this network in Settings → Network (RPC).";
-        RPC002 = "RPC 응답 시간이 초과되었습니다. 잠시 후 다시 시도하고, 계속되면 설정 → 네트워크(RPC)에서 테스트하거나 다른 RPC URL로 바꾸세요."
+        RPC002 = "RPC 응답 시간이 초과되었습니다. 잠시 후 다시 시도하고, 계속되면 설정 → 네트워크(RPC)에서 테스트하거나 다른 RPC 주소로 바꾸세요."
             / "The RPC response timed out. Try again in a moment; if it continues, test it in Settings → Network (RPC) or switch to another RPC URL.";
-        RPC003 = "RPC 엔드포인트가 인증을 거부했습니다. 설정 → 네트워크(RPC)에서 이 네트워크의 URL(토큰)을 확인하세요. QuickNode 멀티체인이면 대시보드에서 이 체인이 그 엔드포인트에 켜져 있어야 합니다."
-            / "The RPC endpoint refused authentication. Check this network's URL (token) in Settings → Network (RPC). For a QuickNode multichain endpoint, this chain must be enabled on it in the dashboard.";
+        RPC003 = "RPC 서버가 인증을 거부했습니다. 설정 → 네트워크(RPC)에서 이 네트워크의 URL(토큰)을 확인하세요. QuickNode 멀티체인이면 대시보드에서 이 체인이 그 엔드포인트에 켜져 있어야 합니다."
+            / "The RPC server refused authentication. Check this network's URL (token) in Settings → Network (RPC). For a QuickNode multichain endpoint, this chain must be enabled on it in the dashboard.";
         RPC004 = "요청 한도를 넘었습니다. 잠시 후 다시 시도하세요. 계속되면 공급자 대시보드에서 요금제의 초당 요청 한도와 크레딧 사용량을 확인하세요."
             / "The request limit was exceeded. Try again in a moment. If it continues, check your plan's requests-per-second limit and credit usage in the provider dashboard.";
         RPC005 = "RPC 응답 형식이 올바르지 않습니다. 설정 → 네트워크(RPC)에서 테스트해 이 네트워크용 URL(경로 포함)이 맞는지 확인하세요."
@@ -118,10 +117,9 @@ pub mod text {
             / "The RPC refused the request. Run Test in Settings → Network (RPC). For a QuickNode multichain endpoint, check in the dashboard that this chain is enabled on it and that your plan supports this request.";
         RPC008 = "보안 연결(TLS)을 맺지 못했습니다. PC의 날짜·시간이 맞는지, 보안 프로그램·프록시가 HTTPS 연결을 가로채지 않는지 확인하세요."
             / "A secure connection (TLS) could not be made. Check that the PC's date and time are correct and that no security program or proxy intercepts HTTPS connections.";
-        RPC009 = "RPC 엔드포인트에 리퍼러·도메인 허용 목록이 걸려 있습니다. 공급자 대시보드에서 해제하세요(토큰 인증·IP 허용 목록은 무방, D13)."
-            / "The RPC endpoint has a referrer or domain allowlist. Remove it in the provider dashboard (token authentication and IP allowlists are fine, D13).";
-        RPC010 = "엔드포인트 테스트 실패: {항목} 불일치 — 다른 네트워크의 URL입니다."
-            / "Endpoint test failed: {item} mismatch — this URL is for a different network.";
+        RPC009 = "RPC 주소에 리퍼러·도메인 허용 목록이 걸려 있습니다. 공급자 대시보드에서 해제하세요(토큰 인증·IP 허용 목록은 무방)." / "The RPC URL has a referrer or domain allowlist. Remove it in the provider dashboard. Token authentication and IP allowlists are fine.";
+        RPC010 = "RPC 주소 테스트 실패: {항목} 불일치 — 다른 네트워크의 주소입니다. 이 네트워크의 RPC 주소를 확인하세요."
+            / "RPC address test failed: {item} mismatch. Check the RPC address for this network. The one entered is for a different network.";
         INP009 = "주소 형식이 올바르지 않습니다."
             / "The address format is not valid.";
         INP010 = "주소의 대소문자 체크섬이 맞지 않습니다. 주소를 다시 확인하세요."
@@ -184,8 +182,7 @@ pub mod text {
             / "You cannot send to the sending account's own address.";
         SOL004 = "승인한 전송을 서명 전에 멈췄습니다(아무것도 서명·전송하지 않음). 다시 검토하세요."
             / "The approved transfer was stopped before signing (nothing was signed or sent). Review it again.";
-        SOL005 = "전송 확인이 오래 걸립니다. 네트워크·RPC 상태를 확인하세요(자동 재서명 없음)."
-            / "Confirming the transfer is taking a long time. Check the network and RPC status (nothing is re-signed automatically).";
+        SOL005 = "전송 확인이 오래 걸립니다. 네트워크와 RPC 상태를 확인한 뒤 거래 내역을 새로고침하세요. 자동으로 다시 서명하지 않습니다." / "Confirmation is taking longer than usual. Check the network and RPC status, then refresh transaction history. The wallet will not sign again automatically.";
         SOL006 = "토큰은 일반 지갑 주소로만 보낼 수 있습니다. 이 주소는 프로그램 소유 주소(PDA)나 토큰 계정이라 받은 토큰을 옮길 수 없습니다."
             / "Tokens can only be sent to a regular wallet address. This address is a program-owned address (PDA) or a token account, so tokens received there cannot be moved.";
         BTC001 = "Bitcoin 인덱서({인덱서})에 연결할 수 없습니다. 잠시 후 다시 시도하거나 설정 → Bitcoin에서 인덱서를 바꾸세요."
@@ -893,7 +890,7 @@ mod tests {
         );
         assert_eq!(
             ErrorCode::Rpc010.render_in(Lang::Ko, "chainId"),
-            "엔드포인트 테스트 실패: chainId 불일치 — 다른 네트워크의 URL입니다. (E-RPC-010)"
+            "RPC 주소 테스트 실패: chainId 불일치 — 다른 네트워크의 주소입니다. 이 네트워크의 RPC 주소를 확인하세요. (E-RPC-010)"
         );
         let unlock = ErrorCode::Vlt001.text_in(Lang::Ko);
         assert!(unlock.starts_with("비밀번호가 올바르지 않거나 vault 파일이 손상되었습니다. "));

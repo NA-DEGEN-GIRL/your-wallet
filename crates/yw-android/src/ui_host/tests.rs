@@ -1529,6 +1529,12 @@ fn the_pairing_inputs_only_prefill_through_the_hand_over() {
             &format!(r#"{{"t":"press","rev":{},"slot":{slot}}}"#, rev(host)),
         )
     };
+    let toggle = slot_of(&host, Press::Core(CorePress::PairingToggle));
+    let revision = rev(&host);
+    let _ = send(
+        &mut host,
+        &format!(r#"{{"t":"press","rev":{revision},"slot":{toggle}}}"#),
+    );
     // The paste: a frame naming an id, the answer through `ioComplete`, then `wc_got`.
     let frames = press(&mut host, WcPress::Paste);
     let ask = frames

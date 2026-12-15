@@ -1,6 +1,32 @@
 //! Fixed texts of the core screens S01–S15 and the main-window shell (spec/04 §2, spec/14).
 
 yw_core::texts! {
+    SECURITY_GROUP = "보안·백업" / "Security & backup";
+    NETWORKS_GROUP = "네트워크·체인" / "Networks & chains";
+    OTHER_GROUP = "연결·기타" / "Connections & more";
+    FINGERPRINT_READY = "계정과 잔액을 보려면 잠금을 해제하세요." / "Unlock to see your accounts and balances.";
+    PASSWORD_UNLOCK = "비밀번호로 잠금 해제" / "Unlock with password";
+    PHONE_SITES = "이 기기에서는 앱 내 브라우저로 사이트를 여세요. WalletConnect를 지원하는 EVM 사이트는 QR이나 링크로도 연결할 수 있습니다." / "Open sites in the in-app browser. You can also connect to EVM sites that support WalletConnect by QR code or link.";
+    OPTIONAL_QN = "선택 사항 · QuickNode 주소 하나로 주요 EVM·Solana·Bitcoin RPC 주소를 설정할 수 있습니다." / "Optional · Use one QuickNode URL to set up RPC URLs for supported EVM networks, Solana and Bitcoin.";
+    RECEIVE_ON(1) = "{0}에서 받기" / "Receive on {0}";
+
+    SIGNED_CHECKING = "서명을 마쳤습니다. 전송 결과를 확인하고 있습니다." / "Signed. Checking the submission result.";
+    SENT_WAITING = "전송했습니다. 네트워크 확인을 기다리고 있습니다." / "Sent. Waiting for network confirmation.";
+    CONFIRMED_TX = "거래가 확정되었습니다." / "Transaction confirmed.";
+    EXECUTION_FAILED = "네트워크에서 거래 실행에 실패했습니다." / "Transaction execution failed on the network.";
+    CHECK_STATUS = "거래 상태를 확인하세요. 다시 보내기 전에 거래 내역을 확인하세요." / "Check the transaction status and history before sending again.";
+    CLEAR_EXIT = "입력 지우고 나가기" / "Clear form and exit";
+    BACKUP_REQUIRED = "복구 단어 백업 확인을 마쳐야 보낼 수 있습니다." / "Verify your recovery words backup before sending.";
+    CARD_REQUIRED = "설정 → YubiKey에서 카드의 PIN 상태를 확인하세요." / "Check the card PIN status in Settings → YubiKey.";
+    JOURNAL_REQUIRED = "거래 기록을 사용할 수 없습니다. 지갑 파일과 복구 안내를 확인하세요." / "The transaction journal is unavailable. Check wallet file and recovery notices.";
+    ADDRESS_ERROR = "받는 주소의 오류를 먼저 고치세요." / "Correct the recipient address first.";
+    AMOUNT_ERROR = "금액의 오류를 먼저 고치세요." / "Correct the amount first.";
+    FEE_ERROR = "수수료 설정과 계산 결과를 확인하세요." / "Check the fee settings and estimate.";
+    TOKEN_RPC = "토큰을 보내려면 RPC 주소를 설정하고 잔액을 새로고침하세요." / "Set the RPC URL and refresh balances to send tokens.";
+    TOKEN_ZERO = "보낼 수 있는 잔액이 없습니다." / "No balance available to send.";
+    TOKEN_REFRESH = "잔액을 새로고침한 뒤 보내세요." / "Refresh the balance before sending.";
+    BLOCKED_NETWORK = "이 네트워크가 차단되어 검토할 수 없습니다. 네트워크와 RPC 주소를 확인하세요." / "This network is blocked. Check the network and RPC URL before review.";
+
     // ----- shared helpers (used by the chain screens too) -----
     /// The `← 메인으로` link.
     BACK_MAIN = "← 메인으로" / "← Back to main";
@@ -50,7 +76,7 @@ yw_core::texts! {
     T_ACTIVITY_RECEIVED = "받은 입금은 이 목록(보낸 거래)에 나오지 않습니다. 아래 '받은 내역도 보기'를 켜면 최근 받은 내역을 따로 보여 줍니다(기본 꺼짐)."
         / "Received deposits do not appear in this list (sent transactions). Turn on 'Also show received' below to see recent deposits separately (off by default).";
     /// T-ALT-PASS (every screen while `Wallet::passphrase_unverified`, spec/04 §2.1).
-    T_ALT_PASS = "passphrase 확인값과 맞지 않는 passphrase로 연 지갑입니다. 오타라면 이 지갑은 원래 지갑이 아닌 다른(빈) 지갑이고, 여기로 받은 자산은 지금 입력한 passphrase와 대소문자·공백까지 정확히 같은 값을 다시 넣어야만 꺼낼 수 있습니다. 그래서 받기와 사이트 연결·서명을 막았습니다. 추가한 계정·계정 이름·주소록·연결 기록도 저장되지 않습니다. 잘못 입력했다면 잠그고 다시 여세요."
+    T_ALT_PASS = "입력한 BIP39 추가 암호(passphrase)가 확인값과 일치하지 않습니다. 오타라면 이 지갑은 원래 지갑이 아닌 다른(빈) 지갑이고, 여기로 받은 자산은 지금 입력한 추가 암호와 대소문자·공백까지 정확히 같은 값을 다시 넣어야만 꺼낼 수 있습니다. 그래서 받기와 사이트 연결·서명을 막았습니다. 추가한 계정·계정 이름·주소록·연결 기록도 저장되지 않습니다. 잘못 입력했다면 잠그고 다시 여세요."
         / "This wallet was opened with a passphrase that does not match the passphrase check. If it was a typo, this is a different (empty) wallet, not your original one, and assets received here can only be taken out by entering exactly this passphrase again, including case and spaces. So receiving, site connections and signing are blocked. Added accounts, account names, address book entries and connection records are not saved either. If you mistyped, lock and open the wallet again.";
     /// T-MAINNET: the main-screen badge of a network with real assets.
     T_MAINNET = "메인넷 — 실제 자산" / "Mainnet — real assets";
@@ -107,8 +133,7 @@ yw_core::texts! {
         / "New user chain: {0} (chainId {1}) — the app never pinned its genesis (evmChains)";
     // ----- backup card (settings → security) -----
     /// The recovery card of a wallet with one phrase.
-    BACKUP_CARD_HELP = "복구 단어(니모닉)는 지갑 전체의 백업입니다. 보기 전에 비밀번호를 다시 묻고, 화면 캡처에서 제외된 창에 보여줍니다."
-        / "The recovery words (mnemonic) are the backup of the whole wallet. Your password is asked again before they are shown, in a window excluded from screen capture.";
+    BACKUP_CARD_HELP = "복구 단어로 만든 계정은 그 단어로 복구합니다. 보기 전에 비밀번호를 다시 묻고 화면 캡처에서 제외된 창에 보여줍니다." / "Recovery words restore accounts created from them. Viewing them requires your password and opens a capture-protected window.";
     /// The backup status subtitle.
     BACKUP_STATUS_TITLE = "백업 현황 — 이 지갑을 다시 열려면" / "Backup status — to open this wallet again";
     /// Under the backup status.
@@ -119,7 +144,7 @@ yw_core::texts! {
     /// Reveal button.
     REVEAL_MNEMONIC = "복구 단어 보기" / "Show recovery words";
     /// Reveal key button.
-    REVEAL_KEY = "개인키 보기" / "Show private key";
+    REVEAL_KEY = "선택한 EVM 계정의 개인키 보기" / "Show private key for selected EVM account";
     /// Link to the recovery-phrase tab.
     MANAGE_MNEMONICS = "복구 단어 관리 ▸" / "Manage recovery words ▸";
     /// Backup status line of a phrase: {0} label, {1} word count, {2} passphrase note, {3} first note, {4} quiz state.
@@ -130,7 +155,7 @@ yw_core::texts! {
     BACKUP_CONFIRMED = "백업 확인됨 ✓" / "backup checked ✓";
     /// Quiz not passed.
     BACKUP_NOT_CONFIRMED = "백업 확인 전 ⚠ — 설정 → 복구 단어에서 '백업 확인'"
-        / "backup not checked ⚠ — Settings → Recovery words → 'Check backup'";
+        / "backup not checked ⚠ — Settings → Recovery → 'Check backup'";
     /// Imported keys line: {0} count.
     BACKUP_STATUS_IMPORTED(1) = "· 가져온 개인키 {0}개 — 복구 단어로 되찾을 수 없고, 각각 원래 개인키가 백업입니다"
         / "· {0} imported private keys — not recoverable from recovery words; each original private key is its backup";
@@ -200,8 +225,8 @@ yw_core::texts! {
     /// S01 `YubiKey` connect.
     FIRST_YK_CONNECT = "YubiKey 연결하기 (복구 단어 없이)" / "Connect a YubiKey (no recovery words)";
     /// S01 import help.
-    FIRST_IMPORT_HELP = "· 복구 단어로 가져오기: 다른 지갑에서 쓰던 영어 복구 단어(니모닉) 12·15·18·21·24개로 그 지갑을 그대로 가져옵니다."
-        / "· Import with recovery words: brings in a wallet you used elsewhere, as it is, from its 12, 15, 18, 21 or 24 English recovery words (mnemonic).";
+    FIRST_IMPORT_HELP = "· 복구 단어로 가져오기: 다른 지갑에서 쓰던 영어 복구 단어 12·15·18·21·24개로 그 지갑을 그대로 가져옵니다."
+        / "· Import with recovery words: brings in a wallet you used elsewhere, as it is, from its 12, 15, 18, 21 or 24 English recovery words.";
     /// S01 key help: {0} the key-start description.
     FIRST_KEY_HELP(1) = "· 개인키로 시작하기: {0}" / "· Start with a private key: {0}";
     /// S01 `YubiKey` connect help.
@@ -248,11 +273,10 @@ yw_core::texts! {
     /// S05 card.
     IMPORT_NEED_TITLE = "준비할 것" / "What you need";
     /// S05 line.
-    IMPORT_NEED_WORDS = "· 다른 지갑에서 쓰던 영어 복구 단어(BIP39 니모닉) 12·15·18·21·24개"
-        / "· The 12, 15, 18, 21 or 24 English recovery words (BIP39 mnemonic) you used in another wallet";
+    IMPORT_NEED_WORDS = "· 다른 지갑에서 쓰던 영어 복구 단어(BIP39) 12·15·18·21·24개"
+        / "· The 12, 15, 18, 21 or 24 English recovery words (BIP39) you used in another wallet";
     /// S05 line.
-    IMPORT_NEED_PASSPHRASE = "· 그 지갑에서 BIP39 passphrase(25번째 단어)를 썼다면 그 passphrase"
-        / "· If that wallet used a BIP39 passphrase (25th word), that passphrase";
+    IMPORT_NEED_PASSPHRASE = "· BIP39 추가 암호(passphrase)는 이전 지갑에서 사용한 경우에만 필요합니다. 지갑 비밀번호와 다릅니다." / "· You need the BIP39 passphrase only if your previous wallet used one. It differs from your wallet password.";
     /// S05 help.
     IMPORT_KEY_HINT = "복구 단어 없이 개인키(EVM·Solana·Bitcoin)만 있다면 첫 화면의 '개인키로 시작하기'를 쓰세요. 이미 지갑이 있다면 메인 화면에서 체인 탭을 고르고 '키·복구 단어'에서 개인키를 가져오세요."
         / "If you only have a private key (EVM, Solana, Bitcoin) and no recovery words, use 'Start with a private key' on the first screen. If you already have a wallet, choose the chain tab on the main screen and import the key under 'Keys and recovery words'.";
@@ -264,7 +288,7 @@ yw_core::texts! {
     /// S06 button.
     IMPORT_WRONG = "다릅니다" / "It differs";
     /// S06 help.
-    IMPORT_ADDRESS_HELP = "다르면 복구 단어의 순서·철자나 passphrase를 확인하세요. '다릅니다'를 누르면 복구 단어를 다시 입력합니다."
+    IMPORT_ADDRESS_HELP = "다르면 복구 단어의 순서·철자나 BIP39 추가 암호(passphrase)를 확인하세요. '다릅니다'를 누르면 복구 단어를 다시 입력합니다."
         / "If it differs, check the order and spelling of the recovery words or the passphrase. 'It differs' lets you enter the recovery words again.";
     // ----- S07 locked -----
     /// S07 title.
@@ -291,16 +315,16 @@ yw_core::texts! {
     RESET_WALLET = "지갑 초기화…" / "Reset wallet…";
     // ----- T-PASS-MISMATCH -----
     /// Title.
-    MISMATCH_TITLE = "passphrase 확인" / "Check the passphrase";
+    MISMATCH_TITLE = "BIP39 추가 암호 확인" / "Check the passphrase";
     /// Banner.
-    MISMATCH_BANNER = "passphrase가 다를 수 있습니다. 다른 passphrase는 다른(빈) 지갑을 엽니다."
+    MISMATCH_BANNER = "BIP39 추가 암호(passphrase)가 다를 수 있습니다. 다른 추가 암호는 다른(빈) 지갑을 엽니다."
         / "The passphrase may be different. A different passphrase opens a different (empty) wallet.";
     /// Checkbox.
-    MISMATCH_CHECK = "다른 passphrase는 다른(빈) 지갑을 엽니다" / "A different passphrase opens a different (empty) wallet";
+    MISMATCH_CHECK = "다른 추가 암호는 다른(빈) 지갑을 엽니다" / "A different passphrase opens a different (empty) wallet";
     /// Button.
     MISMATCH_RETRY = "다시 입력" / "Enter again";
     /// Button.
-    MISMATCH_CONTINUE = "이 passphrase로 계속" / "Continue with this passphrase";
+    MISMATCH_CONTINUE = "이 추가 암호로 계속" / "Continue with this passphrase";
     // ----- S08 done -----
     /// S08 title.
     DONE_TITLE = "준비되었습니다" / "All set";
@@ -317,14 +341,14 @@ yw_core::texts! {
     /// S08 after an import.
     DONE_IMPORTED = "지갑을 가져왔습니다. 이제 지갑을 쓸 수 있습니다." / "The wallet was imported. You can use it now.";
     /// Its backup note.
-    DONE_IMPORTED_BACKUP = "이 지갑의 백업은 방금 입력한 복구 단어(와 passphrase)입니다. 그 종이 백업을 계속 안전하게 보관하세요."
+    DONE_IMPORTED_BACKUP = "이 지갑의 백업은 방금 입력한 복구 단어와 사용한 BIP39 추가 암호(passphrase)입니다. 그 종이 백업을 계속 안전하게 보관하세요."
         / "This wallet's backup is the recovery words (and passphrase) you just entered. Keep that paper backup safe.";
     /// S08 after the backup check.
     DONE_BACKUP_OK = "백업을 확인했습니다. 이제 지갑을 쓸 수 있습니다." / "The backup was checked. You can use the wallet now.";
     /// S08 card.
     DONE_SETUP = "처음 설정" / "First setup";
     /// S08 button.
-    DONE_OPEN_WALLET = "지갑 열기" / "Open wallet";
+    DONE_OPEN_WALLET = "지금 지갑 열기 (설정은 나중에)" / "Open wallet now (set up later)";
     /// S08 ①.
     DONE_RPC_TITLE = "① 블록체인 연결(RPC)" / "① Blockchain connection (RPC)";
     /// S08 ① summary: {0} addresses, {1} working, {2} failed.
@@ -360,7 +384,7 @@ yw_core::texts! {
     DONE_FAILED_HELP = "QuickNode 대시보드에서 그 체인을 켰는지 확인한 뒤 설정 → 네트워크(RPC)의 “모두 테스트”로 다시 확인하세요. 나머지는 지금 쓸 수 있습니다."
         / "Check that the chain is enabled in the QuickNode dashboard, then test again with “Test all” in Settings → Network (RPC). The others can be used now.";
     /// S08 ②.
-    DONE_DAPP_TITLE = "② dApp 연결 (선택, 둘 중 하나)" / "② dApp connection (optional, either one)";
+    DONE_DAPP_TITLE = "② 사이트 연결 (선택)" / "② Connect to sites (optional)";
     /// S08 ②: {0} extension status.
     CHROME_EXTENSION_STATUS(1) = "Chrome 확장: {0}" / "Chrome extension: {0}";
     /// S08 ② button.
@@ -374,7 +398,7 @@ yw_core::texts! {
     /// S08 ③ text.
     DONE_DEPOSIT_TEXT = "실제 자산은 소액으로 받기 → 보내기를 한 번 해 보세요." / "With real assets, try receive → send once with a small amount.";
     /// S08 ③ on Sepolia.
-    DONE_DEPOSIT_SEPOLIA = " EVM 탭은 Sepolia 테스트넷으로 시작합니다." / " The EVM tab starts on the Sepolia testnet.";
+    DONE_DEPOSIT_SEPOLIA = "현재 Sepolia 테스트넷입니다. 실제 자산을 받으려면 먼저 메인 화면에서 사용할 네트워크를 선택하세요." / "You are on the Sepolia testnet. Before receiving real assets, choose a network on the main screen.";
     /// S08 ③ other network: {0} network.
     DONE_DEPOSIT_NETWORK(1) = " 지금 EVM 네트워크: {0}." / " Current EVM network: {0}.";
     /// S08 balance card on Sepolia.
@@ -386,8 +410,8 @@ yw_core::texts! {
     DONE_BALANCE_NETWORK(1) = "· EVM 탭은 지금 {0}입니다 — 다른 네트워크는 메인 화면의 네트워크 칩에서 고르세요"
         / "· The EVM tab is on {0} — choose other networks with the network chip on the main screen";
     /// S08 balance card: accounts (2026-11-15: “내 계정 → …” before the card was `내 EVM 계정`).
-    DONE_BALANCE_ACCOUNTS = "· 계정은 자동으로 찾지 않습니다. 이전 지갑에서 계정을 여러 개 썼다면 “내 EVM 계정 → 계정 추가”를 차례로 누르세요. Solana의 다른 경로는 Solana 탭 “다른 경로 스캔”."
-        / "· Accounts are not searched automatically. If you used several accounts in your earlier wallet, press “My EVM accounts → Add account” for each. For other Solana paths, use “Scan other paths” on the Solana tab.";
+    DONE_BALANCE_ACCOUNTS = "· 계정은 자동으로 찾지 않습니다. 이전 지갑에서 계정을 여러 개 썼다면 “계정 관리 → 계정 추가”를 차례로 누르세요. Solana의 다른 경로는 Solana 탭 “다른 경로 스캔”."
+        / "· Accounts are not searched automatically. If you used several accounts in your earlier wallet, press “Manage accounts → Add account” for each. For other Solana paths, use “Scan other paths” on the Solana tab.";
     /// S08 balance card: both chains off.
     DONE_OFF_BOTH = "· Bitcoin·Zcash는 꺼져 있습니다 — 설정 → Bitcoin, Zcash 탭에서 켜면 보입니다(Bitcoin은 네이티브 세그윗 계정 0부터)."
         / "· Bitcoin and Zcash are off — turn them on in Settings → Bitcoin and on the Zcash tab to see them (Bitcoin from native SegWit account 0).";
@@ -438,7 +462,7 @@ yw_core::texts! {
     TESTNET_PILL = "테스트넷 — 실제 자산이 아닙니다" / "Testnet — not real assets";
     /// Accounts card (2026-11-15: `내 계정` / `My accounts` before; the tab is named like the
     /// Solana card).
-    MY_ACCOUNTS = "내 EVM 계정" / "My EVM accounts";
+    MY_ACCOUNTS = "계정 관리" / "Manage accounts";
     /// Save button.
     SAVE = "저장" / "Save";
     /// Rename button.
@@ -498,16 +522,14 @@ yw_core::texts! {
     /// No facts or no readable date.
     PROTECTION_UNKNOWN = "알 수 없음(가장 낮은 등급으로 봅니다)" / "Unknown (treated as the lowest tier)";
     /// The card's help: what the tiers mean and that the card blocks nothing.
-    PROTECTION_HELP = "등급은 이 폰의 Android 판으로 정합니다: 완전(API 36 이상), 기본(34–35), 약함(31–33), 시험용(30 이하). 낮은 등급일수록 다른 앱의 겹침·화면 읽기·캡처를 막는 장치가 적습니다. 약함·시험용이거나 보안 패치가 1년 넘게 지났으면 모든 화면 위에 띠가 보입니다. 이 표시는 정보일 뿐 아무것도 막지 않습니다. 실제 자금은 API 34 이상에서만 쓰세요."
-        / "The tier follows this phone's Android version: Full (API 36 and later), Basic (34–35), Weak (31–33), Test only (30 and earlier). The lower the tier, the fewer defences against other apps' overlays, screen reading and capture. With Weak or Test only, or a security patch more than a year old, a band shows above every screen. This is information only and blocks nothing. Use real funds only on API 34 or later.";
+    PROTECTION_HELP = "지원하는 Android 버전은 API 37 이상입니다. 기기 키와 화면 캡처 차단, 다른 앱의 겹침 차단과 접근성 보호 상태를 확인하세요. 오래된 보안 패치, 디버깅, 화면 읽기 도구에 대한 경고가 있으면 먼저 확인하세요." / "Android API 37 or later is required. Check device key protection, screen capture blocking, overlay blocking and accessibility protection. Review any warnings about old security patches, debugging or screen readers.";
     /// Security card.
     SECRETS_TITLE = "복구 단어·개인키" / "Recovery words · private keys";
     /// Key-only wallet help.
     SECRETS_KEY_ONLY = "이 지갑은 개인키로 시작해 복구 단어가 없습니다. 각 계정의 백업은 그 원래 개인키이며, 보기 전에 비밀번호를 다시 묻고 화면 캡처에서 제외된 창에 보여줍니다."
         / "This wallet started from a private key and has no recovery words. Each account's backup is its original private key; your password is asked again before it is shown, in a window excluded from screen capture.";
     /// Show-key note.
-    SECRETS_KEY_NOTE = "개인키 보기는 메인 화면에서 선택한 EVM 계정의 키를 보여줍니다. Solana·Bitcoin의 가져온 개인키는 각 탭의 계정에서 '개인키 보기'를 누르세요."
-        / "'Show private key' shows the key of the EVM account selected on the main screen. For imported Solana and Bitcoin keys, press 'Show private key' at the account on each tab.";
+    SECRETS_KEY_NOTE = "가져온 Solana·Bitcoin·Zcash 개인키는 각 체인의 계정 관리에서 확인하세요." / "For imported Solana, Bitcoin or Zcash keys, open Manage accounts on the corresponding chain tab.";
     /// Copy checkbox.
     ALLOW_COPY = "복구 단어·개인키 복사 허용" / "Allow copying recovery words and private keys";
     /// Copy help.
@@ -618,8 +640,7 @@ yw_core::texts! {
     /// Field help.
     ALCHEMY_KEY_HELP = "알케미 대시보드의 API Key입니다. 입력한 값은 가려집니다." / "The API Key from the Alchemy dashboard. The input is hidden.";
     /// Manual help.
-    MANUAL_HELP = "직접 입력: 아래 '네트워크별 RPC 주소'에서 네트워크마다 '입력'으로 https:// 주소를 넣으세요."
-        / "Manual entry: in 'RPC addresses by network' below, use 'Enter' on each network to add its https:// address.";
+    MANUAL_HELP = "아래에서 네트워크를 골라 https:// RPC 주소를 입력하세요." / "Choose a network below and enter its https:// RPC URL.";
     /// Button.
     GENERATE = "저장하고 RPC 주소 만들기" / "Save and create RPC addresses";
     /// Button.
@@ -782,8 +803,8 @@ yw_core::texts! {
     /// Card.
     DIAGNOSTICS_TITLE = "진단" / "Diagnostics";
     /// Card help.
-    DIAGNOSTICS_HELP = "로그에는 비밀번호·니모닉·개인키·API 키·RPC 엔드포인트 URL이 없습니다. 주소와 거래 해시는 있을 수 있습니다."
-        / "Logs contain no passwords, mnemonics, private keys, API keys or RPC endpoint URLs. They may contain addresses and transaction hashes.";
+    DIAGNOSTICS_HELP = "로그에는 비밀번호·복구 단어·개인키·API 키·RPC 주소이 없습니다. 주소와 거래 해시는 있을 수 있습니다."
+        / "Logs contain no passwords, mnemonics, private keys, API keys or RPC URLs. They may contain addresses and transaction hashes.";
     /// Button.
     OPEN_LOG_FOLDER = "로그 폴더 열기" / "Open log folder";
     /// Button (2026-12-11 A7-4, spec/15 §5.1; Android only, where the logs are exported).
@@ -810,8 +831,8 @@ yw_core::texts! {
     /// Copy-on overlay.
     C_COPY_TITLE = "복사 허용" / "Allow copying";
     /// Copy-on overlay text.
-    C_COPY_TEXT = "복사를 허용하면 복구 단어(니모닉)·개인키를 클립보드에 넣을 수 있습니다. 클립보드 기록·클라우드 동기화에서는 제외하고 30초 뒤 지우지만, 그 사이에는 다른 프로그램이 읽을 수 있습니다. 그 전에 앱이 비정상 종료되면 다음에 앱을 열 때 지우며, 그때까지는 클립보드에 남습니다."
-        / "Allowing copying lets recovery words (mnemonic) and private keys go to the clipboard. They are kept out of the clipboard history and cloud sync and cleared after 30 seconds, but other programs can read them in the meantime. If the app crashes before that, they are cleared the next time the app opens and stay on the clipboard until then.";
+    C_COPY_TEXT = "복사를 허용하면 복구 단어·개인키를 클립보드에 넣을 수 있습니다. 클립보드 기록·클라우드 동기화에서는 제외하고 30초 뒤 지우지만, 그 사이에는 다른 프로그램이 읽을 수 있습니다. 그 전에 앱이 비정상 종료되면 다음에 앱을 열 때 지우며, 그때까지는 클립보드에 남습니다."
+        / "Allowing copying lets recovery words and private keys go to the clipboard. They are kept out of the clipboard history and cloud sync and cleared after 30 seconds, but other programs can read them in the meantime. If the app crashes before that, they are cleared the next time the app opens and stay on the clipboard until then.";
     /// Button.
     C_ALLOW = "허용" / "Allow";
     /// Localhost overlay.
@@ -872,7 +893,7 @@ yw_core::texts! {
     /// Token overlay.
     C_TOKEN_DELETE_TITLE = "토큰 삭제" / "Delete token";
     /// Disconnect overlay.
-    C_DISCONNECT_TITLE = "모든 사이트 연결 해제" / "Disconnect all sites";
+    C_DISCONNECT_TITLE = "브라우저와 WalletConnect 모두 연결 해제" / "Disconnect all browser and WalletConnect connections";
     /// Disconnect overlay text.
     C_DISCONNECT_TEXT = "연결된 모든 사이트의 연결을 해제합니다. 사이트는 다시 연결을 요청해야 계정을 볼 수 있습니다."
         / "Disconnects all connected sites. A site has to request a connection again to see your accounts.";

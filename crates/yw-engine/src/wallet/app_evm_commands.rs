@@ -149,6 +149,11 @@ impl Wallet {
                 self.evm.send = SendForm::default();
                 self.return_to(Screen::Main);
             }
+            EvmPress::ResultCopy => {
+                if let Some(sent) = self.evm.sent {
+                    self.copy_text(&hash_text(&sent.tx_hash));
+                }
+            }
             EvmPress::CopyAddress => {
                 // S12 and the S10 account card: the selected account (one path for both).
                 if let Some((address, ..)) = self.selected_account() {
@@ -275,6 +280,7 @@ impl Wallet {
         let chain_id = self.settings.evm_chain_id;
         match press {
             EvmPress::SendAsset(Row(index)) => {
+                self.panels.assets = false;
                 let asset = self.send_asset_at(chain_id, usize::from(index));
                 self.choose_send_asset(asset);
             }

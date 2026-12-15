@@ -28,7 +28,7 @@ pub mod text {
     yw_core::texts! {
         /// The information band when a network has no template of that kind.
         EXPLORER_NONE = "이 네트워크에는 탐색기 주소가 없습니다. 설정 → 네트워크(RPC) → 블록 탐색기에서 넣을 수 있습니다."
-            / "This network has no explorer address. You can add one in Settings → Networks (RPC) → Block explorer.";
+            / "This network has no explorer address. You can add one in Settings → Network (RPC) → Block explorer.";
         /// The band when `explorer.exe` could not be started.
         EXPLORER_FAILED = "브라우저를 열지 못했습니다. '탐색기 링크 복사'로 주소를 복사해 브라우저에 붙여넣으세요."
             / "Could not open the browser. Copy the address with 'Copy explorer link' and paste it into your browser.";

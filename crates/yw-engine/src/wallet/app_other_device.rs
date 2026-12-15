@@ -109,6 +109,9 @@ impl Wallet {
             return;
         }
         if meta.other_device != before {
+            // Explain the setting when first enabled. The disclosure can then
+            // be closed without changing the mark or the send-screen warning.
+            self.panels.device_help = on;
             logging::info(
                 "app",
                 "settings.other_device",

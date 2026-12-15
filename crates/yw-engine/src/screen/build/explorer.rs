@@ -16,6 +16,8 @@ use crate::screen::model::{Ctl, GLYPH_OPEN, Item};
 /// S15 explorer texts (spec/04 §2.11, §2.14; English spec/14 §5).
 pub mod text {
     yw_core::texts! {
+        CUSTOM_COUNT(1) = "블록 탐색기 주소 변경 (직접 설정한 네트워크 {0}개)" / "Edit block explorer URLs ({0} custom networks)";
+
         /// The S15 card's help (what it is for and what leaves the PC).
         EXPLORER_CARD = "활동·보내기 결과의 '탐색기에서 열기'와 계정 카드의 '탐색기에서 주소 보기'가 기본 브라우저로 여는 주소입니다. 거래 해시와 주소는 공개 정보지만, 여는 순간 그 사이트는 내 IP와 함께 그 거래·주소를 봅니다. 앱은 탐색기 페이지를 읽지 않습니다."
             / "The addresses that 'Open in explorer' (activity, send result) and 'View address in explorer' (account cards) open in your default browser. Transaction hashes and addresses are public, but the moment you open one, that site sees the transaction or address together with your IP. The app never reads explorer pages.";
@@ -154,6 +156,23 @@ impl Screen<'_> {
     /// templates in use, `변경` (an inline form with both templates) and `기본값으로`.
     pub fn explorer_settings_card(&self, items: &mut Vec<Item>) {
         let lang = self.settings.language;
+        let networks = self.explorer_networks();
+        let count = networks
+            .iter()
+            .filter(|net| self.explorer_override(**net).is_some())
+            .count();
+        let open = self.panels.explorers || self.explorer_ui.editing.is_some();
+        items.push(Item::Row(vec![
+            Ctl::picker(
+                crate::cmd::CorePress::ExplorerToggle,
+                &text::CUSTOM_COUNT.fill(lang, [&count.to_string()]),
+                open,
+            )
+            .enabled(self.explorer_ui.editing.is_none()),
+        ]));
+        if !open {
+            return;
+        }
         items.push(Item::CardStart(Some(text::CARD_TITLE.get(lang).to_owned())));
         // 2026-12-07 (A4-11 review): where the links open in the in-app browser (Android), the
         // card says so; Windows keeps its text.
@@ -163,7 +182,6 @@ impl Screen<'_> {
             text::EXPLORER_CARD
         };
         items.push(Item::Help(help.get(lang).to_owned()));
-        let networks = self.explorer_networks();
         let last = networks.len().saturating_sub(1);
         for (row, net) in networks.into_iter().enumerate() {
             items.push(Item::Text(format!(

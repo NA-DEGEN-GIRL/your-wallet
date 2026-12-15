@@ -78,7 +78,7 @@ struct Tally {
     shown: BTreeSet<EditField>,
     /// Fields typed into through their edit.
     typed: BTreeSet<EditField>,
-    /// Steps run and comparisons made (each of the 58 fields, twice per step).
+    /// Steps run and comparisons made (each of the 60 fields, twice per step).
     steps: usize,
     checks: usize,
     /// Differences the test saw itself (besides `form_mismatch`).
@@ -418,6 +418,20 @@ fn extra_scenarios() -> Vec<Scenario> {
     }
     vec![
         Scenario {
+            name: "search-directories",
+            base: Base::Main(Tab::Evm, false),
+            setup: crate::app::tests::s3_census::search_lists,
+            steps: vec![
+                Press(evm::ids::BOOK_OPEN),
+                Type(screens::ids::BOOK_SEARCH, "FRIEND"),
+                Type(screens::ids::BOOK_SEARCH, "no matches"),
+                Press(screens::ids::BACK_MAIN),
+                Press(sites::ids::SITES_OPEN),
+                Type(screens::ids::SITE_SEARCH, "example"),
+                Type(screens::ids::SITE_SEARCH, "no matches"),
+            ],
+        },
+        Scenario {
             name: "evm-send-token-rename",
             base: Base::Main(Tab::Evm, false),
             setup: no_setup,
@@ -494,6 +508,7 @@ fn extra_scenarios() -> Vec<Scenario> {
             base: Base::Settings(SettingsSection::Network),
             setup: no_setup,
             steps: vec![
+                Press(screens::ids::EXPLORER_TOGGLE),
                 Press(explorer::ids::ROW_BASE),
                 Type(
                     explorer::ids::EDIT_TX,
@@ -511,6 +526,7 @@ fn extra_scenarios() -> Vec<Scenario> {
             base: Base::Settings(SettingsSection::Other),
             setup: no_setup,
             steps: vec![
+                Press(screens::ids::EXPLORER_TOGGLE),
                 Press(explorer::ids::ROW_BASE),
                 Type(
                     explorer::ids::EDIT_TX,
@@ -535,6 +551,7 @@ fn extra_scenarios() -> Vec<Scenario> {
             setup: no_setup,
             steps: vec![
                 Press(sites::ids::SITES_OPEN),
+                Press(screens::ids::PAIRING_TOGGLE),
                 Type(wc::ids::PROJECT_EDIT, "0123"),
                 Call("project", wc_project),
                 Type(wc::ids::URI_EDIT, "wc:not-a-link"),
@@ -587,7 +604,7 @@ fn form_state_equals_the_window() {
         .filter(|field| !tally.typed.contains(field))
         .collect();
     println!(
-        "tour_forms: {} steps, {} comparisons, {} skipped steps; fields shown {}/58, typed {}/58",
+        "tour_forms: {} steps, {} comparisons, {} skipped steps; fields shown {}/60, typed {}/60",
         tally.steps,
         tally.checks,
         tally.skipped,
@@ -616,6 +633,9 @@ fn form_state_equals_the_window() {
         println!("tour_forms: difference: {difference}");
     }
     assert!(tally.differences.is_empty());
+    for search in [EditField::BookSearch, EditField::SiteSearch] {
+        assert!(tally.typed.contains(&search), "{search:?} was not typed");
+    }
     // The credential Enter forms (S3 K17: the RPC row's `교체`, the done screen's QuickNode URL)
     // and a plain one (the account rename) pressed their button through the shell's key path.
     for id in [

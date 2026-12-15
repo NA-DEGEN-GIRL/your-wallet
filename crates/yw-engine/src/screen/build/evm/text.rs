@@ -4,6 +4,12 @@
 //! (spec/14 §5).
 
 yw_core::texts! {
+    COPY_ID = "거래 ID 복사" / "Copy transaction ID";
+    QR_HINT = "상대 앱이 기본 QR을 읽지 못할 때만 주소 전용 QR을 쓰세요." / "Use the address-only QR only if the other app cannot read the default QR.";
+    TOKENS_MORE(1) = "외 {0}개 · 토큰 전체 보기" / "{0} more · View all tokens";
+    ZERO_HIDDEN(1) = "잔액이 0인 토큰 {0}개를 숨겼습니다." / "Hidden tokens with zero balance · {0}";
+    SUBMISSION_FAILED = "전송에 실패했습니다. 거래 상태를 확인하세요." / "Submission failed. Check the transaction status.";
+
     // ----- S15 add row, S17 title -------------------------------------------------------------
     CHAIN_ADD_HELP = "다른 EVM 체인(L1·L2)은 여기서 추가합니다 — chainId·RPC 주소를 넣으면 chainId와 블록 0을 확인해 등록합니다."
         / "Add other EVM chains (L1·L2) here — enter the chainId and RPC address, and the chainId and block 0 are checked before the chain is registered.";
@@ -15,10 +21,10 @@ yw_core::texts! {
     RECIPIENT(1) = "받는 주소{0}" / "Recipient{0}";
     TO_BOOK(1) = " → 주소록: {0}" / " → Address book: {0}";
     TO_MINE(1) = " → 내 계정: {0}" / " → My account: {0}";
-    SENT_TITLE = "보낸 거래" / "Sent transactions";
+    SENT_TITLE = "보낸 거래 · 이 네트워크의 모든 계정" / "Sent transactions · all accounts on this network";
     SENT_NONE = "아직 보낸 거래가 없습니다." / "No transactions sent yet.";
     /// Replace-by-fee has one name on every chain (Bitcoin's `수수료 올리기`).
-    SPEED_UP = "수수료 올리기" / "Speed up";
+    SPEED_UP = "수수료 올리기" / "Raise fee";
     CANCEL_EXTERNAL = "다른 곳에서 보낸 대기 거래 취소" / "Cancel pending transaction sent elsewhere";
     RETRY_EXTERNAL = "더 높은 수수료로 취소 재검토" / "Review cancellation at a higher fee";
     CANCEL_TX = "취소" / "Cancel";
@@ -78,7 +84,7 @@ yw_core::texts! {
         / "This account's previous transaction is not final yet. You can send once it is.";
     FROM_ACCOUNT = "보내는 계정" / "From account";
     BALANCE_SUFFIX(1) = " · 잔액 {0}" / " · balance {0}";
-    SWITCH_ACCOUNT = "다른 계정으로 바꾸기 (메인)" / "Switch account (main)";
+    SWITCH_ACCOUNT = "메인에서 계정 변경" / "Switch account on the main screen";
     RECIPIENT_CARD = "받는 사람" / "Recipient";
     RECIPIENT_FIELD = "받는 주소" / "To address";
     PICK_FROM_BOOK = "주소록에서 선택" / "Pick from address book";
@@ -121,8 +127,7 @@ yw_core::texts! {
 
     // ----- S11 result, S12 -----------------------------------------------------------------------
     RESULT_TITLE = "보내기 결과" / "Send result";
-    RESULT_SENT = "전송했습니다. 블록에 포함되면(확인 1) 활동에 '확정'으로 표시됩니다."
-        / "Sent. Once it is in a block (1 confirmation), Activity shows it as 'Final'.";
+
     STATE = "상태" / "Status";
     TX_HASH = "거래 해시" / "Transaction hash";
     BACK_MAIN = "메인으로" / "Back to main";

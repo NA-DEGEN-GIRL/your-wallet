@@ -19,10 +19,9 @@ pub mod text {
             / "Secure random numbers were unavailable, so the operation was stopped.";
         PASSWORD_RULE = "비밀번호는 영문·숫자·기호(ASCII) 12–128자여야 합니다."
             / "The password must be 12–128 letters, digits or symbols (ASCII).";
-        PASSPHRASE_RULE = "passphrase는 영문·숫자·기호(ASCII) 1–256자여야 합니다."
+        PASSPHRASE_RULE = "BIP39 추가 암호(passphrase)는 영문·숫자·기호(ASCII) 1–256자여야 합니다."
             / "The passphrase must be 1–256 letters, digits or symbols (ASCII).";
-        MNEMONIC_INVALID = "니모닉이 올바르지 않습니다. 단어 철자와 순서를 확인하세요."
-            / "The recovery words are not valid. Check the spelling and order of the words.";
+        MNEMONIC_INVALID = "복구 단어가 올바르지 않습니다. 철자와 순서를 확인하세요." / "Invalid recovery words. Check the spelling and order.";
         WORD_COUNT = "단어 수는 12, 15, 18, 21, 24 중 하나여야 합니다."
             / "The word count must be 12, 15, 18, 21 or 24.";
         UNKNOWN_WORD(1) = "{0}번째 단어가 BIP39 영어 단어 목록에 없습니다."

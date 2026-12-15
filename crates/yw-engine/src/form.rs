@@ -51,6 +51,10 @@ pub enum EditField {
     BookAddress,
     /// Address book: label.
     BookLabel,
+    /// Filter contacts by name or address.
+    BookSearch,
+    /// Filter visible grants by origin.
+    SiteSearch,
     /// Address book: the `이 주소 저장` prompt's label.
     BookPromptLabel,
     /// Bitcoin send: recipient.
@@ -163,11 +167,13 @@ pub enum EditField {
 
 impl EditField {
     /// Every plain edit.
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 60] = [
         Self::CoreRename,
         Self::CoreAutoLock,
         Self::BookAddress,
         Self::BookLabel,
+        Self::BookSearch,
+        Self::SiteSearch,
         Self::BookPromptLabel,
         Self::BtcSendTo,
         Self::BtcSendAmount,
@@ -254,6 +260,8 @@ impl EditField {
             | Self::SolCuPrice
             | Self::SolRename => 256,
             Self::BookAddress
+            | Self::BookSearch
+            | Self::SiteSearch
             | Self::BookLabel
             | Self::BookPromptLabel
             | Self::BtcSendTo

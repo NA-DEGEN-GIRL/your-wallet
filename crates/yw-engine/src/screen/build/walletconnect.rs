@@ -27,6 +27,9 @@ use crate::walletconnect::pairing::{PairFrom, text as pairing_text};
 /// The panel's texts (spec/13 §6; English spec/14).
 pub mod text {
     yw_core::texts! {
+        PAIR_NEW = "새 WalletConnect 연결" / "New WalletConnect connection";
+        PAIR_WAIT = "연결 주소를 확인하세요. 잠시 후 연결 버튼이 켜집니다." / "Check the link source. Connect will be available shortly.";
+
         /// The setup card's one help (no Project ID yet): what it is for and where the ID comes
         /// from.
         WC_SETUP_INTRO = "확장 프로그램 없이 dApp에 연결하려면(EVM) Reown Project ID를 한 번 저장하세요. dashboard.reown.com에서 무료 프로젝트를 만들면 받는 32자리 값이고 비밀값이 아닙니다. 프로젝트의 허용 출처(allowlist)는 비워 둡니다."
@@ -86,6 +89,29 @@ impl Screen<'_> {
     /// inputs come first and the saved ID is one line with `Project ID 바꾸기 ▸`.
     pub(crate) fn wc_panel(&self, items: &mut Vec<Item>) {
         let has_project = !self.settings.walletconnect_project.is_empty();
+        let lang = self.settings.language;
+        let open = self.panels.pairing || self.wc.held.is_some();
+        items.push(Item::Row(vec![
+            Ctl::picker(
+                crate::cmd::CorePress::PairingToggle,
+                text::PAIR_NEW.get(lang),
+                open,
+            )
+            .enabled(self.wc.held.is_none()),
+        ]));
+        if !open {
+            if let Some(notice) = &self.wc.notice {
+                items.push(Item::Banner(notice.clone(), Tone::Info));
+            }
+            if has_project {
+                items.push(Item::Field(
+                    text::RELAY.get(lang).to_owned(),
+                    self.wc.status.text(lang),
+                ));
+            }
+            self.wc_session_cards(items);
+            return;
+        }
         if !has_project {
             self.wc_setup_card(items);
             self.wc_session_cards(items);
@@ -124,10 +150,10 @@ impl Screen<'_> {
         if editing {
             self.wc_project_row(items, false);
         }
-        items.push(Item::CardEnd);
         if self.facts().flags().wc_phone_pairing {
             self.wc_links_card(items);
         }
+        items.push(Item::CardEnd);
         self.wc_session_cards(items);
     }
 
@@ -177,7 +203,11 @@ impl Screen<'_> {
             items.push(Item::Text(step.get(lang).to_owned()));
         }
         items.push(Item::Row(vec![
-            Ctl::primary(WcPress::Paste, pairing_text::PASTE.get(lang)),
+            if self.wc.held.is_none() {
+                Ctl::primary(WcPress::Paste, pairing_text::PASTE.get(lang))
+            } else {
+                Ctl::button(WcPress::Paste, pairing_text::PASTE.get(lang))
+            },
             Ctl::button(WcPress::Scan, pairing_text::SCAN.get(lang)),
             Ctl::button(WcPress::Type, pairing_text::TYPE.get(lang)),
         ]));
@@ -201,6 +231,7 @@ impl Screen<'_> {
         let pair = if held.is_some() && self.wc.held_wait.is_none() {
             Ctl::primary(WcPress::Pair, text::PAIR.get(lang))
         } else if held.is_some() {
+            items.push(Item::Help(text::PAIR_WAIT.get(lang).to_owned()));
             Ctl::primary(WcPress::Pair, text::PAIR.get(lang)).enabled(false)
         } else {
             Ctl::button(WcPress::Pair, text::PAIR.get(lang)).enabled(false)
@@ -215,25 +246,24 @@ impl Screen<'_> {
     /// off; on, another app's `wc:` link opens the app and only prefills.
     fn wc_links_card(&self, items: &mut Vec<Item>) {
         let lang = self.settings.language;
-        items.push(Item::CardStart(Some(
-            pairing_text::LINKS_TITLE.get(lang).to_owned(),
-        )));
         items.push(Item::Help(pairing_text::LINKS_HELP.get(lang).to_owned()));
         let state = match self.wc.links {
             Some(true) => pairing_text::LINKS_ON,
             Some(false) => pairing_text::LINKS_OFF,
             None => pairing_text::LINKS_UNKNOWN,
         };
-        items.push(Item::Field(
-            pairing_text::LINKS_TITLE.get(lang).to_owned(),
-            state.get(lang).to_owned(),
+        items.push(Item::LabeledRow(
+            format!(
+                "{} · {}",
+                pairing_text::LINKS_TITLE.get(lang),
+                state.get(lang)
+            ),
+            vec![if self.wc.links == Some(true) {
+                Ctl::button(WcPress::LinksOff, pairing_text::TURN_OFF.get(lang))
+            } else {
+                Ctl::button(WcPress::LinksOn, pairing_text::TURN_ON.get(lang))
+            }],
         ));
-        items.push(Item::Row(vec![if self.wc.links == Some(true) {
-            Ctl::button(WcPress::LinksOff, pairing_text::TURN_OFF.get(lang))
-        } else {
-            Ctl::button(WcPress::LinksOn, pairing_text::TURN_ON.get(lang))
-        }]));
-        items.push(Item::CardEnd);
     }
 
     /// The setup card shown while no Project ID is saved — the default, and the lasting state of

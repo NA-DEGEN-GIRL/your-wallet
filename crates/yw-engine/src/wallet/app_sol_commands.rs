@@ -184,7 +184,10 @@ impl Wallet {
                 self.account_menu = None;
                 self.sol_select_account(usize::from(row));
             }
-            SolPress::SendAsset(Row(index)) => self.sol_select_asset(usize::from(index)),
+            SolPress::SendAsset(Row(index)) => {
+                self.panels.assets = false;
+                self.sol_select_asset(usize::from(index));
+            }
             SolPress::TokenHide(Row(index)) => self.toggle_sol_token_hidden(usize::from(index)),
             SolPress::TokenCopy(Row(index)) => {
                 // The token card's `주소 복사`: the allowlist row's whole mint (2026-11-11).

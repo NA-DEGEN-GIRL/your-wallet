@@ -101,13 +101,27 @@ impl Screen<'_> {
     /// [`Screen::accounts_help`] judged from the accounts' sources, the drop-down (items
     /// `label · source`, [`Screen::account_item_labels`]), the selected account's line, the hidden
     /// accounts, a rule, the actions and the footer.
-    pub fn push_account_card(&self, items: &mut Vec<Item>, card: AccountCard) {
+    pub fn push_account_card(&self, items: &mut Vec<Item>, hero: usize, card: AccountCard) {
         let lang = self.settings.language;
         items.push(Item::CardStart(Some(card.title)));
         let has_card = card
             .accounts
             .iter()
             .any(|account| matches!(account.source, AccountSource::Card(_)));
+        if self.services.card_nfc.is_some()
+            && !self.card_nfc_on()
+            && card
+                .accounts
+                .iter()
+                .any(|a| a.selected && matches!(a.source, AccountSource::Card(_)))
+        {
+            use crate::wallet::app_card::text;
+            items.push(Item::Help(text::NFC_EARLY.get(lang).to_owned()));
+            items.push(Item::Row(vec![Ctl::link(
+                crate::cmd::YkPress::SectionYubikey,
+                text::NFC_SETTINGS.get(lang),
+            )]));
+        }
         let imported = card
             .accounts
             .iter()
@@ -132,7 +146,11 @@ impl Screen<'_> {
             })
             .collect();
         if !entries.is_empty() {
-            self.push_account_picker(items, card.picker, &entries, card.locked.is_none());
+            // 2026-12-16: use the same entries, including restrictions, at the
+            // balance heading. Previously the picker followed the management help.
+            let mut picker = Vec::new();
+            self.push_account_picker(&mut picker, card.picker, &entries, card.locked.is_none());
+            items.splice(hero..hero, picker);
         }
         if let Some(reason) = card.locked {
             items.push(Item::Help(reason));

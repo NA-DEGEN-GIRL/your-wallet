@@ -508,6 +508,10 @@ fn the_presses_only_ask_the_shell() {
 fn the_phone_panel_never_draws_the_link() {
     let mut run = Run::new(true, Schedule::Immediate);
     run.wallet.screen = Screen::Sites;
+    run.cmd(Cmd::Press {
+        press: Press::Core(yw_engine::cmd::CorePress::PairingToggle),
+        input: PressInput::default(),
+    });
     let drawn = format!("{:?}", run.wallet.screen(&Facts(PHONE)));
     assert!(drawn.contains("Paste") && drawn.contains("Scan") && drawn.contains("Type"));
     assert!(drawn.contains("LinksOn"));

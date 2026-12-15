@@ -48,6 +48,10 @@ fn network_row(lang: Lang, network: HcNetwork) -> Item {
 /// The `HyperCore` screen texts (spec/11 §8; English spec/14).
 pub mod text {
     yw_core::texts! {
+        TO_OTHERS = "다른 주소로 보내기" / "Send to another address";
+        MY_ASSETS = "내 자산 이동" / "Move my assets";
+        ACROSS = "다른 네트워크로 이동" / "Move to another network";
+
         MAINNET = "메인넷" / "Mainnet";
         TESTNET = "테스트넷" / "Testnet";
         /// The `HyperCore` mainnet band (named, since the EVM tab above may show a testnet).
@@ -69,7 +73,7 @@ pub mod text {
         NONE = "없음" / "None";
         SPOT_COIN(1) = "현물 {0}" / "Spot {0}";
         ON_HOLD(2) = "{0} (주문 보류 {1})" / "{0} (on hold for orders {1})";
-        SEND_CORE = "보내기(Core)" / "Send (Core)";
+        SEND_CORE = "HyperCore 주소로 보내기" / "Send to a HyperCore address";
         CLASS = "현물↔선물 이동" / "Spot↔perp";
         WITHDRAW = "Arbitrum으로 출금" / "Withdraw to Arbitrum";
         TO_EVM = "HyperEVM으로 이동" / "Move to HyperEVM";
@@ -254,17 +258,26 @@ impl Screen<'_> {
         if let Some(error) = &self.hypercore.error {
             items.push(Item::Banner(error.clone(), Tone::Warn));
         }
-        items.push(Item::Row(vec![
-            Ctl::button(HcPress::OpenSend, text::SEND_CORE.get(lang)),
-            Ctl::button(HcPress::OpenClass, text::CLASS.get(lang)),
-            Ctl::button(HcPress::OpenWithdraw, text::WITHDRAW.get(lang)),
-        ]));
-        items.push(Item::Row(vec![
-            Ctl::button(HcPress::OpenToEvm, text::TO_EVM.get(lang)),
-            Ctl::button(HcPress::OpenFromEvm, text::FROM_EVM.get(lang)),
-            Ctl::button(HcPress::Refresh, text::REFRESH.get(lang)),
-        ]));
-        // The selected account's rows only, like the balances above.
+        items.push(Item::Row(vec![Ctl::link(
+            HcPress::Refresh,
+            text::REFRESH.get(lang),
+        )]));
+        items.push(Item::LabeledRow(
+            text::TO_OTHERS.get(lang).to_owned(),
+            vec![Ctl::button(HcPress::OpenSend, text::SEND_CORE.get(lang))],
+        ));
+        items.push(Item::LabeledRow(
+            text::MY_ASSETS.get(lang).to_owned(),
+            vec![Ctl::button(HcPress::OpenClass, text::CLASS.get(lang))],
+        ));
+        items.push(Item::LabeledRow(
+            text::ACROSS.get(lang).to_owned(),
+            vec![
+                Ctl::button(HcPress::OpenWithdraw, text::WITHDRAW.get(lang)),
+                Ctl::button(HcPress::OpenToEvm, text::TO_EVM.get(lang)),
+                Ctl::button(HcPress::OpenFromEvm, text::FROM_EVM.get(lang)),
+            ],
+        ));
         let account = self.selected_account().map(|(account, ..)| account);
         // 2026-11-11: the account on Hyperliquid's explorer. `/exchange` answers without a
         // transaction hash, so the activity rows below have no link of their own; this page

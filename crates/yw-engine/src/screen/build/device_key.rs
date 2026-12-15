@@ -21,9 +21,10 @@ use yw_core::lang::Lang;
 /// The fixed texts of the device-key notices (spec/14 §5, spec/15 §1.2, §5.2).
 pub mod text {
     yw_core::texts! {
+        DEVICE_HELP = "다른 기기의 대기 거래 확인 안내" / "About pending transactions on other devices";
+
         /// The key-lost screen's title (spec/15 §5.2).
-        KEY_LOST_TITLE = "기기 키를 잃었습니다 — 복구 단어로 복원하세요"
-            / "The device key is lost — restore from your recovery words";
+        KEY_LOST_TITLE = "기기 키를 사용할 수 없습니다. 백업을 확인하세요." / "Device key unavailable. Check your backups.";
         /// The key-lost screen: what happened.
         KEY_LOST_TEXT = "이 폰의 지갑 파일은 이 폰의 기기 키(Android Keystore)로 한 번 더 감싸져 있습니다. 그 키가 없거나 쓸 수 없다는 같은 답을 폰을 다시 시작한 뒤에도, 폰의 잠금이 풀린 채로 받았습니다. 화면 잠금(PIN·패턴·비밀번호)을 없애면 일부 Android에서 이렇게 됩니다. 이 폰에서는 이 지갑 파일을 더 열 수 없습니다."
             / "This phone's wallet files are wrapped once more with this phone's device key (Android Keystore). The same answer — the key is missing or cannot be used — came again after the phone was restarted, with the phone unlocked. On some Android versions this happens when the screen lock (PIN, pattern or password) is removed. These wallet files can no longer be opened on this phone.";
@@ -34,10 +35,10 @@ pub mod text {
         KEY_LOST_ASSETS = "자산은 블록체인에 그대로 있습니다. 복구 단어로 지갑을 다시 만들면 그 단어의 계정이 돌아옵니다. 가져온 개인키는 복구 단어로 돌아오지 않으니 따로 백업한 키로 다시 가져오고, YubiKey의 키는 카드에 있으니 다시 연결하세요. 주소록·연결한 사이트·활동 기록은 돌아오지 않습니다."
             / "Your assets stay on the blockchain. Making the wallet again from the recovery words brings back their accounts. Imported private keys do not come back with the recovery words: import them again from their own backups. YubiKey keys stay on the card: connect it again. The address book, connected sites and activity do not come back.";
         /// The key-lost screen: how the restore goes.
-        KEY_LOST_HOW = "'복원 시작…'은 지갑 초기화로 갑니다. 확인 문구를 넣고 2초 누르면 지문 잠금 해제 파일을 지운 뒤 옛 지갑 파일은 지우지 않고 앱 데이터 안에 따로 옮겨 두고(설정과 API 키도 함께 — 그것도 잃은 키로 감싸져 있습니다) 첫 화면으로 돌아갑니다. 그때 '복구 단어로 가져오기'를 고르세요. 옛 기기 키는 지우지도 덮어쓰지도 않지만, 이 폰에는 옮긴 파일을 되돌리거나 여는 화면이 없고 앱을 지우면 옮긴 파일도 함께 지워집니다. 그러니 이 지갑을 되살리는 길은 복구 단어, 가져온 개인키마다 따로 한 백업, YubiKey 다시 연결뿐입니다."
-            / "'Start the restore…' goes to the wallet reset. Type the confirmation phrase and hold for 2 seconds: fingerprint unlock's file is deleted, then the old wallet files are moved aside inside the app's data, not deleted (with the settings and API keys — they are wrapped with the lost key too), and the first screen comes back. Choose 'Import with recovery words' there. The old device key is never deleted or overwritten, but this phone has no screen that brings the moved files back or opens them, and uninstalling the app deletes them too. So the only ways back to this wallet are the recovery words, a separate backup of each imported private key, and connecting a YubiKey again.";
+        KEY_LOST_HOW = "'지갑 초기화 절차 보기…'은 지갑 초기화로 갑니다. 확인 문구를 넣고 2초 누르면 지문 잠금 해제 파일을 지운 뒤 옛 지갑 파일은 지우지 않고 앱 데이터 안에 따로 옮겨 두고(설정과 API 키도 함께 — 그것도 잃은 키로 감싸져 있습니다) 첫 화면으로 돌아갑니다. 그때 계정에 맞는 복구 방법을 고르세요. 옛 기기 키는 지우지도 덮어쓰지도 않지만, 이 폰에는 옮긴 파일을 되돌리거나 여는 화면이 없고 앱을 지우면 옮긴 파일도 함께 지워집니다. 그러니 이 지갑을 되살리는 길은 복구 단어, 가져온 개인키마다 따로 한 백업, YubiKey 다시 연결뿐입니다."
+            / "'View wallet reset steps…' goes to the wallet reset. Type the confirmation phrase and hold for 2 seconds: fingerprint unlock's file is deleted, then the old wallet files are moved aside inside the app's data, not deleted (with the settings and API keys — they are wrapped with the lost key too), and the first screen comes back. Choose the recovery method for your account. The old device key is never deleted or overwritten, but this phone has no screen that brings the moved files back or opens them, and uninstalling the app deletes them too. So the only ways back to this wallet are the recovery words, a separate backup of each imported private key, and connecting a YubiKey again.";
         /// The key-lost screen's button (to S22).
-        RESTORE = "복원 시작…" / "Start the restore…";
+        RESTORE = "지갑 초기화 절차 보기…" / "View wallet reset steps…";
         /// The device-key screen before the second answer: title.
         KEY_CHECK_TITLE = "기기 키로 지갑 파일을 열지 못했습니다"
             / "The wallet files did not open with the device key";
@@ -47,20 +48,15 @@ pub mod text {
         /// S01's card title (spec/15 §1.2, §1 18, §5.2).
         PHONE_TITLE = "이 폰에서 쓰기 전에" / "Before you use it on this phone";
         /// S01: the same words on several devices (spec/15 §1.2).
-        PHONE_COMPARTMENT = "같은 복구 단어를 컴퓨터의 Your Wallet이나 다른 폰에서도 쓰면, 이 폰이 장악될 때 그쪽의 같은 계정도 위험합니다. 이 폰에는 잃어도 되는 금액만 두고, 큰 금액은 다른 기기에만 두거나 기기마다 계정을 나눠 쓰세요."
-            / "If you use the same recovery words in Your Wallet on a computer or on another phone too, the same accounts there are at risk when this phone is taken over. Keep only amounts you can afford to lose on this phone, and keep large amounts on the other device only, or use separate accounts per device.";
+        PHONE_COMPARTMENT = "같은 복구 단어를 쓴 다른 기기의 계정도 이 폰이 장악되면 위험합니다. 잃어도 되는 소액만 두고 큰 금액은 다른 기기의 별도 계정에 보관하세요." / "If this phone is compromised, accounts using the same recovery words elsewhere are at risk too. Keep only what you can afford to lose here. Use separate accounts on another device for larger sums.";
         /// S01: uninstalling deletes the wallet files (spec/15 §1 18).
-        PHONE_UNINSTALL = "앱을 지우면 지갑 파일도 함께 지워지고, 이 파일은 백업하거나 다른 폰으로 옮길 수 없습니다. 되살리는 길은 복구 단어, 가져온 개인키마다 따로 한 백업, YubiKey 다시 연결뿐입니다 — 주소록·연결한 사이트·활동 기록은 돌아오지 않습니다."
-            / "Uninstalling the app deletes the wallet files with it, and these files cannot be backed up or moved to another phone. The only ways back are the recovery words, a separate backup of each imported private key, and connecting a YubiKey again — the address book, connected sites and activity do not come back.";
+        PHONE_UNINSTALL = "앱을 지우면 지갑 파일도 사라집니다. 파일 백업·다른 폰으로 이전은 불가능합니다. 복구 단어와 가져온 개인키를 각각 안전하게 보관하세요. 주소록·사이트 연결·활동 기록은 복구되지 않습니다." / "Uninstalling deletes the wallet files. They cannot be backed up or transferred. Keep recovery words and each imported key safe. Contacts, site connections and activity cannot be restored.";
         /// S01, S02, S04, Settings: the device key and the screen lock (spec/15 §5.2, D3).
-        DEVICE_KEY_LINE = "지갑 파일은 이 폰의 기기 키로 감싸져 이 폰에서만 열립니다. 화면 잠금(PIN·패턴·비밀번호)을 없애면 일부 Android에서 기기 키를 잃어 복구 단어로만 되살릴 수 있습니다."
-            / "The wallet files are wrapped with this phone's device key and open on this phone only. On some Android versions, removing the screen lock (PIN, pattern or password) loses the device key, and then only the recovery words bring the wallet back.";
+        DEVICE_KEY_LINE = "이 폰의 기기 키로 잠근 지갑 파일은 여기서만 열립니다. 일부 Android에서는 화면 잠금(PIN·패턴·비밀번호)을 없애면 기기 키를 잃습니다. 복구에는 계정별 복구 단어, 가져온 개인키의 별도 백업 또는 YubiKey 재연결이 필요합니다." / "These wallet files need this phone’s device key. Removing the screen lock (PIN, pattern or password) can destroy the key on some Android devices. Restore with recovery words, individual backups of imported keys, or by reconnecting the YubiKey.";
         /// S01: the package name is not a secret.
-        PHONE_PACKAGE = "앱의 패키지 이름(dev.yw.app)은 비밀이 아닙니다. 다른 앱이 이 폰에 이 지갑이 설치된 것을 알 수 있습니다."
-            / "The app's package name (dev.yw.app) is not a secret. Other apps can tell that this wallet is installed on this phone.";
+        PHONE_PACKAGE = "다른 앱이 패키지 이름(dev.yw.app)으로 지갑 설치 여부를 알 수 있습니다." / "Other apps can detect this wallet by its package name (dev.yw.app).";
         /// S01: debugging off (spec/15 §8.2).
-        PHONE_DEBUG = "개발자 옵션의 USB 디버깅과 무선 디버깅은 꺼 두세요. 켜져 있으면 연결된 컴퓨터가 이 폰을 조작할 수 있습니다."
-            / "Keep USB debugging and wireless debugging in the developer options off. While on, a connected computer can operate this phone.";
+        PHONE_DEBUG = "연결된 컴퓨터가 폰을 조작할 수 있으니 USB·무선 디버깅을 꺼 두세요." / "Turn off USB and wireless debugging to prevent a connected computer controlling the phone.";
         /// S02 and S04: why the backup matters on the phone (spec/15 §5.2).
         BACKUP_DEVICE_KEY = "이 폰에서는 이 백업이 유일한 길입니다: 앱을 지우거나 기기 키를 잃으면 지갑 파일은 다시 열리지 않습니다."
             / "On this phone this backup is the only way back: if the app is uninstalled or the device key is lost, the wallet files do not open again.";
@@ -104,7 +100,7 @@ pub fn device_key_refused(error: VaultError) -> bool {
 }
 
 impl Screen<'_> {
-    /// The device-key screen (spec/15 §5.2): `lost` with `복원 시작…` (S22), else the line that
+    /// The device-key screen (spec/15 §5.2): `lost` with `지갑 초기화 절차 보기…` (S22), else the line that
     /// asks to restart the phone (since the 2026-12-12 A7-7 review; before, to open the app
     /// again). No control writes a file.
     pub(crate) fn key_lost_screen(&self, lost: bool, items: &mut Vec<Item>) {
@@ -128,7 +124,7 @@ impl Screen<'_> {
             text::KEY_LOST_ASSETS,
             text::KEY_LOST_HOW,
         ] {
-            items.push(Item::Text(line.get(lang).to_owned()));
+            items.push(Item::Text(format!("• {}", line.get(lang))));
         }
         items.push(Item::Row(vec![Ctl::primary(
             ResetPress::Open,
@@ -153,7 +149,7 @@ impl Screen<'_> {
             text::PHONE_PACKAGE,
             text::PHONE_DEBUG,
         ] {
-            items.push(Item::Text(line.get(lang).to_owned()));
+            items.push(Item::Text(format!("• {}", line.get(lang))));
         }
         items.push(Item::CardEnd);
     }
@@ -189,7 +185,14 @@ impl Screen<'_> {
             text::OTHER_DEVICE.get(lang),
             self.other_device_marked(id),
         )]));
-        items.push(Item::Help(text::OTHER_DEVICE_HELP.get(lang).to_owned()));
+        items.push(Item::Row(vec![Ctl::picker(
+            CorePress::DeviceHelp,
+            text::DEVICE_HELP.get(lang),
+            self.panels.device_help,
+        )]));
+        if self.panels.device_help {
+            items.push(Item::Help(text::OTHER_DEVICE_HELP.get(lang).to_owned()));
+        }
     }
 
     /// The send band of the account `id` (spec/15 §1.2), with the shell's flag only.

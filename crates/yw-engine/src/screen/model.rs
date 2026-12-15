@@ -40,10 +40,10 @@ pub mod text {
         /// [`super::mark_copied`]).
         T_COPIED = "복사됨" / "Copied";
         /// The same after an address copy: with the paste check, in short (address poisoning).
-        T_COPIED_ADDRESS = "복사됨 · 붙여넣은 뒤 전체 확인" / "Copied · check it whole after pasting";
+        T_COPIED_ADDRESS = "복사됨 · 붙여넣은 뒤 전체 주소 확인" / "Copied · Check the full address after pasting";
         /// The paste check alone: after the row of a text button that says `복사됨` for an
         /// address.
-        T_PASTE_CHECK = "붙여넣은 뒤 전체 확인" / "Check it whole after pasting";
+        T_PASTE_CHECK = "붙여넣은 뒤 전체 주소를 확인하세요." / "Check the full address after pasting.";
     }
 }
 

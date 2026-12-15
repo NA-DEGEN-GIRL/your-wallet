@@ -761,9 +761,11 @@ mod tests {
             // recovery words only: the name alone), the default name `Bitcoin 1`; the type and
             // prefix are the selected card's line under the name, the address its copy line.
             let items = app.items();
-            assert!(items.iter().any(
-                |item| matches!(item, Item::CardStart(Some(title)) if title == "내 Bitcoin 계정")
-            ));
+            assert!(
+                items.iter().any(
+                    |item| matches!(item, Item::CardStart(Some(title)) if title == "계정 관리")
+                )
+            );
             let picker = control(&items, crate::ui::screens_links::ids::PICKER_BTC)
                 .expect("account drop-down");
             assert_eq!(picker.text, "Bitcoin 1");
@@ -776,10 +778,12 @@ mod tests {
             assert!(app.on_links_command(crate::ui::screens_links::ids::PICKER_BTC));
             let items = app.items();
             assert!(control(&items, ids::ACCOUNT_ADD).is_some_and(|ctl| ctl.text == "계정 추가"));
-            assert!(
-                items
-                    .iter()
-                    .any(|item| matches!(item, Item::Subtitle(text) if text == "Bitcoin 1"))
+            // The title is now the picker itself.
+            assert_eq!(
+                control(&items, crate::ui::screens_links::ids::PICKER_BTC)
+                    .unwrap()
+                    .text,
+                "Bitcoin 1"
             );
             let prefix = if net == BtcNetwork::Mainnet {
                 "bc1q"
@@ -901,9 +905,16 @@ mod tests {
         let items = app.items();
         let order: Vec<u16> = controls(&items).iter().map(|ctl| ctl.id).collect();
         let position = |id: u16| order.iter().position(|each| *each == id).unwrap();
-        assert!(position(ids::SEND_OPEN) < position(crate::ui::screens_links::ids::PICKER_BTC));
+        assert!(position(crate::ui::screens_links::ids::PICKER_BTC) < position(ids::SEND_OPEN));
         assert!(position(ids::RECEIVE_OPEN) < position(ids::ACCOUNT_ADD));
-        // Closed: one line and the button, no radios.
+        assert!(!order.contains(&key_ids::BTC_IMPORT));
+        app.on_cmd(yw_engine::cmd::Cmd::Press {
+            press: yw_engine::cmd::CorePress::KeysToggle.into(),
+            input: yw_engine::form::PressInput::default(),
+        });
+        // With the keys card open, the format picker is still closed.
+        let items = app.items();
+        let order: Vec<u16> = controls(&items).iter().map(|ctl| ctl.id).collect();
         assert!(order.contains(&key_ids::BTC_IMPORT));
         assert!(!order.contains(&key_ids::BTC_IMPORT_NEXT));
         assert!(!order.contains(&key_ids::SCRIPT_BASE));
@@ -980,7 +991,7 @@ mod tests {
             control(&items, ids::RECEIVE_OPEN).map(|ctl| ctl.enabled),
             Some(true)
         );
-        assert!(has_text(&items, "Core RPC (bitcoin:testnet4): 확인 전"));
+        assert!(has_text(&items, "Core RPC (Bitcoin testnet4): 확인 전"));
         assert_eq!(network_tone(BtcNetwork::Mainnet), Tone::BtcMainnet);
     }
 
@@ -1021,7 +1032,7 @@ mod tests {
         );
         assert!(has_text(
             &items,
-            ReviewBlocker::Held.text_in(yw_core::lang::Lang::Ko)
+            yw_engine::wallet::app_btc::DISCOVERY_INCOMPLETE.ko
         ));
         app.btc.send.fee.choice = BtcFeeChoice::Manual;
         app.btc.send.fee.needs_typed = Sats::new(600_000);
@@ -1073,10 +1084,19 @@ mod tests {
             control(&items, ids::ESPLORA_MAINNET_EDIT).map(|ctl| ctl.text),
             Some("https://mempool.space/api".to_owned())
         );
-        assert!(has_text(&items, "Core RPC 주소 bitcoin:mainnet: 설정됨"));
         assert!(has_text(
             &items,
-            "Core RPC 주소 bitcoin:testnet4: 없음 — E-KEY-005"
+            &format!(
+                "Core RPC 주소 {}: 설정됨",
+                BtcNetwork::Mainnet.display_name_in(yw_core::lang::Lang::Ko)
+            )
+        ));
+        assert!(has_text(
+            &items,
+            &format!(
+                "Core RPC 주소 {}: 없음 — E-KEY-005",
+                BtcNetwork::Testnet4.display_name_in(yw_core::lang::Lang::Ko)
+            )
         ));
         // The selected settings tab is drawn selected (Ctl::tab).
         assert_eq!(
@@ -1088,7 +1108,12 @@ mod tests {
         app.screen = Screen::Settings(SettingsSection::Network);
         let items = app.items();
         assert!(!has_text(&items, "M8"));
-        assert!(has_text(&items, "(bitcoin:testnet4)"));
+        let name = app.network_name(yw_engine::network::NetworkId::Bitcoin(BtcNet::Testnet4));
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, Item::LabeledRow(label, _) if *label == name))
+        );
     }
 
     /// Every text of an item and its controls (labels, values, tooltips are not drawn here).

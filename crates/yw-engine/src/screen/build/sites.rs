@@ -91,6 +91,11 @@ fn local_time(facts: &dyn crate::screen::facts::ScreenFacts, unix_ms: u64) -> St
 /// S13 texts and T-UNLOCK-PENDING (spec/04 §2.5, §2.9; English spec/14 §5).
 pub mod text {
     yw_core::texts! {
+        COUNTS(2) = "브라우저 연결 {0}개 · WalletConnect 세션 {1}개" / "Browser connections {0} · WalletConnect sessions {1}";
+        SEARCH = "사이트 주소로 찾기" / "Find by site address";
+        NO_MATCH = "일치하는 브라우저 연결이 없습니다." / "No matching browser connections.";
+        OPEN_BROWSER = "앱 내 브라우저에서 사이트를 여세요. 사이트가 지갑을 찾지 못하면 설정 → 브라우저·정보에서 호환 모드를 확인하세요." / "Open the site in the in-app browser. If it cannot find the wallet, check compatibility mode in Settings → Browser · info.";
+
         DISCONNECT = "연결 해제" / "Disconnect";
         /// `{0}` page, `{1}` pages, `{2}` connections, `{3}` cards per page.
         PAGE_LINE(4) = "{0} / {1}쪽 (연결 {2}곳, 한 쪽에 {3}곳)"
@@ -111,14 +116,14 @@ pub mod text {
         TITLE = "연결된 사이트 · WalletConnect" / "Connected sites · WalletConnect";
         HELP = "연결된 사이트는 아래 계정의 주소를 볼 수 있고, EVM 사이트는 잔액과 거래 기록도 읽을 수 있습니다. 서명과 전송은 매번 이 앱의 확인 창에서 따로 승인합니다."
             / "Connected sites can see the addresses of the accounts below, and EVM sites can also read balances and transaction history. Every signature and transfer is approved separately in this app's confirmation window.";
-        NONE = "연결된 사이트가 없습니다" / "No connected sites";
+        NONE = "브라우저로 연결한 사이트가 없습니다." / "No sites connected through the browser.";
         NONE_HELP = "dApp 사이트에서 '지갑 연결'을 누르고 이 앱의 연결 창에서 승인하면 여기에 표시됩니다."
             / "Press 'Connect wallet' on a dApp site and approve it in this app's connect window; the site then appears here.";
         LOCAL_HTTP = "로컬 개발 사이트(http)" / "Local development site (http)";
         NETWORK = "네트워크" / "Network";
         CONNECTED_AT = "연결 시각" / "Connected at";
         RIGHTS = "권한" / "Permissions";
-        DISCONNECT_ALL = "모든 사이트 연결 해제" / "Disconnect all sites";
+        DISCONNECT_ALL = "브라우저와 WalletConnect 모두 연결 해제" / "Disconnect all browser and WalletConnect connections";
         PENDING_MORE(1) = " 외 {0}건" / " and {0} more";
         /// T-UNLOCK-PENDING (`{0}` count, `{1}` origins).
         PENDING(2) = "잠금 해제를 기다리는 요청 {0}건: {1}" / "Requests waiting for unlock ({0}): {1}";
@@ -169,17 +174,24 @@ impl Screen<'_> {
 
     /// S13.
     pub(crate) fn sites_screen(&self, items: &mut Vec<Item>) {
+        use crate::form::EditField;
         let lang = self.settings.language;
         items.push(self.back_row());
         items.push(Item::Title(text::TITLE.get(lang).to_owned()));
         // WalletConnect sessions have their own cards (spec/13 §6).
+        let (grants, sol_grants, btc_grants, all) = self.visible_sites();
+        items.push(Item::Text(text::COUNTS.fill(
+            lang,
+            [&all.to_string(), &self.wc.sessions.len().to_string()],
+        )));
         self.wc_panel(items);
-        let grants: Vec<_> = self
-            .browser_grants()
-            .into_iter()
-            .filter(|grant| !crate::walletconnect::is_session_origin(&grant.origin))
-            .collect();
-        let (sol_grants, btc_grants) = self.chain_grants();
+        let query = self.form_text(EditField::SiteSearch).unwrap_or_default();
+        if all > 0 || !query.is_empty() {
+            items.push(Item::LabeledRow(
+                text::SEARCH.get(lang).to_owned(),
+                vec![Ctl::edit(EditField::SiteSearch, &query, 360, false, 256)],
+            ));
+        }
         items.push(Item::Help(text::HELP.get(lang).to_owned()));
         if !(grants.is_empty() && sol_grants.is_empty() && btc_grants.is_empty()) {
             items.push(Item::Text(sites_summary(
@@ -189,7 +201,10 @@ impl Screen<'_> {
                 btc_grants.len(),
             )));
         }
-        if grants.is_empty() && sol_grants.is_empty() && btc_grants.is_empty() {
+        let (mut page, pages, shown, total) =
+            self.sites_page(grants.len() + sol_grants.len() + btc_grants.len());
+        page_nav(lang, items, total, pages, shown);
+        if all == 0 {
             items.push(Item::CardStart(None));
             items.push(Item::Subtitle(text::NONE.get(lang).to_owned()));
             items.push(Item::Text(text::NONE_HELP.get(lang).to_owned()));
@@ -202,12 +217,14 @@ impl Screen<'_> {
                         .to_owned(),
                 ));
             }
+            if self.facts().flags().in_app_browser {
+                items.push(Item::Help(text::OPEN_BROWSER.get(lang).to_owned()));
+            }
             self.extension_link(items);
             items.push(Item::CardEnd);
-            return;
+        } else if total == 0 {
+            items.push(Item::Help(text::NO_MATCH.get(lang).to_owned()));
         }
-        let (mut page, pages, shown, total) =
-            self.sites_page(grants.len() + sol_grants.len() + btc_grants.len());
         let labels = self.own_accounts();
         for (index, site) in grants.iter().enumerate() {
             if !page.shows(index) {
@@ -251,7 +268,9 @@ impl Screen<'_> {
         }
         self.chain_site_cards(&mut page, grants.len(), &sol_grants, &btc_grants, items);
         drop(page);
-        page_nav(lang, items, total, pages, shown);
+        if all == 0 && self.wc.sessions.is_empty() {
+            return;
+        }
         items.push(Item::Row(vec![Ctl::danger(
             SitesPress::RevokeAll,
             text::DISCONNECT_ALL.get(lang),

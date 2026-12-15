@@ -12,7 +12,7 @@ use super::{ExplainError, text};
 use crate::settings::LlmSettings;
 
 /// The privacy notice version that enabling stores (§2.2). Bump it when the text changes.
-pub const PRIVACY_NOTICE_VERSION: u32 = 1;
+pub const PRIVACY_NOTICE_VERSION: u32 = 2;
 /// Longest endpoint URL (bytes).
 pub const ENDPOINT_MAX_BYTES: usize = 2_048;
 /// Longest model name.
@@ -547,8 +547,8 @@ mod tests {
     use yw_core::lang::Lang;
 
     use super::{
-        LlmConfig, ReasoningEffort, effectively_enabled, endpoint_path_hint, local_host,
-        parse_endpoint, privacy_notice, valid_api_key, valid_model,
+        LlmConfig, PRIVACY_NOTICE_VERSION, ReasoningEffort, effectively_enabled,
+        endpoint_path_hint, local_host, parse_endpoint, privacy_notice, valid_api_key, valid_model,
     };
     use crate::settings::LlmSettings;
 
@@ -658,13 +658,16 @@ mod tests {
             enabled: true,
             endpoint: "https://api.example.org/v1/chat/completions".to_owned(),
             model: "m".to_owned(),
-            privacy_notice_version: 1,
+            privacy_notice_version: u64::from(PRIVACY_NOTICE_VERSION),
             ..LlmSettings::default()
         };
         assert!(effectively_enabled(&settings));
+        // Version 1 named the recovery words differently. It no longer authorizes a request.
+        settings.privacy_notice_version = 1;
+        assert!(!effectively_enabled(&settings));
         settings.privacy_notice_version = 0;
         assert!(!effectively_enabled(&settings));
-        settings.privacy_notice_version = 1;
+        settings.privacy_notice_version = u64::from(PRIVACY_NOTICE_VERSION);
         settings.model.clear();
         assert!(!effectively_enabled(&settings));
         assert!(!effectively_enabled(&LlmSettings::default()));
@@ -688,7 +691,7 @@ mod tests {
         let remote = parse_endpoint("https://api.example.org/v1/chat/completions").unwrap();
         let text = privacy_notice(Lang::Ko, &remote);
         assert!(text.starts_with("AI 설명을 켜면 dApp 요청마다 다음 정보가 api.example.org(으)로"));
-        assert!(text.contains("니모닉·개인키·비밀번호·RPC 접속 주소(토큰)는 보내지 않습니다."));
+        assert!(text.contains("복구 단어·개인키·비밀번호·RPC 주소(토큰)는 보내지 않습니다."));
         let local = parse_endpoint("http://127.0.0.1:11434/v1/chat/completions").unwrap();
         assert!(
             privacy_notice(Lang::Ko, &local).contains("이 PC의 로컬 서버(127.0.0.1:11434)(으)로")

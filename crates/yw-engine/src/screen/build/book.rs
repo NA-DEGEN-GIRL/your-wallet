@@ -12,7 +12,7 @@ use yw_core::evm::display::format_address;
 
 use super::Screen;
 use crate::badge::Badge;
-use crate::cmd::{BookPress, BookRowAction, Row};
+use crate::cmd::{BookPress, BookRowAction, CorePress, Row};
 use crate::form::EditField;
 use crate::meta::{BookChain, Contact};
 use crate::screen::Tone;
@@ -24,6 +24,13 @@ use crate::wallet::app_book::{BookTarget, PromptPlace, short_address};
 /// S14 texts and the save prompts of the send forms (spec/04 §2.10; English spec/14 §5).
 pub mod text {
     yw_core::texts! {
+        SEARCH = "이름 또는 주소로 찾기" / "Find by name or address";
+        FILTER_ALL = "전체" / "All";
+        FAVORITES = "즐겨찾기 ★" / "Favorites ★";
+        MORE(1) = "더 보기 ({0}개) ▸" / "Show {0} more ▸";
+        LESS = "접기 ▾" / "Show less ▾";
+        NO_MATCH = "조건에 맞는 주소가 없습니다." / "No matching addresses.";
+
         /// The S14 help line of the family sharing rules.
         BOOK_SHARED = "EVM 주소 하나는 모든 EVM 체인(Ethereum·Arbitrum·Base·BNB·Robinhood·HyperEVM·직접 추가한 체인)에서 함께 씁니다. Solana 주소는 mainnet·devnet에서 같습니다. Bitcoin 주소는 mainnet(bc1…)과 testnet4(tb1…)가 달라 그 주소의 네트워크 보내기 화면에만 나옵니다."
             / "One EVM address is shared by every EVM chain (Ethereum·Arbitrum·Base·BNB·Robinhood·HyperEVM·chains you added). A Solana address is the same on mainnet·devnet. Bitcoin addresses differ between mainnet (bc1…) and testnet4 (tb1…) and appear only on the send screen of their network.";
@@ -139,11 +146,36 @@ impl Screen<'_> {
     }
 
     /// S14.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "search, chain sections and per-contact actions"
+    )]
     pub fn book_screen(&self, items: &mut Vec<Item>) {
         let lang = self.settings.language;
         items.push(crate::screen::build::core::back_main(lang));
         items.push(Item::Title(text::TITLE.get(lang).to_owned()));
         let rows = self.book_rows();
+        let query = self.form_text(EditField::BookSearch).unwrap_or_default();
+        let filter = self.panels.book_filter.unwrap_or(CorePress::BookAll);
+        if !rows.is_empty() || !query.is_empty() {
+            items.push(Item::LabeledRow(
+                text::SEARCH.get(lang).to_owned(),
+                vec![Ctl::edit(EditField::BookSearch, &query, 360, false, 256)],
+            ));
+            items.push(Item::Row(
+                [
+                    (CorePress::BookAll, text::FILTER_ALL.get(lang)),
+                    (CorePress::BookFavorites, text::FAVORITES.get(lang)),
+                    (CorePress::BookEvm, "EVM"),
+                    (CorePress::BookSol, "Solana"),
+                    (CorePress::BookBtc, "Bitcoin"),
+                ]
+                .into_iter()
+                .map(|(press, label)| Ctl::tab(press, label, press == filter))
+                .collect(),
+            ));
+        }
+        let query = query.trim().to_lowercase();
         // The saved addresses first (2026-11-12): the form only while it is in use, or while
         // the book is empty.
         let form = &self.book.form;
@@ -161,9 +193,43 @@ impl Screen<'_> {
             )]));
         }
         let meta = self.meta.as_ref();
-        let mut index = 0_u16;
+        // 2026-12-16: resolve the original row before filtering or folding.
+        // A filtered edit, delete, favorite or copy must still target that row.
+        let matching: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                let family = match entry.chain {
+                    BookChain::Evm => CorePress::BookEvm,
+                    BookChain::Sol => CorePress::BookSol,
+                    BookChain::Btc => CorePress::BookBtc,
+                };
+                (filter == CorePress::BookAll
+                    || filter == family
+                    || (filter == CorePress::BookFavorites
+                        && meta.is_some_and(|m| m.is_favorite(entry.chain, &entry.address))))
+                    && (entry.label.to_lowercase().contains(&query)
+                        || entry.address.to_lowercase().contains(&query))
+            })
+            .collect();
+        if matching.is_empty() && !rows.is_empty() {
+            items.push(Item::Help(text::NO_MATCH.get(lang).to_owned()));
+        }
+        let limit = if self.panels.contacts {
+            matching.len()
+        } else {
+            5
+        };
         for chain in BookChain::ALL {
-            let entries: Vec<&Contact> = rows.iter().filter(|entry| entry.chain == chain).collect();
+            let entries: Vec<_> = matching
+                .iter()
+                .take(limit)
+                .copied()
+                .filter(|(_, entry)| entry.chain == chain)
+                .collect();
+            if entries.is_empty() && !rows.is_empty() {
+                continue;
+            }
             let heading = match chain {
                 BookChain::Evm => text::HEADING_EVM,
                 BookChain::Sol => text::HEADING_SOL,
@@ -179,10 +245,11 @@ impl Screen<'_> {
                 items.push(Item::Help(text::EMPTY.fill(lang, [family_name(chain)])));
             }
             let count = entries.len();
-            for (position, entry) in entries.into_iter().enumerate() {
-                let row = Row(index);
-                let position_in_book = index;
-                index = index.saturating_add(1);
+            for (position, (index, entry)) in entries.into_iter().enumerate() {
+                let Ok(position_in_book) = u16::try_from(index) else {
+                    continue;
+                };
+                let row = Row(position_in_book);
                 let favorite = meta.is_some_and(|meta| meta.is_favorite(chain, &entry.address));
                 let verified = if entry.verified {
                     text::VERIFIED_MARK.get(lang)
@@ -241,6 +308,14 @@ impl Screen<'_> {
                 }
             }
             items.push(Item::CardEnd);
+        }
+        if matching.len() > 5 {
+            let label = if self.panels.contacts {
+                text::LESS.get(lang).to_owned()
+            } else {
+                text::MORE.fill(lang, [&matching.len().saturating_sub(5).to_string()])
+            };
+            items.push(Item::Row(vec![Ctl::link(CorePress::BookMore, &label)]));
         }
     }
 

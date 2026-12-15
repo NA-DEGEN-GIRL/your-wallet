@@ -22,7 +22,7 @@ fn llm_on(endpoint: &str) -> LlmSettings {
         enabled: true,
         endpoint: endpoint.to_owned(),
         model: "m".to_owned(),
-        privacy_notice_version: 1,
+        privacy_notice_version: u64::from(yw_engine::explain::PRIVACY_NOTICE_VERSION),
         ..LlmSettings::default()
     }
 }
@@ -60,6 +60,17 @@ fn tampered(edit: impl FnOnce(&mut Settings)) -> Settings {
 }
 
 #[test]
+fn a_previous_privacy_notice_no_longer_counts_as_consent() {
+    let mut old = written();
+    old.llm_explain.privacy_notice_version = 1;
+    let snapshot = SecuritySnapshot::of(&old);
+    assert!(!snapshot.llm_consented_to("api.example.org"));
+    let outcome = reconcile(&written(), &snapshot, &[]);
+    assert!(outcome.llm_forced_off);
+    assert!(!outcome.effective.llm_explain.enabled);
+}
+
+#[test]
 fn untouched_file_matches_its_snapshot() {
     let snapshot = SecuritySnapshot::of(&written());
     let file = load(Some(&written().to_json())).settings;
@@ -71,7 +82,7 @@ fn untouched_file_matches_its_snapshot() {
 }
 
 /// M1: the endpoint swapped for another host in the plain file switches the AI off (file and
-/// memory); the proof of concept's `privacy_notice_version = 1` forgery does not count as consent.
+/// memory); a forged current notice version does not count as consent.
 #[test]
 fn llm_endpoint_changed_outside_the_app_is_switched_off() {
     let snapshot = SecuritySnapshot::of(&written());
@@ -95,7 +106,8 @@ fn llm_endpoint_changed_outside_the_app_is_switched_off() {
     let snapshot = SecuritySnapshot::of(&off);
     let file = tampered(|settings| {
         settings.llm_explain.enabled = true;
-        settings.llm_explain.privacy_notice_version = 1;
+        settings.llm_explain.privacy_notice_version =
+            u64::from(yw_engine::explain::PRIVACY_NOTICE_VERSION);
     });
     let outcome = reconcile(&file, &snapshot, &[]);
     assert!(outcome.llm_forced_off);

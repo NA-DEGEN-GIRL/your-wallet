@@ -1017,6 +1017,8 @@ pub struct BtcActivityView {
     pub time_unix_ms: u64,
     /// Still in the journal.
     pub journal: bool,
+    /// A live or still confirming transaction is never folded.
+    pub(crate) pending: bool,
     /// [수수료 올리기].
     pub can_bump: bool,
     /// [같은 바이트 다시 전송].
@@ -1126,6 +1128,8 @@ pub struct BtcUi {
     pub flows: Vec<BtcTxFlow>,
     /// Last signed transaction (S11 result).
     pub result: Option<Txid>,
+    /// 2026-12-16: previously every replacement was titled a fee increase.
+    pub(crate) result_cancel: bool,
     /// Open confirmation overlay.
     pub confirm: Option<BtcConfirm>,
     /// Esplora settings `테스트` messages per network (testing, works, failed).
@@ -1192,6 +1196,7 @@ impl Default for BtcUi {
             receive_message: None,
             flows: Vec::new(),
             result: None,
+            result_cancel: false,
             confirm: None,
             esplora_tests: Vec::new(),
             settings_message: None,
@@ -3245,6 +3250,7 @@ impl BtcUi {
                     ],
                 );
                 self.result = Some(summary.tx.txid);
+                self.result_cancel = summary.external_cancel;
                 if summary.replaces.is_some() {
                     self.bump = BtcBumpForm::default();
                     self.last_form = None;
@@ -3955,6 +3961,9 @@ impl BtcUi {
                     status: record_status(ctx.lang, record, tip),
                     time_unix_ms: record.updated_at_unix.saturating_mul(1_000),
                     journal: true,
+                    pending: record.state.is_in_flight()
+                        || (record.state == BtcTxState::Confirmed
+                            && record.confirmations(tip) < BTC_FINAL_CONFIRMATIONS),
                     can_bump: bump == Some(record.txid) && !self.slot,
                     can_rebroadcast: (record.state == BtcTxState::BroadcastUnknown
                         || (record.state == BtcTxState::Broadcasting && retry_send))
@@ -3985,6 +3994,7 @@ impl BtcUi {
                     status: activity_status(ctx.lang, &entry.status),
                     time_unix_ms: entry.time_unix_ms,
                     journal: false,
+                    pending: false,
                     can_bump: false,
                     can_rebroadcast: false,
                     can_abandon: false,

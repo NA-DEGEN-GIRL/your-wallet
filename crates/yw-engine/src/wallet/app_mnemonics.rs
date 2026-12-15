@@ -102,7 +102,7 @@ impl MnUi {
 pub mod text {
     yw_core::texts! {
         /// T-MN-INTRO.
-        INTRO = "지갑에 복구 단어(니모닉)를 여러 개(최대 8개) 둘 수 있습니다. 복구 단어마다 계정이 따로 생기고, 각 복구 단어는 따로 적어 두어야 합니다 — 한 복구 단어로 다른 복구 단어의 계정을 되찾을 수 없습니다."
+        INTRO = "지갑에 복구 단어를 여러 개(최대 8개) 둘 수 있습니다. 복구 단어마다 계정이 따로 생기고, 각 복구 단어는 따로 적어 두어야 합니다 — 한 복구 단어로 다른 복구 단어의 계정을 되찾을 수 없습니다."
             / "A wallet can hold several recovery phrases (mnemonics, up to 8). Each recovery phrase gets its own accounts, and each must be written down separately — one recovery phrase cannot recover the accounts of another.";
         /// T-MN-REMOVE.
         REMOVE = "이 복구 단어와 그 계정이 지갑에서 사라집니다. 자금은 체인에 그대로 남지만, 이 복구 단어를 따로 적어 두지 않았다면 다시는 그 계정을 열 수 없습니다. 먼저 '단어 보기'로 적어 둔 단어와 같은지 확인하세요."
@@ -120,17 +120,17 @@ pub mod text {
         REMOVE_WORD = "백업 없이 지우기" / "delete without backup";
         /// T-MN-RECEIVE-UNCONFIRMED: the receive screens of an unconfirmed phrase's accounts.
         RECEIVE_UNCONFIRMED = "백업하지 않은 복구 단어의 계정입니다. 이 주소로 받은 자산은 백업 확인 전에는 보낼 수 없고, 단어를 적어 두지 않은 채 잃으면 영구히 잃습니다. 받기 전에 설정 → 복구 단어에서 '백업 확인'을 마치세요."
-            / "This account belongs to a recovery phrase that has not been backed up. Assets received at this address cannot be sent before the backup check, and are lost forever if the words are lost without being written down. Before receiving, finish 'Backup check' in Settings → Recovery words.";
+            / "This account belongs to a recovery phrase that has not been backed up. Assets received at this address cannot be sent before the backup check, and are lost forever if the words are lost without being written down. Before receiving, finish 'Backup check' in Settings → Recovery.";
         /// T-MN-ALT-PASS: phrases are not added, made or removed in a session opened with an
         /// unverified passphrase (the vault refuses it too, spec/02 §7.5, §8.6).
-        ALT_PASS = "확인되지 않은 passphrase로 연 지갑에서는 복구 단어를 더하거나 새로 만들거나 지울 수 없습니다(이 세션의 변경은 저장되지 않고, 같은 복구 단어가 두 번 들어갈 수 있습니다). 잠그고 passphrase를 다시 입력하세요."
+        ALT_PASS = "확인되지 않은 BIP39 추가 암호(passphrase)로 연 지갑에서는 복구 단어를 더하거나 새로 만들거나 지울 수 없습니다(이 세션의 변경은 저장되지 않고, 같은 복구 단어가 두 번 들어갈 수 있습니다). 잠그고 추가 암호를 다시 입력하세요."
             / "In a wallet opened with an unverified passphrase, recovery phrases cannot be added, created or deleted (changes in this session are not saved, and the same recovery phrase could be added twice). Lock and enter the passphrase again.";
         SITE_REFUSED(2) = "{0}의 서명 요청을 거부했습니다: '{1}'의 백업 확인 전이라 이 계정은 받기만 되고 서명은 안 됩니다. 설정 → 복구 단어에서 '백업 확인'을 마치세요."
-            / "Refused the signature request from {0}: the backup of '{1}' is not confirmed yet, so this account can only receive, not sign. Finish 'Backup check' in Settings → Recovery words.";
+            / "Refused the signature request from {0}: the backup of '{1}' is not confirmed yet, so this account can only receive, not sign. Finish 'Backup check' in Settings → Recovery.";
         REFUSED_WHICH = "복구 단어가 백업 확인 전이라" / "the recovery phrase's backup is not confirmed yet, so";
         REFUSED_WHICH_NAMED(1) = "'{0}'의 백업 확인 전이라" / "the backup of '{0}' is not confirmed yet, so";
         NOT_SIGNED(2) = "서명하지 않았습니다: {0} 이 계정은 받기만 되고 서명은 안 됩니다. 설정 → 복구 단어에서 '백업 확인'을 마치세요. ({1})"
-            / "Not signed: {0} this account can only receive, not sign. Finish 'Backup check' in Settings → Recovery words. ({1})";
+            / "Not signed: {0} this account can only receive, not sign. Finish 'Backup check' in Settings → Recovery. ({1})";
         CONNECT_TAG(1) = "  [{0} 백업 확인 전 — 받기만, 서명 불가]"
             / "  [{0} backup not confirmed — receive only, cannot sign]";
         REVEAL_FIRST = "먼저 '단어 보기'로 이 복구 단어를 끝까지 보고 적어 두세요."

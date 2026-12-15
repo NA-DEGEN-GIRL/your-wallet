@@ -32,6 +32,22 @@ use crate::screen::model::{Ctl, CtlKind, Item};
 /// The Android texts (spec/14 §5 `yw_engine::wording::text`).
 pub mod text {
     yw_core::texts! {
+        PHONE_WC_INTRO = "WalletConnect를 지원하는 EVM 사이트에 QR이나 링크로 연결합니다. 연결과 서명은 이 앱의 승인 창에서 확인합니다." / "Use a QR code or link to connect to EVM sites that support WalletConnect. Review connections and signatures in this app’s approval window.";
+
+        PHONE_WC_SETUP_INTRO = "WalletConnect로 EVM 사이트에 연결하려면 dashboard.reown.com에서 무료 프로젝트를 만들고 32자리 Reown Project ID를 저장하세요. 비밀값이 아닙니다. 허용 출처 목록은 비워 두세요." / "To connect to EVM sites via WalletConnect, create a free project at dashboard.reown.com and save its 32-character Reown Project ID. It is public. Leave the allowed origins list empty.";
+
+        PHONE_CHANGE_PASSWORD_NOTE = "새 암호화 키와 이 폰의 기기 키로 다시 잠급니다. 이전 비밀번호는 바꾼 뒤의 내용을 열 수 없지만, 예전 사본의 내용은 드러날 수 있습니다." / "A new encryption key and this phone’s device key will protect the wallet. The old password cannot open later changes but may still expose data in earlier copies.";
+
+        PHONE_PASSWORD_CHANGED_PREV = "비밀번호를 바꿨습니다. 새 비밀번호로 여세요. 일부 이전 사본과 기록은 아직 새 키로 다시 쓰지 못해 이전 비밀번호로 열릴 수 있습니다. 다음 잠금 해제나 저장 때 마저 바꿉니다. 예전 사본과 이전 비밀번호가 함께 노출되었을 수 있다면 새 지갑으로 자산을 옮기세요." / "Password changed. Use the new password. Some earlier copies and records still need to be encrypted again and may open with the old password. This resumes on the next unlock or save. If old copies and the old password may have leaked, move your assets to a new wallet.";
+
+        PHONE_PASSWORD_CHANGED = "비밀번호를 바꾸고 이 폰의 지갑을 새 암호화 키와 기기 키로 다시 잠갔습니다. 바꾸기 전의 사본과 이전 비밀번호가 함께 노출되었을 수 있다면 새 복구 단어로 만든 별도 지갑으로 자산을 옮기세요." / "Password changed. The wallet is protected with a new encryption key and the device key. If an earlier copy and the old password may have leaked, move your assets to a separate wallet with new recovery words.";
+
+        PHONE_T_PASSWORD_OLD_COPIES = "비밀번호를 바꾸면 이 폰의 지갑 파일을 새 암호화 키와 기기 키로 다시 잠급니다. 이전 비밀번호는 예전 사본의 내용을 보호하지 못할 수 있습니다. 이전 비밀번호와 사본이 함께 노출되었을 수 있다면 새 복구 단어로 만든 별도 지갑으로 자산을 옮기세요." / "Changing the password protects this phone’s wallet with a new encryption key and the device key. Old copies may still expose their contents with the old password. If both may have leaked, move your assets to a separate wallet with new recovery words.";
+
+        PHONE_C_PRUNE_TEXT(2) = "이 버전에서 쓰지 않는 항목 {0}개({1})를 암호화 저장소(apikeys.ks)에서 지웁니다. 되돌릴 수 없습니다. 해당 체인이나 다른 버전에서 다시 쓰려면 주소·자격 정보를 다시 입력해야 합니다." / "Remove {0} unused entries ({1}) from encrypted storage (apikeys.ks). This cannot be undone. To use them again on that chain or another version, re-enter the URLs and credentials.";
+
+        PHONE_PASTE_ADDRESS = "QuickNode 주소를 입력해 주세요." / "Enter your QuickNode URL.";
+
         /// The words an Android text must not use (matching rules, not display text: both
         /// columns always apply; an ASCII word matches whole, as written or, when written in
         /// lowercase, capitalized, with an optional plural `s`; a Korean word matches anywhere).
@@ -122,8 +138,8 @@ pub mod text {
             / "Loading has not finished after 30 seconds. Press 'Reload', or press 'Lock' and unlock again. If that does not help, quit the app and start it again. To start over you need your recovery words or original private keys, or a YubiKey (“Connect a YubiKey (no recovery words)”) — if you have them, you can start with 'Reset wallet…' on the lock screen.";
         RESET_META_FAILED = "계정 이름·주소록·연결한 사이트·보안 설정 기록이 담긴 meta 파일(meta.ywm)을 불러오지 못했습니다. 파일은 그대로 두었고, 불러오기에 성공할 때까지 이 파일에 아무것도 쓰지 않습니다. '다시 불러오기'를 누르거나, '잠금'을 누른 뒤 다시 잠금 해제해 보세요. 계속 실패하면 기기의 저장 공간을 확인하세요. 그래도 안 되면 앱을 지우거나 앱 데이터를 지우지 말고(지갑 파일이 함께 지워집니다) 복구 안내(recovery-guide)를 따르세요."
             / "The meta file (meta.ywm), which holds account names, the address book, connected sites and the security settings record, could not be loaded. The file was left as it is, and nothing is written to it until a load succeeds. Press 'Reload', or press 'Lock' and unlock again. If it keeps failing, check the device's free storage. If that does not help, do not uninstall the app or clear its data (that deletes the wallet files too); follow the recovery guide (recovery-guide).";
-        RESET_INTRO = "이 기기의 지갑 파일을 옮겨 두고 처음 화면으로 돌아갑니다. 자산은 블록체인에 그대로 있지만, 이 지갑을 다시 쓰려면 복구 단어(니모닉) — 여러 개면 각각 — 또는 원래 개인키가 있어야 합니다. YubiKey의 키는 카드에 남아 'YubiKey 연결하기 (복구 단어 없이)'로 다시 연결할 수 있습니다."
-            / "Moves this device's wallet files aside and returns to the first screen. Your assets stay on the blockchain, but to use this wallet again you need its recovery words (mnemonic) — each of them if there are several — or the original private keys. YubiKey keys stay on the card and can be connected again with 'Connect a YubiKey (no recovery words)'.";
+        RESET_INTRO = "이 기기의 지갑 파일을 옮겨 두고 처음 화면으로 돌아갑니다. 자산은 블록체인에 그대로 있지만, 이 지갑을 다시 쓰려면 복구 단어 — 여러 개면 각각 — 또는 원래 개인키가 있어야 합니다. YubiKey의 키는 카드에 남아 'YubiKey 연결하기 (복구 단어 없이)'로 다시 연결할 수 있습니다."
+            / "Moves this device's wallet files aside and returns to the first screen. Your assets stay on the blockchain, but to use this wallet again you need its recovery words — each of them if there are several — or the original private keys. YubiKey keys stay on the card and can be connected again with 'Connect a YubiKey (no recovery words)'.";
         /// 2026-12-11 (A7-4b, spec/15 §18 124 (4)): no undo is offered on the phone (the app's
         /// data cannot be opened there); before, the text pointed to the recovery guide's undo,
         /// which is the Windows folder's.
@@ -189,7 +205,7 @@ pub mod text {
             / "The files could not be moved or written. The {0} files in the app's data (.prev, .corrupt-…) were not deleted. Check the device's free storage, then choose again. ({1})";
         WALLET_YK_SAME = "이 복구 단어는 이 기기의 vault에도 저장되어 있습니다. 복구 단어가 이 기기에 남아 있는 동안 YubiKey는 보안 이득이 없습니다(같은 키를 기기에서도 만들 수 있음). 키를 기기 밖에 두려면 'YubiKey 지갑'(복구 단어를 저장하지 않는 지갑)을 새로 만드세요."
             / "These recovery words are also stored in this device's vault. While the recovery words stay on this device, the YubiKey adds no security (the device can make the same keys). To keep the keys off the device, create a new 'YubiKey wallet' (a wallet that does not store recovery words).";
-        WALLET_YK_SAME_WORDS = "이 복구 단어는 이 기기의 vault에도 저장되어 있습니다(passphrase만 다름). 이 기기의 복구 단어를 손에 넣은 사람에게는 passphrase만이 이 YubiKey의 키를 지킵니다. 키를 기기 밖에 두려면 'YubiKey 지갑'(복구 단어를 저장하지 않는 지갑)을 새로 만들거나 다른 복구 단어를 쓰세요."
+        WALLET_YK_SAME_WORDS = "이 복구 단어는 이 기기의 vault에도 저장되어 있습니다. BIP39 추가 암호(passphrase)만 다릅니다. 이 기기의 복구 단어를 손에 넣은 사람에게는 추가 암호만이 이 YubiKey의 키를 지킵니다. 키를 기기 밖에 두려면 'YubiKey 지갑'(복구 단어를 저장하지 않는 지갑)을 새로 만들거나 다른 복구 단어를 쓰세요."
             / "These recovery words are also stored in this device's vault (only the passphrase differs). Against anyone who gets this device's recovery words, only the passphrase protects this YubiKey's keys. To keep the keys off the device, create a new 'YubiKey wallet' (a wallet that does not store recovery words) or use other recovery words.";
         WALLET_YK_WALLET = "새 복구 단어 24개를 만들어 종이에 적고, 그 단어에서 만든 키를 YubiKey에 넣습니다. 이 기기에는 복구 단어를 저장하지 않고 공개키·주소만 둡니다. 서명은 YubiKey에서 PIN과 터치로 합니다."
             / "Makes 24 new recovery words for you to write on paper and puts the keys made from them on the YubiKey. This device keeps only public keys and addresses, not the recovery words. Signing happens on the YubiKey with the PIN and a touch.";
@@ -245,6 +261,46 @@ const fn variant<const N: usize>(name: &'static str, windows: Tpl<N>, android: T
 
 /// Every Windows text Android shows in its own words (2026-11-28 A3-5b).
 pub const VARIANTS: &[Variant] = &[
+    variant(
+        "yw_engine::screen::build::walletconnect::text::WC_INTRO",
+        crate::screen::build::walletconnect::text::WC_INTRO,
+        text::PHONE_WC_INTRO,
+    ),
+    variant(
+        "yw_engine::screen::build::walletconnect::text::WC_SETUP_INTRO",
+        crate::screen::build::walletconnect::text::WC_SETUP_INTRO,
+        text::PHONE_WC_SETUP_INTRO,
+    ),
+    variant(
+        "yw_engine::secret::text::CHANGE_PASSWORD_NOTE",
+        crate::secret::text::CHANGE_PASSWORD_NOTE,
+        text::PHONE_CHANGE_PASSWORD_NOTE,
+    ),
+    variant(
+        "yw_engine::wallet::text::PASSWORD_CHANGED_PREV",
+        crate::wallet::text::PASSWORD_CHANGED_PREV,
+        text::PHONE_PASSWORD_CHANGED_PREV,
+    ),
+    variant(
+        "yw_engine::wallet::text::PASSWORD_CHANGED",
+        crate::wallet::text::PASSWORD_CHANGED,
+        text::PHONE_PASSWORD_CHANGED,
+    ),
+    variant(
+        "yw_engine::screen::build::core::text::T_PASSWORD_OLD_COPIES",
+        crate::screen::build::core::text::T_PASSWORD_OLD_COPIES,
+        text::PHONE_T_PASSWORD_OLD_COPIES,
+    ),
+    variant(
+        "yw_engine::screen::build::core::text::C_PRUNE_TEXT",
+        crate::screen::build::core::text::C_PRUNE_TEXT,
+        text::PHONE_C_PRUNE_TEXT,
+    ),
+    variant(
+        "yw_engine::wallet::text::PASTE_ADDRESS",
+        crate::wallet::text::PASTE_ADDRESS,
+        text::PHONE_PASTE_ADDRESS,
+    ),
     variant(
         "yw_engine::errors::text::APP009",
         crate::errors::text::APP009,
@@ -645,6 +701,13 @@ pub const VARIANTS: &[Variant] = &[
 /// so that the test's "nothing to swap" rule is relaxed for these only; each must be a variant
 /// whose Windows text uses no Windows word.
 pub const ANDROID_FACTS: &[&str] = &[
+    "yw_engine::screen::build::walletconnect::text::WC_INTRO",
+    "yw_engine::screen::build::walletconnect::text::WC_SETUP_INTRO",
+    "yw_engine::secret::text::CHANGE_PASSWORD_NOTE",
+    "yw_engine::wallet::text::PASSWORD_CHANGED_PREV",
+    "yw_engine::wallet::text::PASSWORD_CHANGED",
+    "yw_engine::screen::build::core::text::T_PASSWORD_OLD_COPIES",
+    "yw_engine::screen::build::core::text::C_PRUNE_TEXT",
     "yw_core::yubikey::text::ERR_NO_CARD",
     // 2026-12-09 A6-4 (spec/15 §10): the FIPS series over NFC, and W11's one-tap order.
     "yw_core::yubikey::text::ERR_APPLET_MISSING",
@@ -659,6 +722,14 @@ pub const ANDROID_FACTS: &[&str] = &[
 /// The catalogue entries that use a Windows word and that Android never shows, with why
 /// (2026-11-28 A3-5b; test `every_windows_text_has_android_words_or_a_reason`).
 pub const WINDOWS_ONLY: &[(&str, &str)] = &[
+    (
+        "yw_engine::wallet::app_browser::text::STATUS_CONNECTED",
+        "S10 browser_extension only",
+    ),
+    (
+        "yw_engine::wallet::app_browser::text::STATUS_NONE",
+        "S10 browser_extension only",
+    ),
     (
         "yw_engine::errors::text::APP004",
         "raised only by the Windows shell (session lock notification)",

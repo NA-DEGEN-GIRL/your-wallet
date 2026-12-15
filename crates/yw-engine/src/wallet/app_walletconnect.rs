@@ -46,7 +46,7 @@ pub mod text {
             / "The connection window timed out, so nothing was connected. Connect again from the dApp.";
         END_NO_EVM = "지갑에 EVM 계정이 없어 연결할 수 없습니다. EVM 개인키를 가져온 뒤 dApp에서 다시 연결하세요."
             / "The wallet has no EVM account, so it cannot connect. Import an EVM private key, then connect again from the dApp.";
-        END_PASSPHRASE = "확인되지 않은 passphrase로 연 지갑이라 연결할 수 없습니다. 잠근 뒤 올바른 passphrase로 다시 여세요."
+        END_PASSPHRASE = "확인되지 않은 BIP39 추가 암호(passphrase)로 연 지갑이라 연결할 수 없습니다. 잠근 뒤 올바른 추가 암호로 다시 여세요."
             / "The wallet was opened with an unverified passphrase, so it cannot connect. Lock it and open it again with the correct passphrase.";
         END_TOO_MANY_SITES = "연결된 사이트가 이미 256개라 연결하지 않았습니다. 연결된 사이트에서 하나를 해제한 뒤 dApp에서 다시 연결하세요."
             / "256 sites are already connected, so nothing was connected. Disconnect one in Connected sites, then connect again from the dApp.";
@@ -1070,6 +1070,15 @@ impl Wallet {
             && !matches!(self.screen, crate::wallet::Screen::Sites)
         {
             self.set_screen(crate::wallet::Screen::Sites);
+        } else if self.vault_view() == VaultView::Unlocked
+            && matches!(self.screen, crate::wallet::Screen::Sites)
+            && !self.secret_open()
+            && self.evm.approval.is_none()
+            && self.evm.queue.shown().is_none()
+        {
+            // S13 can already be scrolled through many sites when a link
+            // arrives. Show the panel without focusing its pairing button.
+            self.emit(Effect::ScrollTop);
         }
     }
 

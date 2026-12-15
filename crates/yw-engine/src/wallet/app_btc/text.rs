@@ -90,8 +90,8 @@ yw_core::texts! {
         / "This switches the Bitcoin network to {0}. Address indexes, the UTXO cache, freezes and the sent-address record start over and addresses are searched again. The transaction records of the other network are kept.";
     CONFIRM_NETWORK_YES = "바꾸기" / "Switch";
     CONFIRM_INDEXER_TITLE = "Blockbook 인덱서" / "Blockbook indexer";
-    CONFIRM_INDEXER_TEXT = "Blockbook 인덱서는 Bitcoin RPC 엔드포인트에 인덱서 기능이 켜져 있어야 합니다(QuickNode: 유료 BTC Blockbook 애드온, 알케미: UTXO API). 켜져 있지 않으면 Bitcoin 조회가 실패합니다(E-BTC-007). 계속할까요?"
-        / "The Blockbook indexer needs the indexer feature enabled on the Bitcoin RPC endpoint (QuickNode: paid BTC Blockbook add-on, Alchemy: UTXO API). Without it, Bitcoin lookups fail (E-BTC-007). Continue?";
+    CONFIRM_INDEXER_TEXT = "Blockbook 인덱서는 Bitcoin RPC 주소에 인덱서 기능이 켜져 있어야 합니다(QuickNode: 유료 BTC Blockbook 애드온, 알케미: UTXO API). 켜져 있지 않으면 Bitcoin 조회가 실패합니다(E-BTC-007). 계속할까요?"
+        / "The Blockbook indexer needs the indexer feature enabled on the Bitcoin RPC URL (QuickNode: paid BTC Blockbook add-on, Alchemy: UTXO API). Without it, Bitcoin lookups fail (E-BTC-007). Continue?";
     CONFIRM_CONTINUE = "계속" / "Continue";
     CONFIRM_GAP_TITLE = "새 주소" / "New address";
     CONFIRM_GAP_YES = "그래도 발급" / "Issue anyway";

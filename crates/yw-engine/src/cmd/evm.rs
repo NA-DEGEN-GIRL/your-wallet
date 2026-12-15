@@ -41,6 +41,8 @@ pub enum EvmPress {
     SendHiddenToggle,
     /// `주소 복사` (S12 and the S10 account card).
     CopyAddress,
+    /// Copy the transaction ID shown on the result screen.
+    ResultCopy,
     /// The receive QR: EIP-681.
     QrEip681,
     /// The receive QR: the bare address.

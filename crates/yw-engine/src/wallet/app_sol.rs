@@ -172,8 +172,8 @@ pub mod text {
         /// `ReviewBlocker` lines.
         BLOCK_LOCKED = "잠금 해제가 필요합니다" / "Unlock the wallet first";
         BLOCK_IN_FLIGHT = "앞선 전송이 끝난 뒤 다시 시도하세요" / "Try again after the previous send ends";
-        BLOCK_HELD = "지금은 보낼 수 없습니다 — 위 안내를 확인하세요"
-            / "Cannot send now — see the notice above";
+        BLOCK_HELD = "보내기 전에 계정과 네트워크의 전송 조건을 확인하세요."
+            / "Check the account and network requirements before sending.";
         BLOCK_CHECKING = "입력을 확인하는 중…" / "Checking the input…";
         BLOCK_NO_RECIPIENT = "받는 주소를 입력하세요" / "Enter the recipient address";
         BLOCK_INPUT_ERROR = "위 오류를 먼저 고치세요" / "Fix the error above first";

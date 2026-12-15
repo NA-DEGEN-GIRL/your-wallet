@@ -28,6 +28,8 @@ use crate::zec::rpc::ZecRpcError;
 /// Fixed texts of the S10 Zcash tab (spec/12 §11, spec/04 §2.6; English spec/14 §5).
 pub mod text {
     yw_core::texts! {
+        SETTINGS = "Zcash 연결 설정" / "Zcash connection settings";
+
         OWN_CHANGE(1) = "확인 대기 {0} (내 거래의 잔돈, 아직 쓸 수 없음)"
             / "Awaiting confirmation {0} (change of your own transaction, not spendable yet)";
         UNCLASSIFIED(1) = "미확정 출력 {0} (0 확인 — 입금인지 확인하지 않았습니다, 아직 쓸 수 없음)"
@@ -45,8 +47,8 @@ pub mod text {
         DISABLED_TITLE = "Zcash (일반 주소 전용)" / "Zcash (transparent addresses only)";
         DISABLED_TEXT = "Zcash 일반(transparent) 주소로 받고 보냅니다. 비공개(shielded) 전송은 지원하지 않습니다."
             / "Receives and sends with a Zcash transparent address. Shielded transfers are not supported.";
-        DISABLED_HELP = "켜면 복구 단어에서 m/44'/133'/0'/0/0 (testnet m/44'/1'/0'/0/0) 주소 하나를 씁니다. 먼저 설정 → 네트워크(RPC)에서 그 네트워크의 Zcash RPC 주소(zcash:mainnet·zcash:testnet)를 넣으세요."
-            / "When on, one address m/44'/133'/0'/0/0 (testnet m/44'/1'/0'/0/0) of the recovery phrase is used. First enter that network's Zcash RPC address (zcash:mainnet·zcash:testnet) in Settings → Networks (RPC).";
+        DISABLED_HELP = "켜면 복구 단어에서 m/44'/133'/0'/0/0 (testnet m/44'/1'/0'/0/0) 주소 하나를 씁니다. 먼저 설정 → 네트워크(RPC)에서 그 네트워크의 Zcash RPC 주소를 넣으세요."
+            / "When on, one address m/44'/133'/0'/0/0 (testnet m/44'/1'/0'/0/0) of the recovery phrase is used. First enter that network's Zcash RPC address in Settings → Network (RPC).";
         ENABLE_MAINNET = "Zcash mainnet 켜기" / "Turn on Zcash mainnet";
         ENABLE_TESTNET = "Zcash testnet 켜기 (테스트)" / "Turn on Zcash testnet (test)";
         RPC_SETUP = "RPC 설정하기" / "Set up RPC";
@@ -55,7 +57,7 @@ pub mod text {
         NETWORK = "네트워크" / "Network";
         TESTNET_CHIP = "Zcash testnet (테스트)" / "Zcash testnet (test)";
         RPC_NONE = "RPC 주소 없음 (E-KEY-005) — 설정 → 네트워크(RPC)에서 Zcash RPC 주소를 넣으세요"
-            / "No RPC address (E-KEY-005) — enter the Zcash RPC address in Settings → Networks (RPC)";
+            / "No RPC address (E-KEY-005) — enter the Zcash RPC address in Settings → Network (RPC)";
         UPGRADE_UNKNOWN = "알 수 없음" / "unknown";
         RPC_CONNECTED(2) = "연결됨 (genesis 확인) · 블록 {0} · 업그레이드 {1}"
             / "Connected (genesis verified) · block {0} · upgrade {1}";
@@ -76,7 +78,7 @@ pub mod text {
         /// the key sources; before, a card `키 출처` with the radios `키 출처 바꾸기`, `이 키 출처
         /// 사용`, `YubiKey Zcash 주소 {0} 사용`, `{0} 표준 경로 사용` and `[가져온 키] {0}` rows
         /// with `이 키 사용`).
-        MY_ACCOUNTS = "내 Zcash 계정" / "My Zcash accounts";
+        MY_ACCOUNTS = "계정 관리" / "Manage accounts";
         /// The drop-down item of the wallet's own recovery words.
         SOURCE_STANDARD = "Zcash 표준 경로 (권장, 기본값)" / "Zcash standard path (recommended, default)";
         /// The drop-down item of an EVM account's key (its source says which account).
@@ -102,11 +104,10 @@ pub mod text {
             / "Max: sends the sum of the confirmed outputs (up to {0}) minus the fee (confirmed in the approval window).";
         FEE_NOTE = "수수료는 ZIP 317 기본값(입력·출력 수에 따라 0.0001 ZEC부터)입니다. 승인 창에서 받는 주소·금액·수수료·만료 높이를 확인하세요."
             / "The fee is the ZIP 317 conventional fee (from 0.0001 ZEC, by the number of inputs·outputs). Check the recipient·amount·fee·expiry height in the approval window.";
-        SENT(1) = "보냈습니다. txid {0} — 아래 활동에서 확인 상태를 봅니다."
-            / "Sent. txid {0} — see the confirmation status in the activity below.";
+        SENT = "노드가 거래를 받았습니다. 네트워크 확인을 기다리고 있습니다." / "The node accepted the transaction. Waiting for network confirmation.";
         REVIEW = "검토" / "Review";
-        COPY_HASH = "해시 복사" / "Copy hash";
-        ACTIVITY = "활동" / "Activity";
+        COPY_HASH = "거래 ID 복사" / "Copy transaction ID";
+        ACTIVITY(1) = "보낸 거래 · {0}" / "Sent transactions · {0}";
         NO_ACTIVITY(1) = "이 지갑에서 보낸 Zcash 거래가 없습니다. {0}"
             / "No Zcash transactions sent from this wallet. {0}";
         CONFIRMED_AT(1) = "확인됨 (블록 {0})" / "Confirmed (block {0})";
@@ -306,7 +307,7 @@ impl Screen<'_> {
     /// The account's source as the line under the balance card's title says it: its drop-down
     /// item (`Zcash 표준 경로 · YubiKey: 백업`), an imported key's `가져온 키` alone (its address
     /// is the card's copy line).
-    fn zec_source_name(&self, source: ZecKeySource) -> String {
+    pub(super) fn zec_source_name(&self, source: ZecKeySource) -> String {
         if source == ZecKeySource::Imported {
             return self.zec_source_label(source);
         }
@@ -329,7 +330,7 @@ impl Screen<'_> {
     /// Before 2026-11-15 a card `키 출처` with the radios `Zcash 표준 경로` / `EVM 계정 {i}과
     /// 같은 키` and `이 키 출처 사용`, a button per `YubiKey` Zcash key, a row of the added
     /// recovery words' paths and `[가져온 키] {address}` rows with `이 키 사용`.
-    fn zec_account_card(&self, items: &mut Vec<Item>) {
+    fn zec_account_card(&self, hero: usize, items: &mut Vec<Item>) {
         use crate::screen::build::accounts::{AccountCard, SelectedLine};
         let lang = self.settings.language;
         let unlocked = matches!(self.mode, AppMode::Unlocked { .. });
@@ -377,6 +378,7 @@ impl Screen<'_> {
         }
         self.push_account_card(
             items,
+            hero,
             AccountCard {
                 title: text::MY_ACCOUNTS.get(lang).to_owned(),
                 picker: LinksPress::PickerZec.into(),
@@ -504,28 +506,35 @@ impl Screen<'_> {
         };
         items.push(Item::Help(format!(
             "RPC ({}): {rpc}",
-            network.endpoint_id()
+            network.display_name()
         )));
-        let indexer = self.settings.zcash.indexer;
-        items.push(Item::LabeledRow(
-            text::UTXO_SOURCE.get(lang).to_owned(),
-            vec![
-                Ctl::tab(
-                    ZecPress::IndexerNode,
-                    text::INDEXER_NODE.get(lang),
-                    indexer == ZecIndexer::Node,
-                ),
-                Ctl::tab(
-                    ZecPress::IndexerBb,
-                    "Blockbook (/api/v2)",
-                    indexer == ZecIndexer::BbRest,
-                ),
-            ],
-        ));
-        // `새로고침` (or `RPC 설정하기`) is the account card's, as on the other tabs (2026-11-11).
-        items.push(Item::Row(vec![
-            Ctl::link(ZecPress::Disable, text::DISABLE.get(lang)).enabled(!self.zec.busy),
-        ]));
+        items.push(Item::Row(vec![Ctl::picker(
+            CorePress::ZecSettings,
+            text::SETTINGS.get(lang),
+            self.panels.zec_settings,
+        )]));
+        if self.panels.zec_settings {
+            let indexer = self.settings.zcash.indexer;
+            items.push(Item::LabeledRow(
+                text::UTXO_SOURCE.get(lang).to_owned(),
+                vec![
+                    Ctl::tab(
+                        ZecPress::IndexerNode,
+                        text::INDEXER_NODE.get(lang),
+                        indexer == ZecIndexer::Node,
+                    ),
+                    Ctl::tab(
+                        ZecPress::IndexerBb,
+                        "Blockbook (/api/v2)",
+                        indexer == ZecIndexer::BbRest,
+                    ),
+                ],
+            ));
+            // `새로고침` (or `RPC 설정하기`) is the account card's, as on the other tabs (2026-11-11).
+            items.push(Item::Row(vec![
+                Ctl::link(ZecPress::Disable, text::DISABLE.get(lang)).enabled(!self.zec.busy),
+            ]));
+        }
         items.push(Item::CardEnd);
 
         // Account and balance: the other tabs' layout (2026-11-11) — name, key source and
@@ -539,6 +548,7 @@ impl Screen<'_> {
                 | crate::wallet::app_zec::ZecHwState::Present
         );
         items.push(Item::CardStart(None));
+        let hero = items.len();
         items.push(Item::Badged(
             Badge::zcash(network),
             Box::new(Item::Subtitle(
@@ -667,18 +677,23 @@ impl Screen<'_> {
                 }
             }
         }
-        items.push(Item::Row(vec![if has_endpoint {
-            Ctl::link(ZecPress::Refresh, text::REFRESH.get(lang))
-                .tip(crate::screen::build::core::T_REFRESH_TIP.get(lang))
-                .enabled(!self.zec.refreshing)
-        } else {
-            // Nothing to refresh without an address: this network's row (EVM·Solana alike).
-            Ctl::button(CorePress::ZecRpcOpen, text::RPC_SETUP.get(lang))
-        }]));
+        // These navigate within S10. Only the original form can request review.
+        items.push(Item::Row(vec![
+            Ctl::primary(CorePress::ZecSendJump, text::SEND.get(lang)),
+            Ctl::primary(CorePress::ZecReceiveJump, text::RECEIVE.get(lang))
+                .enabled(account.is_some() && address_ok && !self.passphrase_unverified()),
+            if has_endpoint {
+                Ctl::link(ZecPress::Refresh, text::REFRESH.get(lang))
+                    .tip(crate::screen::build::core::T_REFRESH_TIP.get(lang))
+                    .enabled(!self.zec.refreshing)
+            } else {
+                // Nothing to refresh without an address: this network's row (EVM·Solana alike).
+                Ctl::button(CorePress::ZecRpcOpen, text::RPC_SETUP.get(lang))
+            },
+        ]));
         items.push(Item::CardEnd);
         // The account card `내 Zcash 계정` (2026-11-15: a card `키 출처` before).
-        self.zec_account_card(items);
-        self.wallet_keys_card(yw_core::keyimport::ImportChain::Zec, false, items);
+
         let unlocked = matches!(self.mode, AppMode::Unlocked { .. });
 
         // Receive (hidden while a hardware account's key is missing or not yet checked).
@@ -806,12 +821,47 @@ impl Screen<'_> {
             items.push(Item::Banner(info.clone(), Tone::Info));
         }
         if let Some(txid) = &self.zec.sent {
-            items.push(Item::Banner(
-                text::SENT.fill(lang, [&yw_core::zec::tx::txid_display(txid)]),
-                Tone::Success,
-            ));
+            // sent is set only on explicit node acceptance. A lost answer
+            // also journals Broadcast but does not set this result.
+            let state = self
+                .zec_records()
+                .into_iter()
+                .find(|r| r.txid() == *txid)
+                .map(|r| r.state);
+            let (line, tone) = match state {
+                Some(ZecTxState::Confirmed) => (
+                    super::core::text::CONFIRMED_TX.get(lang).to_owned(),
+                    Tone::Success,
+                ),
+                Some(other) if other.is_terminal() || other == ZecTxState::Rejected => {
+                    (other.label_in(lang).to_owned(), Tone::Warn)
+                }
+                _ => (text::SENT.get(lang).to_owned(), Tone::Info),
+            };
+            items.push(Item::Banner(line, tone));
+            items.push(Item::Mono(yw_core::zec::tx::txid_display(txid)));
         }
         self.journal_send_items(crate::wallet::app_sidecar::SendChain::Zec, items);
+        if !can_send {
+            use super::core::text as reason;
+            use crate::wallet::app_sol::text as block;
+            let why = if !unlocked {
+                block::BLOCK_LOCKED
+            } else if account.is_none() {
+                text::ACCOUNT_LOADING
+            } else if self.zec.busy || self.zec.refreshing {
+                block::BLOCK_IN_FLIGHT
+            } else if self.mn_send_blocked(backup_gate) {
+                reason::BACKUP_REQUIRED
+            } else if self.zec_card_gate().is_some() {
+                reason::CARD_REQUIRED
+            } else if self.zec.look_alike.is_some() && !self.zec.ack {
+                block::BLOCK_NEEDS_ACK
+            } else {
+                reason::JOURNAL_REQUIRED
+            };
+            items.push(Item::Help(why.get(lang).to_owned()));
+        }
         let mut row =
             vec![Ctl::primary(ZecPress::SendReview, text::REVIEW.get(lang)).enabled(can_send)];
         if let Some(txid) = &self.zec.sent {
@@ -830,7 +880,49 @@ impl Screen<'_> {
         items.push(Item::CardEnd);
 
         // Activity.
-        items.push(Item::CardStart(Some(text::ACTIVITY.get(lang).to_owned())));
+        if let Some(snapshot) = snapshot {
+            items.push(Item::Subtitle(text::UTXOS.get(lang).to_owned()));
+            if snapshot.utxo_error == Some(ZecRpcError::TooMany) {
+                items.push(Item::Help(ZecRpcError::TooMany.text_in(lang)));
+            } else if let Some(error) = snapshot.utxo_error {
+                items.push(Item::Help(
+                    text::UTXO_ERROR.fill(lang, [&error.text_in(lang)]),
+                ));
+            } else if snapshot.utxos.is_empty() {
+                items.push(Item::Help(text::NO_UTXOS.get(lang).to_owned()));
+            }
+            if snapshot.ignored_utxos > 0 {
+                items.push(Item::Help(text::IGNORED.fill(
+                    lang,
+                    [
+                        &yw_core::zec::ZEC_MIN_UTXO.to_string(),
+                        &yw_core::zec::ZEC_MAX_UTXOS.to_string(),
+                        &snapshot.ignored_utxos.to_string(),
+                    ],
+                )));
+            }
+            for utxo in snapshot.utxos.iter().take(50) {
+                let height = utxo.height.map_or_else(
+                    || text::UNCONFIRMED.get(lang).to_owned(),
+                    |height| text::BLOCK.fill(lang, [&height.to_string()]),
+                );
+                items.push(Item::Field(
+                    format!("{} ZEC", format_zec(utxo.value)),
+                    format!(
+                        "{height} · {}:{}",
+                        yw_core::zec::tx::txid_display(&utxo.outpoint.txid),
+                        utxo.outpoint.index
+                    ),
+                ));
+            }
+        }
+        items.push(Item::CardStart(Some(text::ACTIVITY.fill(
+            lang,
+            [&account.map_or_else(
+                || text::ACCOUNT_LOADING.get(lang).to_owned(),
+                |a| self.zec_source_name(a.source),
+            )],
+        ))));
         let records = self.zec_records();
         if records.is_empty() {
             items.push(Item::Help(text::NO_ACTIVITY.fill(
@@ -844,7 +936,13 @@ impl Screen<'_> {
         let own = self
             .zec_account()
             .map(|account| (account.address(), self.zec_source_label(account.source)));
-        for (row, record) in records.iter().rev().enumerate() {
+        let mut history = super::evm::History::default();
+        let mut indexed: Vec<_> = records.iter().rev().enumerate().collect();
+        indexed.sort_by_key(|(_, record)| record.state.is_terminal());
+        for (row, record) in indexed {
+            if !history.shows(!record.state.is_terminal(), self.activity_all) {
+                continue;
+            }
             let state = match record.state {
                 ZecTxState::Confirmed => {
                     text::CONFIRMED_AT.fill(lang, [&record.mined_height.to_string()])
@@ -909,43 +1007,10 @@ impl Screen<'_> {
                 ),
             );
         }
-        if let Some(snapshot) = snapshot {
-            items.push(Item::Subtitle(text::UTXOS.get(lang).to_owned()));
-            if snapshot.utxo_error == Some(ZecRpcError::TooMany) {
-                items.push(Item::Help(ZecRpcError::TooMany.text_in(lang)));
-            } else if let Some(error) = snapshot.utxo_error {
-                items.push(Item::Help(
-                    text::UTXO_ERROR.fill(lang, [&error.text_in(lang)]),
-                ));
-            } else if snapshot.utxos.is_empty() {
-                items.push(Item::Help(text::NO_UTXOS.get(lang).to_owned()));
-            }
-            if snapshot.ignored_utxos > 0 {
-                items.push(Item::Help(text::IGNORED.fill(
-                    lang,
-                    [
-                        &yw_core::zec::ZEC_MIN_UTXO.to_string(),
-                        &yw_core::zec::ZEC_MAX_UTXOS.to_string(),
-                        &snapshot.ignored_utxos.to_string(),
-                    ],
-                )));
-            }
-            for utxo in snapshot.utxos.iter().take(50) {
-                let height = utxo.height.map_or_else(
-                    || text::UNCONFIRMED.get(lang).to_owned(),
-                    |height| text::BLOCK.fill(lang, [&height.to_string()]),
-                );
-                items.push(Item::Field(
-                    format!("{} ZEC", format_zec(utxo.value)),
-                    format!(
-                        "{height} · {}:{}",
-                        yw_core::zec::tx::txid_display(&utxo.outpoint.txid),
-                        utxo.outpoint.index
-                    ),
-                ));
-            }
-        }
+        history.finish(lang, self.activity_all, items);
         self.received_items(crate::received::RecvChain::Zec, items);
         items.push(Item::CardEnd);
+        self.zec_account_card(hero, items);
+        self.wallet_keys_card(yw_core::keyimport::ImportChain::Zec, false, items);
     }
 }

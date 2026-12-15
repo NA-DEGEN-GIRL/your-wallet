@@ -26,8 +26,8 @@ yw_core::texts! {
         / "- The content of signature requests (personal_sign text, sign-in (SIWE) message, typed data fields)";
     NOTICE_6 = "공급자는 이 정보와 IP 주소를 기록·보관할 수 있고, 내 주소와 거래 활동을 연결할 수 있습니다."
         / "The provider can record and keep this information and your IP address, and can link your address to your transaction activity.";
-    NOTICE_7 = "니모닉·개인키·비밀번호·RPC 접속 주소(토큰)는 보내지 않습니다."
-        / "Your recovery phrase, private keys, password and RPC endpoint addresses (tokens) are never sent.";
+    NOTICE_7 = "복구 단어·개인키·비밀번호·RPC 주소(토큰)는 보내지 않습니다."
+        / "Your recovery words, private keys, password and RPC addresses (tokens) are never sent.";
     NOTICE_8 = "AI 설명은 틀릴 수 있으며 승인 판단과 위험 표시에 쓰이지 않습니다."
         / "AI explanations can be wrong and are not used for the approval decision or the risk display.";
 

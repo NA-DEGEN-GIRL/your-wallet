@@ -269,6 +269,53 @@ pub mod ids {
     /// as above).
     pub const OTHER_DEVICE: u16 = 16_946;
 
+    /// Keys toggle.
+    pub const KEYS_TOGGLE: u16 = 17_000;
+    /// Utxos toggle.
+    pub const UTXOS_TOGGLE: u16 = 17_001;
+    /// Zec settings.
+    pub const ZEC_SETTINGS: u16 = 17_002;
+    /// Explorer toggle.
+    pub const EXPLORER_TOGGLE: u16 = 17_003;
+    /// Pairing toggle.
+    pub const PAIRING_TOGGLE: u16 = 17_004;
+    /// Bookmarks toggle.
+    pub const BOOKMARKS_TOGGLE: u16 = 17_005;
+    /// Fee details.
+    pub const FEE_DETAILS: u16 = 17_006;
+    /// Asset picker.
+    pub const ASSET_PICKER: u16 = 17_007;
+    /// Book more.
+    pub const BOOK_MORE: u16 = 17_008;
+    /// Device help.
+    pub const DEVICE_HELP: u16 = 17_009;
+    /// Book all.
+    pub const BOOK_ALL: u16 = 17_010;
+    /// Book favorites.
+    pub const BOOK_FAVORITES: u16 = 17_011;
+    /// Book evm.
+    pub const BOOK_EVM: u16 = 17_012;
+    /// Book sol.
+    pub const BOOK_SOL: u16 = 17_013;
+    /// Book btc.
+    pub const BOOK_BTC: u16 = 17_014;
+    /// Zec send jump.
+    pub const ZEC_SEND_JUMP: u16 = 17_015;
+    /// Zec receive jump.
+    pub const ZEC_RECEIVE_JUMP: u16 = 17_016;
+    /// Tokens jump.
+    pub const TOKENS_JUMP: u16 = 17_017;
+    /// Security group.
+    pub const SECURITY_GROUP: u16 = 17_018;
+    /// Networks group.
+    pub const NETWORKS_GROUP: u16 = 17_019;
+    /// Other group.
+    pub const OTHER_GROUP: u16 = 17_020;
+    /// Book search.
+    pub const BOOK_SEARCH: u16 = 17_021;
+    /// Site search.
+    pub const SITE_SEARCH: u16 = 17_022;
+
     /// Every fixed id of this module (`ui::command_ids` checks them against all ranges).
     pub const FIXED: &[u16] = &[
         FIRST_CREATE,
@@ -300,6 +347,29 @@ pub mod ids {
         SETTINGS_ACCEPT_FILE,
         SETTINGS_RESTORE,
         ADVANCED_TOGGLE,
+        KEYS_TOGGLE,
+        UTXOS_TOGGLE,
+        ZEC_SETTINGS,
+        EXPLORER_TOGGLE,
+        PAIRING_TOGGLE,
+        BOOKMARKS_TOGGLE,
+        FEE_DETAILS,
+        ASSET_PICKER,
+        BOOK_MORE,
+        DEVICE_HELP,
+        BOOK_ALL,
+        BOOK_FAVORITES,
+        BOOK_EVM,
+        BOOK_SOL,
+        BOOK_BTC,
+        ZEC_SEND_JUMP,
+        ZEC_RECEIVE_JUMP,
+        TOKENS_JUMP,
+        SECURITY_GROUP,
+        NETWORKS_GROUP,
+        OTHER_GROUP,
+        BOOK_SEARCH,
+        SITE_SEARCH,
         ADD_ACCOUNT,
         IMPORT_KEY,
         RENAME,
@@ -410,6 +480,28 @@ pub mod ids {
             SETTINGS_ACCEPT_FILE => CorePress::SettingsAcceptFile,
             SETTINGS_RESTORE => CorePress::SettingsRestore,
             ADVANCED_TOGGLE => CorePress::AdvancedToggle,
+            KEYS_TOGGLE => CorePress::KeysToggle,
+            UTXOS_TOGGLE => CorePress::UtxosToggle,
+            ZEC_SETTINGS => CorePress::ZecSettings,
+            EXPLORER_TOGGLE => CorePress::ExplorerToggle,
+            PAIRING_TOGGLE => CorePress::PairingToggle,
+            BOOKMARKS_TOGGLE => CorePress::BookmarksToggle,
+            FEE_DETAILS => CorePress::FeeDetails,
+            ASSET_PICKER => CorePress::AssetPicker,
+            BOOK_MORE => CorePress::BookMore,
+            DEVICE_HELP => CorePress::DeviceHelp,
+            BOOK_ALL => CorePress::BookAll,
+            BOOK_FAVORITES => CorePress::BookFavorites,
+            BOOK_EVM => CorePress::BookEvm,
+            BOOK_SOL => CorePress::BookSol,
+            BOOK_BTC => CorePress::BookBtc,
+            ZEC_SEND_JUMP => CorePress::ZecSendJump,
+            ZEC_RECEIVE_JUMP => CorePress::ZecReceiveJump,
+            TOKENS_JUMP => CorePress::TokensJump,
+            SECURITY_GROUP => CorePress::SecurityGroup,
+            NETWORKS_GROUP => CorePress::NetworksGroup,
+            OTHER_GROUP => CorePress::OtherGroup,
+
             ADD_ACCOUNT => CorePress::AddAccount,
             IMPORT_KEY => CorePress::ImportKey,
             RENAME => CorePress::Rename,
@@ -524,6 +616,28 @@ pub mod ids {
             CorePress::SettingsAcceptFile => SETTINGS_ACCEPT_FILE,
             CorePress::SettingsRestore => SETTINGS_RESTORE,
             CorePress::AdvancedToggle => ADVANCED_TOGGLE,
+            CorePress::KeysToggle => KEYS_TOGGLE,
+            CorePress::UtxosToggle => UTXOS_TOGGLE,
+            CorePress::ZecSettings => ZEC_SETTINGS,
+            CorePress::ExplorerToggle => EXPLORER_TOGGLE,
+            CorePress::PairingToggle => PAIRING_TOGGLE,
+            CorePress::BookmarksToggle => BOOKMARKS_TOGGLE,
+            CorePress::FeeDetails => FEE_DETAILS,
+            CorePress::AssetPicker => ASSET_PICKER,
+            CorePress::BookMore => BOOK_MORE,
+            CorePress::DeviceHelp => DEVICE_HELP,
+            CorePress::BookAll => BOOK_ALL,
+            CorePress::BookFavorites => BOOK_FAVORITES,
+            CorePress::BookEvm => BOOK_EVM,
+            CorePress::BookSol => BOOK_SOL,
+            CorePress::BookBtc => BOOK_BTC,
+            CorePress::ZecSendJump => ZEC_SEND_JUMP,
+            CorePress::ZecReceiveJump => ZEC_RECEIVE_JUMP,
+            CorePress::TokensJump => TOKENS_JUMP,
+            CorePress::SecurityGroup => SECURITY_GROUP,
+            CorePress::NetworksGroup => NETWORKS_GROUP,
+            CorePress::OtherGroup => OTHER_GROUP,
+
             CorePress::AddAccount => ADD_ACCOUNT,
             CorePress::ImportKey => IMPORT_KEY,
             CorePress::Rename => RENAME,
@@ -612,10 +726,11 @@ pub mod ids {
 /// to another wallet, so they are not handed out from the main screen either. 2026-11-24 (spec/15
 /// §11.4 S5-4): test-only — the screens turn these controls off by press
 /// (`yw_engine::screen::model::disable_receive`: `Press::is_receive_gated`, which names the same
-/// eight, table test `family_presses_keep_the_gate_and_the_observer`); the census and the tests
+/// nine, table test `family_presses_keep_the_gate_and_the_observer`); the census and the tests
 /// still send these ids.
 #[cfg(test)]
-pub const RECEIVE_IDS: [u16; 8] = [
+pub const RECEIVE_IDS: [u16; 9] = [
+    ids::ZEC_RECEIVE_JUMP,
     crate::ui::screens_evm::ids::RECEIVE_OPEN,
     crate::ui::screens_sol::ids::RECEIVE_OPEN,
     crate::ui::screens_btc::ids::RECEIVE_OPEN,

@@ -158,11 +158,22 @@ fn title(app: &App, title: &str) -> bool {
 }
 
 fn wallet_key_items(items: &[Item]) -> &[Item] {
-    let start = items
-        .iter()
-        .position(|item| matches!(item, Item::CardStart(Some(name)) if name == "키·복구 단어"))
-        .unwrap();
-    assert!(matches!(items[start - 1], Item::CardEnd));
+    let toggle = items.iter().position(|item| {
+        super::control_ids(std::slice::from_ref(item))
+            .contains(&crate::ui::screens::ids::KEYS_TOGGLE)
+    });
+    let start = toggle.map_or_else(
+        || {
+            items
+                .iter()
+                .position(
+                    |item| matches!(item, Item::CardStart(Some(name)) if name == "키·복구 단어"),
+                )
+                .unwrap()
+        },
+        |index| index + 1,
+    );
+    assert!(matches!(items[start], Item::CardStart(_)));
     let end = start
         + items[start..]
             .iter()
@@ -198,6 +209,9 @@ fn wallet_keys_follow_each_account_card() {
     use yw_engine::cmd::{CorePress, KeysPress, ZecPress};
 
     let (mut app, dir, _) = owner_btc_app("wallet-keys");
+    assert!(super::control_ids(&app.items()).contains(&screens::ids::KEYS_TOGGLE));
+    assert!(!super::control_ids(&app.items()).contains(&screens_keys::ids::BTC_IMPORT));
+    app.on_command(screens::ids::KEYS_TOGGLE);
     check_wallet_keys(
         &app,
         "Bitcoin",
@@ -229,7 +243,8 @@ fn wallet_keys_follow_each_account_card() {
     );
     let _ = std::fs::remove_dir_all(dir);
 
-    let (app, dir, _) = owner_zec_app("wallet-keys-zec");
+    let (mut app, dir, _) = owner_zec_app("wallet-keys-zec");
+    app.on_command(screens::ids::KEYS_TOGGLE);
     check_wallet_keys(
         &app,
         "Zcash",
@@ -246,13 +261,13 @@ fn wallet_keys_follow_each_account_card() {
 #[test]
 fn two_cards_of_one_mnemonic_show_one_account_naming_both() {
     let (mut app, dir) = owner_app("accounts-owner");
-    assert!(title(&app, "내 EVM 계정"));
+    assert!(title(&app, "계정 관리"));
     assert_eq!(
         entries(&mut app, Tab::Evm),
         ["계정 1 · 복구 단어", "계정 2 · YubiKey: 메인·백업"]
     );
     app.meta.as_mut().unwrap().prefs.tab = Tab::Sol;
-    assert!(title(&app, "내 Solana 계정"));
+    assert!(title(&app, "계정 관리"));
     assert_eq!(
         entries(&mut app, Tab::Sol),
         ["Solana 1 · 복구 단어", "Solana 2 · YubiKey: 메인·백업"]
@@ -293,7 +308,7 @@ fn two_cards_of_one_mnemonic_show_one_account_naming_both() {
         .as_mut()
         .unwrap()
         .set_card_name(SERIAL_B, Some("Backup".to_owned()));
-    assert!(title(&app, "My EVM accounts"));
+    assert!(title(&app, "Manage accounts"));
     assert_eq!(
         entries(&mut app, Tab::Evm),
         ["계정 1 · Recovery words", "계정 2 · YubiKey: 메인·Backup"]
@@ -439,7 +454,7 @@ fn selected_btc_address(app: &App) -> String {
 fn bitcoin_card_names_sources_and_card_a() {
     use crate::ui::screens_btc::ids as btc_ids;
     let (mut app, dir, card) = owner_btc_app("accounts-btc");
-    assert!(title(&app, "내 Bitcoin 계정"));
+    assert!(title(&app, "계정 관리"));
     assert_eq!(
         entries(&mut app, Tab::Btc),
         [
@@ -457,9 +472,10 @@ fn bitcoin_card_names_sources_and_card_a() {
         ctl.id == crate::ui::screens_links::ids::PICKER_BTC && ctl.text == "Bitcoin 1 · 복구 단어"
     }));
     assert!(
-        items
+        super::controls(&items)
             .iter()
-            .any(|item| matches!(item, Item::Subtitle(text) if text == "Bitcoin 1"))
+            .any(|ctl| ctl.id == crate::ui::screens_links::ids::PICKER_BTC
+                && ctl.text.starts_with("Bitcoin 1 · "))
     );
     assert!(has_text(&items, "네이티브 세그윗 (bc1q…)"));
     assert!(ctls.iter().any(|ctl| ctl.id == btc_ids::RENAME));
@@ -468,9 +484,10 @@ fn bitcoin_card_names_sources_and_card_a() {
     app.meta.as_mut().unwrap().btc_accounts.selected = Some(card);
     let items = app.items();
     assert!(
-        items
+        super::controls(&items)
             .iter()
-            .any(|item| matches!(item, Item::Subtitle(text) if text == "Bitcoin 2"))
+            .any(|ctl| ctl.id == crate::ui::screens_links::ids::PICKER_BTC
+                && ctl.text.starts_with("Bitcoin 2 · "))
     );
     assert!(
         super::controls(&items)
@@ -503,7 +520,7 @@ fn bitcoin_card_names_sources_and_card_a() {
     assert!(ids_now.contains(&crate::ui::screens_keys::ids::BTC_REMOVE));
     // English.
     app.settings.language = Lang::En;
-    assert!(title(&app, "My Bitcoin accounts"));
+    assert!(title(&app, "Manage accounts"));
     assert_eq!(
         entries(&mut app, Tab::Btc),
         [
@@ -706,7 +723,7 @@ fn zec_key_sources(app: &App) -> Vec<yw_core::zec::ZecKeySource> {
 fn zcash_card_lists_every_key_source_and_card_b() {
     use crate::ui::screens_zec::ids as zec;
     let (mut app, dir, address) = owner_zec_app("accounts-zec");
-    assert!(title(&app, "내 Zcash 계정"));
+    assert!(title(&app, "계정 관리"));
     assert!(!title(&app, "키 출처"));
     let mn = crate::ui::screens_mnemonics::ids::ZEC_PICK_BASE;
     assert_eq!(
@@ -743,6 +760,10 @@ fn zcash_card_lists_every_key_source_and_card_b() {
     }
     assert!(!has_text(&items, "이 키 출처 사용"));
     // Kept: `개인키 가져오기` with its hint, the recovery-words link.
+    assert!(!ctls.iter().any(|ctl| ctl.id == zec::IMPORT));
+    app.on_command(crate::ui::screens::ids::KEYS_TOGGLE);
+    let items = app.items();
+    let ctls = super::controls(&items);
     assert!(ctls.iter().any(|ctl| ctl.id == zec::IMPORT));
     assert!(has_text(
         &items,
@@ -763,7 +784,7 @@ fn zcash_card_lists_every_key_source_and_card_b() {
         .unwrap()
         .set_card_name(SERIAL_B, Some("Backup".to_owned()));
     app.settings.language = Lang::En;
-    assert!(title(&app, "My Zcash accounts"));
+    assert!(title(&app, "Manage accounts"));
     assert_eq!(
         zec_texts(&mut app),
         [

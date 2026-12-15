@@ -141,10 +141,7 @@ mod tests {
         assert!(!has_hangul(
             yw_engine::testkit::screen::qr_text::RECEIVE_SHARED_ADDRESS_NOTE.get(Lang::En)
         ));
-        assert_eq!(
-            EvmQrKind::Eip681.label(Lang::Ko),
-            "지갑 앱용 QR (네트워크 포함)"
-        );
+        assert_eq!(EvmQrKind::Eip681.label(Lang::Ko), "네트워크 포함 QR (기본)");
     }
 
     #[test]

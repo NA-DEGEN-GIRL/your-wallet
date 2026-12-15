@@ -382,6 +382,8 @@ n × 48:
 
 ## 10. 기존 기능과의 상호작용
 
+(2026-12-16: 주인 위임 결정(2026-11-23). 전에는 배지가 이미 서명했다는 의미로도 읽혔다. 창의 표시용 배지는 `YubiKey로 서명 예정` / `YubiKey required to sign`이다. Android에서는 연결 방식에 맞춰 안내하며 NFC를 켜는 위치도 미리 보인다. 서명·터치 횟수와 확인 절차는 그대로다.)
+
 | 기능 | YubiKey 계정에서 |
 |---|---|
 | 승인 창·digest([03] §11) | 변화 없음. 서명자 종류(`Signer`)는 digest에 들어가지 않고 계정 주소가 묶는다. YubiKey EVM 계정은 키 출처 `EvmKeySource::Hardware(i)`(vault는 이 출처에 키를 빌려 주지 않고 `RecordNotFound`, 주소는 tag 5의 공개키에서 계산)로 표시하고, 승인 창에 "YubiKey로 서명" 배지와 이 키를 가진 YubiKey 목록을 더한다. 구현(2026-11-05): 배지 "YubiKey로 서명 · #일련번호… · 터치 N회"(Bitcoin은 입력 수)는 헤더의 앱 배지 줄(사용자 체인·테스트넷 배지와 같은 곳)에 그리며 요청의 `ApprovalDisplay`·display 바이트·digest에는 들어가지 않는다([03] §11.3). 2026-11-15부터 이름을 붙인 카드는 배지에서 `메인 (#일련번호)`처럼 이름과 일련번호를 함께 보인다(`app_card::card_badge`가 meta `hw_card_names`를 받음, §8). 배지는 여전히 digest 밖의 앱 장식이다 — 카드 이름은 yw-core 표시 빌더·코어 표시 메모(`[내 계정: …]`, `RECIPIENT_OWN_HARDWARE` 등 digest에 들어가는 것)에 넣지 않는다. **예외(2026-12-13 A7-13, §2 EUCLEAK):** 서명 키가 펌웨어 5.7.0 미만 카드의 secp256k1 키이면 고위험 경고 Y01(원인 줄 `YubiKey #일련번호 펌웨어 x.y.z`, 이름 없이)이 표시(`warnings`)에 들어가므로 display digest가 바뀐다 — 승인 창에 보이기 전 `Wallet::show_ready_draft_at`(Bitcoin·Zcash 보내기는 계획의 키, 그 밖은 서명자)과 EVM 재시뮬레이션 초안(`on_resimulated`)에서 `yubikey::decorate_card_firmware`가 붙이고, 붙이지 못하면 보이지 않는다(E-UI-001, 거부). 등급은 오르기만 한다(차단은 차단). 5.7 이상 카드와 Ed25519 키의 승인은 그대로다. (2026-12-14 A7-13 검토) 판단에 쓰는 카드 기록(`Wallet` `card.records`)은 잠금이 지우고, 전에는 meta의 답 **뒤에** 묻는 `HardwareKeys`로만 다시 채워져 잠긴 동안 쌓인 승인이 잠금 해제의 같은 처리에서 Y01 없이 보였다 — 이제 키 작업자가 카드가 있는 지갑의 `LoadMeta`에 `HardwareKeys`를 meta **앞에** 답한다(`KeyWorker::hardware_before_meta`; 카드 없는 지갑은 meta 하나 그대로). 목록이 가득(64)일 때 Y01에 자리를 내주는 것은 `WalletConnect` 경고(C 군, [13] §7)가 아닌 가장 덜 심한 경고다(전에는 가장 덜 심한 것, 보통 바로 앞에 붙은 C04) |

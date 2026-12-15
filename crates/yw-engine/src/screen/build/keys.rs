@@ -22,6 +22,9 @@ use crate::wallet::app_keys::{KEY_START_STEPS, KeyStartView};
 /// T-REMOVE-IMPORTED).
 pub mod text {
     yw_core::texts! {
+        KEYS_MORE = "키·복구 단어 ▸" / "Keys and recovery words ▸";
+        KEYS_LESS = "키·복구 단어 ▾" / "Keys and recovery words ▾";
+
         /// T-KEYSTART-1 (S01 card): what "개인키로 시작하기" makes.
         KEY_START_CARD = "MetaMask·Phantom·Electrum 등에서 내보낸 개인키 하나로 지갑을 만듭니다. 복구 단어(24단어)는 만들지 않습니다."
             / "Makes a wallet from one private key exported from MetaMask, Phantom, Electrum and others. No recovery words (24 words) are created.";
@@ -59,7 +62,7 @@ pub mod text {
         EVM_RADIO = "EVM (이더리움 등)" / "EVM (Ethereum and others)";
         BACKUP_TITLE = "이 지갑의 백업" / "This wallet's backup";
         NO_ADD_ACCOUNT = "복구 단어가 없어 “계정 추가”는 없습니다 — 나중에 설정 → 복구 단어에서 더하면 생깁니다. 메인 화면에서 체인 탭을 고르고 '키·복구 단어'에서 다른 개인키를 가져올 수 있습니다(체인마다 최대 15개)."
-            / "Without recovery words there is no “Add account” — it appears if you add recovery words later in Settings → Recovery words. On the main screen, choose the chain tab and import other private keys under 'Keys and recovery words' (up to 15 per chain).";
+            / "Without recovery words there is no “Add account” — it appears if you add recovery words later in Settings → Recovery. On the main screen, choose the chain tab and import other private keys under 'Keys and recovery words' (up to 15 per chain).";
         START = "시작하기" / "Start";
         CANCEL = "취소" / "Cancel";
         ADDRESS_TITLE = "주소 확인" / "Check the address";
@@ -311,7 +314,30 @@ impl Screen<'_> {
     ) {
         let lang = self.settings.language;
         let t = |entry: Text| entry.get(lang).to_owned();
-        items.push(Item::CardStart(Some(t(text::WALLET_KEYS))));
+        // Empty wallets still have a direct route to their first key.
+        let can_fold = !empty_prompt
+            && match chain {
+                ImportChain::Evm => !self.account_rows().is_empty(),
+                ImportChain::Sol => !self.sol_account_rows().is_empty(),
+                ImportChain::Btc => !self.btc_visible_rows().is_empty(),
+                ImportChain::Zec => !self.zec_source_items().is_empty(),
+            };
+        if can_fold {
+            items.push(Item::Row(vec![Ctl::link(
+                CorePress::KeysToggle,
+                if self.panels.keys {
+                    text::KEYS_LESS.get(lang)
+                } else {
+                    text::KEYS_MORE.get(lang)
+                },
+            )]));
+            if !self.panels.keys {
+                return;
+            }
+            items.push(Item::CardStart(None));
+        } else {
+            items.push(Item::CardStart(Some(t(text::WALLET_KEYS))));
+        }
         let import: Press = match chain {
             ImportChain::Evm => CorePress::ImportKey.into(),
             ImportChain::Sol => KeysPress::SolImport.into(),

@@ -72,14 +72,14 @@ fn evm_chain_id_match_and_mismatch() {
     );
     assert_eq!(
         outcome.message(yw_core::lang::Lang::Ko, "Ethereum 메인넷"),
-        "엔드포인트 테스트 실패: chainId 불일치 — 다른 네트워크의 URL입니다. (RPC chainId 8453) (E-RPC-010)"
+        "RPC 주소 테스트 실패: chainId 불일치 — 다른 네트워크의 주소입니다. 이 네트워크의 RPC 주소를 확인하세요. (RPC chainId 8453) (E-RPC-010)"
     );
     let sepolia_on_mainnet = fake(200, r#""0x1""#);
     let client = RpcClient::new(&sepolia_on_mainnet);
     assert_eq!(
         test_endpoint(&client, NetworkId::Eip155(11_155_111), &url())
             .message(yw_core::lang::Lang::Ko, "Sepolia 테스트넷"),
-        "엔드포인트 테스트 실패: chainId 불일치 — 다른 네트워크의 URL입니다. (RPC chainId 1) (E-RPC-010)"
+        "RPC 주소 테스트 실패: chainId 불일치 — 다른 네트워크의 주소입니다. 이 네트워크의 RPC 주소를 확인하세요. (RPC chainId 1) (E-RPC-010)"
     );
     let garbage = fake(200, r#""zz""#);
     let client = RpcClient::new(&garbage);

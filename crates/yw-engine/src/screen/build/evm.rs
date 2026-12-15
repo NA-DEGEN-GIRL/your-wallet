@@ -363,18 +363,13 @@ impl Screen<'_> {
         // The latest rows first; the rest behind a link (this run only). A row still in flight
         // (speed-up, cancel, a broadcast that needs a resend) is never folded away; its buttons
         // keep their row number.
-        let foldable = rows
-            .iter()
-            .skip(rows::EVM_ACTIVITY_FIRST)
-            .filter(|row| row.open.is_none())
-            .count();
-        let shown: Vec<(usize, ActivityRowView)> = rows
+        let mut history = History::default();
+        let mut shown: Vec<(usize, ActivityRowView)> = rows
             .into_iter()
             .enumerate()
-            .filter(|(index, row)| {
-                self.activity_all || *index < rows::EVM_ACTIVITY_FIRST || row.open.is_some()
-            })
+            .filter(|(_, row)| history.shows(row.open.is_some(), self.activity_all))
             .collect();
+        shown.sort_by_key(|(_, row)| row.open.is_none());
         let count = shown.len();
         let mut prompt_drawn = false;
         for (position, (index, row)) in shown.into_iter().enumerate() {
@@ -469,16 +464,7 @@ impl Screen<'_> {
                 items.push(Item::Rule);
             }
         }
-        if foldable > 0 {
-            items.push(Item::Row(vec![Ctl::link(
-                EvmPress::ActivityMore,
-                &if self.activity_all {
-                    text::ACTIVITY_FOLD.get(lang).to_owned()
-                } else {
-                    text::ACTIVITY_MORE.fill(lang, [&foldable.to_string()])
-                },
-            )]));
-        }
+        history.finish(lang, self.activity_all, items);
         self.received_items(crate::received::RecvChain::Evm, items);
         items.push(Item::CardEnd);
     }
@@ -506,6 +492,10 @@ impl Screen<'_> {
             .count();
         if rows.is_empty() {
             items.push(Item::Help(text::TOKENS_NONE.get(lang).to_owned()));
+        } else if shown.is_empty() && zero > 0 {
+            items.push(Item::Help(
+                text::ZERO_HIDDEN.fill(lang, [&zero.to_string()]),
+            ));
         } else if shown.is_empty() {
             items.push(Item::Help(text::TOKENS_NONE_SHOWN.get(lang).to_owned()));
         }
@@ -513,6 +503,9 @@ impl Screen<'_> {
             && self
                 .apikeys
                 .has(crate::apikeys::KeyName::Rpc(NetworkId::Eip155(chain_id)));
+        if !can_send && !shown.is_empty() {
+            items.push(self.token_send_help());
+        }
         for (position, row) in shown.into_iter().enumerate() {
             if position > 0 {
                 items.push(Item::Rule);
@@ -591,6 +584,14 @@ impl Screen<'_> {
             value: balance,
             dim: hidden,
         });
+        if can_send && row.balance.is_none_or(|value| value.is_zero()) {
+            let why = if row.balance.is_none() {
+                super::core::text::TOKEN_REFRESH
+            } else {
+                super::core::text::TOKEN_ZERO
+            };
+            items.push(Item::Help(why.get(lang).to_owned()));
+        }
         let offset = u16::try_from(row.index).ok();
         let mut buttons = Vec::new();
         if !hidden && let Some(offset) = offset.filter(|offset| *offset < rows::EVM_TOKEN_SENDS) {
@@ -681,6 +682,8 @@ impl Screen<'_> {
     /// S11.
     #[expect(clippy::too_many_lines, reason = "the S11 fields in order")]
     pub fn send_screen(&self, items: &mut Vec<Item>) {
+        use super::core::text as reason;
+        use crate::wallet::app_sol::ReviewBlocker as Block;
         let chain_id = self.settings.evm_chain_id;
         let lang = self.settings.language;
         items.push(crate::screen::build::core::back_main(lang));
@@ -845,27 +848,48 @@ impl Screen<'_> {
         ));
         let (visible, hidden) = self.send_asset_rows(chain_id);
         assets.extend(visible);
-        items.push(Item::LabeledRow(text::ASSET.get(lang).to_owned(), assets));
-        if !hidden.is_empty() {
-            // The selected asset is never tucked away.
-            let selected = hidden.iter().any(|ctl| ctl.checked == Some(true));
-            let open = self.evm.send_show_hidden || selected;
-            items.push(Item::Row(vec![
-                Ctl::link(
-                    EvmPress::SendHiddenToggle,
-                    &if open {
-                        text::HIDDEN_FOLD.get(lang).to_owned()
-                    } else {
-                        text::HIDDEN_SHOW_COUNT.fill(lang, [&hidden.len().to_string()])
-                    },
-                )
-                .enabled(!selected),
-            ]));
-            if open {
-                items.push(Item::LabeledRow(
-                    text::HIDDEN_TOKENS.get(lang).to_owned(),
-                    hidden,
-                ));
+        if let Some(selected) = assets
+            .iter()
+            .chain(&hidden)
+            .find(|ctl| ctl.checked == Some(true))
+        {
+            items.push(Item::LabeledRow(
+                text::ASSET.get(lang).to_owned(),
+                vec![Ctl::picker(
+                    CorePress::AssetPicker,
+                    &selected.text,
+                    self.panels.assets,
+                )],
+            ));
+        }
+        if self.panels.assets
+            || !assets
+                .iter()
+                .chain(&hidden)
+                .any(|ctl| ctl.checked == Some(true))
+        {
+            items.push(Item::Row(assets));
+            if !hidden.is_empty() {
+                // The selected asset is never tucked away.
+                let selected = hidden.iter().any(|ctl| ctl.checked == Some(true));
+                let open = self.evm.send_show_hidden || selected;
+                items.push(Item::Row(vec![
+                    Ctl::link(
+                        EvmPress::SendHiddenToggle,
+                        &if open {
+                            text::HIDDEN_FOLD.get(lang).to_owned()
+                        } else {
+                            text::HIDDEN_SHOW_COUNT.fill(lang, [&hidden.len().to_string()])
+                        },
+                    )
+                    .enabled(!selected),
+                ]));
+                if open {
+                    items.push(Item::LabeledRow(
+                        text::HIDDEN_TOKENS.get(lang).to_owned(),
+                        hidden,
+                    ));
+                }
             }
         }
         if let SendAsset::Token(token) = form.asset {
@@ -881,6 +905,12 @@ impl Screen<'_> {
                     .and_then(|state| state.snapshot.as_ref())
                     .map(|snapshot| text::AT_BLOCK.fill(lang, [&snapshot.block.to_string()]))
                     .unwrap_or_default();
+                if !row.registered {
+                    items.push(Item::Help(text::USER_TOKEN.fill(lang, [&row.symbol])));
+                }
+                if row.place == RowPlace::Hidden {
+                    items.push(Item::Help(text::HIDDEN_TOKENS.get(lang).to_owned()));
+                }
                 items.push(Item::Text(row.balance.map_or_else(
                     || text::HELD_UNREAD.fill(lang, [&row.symbol]),
                     |value| {
@@ -946,14 +976,14 @@ impl Screen<'_> {
                     ],
                 ))),
             }
-            if self.show_advanced
+            if self.panels.fee
                 && let Some(detail) = detail
             {
                 items.push(Item::Help(text::FEE_DETAIL.fill(lang, [detail])));
             }
             items.push(Item::Row(vec![Ctl::link(
-                CorePress::AdvancedToggle,
-                if self.show_advanced {
+                CorePress::FeeDetails,
+                if self.panels.fee {
                     text::FEE_DETAIL_HIDE.get(lang)
                 } else {
                     text::FEE_DETAIL_SHOW.get(lang)
@@ -981,12 +1011,44 @@ impl Screen<'_> {
         let blocker = self.review_blocker();
         items.push(Item::Row(vec![
             Ctl::primary(EvmPress::SendReview, text::REVIEW.get(lang)).enabled(blocker.is_none()),
-            Ctl::button(EvmPress::SendCancel, text::CANCEL.get(lang)),
+            Ctl::button(
+                EvmPress::SendCancel,
+                super::core::text::CLEAR_EXIT.get(lang),
+            ),
         ]));
         // What `검토` waits for, or that it sends nothing yet (2026-11-12).
-        items.push(Item::Help(
-            crate::wallet::app_sol::ReviewBlocker::line(lang, blocker).to_owned(),
-        ));
+        // 2026-12-16: expand broad reasons only for display. The existing
+        // blocker above remains the sole decision for the review button.
+
+        let line = match blocker {
+            Some(Block::Held) if self.evm.blocked(chain_id).is_some() => {
+                reason::BLOCKED_NETWORK.get(lang)
+            }
+            Some(Block::Held) if self.mn_send_blocked(self.evm_selected_gate()) => {
+                reason::BACKUP_REQUIRED.get(lang)
+            }
+            Some(Block::Held) if self.evm_selected_card_gate().is_some() => {
+                reason::CARD_REQUIRED.get(lang)
+            }
+            Some(Block::Held)
+                if form.quote_error.is_some()
+                    || form
+                        .quote
+                        .as_ref()
+                        .is_some_and(|q| q.cap_violation.is_some()) =>
+            {
+                reason::FEE_ERROR.get(lang)
+            }
+            Some(Block::Held) => reason::JOURNAL_REQUIRED.get(lang),
+            Some(Block::InputError)
+                if form.recipient_error.is_some() || form.system_error.is_some() =>
+            {
+                reason::ADDRESS_ERROR.get(lang)
+            }
+            Some(Block::InputError) => reason::AMOUNT_ERROR.get(lang),
+            _ => Block::line(lang, blocker),
+        };
+        items.push(Item::Help(line.to_owned()));
     }
 
     fn picker_rows(&self, items: &mut Vec<Item>) {
@@ -1025,28 +1087,51 @@ impl Screen<'_> {
         let lang = self.settings.language;
         items.push(Item::Title(text::RESULT_TITLE.get(lang).to_owned()));
         if let Some(sent) = self.evm.sent {
-            items.push(Item::Banner(
-                text::RESULT_SENT.get(lang).to_owned(),
-                Tone::Success,
-            ));
-            items.push(Item::CardStart(None));
-            // 2026-12-10 A6-5 review (spec/03 §5.2): the newest record of the hash, the one this
-            // send committed last; before, the first, so a second record of one hash showed the
-            // earlier record's end state while its own was still open.
-            let status = self
+            // 2026-12-16: local signing alone used to show a green success banner.
+            use super::core::text as result;
+            use crate::flow::evm::track::BroadcastOutcome as Outcome;
+            use yw_core::journal::evm::{
+                FLAG_MANUAL_RESEND, FLAG_RPC_HASH_MISMATCH, ReceiptStatus, TxState,
+            };
+            let record = self
                 .evm
                 .records()
                 .iter()
                 .rev()
-                .find(|record| record.tx_hash == sent.tx_hash)
-                .map_or_else(
-                    || {
-                        crate::wallet::app_evm::text::REC_CONFIRMING
-                            .get(lang)
-                            .to_owned()
-                    },
-                    |record| self.record_status(record),
-                );
+                .find(|rec| rec.tx_hash == sent.tx_hash && rec.chain_id == sent.chain_id);
+            let status = record.map_or_else(
+                || result::CHECK_STATUS.get(lang).to_owned(),
+                |rec| self.record_status(rec),
+            );
+            let (message, tone) = match record.map(|rec| rec.state) {
+                Some(TxState::Signed)
+                    if record.is_some_and(|rec| {
+                        rec.has_flag(FLAG_MANUAL_RESEND) || rec.has_flag(FLAG_RPC_HASH_MISMATCH)
+                    }) || matches!(
+                        self.evm.notes.get(&sent.tx_hash),
+                        Some(
+                            Outcome::HashMismatch
+                                | Outcome::Underpriced
+                                | Outcome::Rejected { known: false }
+                                | Outcome::ChainMismatch
+                        )
+                    ) =>
+                {
+                    (text::SUBMISSION_FAILED, Tone::Danger)
+                }
+                Some(TxState::Signed) => (result::SIGNED_CHECKING, Tone::Info),
+                Some(TxState::Broadcast) => (result::SENT_WAITING, Tone::Info),
+                Some(TxState::Included | TxState::Finalized) => {
+                    match record.map(|rec| rec.receipt_status) {
+                        Some(ReceiptStatus::Success) => (result::CONFIRMED_TX, Tone::Success),
+                        Some(ReceiptStatus::Failure) => (result::EXECUTION_FAILED, Tone::Danger),
+                        _ => (result::CHECK_STATUS, Tone::Warn),
+                    }
+                }
+                _ => (result::CHECK_STATUS, Tone::Warn),
+            };
+            items.push(Item::Banner(message.get(lang).to_owned(), tone));
+            items.push(Item::CardStart(None));
             items.push(Item::Badged(
                 self.evm_badge(sent.chain_id),
                 Box::new(Item::Field(
@@ -1064,17 +1149,16 @@ impl Screen<'_> {
             let hash = hash_text(&sent.tx_hash);
             items.push(Item::Mono(hash.clone()));
             // 2026-11-11: the transaction on the chain's explorer (no row without a page).
-            let buttons = self.explorer_tx_buttons(
+            let mut buttons = vec![Ctl::button(EvmPress::ResultCopy, text::COPY_ID.get(lang))];
+            buttons.extend(self.explorer_tx_buttons(
                 NetworkId::Eip155(sent.chain_id),
                 &hash,
                 Some((
                     ExplorerPress::ResultEvmOpen.into(),
                     ExplorerPress::ResultEvmCopy.into(),
                 )),
-            );
-            if !buttons.is_empty() {
-                items.push(Item::Row(buttons));
-            }
+            ));
+            items.push(Item::Row(buttons));
             items.push(Item::CardEnd);
             self.result_save_items(BookTarget::Evm, items);
         }
@@ -1131,6 +1215,7 @@ impl Screen<'_> {
             EvmPress::CopyAddress,
             Vec::new(),
         ));
+        items.push(Item::Help(text::QR_HINT.get(lang).to_owned()));
         let kind = self.evm.receive_qr;
         items.push(Item::Row(vec![
             Ctl::radio(
@@ -1588,5 +1673,47 @@ impl Screen<'_> {
     #[must_use]
     pub fn no_endpoint_text(lang: Lang) -> String {
         ErrorCode::Key005.text_in(lang)
+    }
+}
+
+// 2026-12-16: count completed rows only. The caller enumerates *before*
+// filtering, so the same row still addresses the same transaction.
+#[derive(Default)]
+pub(super) struct History(usize);
+
+impl History {
+    pub(super) fn shows(&mut self, pending: bool, expanded: bool) -> bool {
+        if pending {
+            return true;
+        }
+        self.0 += 1;
+        expanded || self.0 <= rows::EVM_ACTIVITY_FIRST
+    }
+
+    pub(super) fn finish(self, lang: Lang, expanded: bool, items: &mut Vec<Item>) {
+        let more = self.0.saturating_sub(rows::EVM_ACTIVITY_FIRST);
+        if more > 0 {
+            let label = if expanded {
+                text::ACTIVITY_FOLD.get(lang).to_owned()
+            } else {
+                text::ACTIVITY_MORE.fill(lang, [&more.to_string()])
+            };
+            items.push(Item::Row(vec![Ctl::link(EvmPress::ActivityMore, &label)]));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pending_entries_never_cost_a_history_slot() {
+        let mut history = super::History::default();
+        for _ in 0..5 {
+            assert!(history.shows(true, false));
+            assert!(history.shows(false, false));
+        }
+        assert!(!history.shows(false, false));
+        assert!(history.shows(true, false));
+        assert!(history.shows(false, true));
     }
 }

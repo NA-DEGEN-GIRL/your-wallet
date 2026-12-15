@@ -174,7 +174,7 @@ yw_core::texts! {
     BACKUP_OPTION(2) = "{0} (슬롯 {1}개)" / "{0} ({1} slots)";
     SKIPPED_UNKNOWN(1) = "복구 단어 없이 연결한 키는 복사하지 않습니다: {0}"
         / "Keys connected without recovery words are not copied: {0}";
-    BACKUP_SAME = "같은 슬롯·같은 경로·같은 정책으로 이 YubiKey에 넣습니다. 같은 복구 단어(+ passphrase)를 입력해야 합니다."
+    BACKUP_SAME = "같은 슬롯·같은 경로·같은 정책으로 이 YubiKey에 넣습니다. 같은 복구 단어와 같은 BIP39 추가 암호(passphrase)를 입력해야 합니다."
         / "They go onto this YubiKey with the same slots, paths and policies. Enter the same recovery words (+ passphrase).";
     WORDS_CHECKED = "복구 단어 확인을 마쳤습니다. 이제 YubiKey에 넣을 키를 고르세요. 첫 YubiKey를 가져오면 지갑이 만들어집니다."
         / "The recovery words are checked. Now choose the keys for the YubiKey. The wallet is created when the first YubiKey is imported.";

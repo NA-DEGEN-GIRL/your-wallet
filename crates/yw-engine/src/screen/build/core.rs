@@ -373,7 +373,7 @@ impl super::Screen<'_> {
 impl super::Screen<'_> {
     /// The recovery card of a wallet with recovery words (settings → 보안): the backup status
     /// when the first phrase is not the only backup (2026-11-08), and the reveal buttons.
-    fn backup_card_rows(&self, unlocked: bool, public: bool, items: &mut Vec<Item>) {
+    fn backup_card_rows(&self, unlocked: bool, items: &mut Vec<Item>) {
         let lang = self.settings.language;
         let lines = self.backup_status_lines();
         if lines.is_empty() {
@@ -389,26 +389,12 @@ impl super::Screen<'_> {
             }
             items.push(Item::Help(text::BACKUP_STATUS_HELP.get(lang).to_owned()));
         }
-        let several = self.several_mnemonics();
-        let mut row = vec![
-            Ctl::button(
-                CorePress::RevealMnemonic,
-                if several {
-                    text::REVEAL_FIRST_MNEMONIC.get(lang)
-                } else {
-                    text::REVEAL_MNEMONIC.get(lang)
-                },
-            )
-            .enabled(public),
-            Ctl::button(CorePress::RevealKey, text::REVEAL_KEY.get(lang))
-                .enabled(unlocked && !self.hardware_selected()),
+        let row = vec![
+            Ctl::link(MnPress::MainLink, text::MANAGE_MNEMONICS.get(lang)),
+            Ctl::button(CorePress::RevealKey, text::REVEAL_KEY.get(lang)).enabled(
+                unlocked && self.selected_account().is_some() && !self.hardware_selected(),
+            ),
         ];
-        if several {
-            row.push(Ctl::link(
-                MnPress::MainLink,
-                text::MANAGE_MNEMONICS.get(lang),
-            ));
-        }
         items.push(Item::Row(row));
     }
 
@@ -560,11 +546,17 @@ pub const fn settings_elsewhere(lang: Lang, section: SettingsSection) -> Option<
 
 /// The items of the current screen.
 impl super::Screen<'_> {
-    /// Builds the current screen as the neutral screen model (spec/15 §11.3).
-    #[must_use]
-    pub fn screen_model(&self) -> Vec<Item> {
+    pub(super) fn token_send_help(&self) -> Item {
+        let why = if matches!(self.mode, AppMode::Unlocked { .. }) {
+            text::TOKEN_RPC
+        } else {
+            crate::wallet::app_sol::text::BLOCK_LOCKED
+        };
+        Item::Help(why.get(self.settings.language).to_owned())
+    }
+
+    fn card_wait_items(&self, items: &mut Vec<Item>) {
         let lang = self.settings.language;
-        let mut items = Vec::new();
         // 2026-12-16 (§10): the wait used to be a band below the toolbar and notices.
         // 2026-12-09 A6-4 (spec/10 §9.2, spec/15 §10): a one-tap card job waiting for the card can be
         // stopped (Android only: `Services::card_tap`).
@@ -577,7 +569,15 @@ impl super::Screen<'_> {
                     Tone::Info,
                 ));
             } else {
-                items.push(Item::Display(card::WAIT_NOW.get(lang).to_owned()));
+                items.push(Item::Display(
+                    if self.card_nfc_on() {
+                        card::WAIT_NFC
+                    } else {
+                        card::WAIT_NOW
+                    }
+                    .get(lang)
+                    .to_owned(),
+                ));
                 items.push(Item::Banner(
                     card::WAIT_BAND.get(lang).to_owned(),
                     Tone::Info,
@@ -589,6 +589,14 @@ impl super::Screen<'_> {
             }
             items.push(Item::CardEnd);
         }
+    }
+
+    /// Builds the current screen as the neutral screen model (spec/15 §11.3).
+    #[must_use]
+    pub fn screen_model(&self) -> Vec<Item> {
+        let lang = self.settings.language;
+        let mut items = Vec::new();
+        self.card_wait_items(&mut items);
         // 2026-12-07 (A4-11, spec/15 §7.4): an open waiting behind the in-app browser's
         // first-run notice draws the notice alone (Android only: nothing waits without
         // `Services::in_app_browser`).
@@ -828,27 +836,44 @@ impl super::Screen<'_> {
         let lang = self.settings.language;
         items.push(Item::Gap(48));
         items.push(Item::Display(text::LOCKED_TITLE.get(lang).to_owned()));
-        items.push(Item::Text(text::LOCKED_TEXT.get(lang).to_owned()));
+        let ready = self.services.biometrics
+            && !self.bio.prompting
+            && self.bio.offer == Some(crate::workers::key::bio::BioPeek::Ready)
+            && self.mode == AppMode::Locked;
+        items.push(Item::Text(
+            if ready {
+                text::FINGERPRINT_READY
+            } else {
+                text::LOCKED_TEXT
+            }
+            .get(lang)
+            .to_owned(),
+        ));
         if let Some(pending) = self.unlock_pending_text() {
             items.push(Item::Banner(pending, Tone::Info));
         }
         // The screen's one action, wider than a default button; the way out for a lost password
         // is a single row at the bottom (2026-11-12).
         items.push(Item::Gap(4));
-        items.push(Item::Row(vec![
-            Ctl::primary(CorePress::Unlock, text::UNLOCK.get(lang)).width(160),
-        ]));
-        // 2026-12-04 (A5-4, spec/15 §6.3; Android only, `Services::biometrics`): the fingerprint
-        // button when the worker offers it, and why the password is due when it does not.
+        let mut buttons = vec![Ctl::primary(
+            CorePress::Unlock,
+            if ready {
+                text::PASSWORD_UNLOCK
+            } else {
+                text::UNLOCK
+            }
+            .get(lang),
+        )];
+        if ready {
+            buttons.push(Ctl::button(
+                CorePress::BioUnlock,
+                text::BIO_UNLOCK.get(lang),
+            ));
+        }
+        items.push(Item::Row(buttons));
         if self.services.biometrics {
             if self.bio.prompting {
                 items.push(Item::Muted(text::BIO_PROMPTING.get(lang).to_owned()));
-            } else if self.bio.offer == Some(crate::workers::key::bio::BioPeek::Ready)
-                && self.mode == AppMode::Locked
-            {
-                items.push(Item::Row(vec![
-                    Ctl::button(CorePress::BioUnlock, text::BIO_UNLOCK.get(lang)).width(160),
-                ]));
             }
             if let Some((note, tone)) = self.bio_note_text() {
                 items.push(Item::Banner(note, tone));
@@ -950,6 +975,10 @@ impl super::Screen<'_> {
         }
         // One '처음 설정' card (2026-11-10): RPC, the optional dApp connection, a first small
         // deposit; `지갑 열기` always below it.
+        items.push(Item::Row(vec![Ctl::primary(
+            CorePress::DoneContinue,
+            text::DONE_OPEN_WALLET.get(lang),
+        )]));
         items.push(Item::CardStart(Some(text::DONE_SETUP.get(lang).to_owned())));
         self.done_rpc_items(items);
         items.push(Item::Rule);
@@ -960,10 +989,6 @@ impl super::Screen<'_> {
         if self.done_imported || self.keys.done_start {
             self.done_balance_card(items);
         }
-        items.push(Item::Row(vec![Ctl::primary(
-            CorePress::DoneContinue,
-            text::DONE_OPEN_WALLET.get(lang),
-        )]));
     }
 
     /// S08 ① 블록체인 연결(RPC): the `QuickNode` address field while there is no address, the
@@ -993,6 +1018,7 @@ impl super::Screen<'_> {
         }
         items.push(Item::Text(text::DONE_RPC_NEED.get(lang).to_owned()));
         if self.settings.rpc_template == RpcTemplate::QuickNode {
+            items.push(Item::Help(text::OPTIONAL_QN.get(lang).to_owned()));
             items.push(Item::LabeledRow(
                 text::QUICKNODE_ADDRESS.get(lang).to_owned(),
                 vec![Ctl::edit(CredField::DoneQn, "", 520, true, 256)],
@@ -1082,6 +1108,9 @@ impl super::Screen<'_> {
     fn done_dapp_items(&self, items: &mut Vec<Item>) {
         let lang = self.settings.language;
         items.push(Item::Subtitle(text::DONE_DAPP_TITLE.get(lang).to_owned()));
+        if self.facts().flags().in_app_browser {
+            items.push(Item::Help(text::PHONE_SITES.get(lang).to_owned()));
+        }
         if self.facts().flags().browser_extension {
             items.push(Item::Text(
                 text::CHROME_EXTENSION_STATUS.fill(lang, [self.extension_status().text_in(lang)]),
@@ -1115,7 +1144,7 @@ impl super::Screen<'_> {
         let mut line = text::DONE_DEPOSIT_TEXT.get(lang).to_owned();
         if evm {
             if self.settings.evm_chain_id == SEPOLIA {
-                line.push_str(text::DONE_DEPOSIT_SEPOLIA.get(lang));
+                text::DONE_DEPOSIT_SEPOLIA.get(lang).clone_into(&mut line);
             } else {
                 line.push_str(&text::DONE_DEPOSIT_NETWORK.fill(
                     lang,
@@ -1134,7 +1163,15 @@ impl super::Screen<'_> {
             None
         };
         if let Some(press) = receive {
-            items.push(Item::Row(vec![Ctl::button(press, text::RECEIVE.get(lang))]));
+            let label = if evm {
+                text::RECEIVE_ON.fill(
+                    lang,
+                    [&self.network_name(NetworkId::Eip155(self.settings.evm_chain_id))],
+                )
+            } else {
+                text::RECEIVE.get(lang).to_owned()
+            };
+            items.push(Item::Row(vec![Ctl::button(press, &label)]));
         }
     }
 
@@ -1242,11 +1279,10 @@ impl super::Screen<'_> {
     fn evm_hero(&self, items: &mut Vec<Item>) {
         let lang = self.settings.language;
         let chain_id = self.settings.evm_chain_id;
-        let Some((address, source, label)) = self.selected_account() else {
+        let Some((address, source, _)) = self.selected_account() else {
             return;
         };
         items.push(Item::CardStart(None));
-        items.push(Item::Subtitle(self.evm_account_title(source, &label)));
         items.push(Item::Help(self.evm_path_text(source)));
         self.mn_signing_banner(self.evm_backup_gate(source), items);
         self.card_pin_banner(self.evm_card_gate(source), items);
@@ -1322,12 +1358,26 @@ impl super::Screen<'_> {
                     yw_core::evm::amount::format_amount(&value, row.decimals, &row.symbol)
                 })
             })
-            .take(4)
             .collect();
         if !tokens.is_empty() {
             items.push(Item::Help(
-                text::TOKENS_LINE.fill(lang, [&tokens.join(" · ")]),
+                text::TOKENS_LINE.fill(
+                    lang,
+                    [&tokens
+                        .iter()
+                        .take(4)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" · ")],
+                ),
             ));
+        }
+        if tokens.len() > 4 {
+            items.push(Item::Row(vec![Ctl::link(
+                CorePress::TokensJump,
+                &super::evm::text::TOKENS_MORE
+                    .fill(lang, [&tokens.len().saturating_sub(4).to_string()]),
+            )]));
         }
         // The own address whole, its ends emphasized, with `주소 복사` on the same line
         // (2026-11-11; recipient checks elsewhere keep the grouped form).
@@ -1357,6 +1407,13 @@ impl super::Screen<'_> {
             ));
         }
         items.push(Item::Row(row));
+        if !unlocked {
+            items.push(Item::Help(
+                crate::wallet::app_sol::text::BLOCK_LOCKED
+                    .get(lang)
+                    .to_owned(),
+            ));
+        }
         items.push(Item::CardEnd);
     }
 
@@ -1364,6 +1421,18 @@ impl super::Screen<'_> {
     fn main_screen(&self, items: &mut Vec<Item>) {
         let lang = self.settings.language;
         // T-ALT-PASS is drawn by `header` on every screen.
+        if self.facts().flags().in_app_browser && matches!(self.mode, AppMode::Unlocked { .. }) {
+            items.push(Item::Row(vec![Ctl::picker(
+                CorePress::BookmarksToggle,
+                text::BOOKMARKS_TITLE.get(lang),
+                self.panels.bookmarks,
+            )]));
+            if self.panels.bookmarks {
+                items.push(Item::CardStart(None));
+                self.bookmarks_part(items);
+                items.push(Item::CardEnd);
+            }
+        }
         self.tab_row(items);
         if self.sol_tab_active() {
             // The cluster band is the tab's own (`sol_cluster_banner`, one per screen; 2026-11-10:
@@ -1441,7 +1510,9 @@ impl super::Screen<'_> {
             self.no_accounts_card(yw_core::keyimport::ImportChain::Evm, items);
             return;
         }
+        let hero = items.len() + usize::from(self.selected_account().is_some());
         self.evm_hero(items);
+        self.evm_main_sections(items);
         // The shared account card (2026-11-15, `screen::build::accounts`): a drop-down like the
         // network's (2026-11-11) whose items read `label · source`; the selected account's
         // actions follow (2026-11-12: its path, balance and address are the hero card's).
@@ -1520,6 +1591,7 @@ impl super::Screen<'_> {
         self.mn_pick_row(&mut footer);
         self.push_account_card(
             items,
+            hero,
             AccountCard {
                 title: text::MY_ACCOUNTS.get(lang).to_owned(),
                 picker: LinksPress::PickerEvm.into(),
@@ -1535,7 +1607,6 @@ impl super::Screen<'_> {
             },
         );
         self.wallet_keys_card(yw_core::keyimport::ImportChain::Evm, false, items);
-        self.evm_main_sections(items);
     }
 
     /// The top link of settings and S13: `← 처음 설정으로` while they were opened from S08's
@@ -1554,67 +1625,77 @@ impl super::Screen<'_> {
     }
 
     fn settings_screen(&self, section: SettingsSection, items: &mut Vec<Item>) {
+        use SettingsSection as Section;
         let lang = self.settings.language;
         items.push(self.back_row());
         items.push(Item::Title(text::SETTINGS.get(lang).to_owned()));
+        // 2026-12-16: previously nine peers. Derive the group from the
+        // actual section so direct links and the last section stay in sync.
+        let security = matches!(
+            section,
+            Section::Security | Section::Mnemonics | Section::YubiKey
+        );
+        let other = matches!(section, Section::Ai | Section::Other);
         items.push(Item::Row(vec![
             Ctl::tab(
-                CorePress::SectionSecurity,
-                text::TAB_SECURITY.get(lang),
-                section == SettingsSection::Security,
-            )
-            .width(68),
-            // Keys and backups first and fixed widths (2026-11-08): the nine tabs keep one row
-            // at the default 960 DIP window.
+                CorePress::SecurityGroup,
+                text::SECURITY_GROUP.get(lang),
+                security,
+            ),
             Ctl::tab(
-                MnPress::SectionMnemonics,
-                text::TAB_MNEMONICS.get(lang),
-                section == SettingsSection::Mnemonics,
-            )
-            .width(88),
-            Ctl::tab(
-                YkPress::SectionYubikey,
-                "YubiKey",
-                section == SettingsSection::YubiKey,
-            )
-            .width(84),
-            Ctl::tab(
-                CorePress::SectionNetwork,
-                text::TAB_NETWORK.get(lang),
-                section == SettingsSection::Network,
-            )
-            .width(120),
-            Ctl::tab(
-                EvmPress::SectionChains,
-                text::TAB_CHAINS.get(lang),
-                section == SettingsSection::Chains,
-            )
-            .width(92),
-            Ctl::tab(
-                SolPress::SectionSol,
-                "Solana",
-                section == SettingsSection::Solana,
-            )
-            .width(76),
-            Ctl::tab(
-                BtcPress::SectionBtc,
-                "Bitcoin",
-                section == SettingsSection::Bitcoin,
-            )
-            .width(76),
-            Ctl::tab(
-                LlmPress::SectionAi,
-                text::TAB_AI.get(lang),
-                section == SettingsSection::Ai,
-            )
-            .width(80),
-            Ctl::tab(
-                CorePress::SectionOther,
-                text::TAB_OTHER.get(lang),
-                section == SettingsSection::Other,
-            )
-            .width(108),
+                CorePress::NetworksGroup,
+                text::NETWORKS_GROUP.get(lang),
+                !security && !other,
+            ),
+            Ctl::tab(CorePress::OtherGroup, text::OTHER_GROUP.get(lang), other),
         ]));
+        items.push(Item::Row(if security {
+            vec![
+                Ctl::tab(
+                    CorePress::SectionSecurity,
+                    text::TAB_SECURITY.get(lang),
+                    section == Section::Security,
+                ),
+                Ctl::tab(
+                    MnPress::SectionMnemonics,
+                    text::TAB_MNEMONICS.get(lang),
+                    section == Section::Mnemonics,
+                ),
+                Ctl::tab(
+                    YkPress::SectionYubikey,
+                    "YubiKey",
+                    section == Section::YubiKey,
+                ),
+            ]
+        } else if other {
+            vec![
+                Ctl::tab(
+                    CorePress::SectionOther,
+                    text::TAB_OTHER.get(lang),
+                    section == Section::Other,
+                ),
+                Ctl::tab(
+                    LlmPress::SectionAi,
+                    text::TAB_AI.get(lang),
+                    section == Section::Ai,
+                ),
+            ]
+        } else {
+            vec![
+                Ctl::tab(
+                    CorePress::SectionNetwork,
+                    text::TAB_NETWORK.get(lang),
+                    section == Section::Network,
+                ),
+                Ctl::tab(
+                    EvmPress::SectionChains,
+                    text::TAB_CHAINS.get(lang),
+                    section == Section::Chains,
+                ),
+                Ctl::tab(SolPress::SectionSol, "Solana", section == Section::Solana),
+                Ctl::tab(BtcPress::SectionBtc, "Bitcoin", section == Section::Bitcoin),
+            ]
+        }));
         if let Some(elsewhere) = settings_elsewhere(lang, section) {
             items.push(Item::Help(elsewhere.to_owned()));
         }
@@ -1717,7 +1798,7 @@ impl super::Screen<'_> {
 
     fn security_section(&self, items: &mut Vec<Item>) {
         let lang = self.settings.language;
-        self.language_card(items);
+
         items.push(Item::CardStart(Some(
             text::AUTO_LOCK_TITLE.get(lang).to_owned(),
         )));
@@ -1743,7 +1824,7 @@ impl super::Screen<'_> {
         if let Some(protection) = self.facts().protection() {
             self.protection_card(protection, items);
         }
-        let public = unlocked || self.mode == AppMode::BackupPending;
+
         items.push(Item::CardStart(Some(
             text::SECRETS_TITLE.get(lang).to_owned(),
         )));
@@ -1765,7 +1846,7 @@ impl super::Screen<'_> {
                 ),
             ]));
         } else {
-            self.backup_card_rows(unlocked, public, items);
+            self.backup_card_rows(unlocked, items);
         }
         items.push(Item::Help(text::SECRETS_KEY_NOTE.get(lang).to_owned()));
         // 2026-12-12 (A7-7, spec/15 §5.2): the device key and the screen lock (Android only).
@@ -1788,7 +1869,8 @@ impl super::Screen<'_> {
         items.push(Item::Help(text::PASSWORD_HELP.get(lang).to_owned()));
         items.push(Item::Help(text::T_PASSWORD_OLD_COPIES.get(lang).to_owned()));
         items.push(Item::Row(vec![
-            Ctl::button(CorePress::ChangePassword, text::CHANGE_PASSWORD.get(lang)).enabled(public),
+            Ctl::button(CorePress::ChangePassword, text::CHANGE_PASSWORD.get(lang))
+                .enabled(unlocked || self.mode == AppMode::BackupPending),
         ]));
         items.push(Item::CardEnd);
         items.push(Item::CardStart(Some(
@@ -1984,20 +2066,20 @@ impl super::Screen<'_> {
                 items.push(Item::Help(text::MANUAL_HELP.get(lang).to_owned()));
             }
         }
-        let manual = template == RpcTemplate::Manual;
-        items.push(Item::Row(vec![
-            Ctl::primary(CorePress::Generate, text::GENERATE.get(lang)).enabled(!manual),
-            Ctl::button(CorePress::TemplateSave, text::TPL_SAVE.get(lang)).enabled(!manual),
-            Ctl::danger(CorePress::TemplateDelete, text::TPL_DELETE.get(lang))
-                .enabled(!manual && stored),
-        ]));
-        if self.rpc_removed == Some(crate::wallet::RpcRemoved::Template) {
-            items.push(Item::Banner(
-                text::TPL_DELETED.get(lang).to_owned(),
-                Tone::Success,
-            ));
+        if template != RpcTemplate::Manual {
+            items.push(Item::Row(vec![
+                Ctl::primary(CorePress::Generate, text::GENERATE.get(lang)),
+                Ctl::button(CorePress::TemplateSave, text::TPL_SAVE.get(lang)),
+                Ctl::danger(CorePress::TemplateDelete, text::TPL_DELETE.get(lang)).enabled(stored),
+            ]));
+            if self.rpc_removed == Some(crate::wallet::RpcRemoved::Template) {
+                items.push(Item::Banner(
+                    text::TPL_DELETED.get(lang).to_owned(),
+                    Tone::Success,
+                ));
+            }
+            items.push(Item::Help(text::GENERATE_HELP.get(lang).to_owned()));
         }
-        items.push(Item::Help(text::GENERATE_HELP.get(lang).to_owned()));
         items.push(Item::CardEnd);
         items.push(Item::CardStart(Some(
             text::RPC_LIST_TITLE.get(lang).to_owned(),
@@ -2050,15 +2132,17 @@ impl super::Screen<'_> {
                 (true, Some(TestState::Works)) => Some((text::WORKS, Tone::Success)),
                 (true, Some(TestState::Failed)) => Some((text::FAILED, Tone::Danger)),
                 (true, Some(TestState::Testing)) => Some((text::TESTING, Tone::Info)),
-                (true, None) => None,
+                (true, None) => Some((text::CONFIGURED, Tone::Info)),
             };
             if let Some((label, tone)) = pill {
                 items.push(Item::Pill(label.get(lang).to_owned(), tone));
             }
             if self.replace_target == Some(network) {
                 items.push(Item::Help(url.as_ref().map_or_else(
-                    || text::ROW_NO_ADDRESS.fill(lang, [&network.to_string()]),
-                    |url| text::ROW_ADDRESS.fill(lang, [&network.to_string(), &mask_url(url)]),
+                    || text::ROW_NO_ADDRESS.fill(lang, [&self.network_name(network)]),
+                    |url| {
+                        text::ROW_ADDRESS.fill(lang, [&self.network_name(network), &mask_url(url)])
+                    },
                 )));
                 if let Some(name) = template_name.filter(|_| {
                     stored && template_entry(template, network, &self.settings).is_some()
@@ -2431,6 +2515,7 @@ impl super::Screen<'_> {
         reason = "the cards of the Other settings section in order (2026-11-24 S5-4: longer by its press names)"
     )]
     fn other_section(&self, items: &mut Vec<Item>) {
+        self.language_card(items);
         let lang = self.settings.language;
         let flags = self.facts().flags();
         if flags.browser_extension {

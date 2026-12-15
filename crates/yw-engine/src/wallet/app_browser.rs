@@ -267,8 +267,8 @@ impl BrowserUi {
 /// spec/14 §5).
 pub mod text {
     yw_core::texts! {
-        STATUS_NONE = "브라우저: 연결 없음" / "Browser: not connected";
-        STATUS_CONNECTED(1) = "브라우저: 연결 {0}개" / "Browser: {0} connected";
+        STATUS_NONE = "Chrome 확장 연결 0개" / "Chrome extension connections · 0";
+        STATUS_CONNECTED(1) = "Chrome 확장 연결 {0}개" / "Chrome extension connections · {0}";
         STATUS_UNAVAILABLE(1) = "브라우저: 사용 불가 {0}" / "Browser: unavailable {0}";
         /// `{0}` = the site.
         REFUSED_BTC_OFF(1) = "{0}의 Bitcoin 연결 요청을 거부했습니다: Bitcoin이 꺼져 있습니다. 설정 → Bitcoin에서 켠 뒤 다시 연결하세요."
@@ -1597,15 +1597,8 @@ impl Wallet {
                 self.set_screen(crate::wallet::Screen::Confirm(Confirm::DisconnectAll));
             }
             SitesPress::Prev | SitesPress::Next => {
-                let total = self
-                    .browser_grants()
-                    .iter()
-                    .filter(|grant| !crate::walletconnect::is_session_origin(&grant.origin))
-                    .count()
-                    + {
-                        let (sol, btc) = self.chain_grants();
-                        sol.len() + btc.len()
-                    };
+                let (evm, sol, btc, _) = self.visible_sites();
+                let total = evm.len() + sol.len() + btc.len();
                 if let Some(browser) = self.browser.as_mut() {
                     let (pages, shown) = page_of(total, browser.site_rows.page);
                     browser.site_rows.page = if press == SitesPress::Prev {
@@ -1615,6 +1608,11 @@ impl Wallet {
                     };
                 }
                 self.refresh();
+                self.emit(crate::effect::Effect::Reveal(
+                    crate::effect::RevealTarget::Press(
+                        SitesPress::Disconnect(crate::cmd::Row(0)).into(),
+                    ),
+                ));
             }
             SitesPress::Disconnect(Row(offset)) => {
                 // The grant this button was drawn for (a list that changed since does not move
@@ -1893,6 +1891,38 @@ impl Wallet {
         self.refresh();
     }
 }
+
+// 2026-12-16: paging and rendering use one filter. The total includes all
+// browser grants, even during a search. WalletConnect sessions are separate.
+impl Wallet {
+    pub(crate) fn visible_sites(
+        &self,
+    ) -> (
+        Vec<ConnectedSite>,
+        Vec<yw_core::policy::SolGrant>,
+        Vec<yw_core::policy::BtcGrant>,
+        usize,
+    ) {
+        let mut evm = self.browser_grants();
+        evm.retain(|site| !crate::walletconnect::is_session_origin(&site.origin));
+        let (mut sol, mut btc) = self.chain_grants();
+        let total = evm.len() + sol.len() + btc.len();
+        let query = self
+            .form_text(crate::form::EditField::SiteSearch)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !query.is_empty() {
+            let matches =
+                |origin: &BrowserOrigin| origin.as_str().to_ascii_lowercase().contains(&query);
+            evm.retain(|site| matches(&site.origin));
+            sol.retain(|site| matches(&site.origin));
+            btc.retain(|site| matches(&site.origin));
+        }
+        (evm, sol, btc, total)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{GRANT_WRITE_INTERVAL_MS, GrantWrite};

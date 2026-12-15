@@ -918,6 +918,46 @@ impl Layouter<'_> {
         }
     }
 
+    // 2026-12-16: ordinary rows used to wrap at full padding even when
+    // the labels fit. Measure a tighter horizontal inset only on overflow.
+    // Leave heights, badges, focus order, and the separate Hold item alone.
+    fn narrow_buttons(&self, controls: &[Ctl], available: i32) -> Option<Vec<i32>> {
+        if controls.len() < 2
+            || !controls
+                .iter()
+                .all(|ctl| ctl.is_button() && ctl.face.is_none())
+        {
+            return None;
+        }
+        let tabs = controls.iter().all(|ctl| ctl.checked.is_some());
+        let gap = self.px(8);
+        let natural = controls.iter().fold(-gap, |w, ctl| {
+            w.saturating_add(gap).saturating_add(self.ctl_width(ctl))
+        });
+        if natural <= available {
+            return None;
+        }
+        let mut sizes: Vec<_> = controls
+            .iter()
+            .map(|ctl| {
+                let mut tight = ctl.clone();
+                tight.compact = true;
+                tight.width = 0;
+                self.ctl_width(&tight)
+            })
+            .collect();
+        let total = sizes
+            .iter()
+            .fold(-gap, |w, size| w.saturating_add(gap).saturating_add(*size));
+        if tabs && sizes.len() == 4 && total > available {
+            let half = available.saturating_sub(gap) / 2;
+            if sizes.iter().all(|size| *size <= half) {
+                sizes.fill(half);
+            }
+        }
+        Some(sizes)
+    }
+
     fn row(&mut self, label: Option<&str>, ctls: &[Ctl]) {
         let frame = self.frame;
         let mut x = frame.x;
@@ -951,9 +991,13 @@ impl Layouter<'_> {
         }
         let line_start = x;
         self.anchor = None;
+        let narrow = self.narrow_buttons(ctls, right.saturating_sub(line_start));
         for (index, ctl) in ctls.iter().enumerate() {
-            let w = self
-                .ctl_width(ctl)
+            let w = narrow
+                .as_ref()
+                .and_then(|widths| widths.get(index))
+                .copied()
+                .unwrap_or_else(|| self.ctl_width(ctl))
                 .min(right.saturating_sub(line_start).max(self.px(40)));
             if index == 0 && label.is_some() {
                 self.anchor = Some((line_start, w));
@@ -2522,6 +2566,44 @@ mod tests {
     }
 
     #[test]
+    fn narrow_button_pairs_and_tab_rows_keep_order_and_height() {
+        let items = [
+            Item::Row(vec![
+                Ctl::primary(1, "Review"),
+                Ctl::danger(2, "Clear form"),
+            ]),
+            Item::Row(vec![
+                Ctl::tab(3, "Ethereum", false),
+                Ctl::tab(4, "Solana", true),
+                Ctl::tab(5, "Bitcoin", false),
+                Ctl::tab(6, "Zcash", false),
+            ]),
+        ];
+        let measure = |_: &str, _: FontRole, _: i32| 20;
+        let width = |s: &str| i32::try_from(s.len()).unwrap() * 9;
+        let at = |w| layout(&items, Lang::En, w, 96, 0, &measure, &width);
+        let narrow = at(248);
+        let wide = at(960);
+        assert_eq!(
+            narrow
+                .controls
+                .iter()
+                .map(|(ctl, _)| ctl.id)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5, 6]
+        );
+        let rect = |i: usize| narrow.controls[i].1;
+        assert_eq!(rect(0).y, rect(1).y);
+        assert!(rect(0).w < wide.controls[0].1.w);
+        assert_eq!(rect(0).h, wide.controls[0].1.h);
+        assert_eq!(rect(2).y, rect(3).y);
+        assert_eq!(rect(4).y, rect(5).y);
+        assert!(rect(4).y > rect(3).y);
+        assert_eq!(rect(3).x, rect(5).x);
+        assert_eq!(wide.controls[2].1.y, wide.controls[5].1.y);
+    }
+
+    #[test]
     fn shift_equals_layout_at_the_new_offset() {
         let items = vec![
             Item::Title("제목".to_owned()),
@@ -2724,7 +2806,7 @@ mod tests {
             placed
                 .texts
                 .iter()
-                .filter(|text| text.text.starts_with(T_COPIED.ko))
+                .filter(|text| text.text == T_COPIED.ko || text.text == T_COPIED_ADDRESS.ko)
                 .cloned()
                 .collect()
         };

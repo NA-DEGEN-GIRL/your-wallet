@@ -14,7 +14,7 @@ yw_core::texts! {
         / "The clipboard was emptied after pasting. If you use the Windows clipboard history (Win+V), delete that entry too.";
     /// T-PASTE-EDGE-SPACE (spec/04 §4.7-3): a pasted password/passphrase starts or ends with a
     /// space.
-    PASTE_EDGE_SPACE = "앞/뒤 공백이 포함되어 있습니다. 공백도 그대로 비밀번호·passphrase의 일부가 됩니다."
+    PASTE_EDGE_SPACE = "앞/뒤 공백이 포함되어 있습니다. 공백도 그대로 비밀번호·추가 암호의 일부가 됩니다."
         / "It starts or ends with a space. Spaces become part of the password or passphrase as they are.";
     /// Copy in a secret window while copying is off.
     COPY_OFF = "복사가 꺼져 있습니다. 설정에서 바꿀 수 있습니다." / "Copying is off. You can change this in settings.";

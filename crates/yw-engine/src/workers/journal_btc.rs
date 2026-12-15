@@ -348,6 +348,8 @@ pub struct BtcSignedSummary {
     pub change_index: Option<u32>,
     /// The replaced transaction of a fee bump.
     pub replaces: Option<Txid>,
+    /// UI purpose from the signed plan, independent of the replacement link.
+    pub external_cancel: bool,
 }
 
 /// Why signing produced nothing to send (spec/08 §11.1–§11.2, §12.4).
@@ -1533,6 +1535,7 @@ impl JournalState {
             },
             change_index: plan.change().map(|change| change.index),
             replaces: plan.replaces(),
+            external_cancel: plan.external().is_some(),
         })
     }
 

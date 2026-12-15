@@ -34,8 +34,8 @@ yw_core::texts! {
     // Status line (spec/04 §3.4, §7 T-SIM-*).
     SIM_CHANGED = "시뮬레이션 결과가 바뀌었습니다" / "The simulation result changed";
     SIM_CHANGED_STEP = ". 다시 확인하세요" / ". Check again";
-    SIM_RESIM_FAILED = "다시 실행한 시뮬레이션이 성공하지 못했습니다" / "The re-run simulation did not succeed";
-    SIM_RESIM_FAILED_STEP = ". 경고를 확인하고 다시 승인하세요." / ". Check the warnings and approve again.";
+    SIM_RESIM_FAILED = "시뮬레이션을 다시 실행했지만 성공하지 못했습니다" / "The simulation ran again but did not succeed";
+    SIM_RESIM_FAILED_STEP = ". 경고를 다시 확인하고, 판단하기 어려우면 거부하세요." / ". Review the warnings again. If unsure, reject the request.";
     // Fingerprint approval (2026-12-04 A5-5, spec/15 §6.4; Android only).
     CONFIRM_WAIT = "지문으로 확인하세요 (시스템 지문 화면)"
         / "Confirm with your fingerprint (system fingerprint screen)";
@@ -71,7 +71,7 @@ yw_core::texts! {
         / "Internationalized domain (punycode) — check the address again";
     BADGE_COMPAT(1) = "호환 모드: {0}" / "Compatibility mode: {0}";
     BADGE_CUSTOM_CHAIN(1) = "사용자 추가 체인 (chainId {0})" / "User-added chain (chainId {0})";
-    BADGE_YUBIKEY = "YubiKey로 서명" / "Signed with YubiKey";
+    BADGE_YUBIKEY = "YubiKey로 서명 예정" / "YubiKey required to sign";
     BADGE_TOUCHES(1) = " · 터치 {0}회" / " · {0} touch(es)";
     /// A one-tap shell (2026-12-08 A6-2, spec/15 §10): one NFC tap does the job, a USB-C card
     /// still asks a touch per signature (no fewer touches are claimed than the card may ask).
@@ -166,8 +166,7 @@ yw_core::texts! {
         / "This site can see the address, balance and transaction history of the accounts you choose. Every signature and send is approved separately.";
     CONNECT_SOL = "이 사이트는 선택한 계정의 공개키를 볼 수 있습니다. 메시지 서명과 거래 서명·전송은 매번 따로 승인합니다."
         / "This site can see the public key of the account you choose. Every message signature and transaction signature or send is approved separately.";
-    CONNECT_BTC = "이 사이트는 선택한 주소와 공개키를 볼 수 있습니다. 이 지갑은 Bitcoin에서 메시지 서명(소유 증명)만 지원하며, 거래 서명과 전송은 할 수 없습니다. 메시지 서명은 매번 따로 승인합니다."
-        / "This site can see the addresses and public keys you choose. On Bitcoin this wallet only supports message signatures (proof of ownership); it cannot sign or send transactions. Every message signature is approved separately.";
+    CONNECT_BTC = "이 사이트는 선택한 주소와 공개키를 볼 수 있습니다. 이 사이트에서는 Bitcoin 메시지 서명(소유 증명)만 요청할 수 있습니다. 거래 서명과 전송은 할 수 없습니다. 메시지 서명은 매번 따로 승인합니다." / "This site can see the addresses and public keys you select. It can only request Bitcoin message signatures (proof of ownership). It cannot sign or send transactions. You approve each message signature separately.";
     CONNECT_SECTION_EVM = "연결할 계정 (1–16개)" / "Accounts to connect (1–16)";
     CONNECT_SECTION_SOL = "연결할 Solana 계정 (1개)" / "Solana account to connect (1)";
     CONNECT_SECTION_BTC = "연결할 Bitcoin 주소 (용도마다 1개, 받기 주소 0번)" / "Bitcoin addresses to connect (1 per purpose, receive address 0)";

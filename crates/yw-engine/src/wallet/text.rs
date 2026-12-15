@@ -39,7 +39,7 @@ yw_core::texts! {
     /// W08 countdown note: the words are wiped.
     TIMEOUT_YK_WORDS = "(닫히면 이 단어는 지워집니다)" / "(when it closes, these words are erased)";
     /// W08 countdown note: settings shows them again.
-    TIMEOUT_MNEMONICS = "(설정 → 복구 단어에서 다시 볼 수 있습니다)" / "(Settings → Recovery words shows them again)";
+    TIMEOUT_MNEMONICS = "(설정 → 복구 단어에서 다시 볼 수 있습니다)" / "(Settings → Recovery shows them again)";
     /// The idle wipe of an unfinished flow.
     IDLE_WIPED = "오래 입력이 없어 입력하던 비밀번호·복구 단어·개인키를 지웠습니다. 처음부터 다시 진행하세요."
         / "Nothing was typed for a long time, so the password, recovery words and private key being entered were erased. Start again from the beginning.";
@@ -67,7 +67,7 @@ yw_core::texts! {
     BOOKMARK_UNREADABLE = "저장된 북마크 목록을 이 버전이 읽을 수 없어 넣지 않았습니다. 목록은 지우지 않고 그대로 둡니다."
         / "The saved bookmark list cannot be read by this version, so nothing was added. The list is kept as it is.";
     /// Which passphrase is asked for: {0} count, {1} position.
-    PASSPHRASE_FOR(2) = "복구 단어 {0}개 중 {1}번째의 passphrase를 입력하세요."
+    PASSPHRASE_FOR(2) = "복구 단어 {0}개 중 {1}번째의 BIP39 추가 암호(passphrase)를 입력하세요."
         / "Enter the passphrase of recovery phrase {1} of {0}.";
     /// Processing screen.
     LOADING = "불러오는 중…" / "Loading…";
@@ -127,7 +127,7 @@ yw_core::texts! {
     /// An RPC test on its way.
     TESTING = "테스트 중…" / "Testing…";
     /// S08 `연결하기` with an empty field.
-    PASTE_ADDRESS = "주소를 붙여넣으세요." / "Paste the address.";
+    PASTE_ADDRESS = "QuickNode 주소를 붙여넣으세요." / "Paste your QuickNode URL.";
     /// `개인키 보기` on a `YubiKey` account.
     YK_KEY_STAYS = "YubiKey 계정의 개인키는 YubiKey 밖으로 나오지 않습니다. 백업은 등록할 때 쓴 복구 단어입니다."
         / "The private key of a YubiKey account never leaves the YubiKey. Its backup is the recovery words used at enrolment.";
@@ -142,7 +142,7 @@ yw_core::texts! {
     /// Import flow step.
     STEP_FIRST_ADDRESS = "첫 주소 확인" / "First address";
     /// Shown when `받기` is pressed in that mode.
-    T_ALT_PASS_RECEIVE = "확인되지 않은 passphrase로 연 지갑에서는 받기를 쓸 수 없습니다. 잠그고 passphrase를 다시 입력하세요."
+    T_ALT_PASS_RECEIVE = "확인되지 않은 BIP39 추가 암호(passphrase)로 연 지갑에서는 받기를 쓸 수 없습니다. 잠그고 추가 암호를 다시 입력하세요."
         / "Receiving is not available in a wallet opened with an unverified passphrase. Lock and enter the passphrase again.";
     /// The banner when the crash-report exclusion failed at startup (review L9).
     T_WER_UNPROTECTED = "Windows 오류 보고(WER) 제외 등록에 실패했습니다. 이 앱이 비정상 종료되면 메모리 덤프가 남을 수 있고, 덤프에는 잠금 해제 중인 지갑 키가 들어 있을 수 있습니다."

@@ -632,7 +632,8 @@ impl Press {
     #[must_use]
     pub const fn is_receive_gated(self) -> bool {
         match self {
-            Self::Zec(ZecPress::CopyAddress | ZecPress::CardCopy)
+            Self::Core(CorePress::ZecReceiveJump)
+            | Self::Zec(ZecPress::CopyAddress | ZecPress::CardCopy)
             | Self::Sol(SolPress::ReceiveOpen | SolPress::CopyAddress)
             | Self::Btc(BtcPress::ReceiveOpen | BtcPress::CardCopy)
             | Self::Evm(EvmPress::ReceiveOpen | EvmPress::CopyAddress) => true,
