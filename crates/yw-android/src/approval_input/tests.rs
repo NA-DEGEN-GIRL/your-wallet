@@ -1265,6 +1265,11 @@ fn a_draw_refused_out_of_the_foreground_counts_when_reported_again() {
     assert_eq!(feed(&mut touch, &obscured), [OTHER]);
     assert_eq!(signals(&touch.scrolled(1, 0)), []);
     assert_eq!(touch.scroll_note(), ScrollNote::Obscured);
+    for action in [ACTION_HOVER_MOVE, ACTION_SCROLL, ACTION_BUTTON_RELEASE] {
+        feed(&mut touch, &finger(action, CONTENT, T + 20));
+        assert!(touch.scrolled(1, 0).is_empty());
+        assert_eq!(touch.scroll_note(), ScrollNote::Obscured);
+    }
     assert_eq!(feed(&mut touch, &up(CONTENT, T, T + 50)), []);
     assert_eq!(signals(&touch.scrolled(1, 0)), [seen(0b1)]);
 }

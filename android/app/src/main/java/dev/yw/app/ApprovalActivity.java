@@ -437,7 +437,7 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
     }
 
     /** One touch, as Rust reads it (class doc); coordinates in the view's pixels. */
-    private void touch(MotionEvent event) {
+    private void touch(MotionEvent event, boolean generic) {
         if (!readySent || closedByRust || event.getPointerCount() <= 0) {
             return;
         }
@@ -462,7 +462,10 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
                 hasWindowFocus())) {
             send(fact);
         }
-        view.touched(event.getFlags()); // 2026-12-01 A3-13 review: an unobscured touch after an obscured one
+        // 2026-12-15: mirror Rust's block even for an obscured hover. Only touch clears it.
+        if (!generic || (event.getFlags() & DrawnScroll.OBSCURED_FLAGS) != 0) {
+            view.touched(event.getFlags());
+        }
     }
 
     /**
@@ -483,13 +486,16 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         // 2026-12-15: forward generic actions with the original obscuration flags.
         @Override
         public boolean dispatchGenericMotionEvent(MotionEvent event) {
-            touch(event);
+            if (event.getActionMasked() != MotionEvent.ACTION_HOVER_MOVE
+                    || (event.getFlags() & DrawnScroll.OBSCURED_FLAGS) != 0) {
+                touch(event, true);
+            }
             return super.dispatchGenericMotionEvent(event);
         }
 
         @Override
         public boolean onFilterTouchEventForSecurity(MotionEvent event) {
-            touch(event);
+            touch(event, false);
             return true;
         }
     }

@@ -901,7 +901,10 @@ test("only optional Android checks can skip a missing prerequisite", () => {
 const androidSource = (name) => readFileSync(join(root, "android/app/src/main/java/dev/yw/app", name + ".java"), "utf8");
 
 test("Android forwards generic motion and shares Back and edit selection handling", () => {
-  assert.match(androidSource("ApprovalActivity"), /dispatchGenericMotionEvent\(MotionEvent event\) \{\s*touch\(event\)/u);
+  const approval = androidSource("ApprovalActivity");
+  assert.match(approval, /dispatchGenericMotionEvent[^]*?!= MotionEvent\.ACTION_HOVER_MOVE\s*\|\| \(event\.getFlags\(\) & DrawnScroll\.OBSCURED_FLAGS\) != 0\) \{\s*touch\(event, true\)/u);
+  assert.match(approval, /if \(!generic \|\| \(event\.getFlags\(\) & DrawnScroll\.OBSCURED_FLAGS\) != 0\) \{\s*view\.touched/u);
+  assert.match(approval, /onFilterTouchEventForSecurity\(MotionEvent event\) \{\s*touch\(event, false\)/u);
   assert.match(androidSource("BrowserActivity"), /back\.setOnClickListener\(view -> back\(\)\)/u);
   const screen = androidSource("ScreenView");
   assert.ok(screen.includes("focused.getSelectionStart()") && screen.includes("focused.getSelectionEnd()"));

@@ -254,6 +254,8 @@ pub(crate) fn order_badges(badges: &mut [String]) {
 /// the lock with the stale open's answer.
 #[doc(hidden)]
 pub enum AfterOpen {
+    /// Advance after all continuations of a failed open (2026-12-15).
+    Advance,
     /// `card_site_check` (a revoke of signing requests or of an account: an approved request
     /// waiting for its `YubiKey` PIN ends too, spec/10 §9.2).
     CardSiteCheck,
@@ -330,6 +332,7 @@ pub enum AfterOpen {
 impl core::fmt::Debug for AfterOpen {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::Advance => formatter.write_str("Advance"),
             Self::CardSiteCheck => formatter.write_str("CardSiteCheck"),
             Self::CardSiteCheckThenRefresh => formatter.write_str("CardSiteCheckThenRefresh"),
             Self::BtcRest(rest) => formatter.debug_tuple("BtcRest").field(&rest.len()).finish(),
@@ -453,6 +456,7 @@ impl Wallet {
     fn run_after_open(&mut self, after: Option<AfterOpen>) {
         match after {
             None | Some(AfterOpen::RefreshUnlessActed(true)) => {}
+            Some(AfterOpen::Advance) => self.show_next_approval(),
             Some(AfterOpen::CardSiteCheck) => {
                 self.card_site_check();
             }
@@ -853,8 +857,7 @@ impl Wallet {
                     }));
                 }
                 self.approval_open_failed();
-                // The failed item has left the queue. Advance as on rejection.
-                self.show_next_approval();
+                // Advancing is the last step kept for this answer (Cmd::ApprovalOpened).
             }
         }
     }

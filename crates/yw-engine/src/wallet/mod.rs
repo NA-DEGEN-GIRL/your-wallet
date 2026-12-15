@@ -3604,6 +3604,15 @@ impl Wallet {
                 outcome,
                 wide,
             } => {
+                // 2026-12-15: opening the next window here used to defer the failed
+                // item's own continuations until that window answered. Advance last.
+                if matches!(outcome, OpenOutcome::Refused(_) | OpenOutcome::Failed(_))
+                    && self.shown_now() == Some(shown)
+                {
+                    self.evm
+                        .after_open
+                        .push((shown, app_approval::AfterOpen::Advance));
+                }
                 let after = self.approval_open_answered(shown);
                 self.on_approval_opened(shown, outcome, wide);
                 self.after_pending_open(after);

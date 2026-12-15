@@ -764,7 +764,21 @@ impl ApprovalTouch {
             & (raw::FLAG_WINDOW_IS_OBSCURED | raw::FLAG_WINDOW_IS_PARTIALLY_OBSCURED)
             != 0;
         let canceled = touch.flags & raw::FLAG_CANCELED != 0;
-        self.obscured = obscured;
+        // 2026-12-15: generic motion can block seen reports but never clear the block.
+        if obscured
+            || matches!(
+                touch.action,
+                raw::ACTION_DOWN
+                    | raw::ACTION_UP
+                    | raw::ACTION_MOVE
+                    | raw::ACTION_CANCEL
+                    | raw::ACTION_POINTER_DOWN
+                    | raw::ACTION_POINTER_UP
+                    | raw::ACTION_OUTSIDE
+            )
+        {
+            self.obscured = obscured;
+        }
         let facts = Facts {
             times_ok,
             current: self.map.as_ref().is_some_and(|map| {

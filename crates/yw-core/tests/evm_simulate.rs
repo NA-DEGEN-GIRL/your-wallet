@@ -2240,3 +2240,132 @@ fn review2_calldata_and_final_approval_are_both_checked() -> Fallible<()> {
     }
     Ok(())
 }
+
+#[test]
+fn review2_final_flag_permit_amount_and_nft_owner() -> Fallible<()> {
+    use yw_core::evm::abi::{SEL_PERMIT2_APPROVE, SEL_SET_APPROVAL_FOR_ALL};
+    let chain = sepolia();
+    let permit = chain
+        .contract_with_role(yw_core::evm::chain::ContractRole::Permit2)
+        .unwrap()
+        .address;
+    let owner = pad_address(&USER);
+    let spender = pad_address(&SPENDER);
+    let expiration = TIMESTAMP + 86_400;
+    let mut zero = uword(0).to_vec();
+    zero.extend_from_slice(&uword(expiration));
+    for (call, event, warning) in [
+        (
+            tx(
+                NFT,
+                0,
+                encode_call(
+                    SEL_SET_APPROVAL_FOR_ALL,
+                    &[AbiValue::Address(SPENDER), AbiValue::Bool(true)],
+                ),
+            ),
+            log(
+                NFT,
+                vec![TOPIC_APPROVAL_FOR_ALL, owner, spender],
+                uword(0).to_vec(),
+            ),
+            "E15",
+        ),
+        (
+            tx(
+                permit,
+                0,
+                encode_call(
+                    SEL_PERMIT2_APPROVE,
+                    &[
+                        AbiValue::Address(TOKEN),
+                        AbiValue::Address(SPENDER),
+                        AbiValue::Uint(U256::MAX_U160),
+                        AbiValue::Uint(U256::from_u64(expiration)),
+                    ],
+                ),
+            ),
+            log(
+                permit,
+                vec![TOPIC_PERMIT2_APPROVAL, owner, pad_address(&TOKEN), spender],
+                zero,
+            ),
+            "E14",
+        ),
+        (
+            tx(
+                NFT,
+                0,
+                encode_call(
+                    SEL_APPROVE,
+                    &[
+                        AbiValue::Address(SPENDER),
+                        AbiValue::Uint(U256::from_u64(7)),
+                    ],
+                ),
+            ),
+            log(
+                NFT,
+                vec![TOPIC_APPROVAL, pad_address(&OTHER), spender, uword(7)],
+                vec![],
+            ),
+            "E16",
+        ),
+    ] {
+        let draft = try_request(
+            &chain,
+            &call,
+            &ok(vec![event]),
+            site()?,
+            &ChainFacts {
+                code: vec![(SPENDER, CodeKind::Eoa)],
+                ..facts()
+            },
+            Vec::new(),
+        )?;
+        let labels = labels_of(&draft);
+        assert!(
+            has(&labels, warning) && has(&labels, "E13"),
+            "{warning}: {labels:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn r6_uses_the_last_approval_and_r8_collapses_identical_warnings() -> Fallible<()> {
+    use yw_core::evm::abi::{SEL_INCREASE_ALLOWANCE, SEL_MULTICALL};
+    let args = |amount| {
+        [
+            AbiValue::Address(SPENDER),
+            AbiValue::Uint(U256::from_u64(amount)),
+        ]
+    };
+    let approve = |amount| AbiValue::Bytes(encode_call(SEL_APPROVE, &args(amount)));
+    let batch = tx(
+        TOKEN,
+        0,
+        encode_call(
+            SEL_MULTICALL,
+            &[AbiValue::Array(vec![approve(0), approve(5)])],
+        ),
+    );
+    let event = |amount| approval_log(TOKEN, USER, SPENDER, amount);
+    let (warnings, _) = site_draft(&batch, vec![event(0), event(5)])?;
+    assert!(has(&warnings, "E13"), "{warnings:?}");
+    // Balance is 10. The added and final amounts differ, but have the same warning.
+    for (added, total, rule) in [(2, 5, risk::E20), (12, 15, risk::E14)] {
+        let call = tx(TOKEN, 0, encode_call(SEL_INCREASE_ALLOWANCE, &args(added)));
+        let (_, draft) = site_draft(&call, vec![event(total)])?;
+        assert_eq!(
+            draft
+                .display
+                .warnings
+                .iter()
+                .filter(|w| w.rule == rule)
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
