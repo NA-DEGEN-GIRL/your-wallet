@@ -95,8 +95,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1 
   `18d9b4b4`, SHA-256 `dc5a72e3…e4b4`) is superseded: do not sign it (spec/15 §18 138). A file you build yourself has never
   been shown to be byte-equal to that record (two builds on the same PC were equal; builds on another PC were not measured,
   §13) — if you built it yourself, sign it with your own record.
-- **The separate steps** (the same checks): `build-android.ps1 -Release -Offline` → `sign-android.ps1 -Apk <unsigned APK>`
-  (makes the key first if there is none; `make-android-key.ps1` makes only the key) → `install-android.ps1 -Apk <signed APK>`.
+- **The separate steps** (the same checks): `build-android.ps1 -Release -Offline` → `sign-android.ps1 -Apk <unsigned APK>
+  -Sha256 <the unsigned SHA-256 of the record just written>` (makes the key first, after `NEW`, if there is none;
+  `make-android-key.ps1` makes only the key) → `install-android.ps1 -Apk <signed APK>`. A record taken without `-Sha256`
+  matches only the committed handover value (2026-12-15 review).
 - **A copy moved to another PC or device**: compare it with the two values printed at the end of signing (the signed APK's
   SHA-256 and the certificate SHA-256). On a PC without the key, give them: `install-android.ps1 -Apk <APK> -CertSha256
   <certificate SHA-256> [-Sha256 <APK SHA-256>]`.
@@ -170,7 +172,7 @@ adb installs only; checklist AND-I1). What is known and what is not:
 
 ## 9. If the key is lost or has leaked
 
-- **Lost**: you cannot update. Make a new key (step 2 with an empty key folder makes one), check that you have the recovery words, uninstall the app, install
+- **Lost**: you cannot update. Make a new key (step 2 with an empty key folder makes one after you type `NEW`), check that you have the recovery words, uninstall the app, install
   the build signed with the new key and make the wallet again from the recovery words.
 - **Leaked** (someone else may have the key file and its password): first check that the phone's USB debugging is off.
   Make a new key, move the assets to a new wallet (new recovery words), then uninstall the app and install the build

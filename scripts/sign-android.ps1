@@ -9,8 +9,9 @@
 #   -NewKey  (2026-12-15 검토) 키 폴더가 없거나 비었을 때 묻지 않고 새 키를 만든다(돌린 입력의 -Throwaway 시험은 이것이 있어야 만든다).
 #            없으면 콘솔에서 'NEW'를 쳐야 만든다 — 키가 이미 있는데(USB 사본 등) 폴더를 잘못 주었거나 새 PC라서 비어 있으면, 새 키로는
 #            이미 깔린 앱을 업데이트할 수 없기 때문이다.
-#   -Sha256  (없어도 된다: 그러면 APK 옆의 기록. 이 체크아웃의 android\app\build\outputs\yw\에서 만든 파일이 아니면 그 값이
-#            저장소에 커밋된 android\handover-unsigned.sha256의 값과 같아야 한다 — 2026-12-15 검토) 그 기록(같은 이름의 .record.txt, 끝난 앱은 docs/acceptance의 a7-final2-20261215.md — 둘째 전체 저장소 검토의 고침 뒤에 다시 만든 것, spec/15 §18 138; 2026-12-15 전에는 A7-9 기록, 그 뒤 같은 날 다시 만들기 전에는 A7-17 기록 a7-final-20261215.md)에 적힌 서명 전 SHA-256. 다른 파일은 거부한다.
+#   -Sha256  (없어도 된다: 그러면 APK 옆 기록의 값이 저장소에 커밋된 android\handover-unsigned.sha256의 값과 같아야 한다 —
+#            넘겨받은 파일의 길; 직접 빌드한 파일은 release-android.ps1이 그 빌드의 값을 넘기거나, 방금 만든 기록의 값을 준다;
+#            2026-12-15 검토) 그 기록(같은 이름의 .record.txt, 끝난 앱은 docs/acceptance의 a7-final2-20261215.md — 둘째 전체 저장소 검토의 고침 뒤에 다시 만든 것, spec/15 §18 138; 2026-12-15 전에는 A7-9 기록, 그 뒤 같은 날 다시 만들기 전에는 A7-17 기록 a7-final-20261215.md)에 적힌 서명 전 SHA-256. 다른 파일은 거부한다.
 #   -KeyDir  make-android-key.ps1이 만든 키 폴더(없으면 %LOCALAPPDATA%\signing-keys\android). 그 옆 release.cert-sha256.txt의
 #            인증서만 받는다.
 #   -Throwaway  시험 전용(에이전트의 버릴 시험 키): 임시 폴더(TEMP) 아래의 키만(2026-12-12 A7-8 검토)과 돌린 표준 입력의 암호를 받는다.
@@ -45,19 +46,15 @@ $Apk = [IO.Path]::GetFullPath($Apk)
 if (-not $Sha256) {
     $Sha256 = Get-YwRecordSha256 $Apk
     if (-not $Sha256) { Stop-Yw "no -Sha256 and no build record (<name>.record.txt with one 'sha256:' line) beside the APK" }
-    # 2026-12-15 검토([15] §18 139 (5)): 옆의 기록은 이 체크아웃이 방금 만든 파일에만 믿는다. 넘겨받은 파일은 기록도 파일과 함께
-    # 바뀔 수 있으므로, 그 값이 저장소에 커밋된 넘길 파일의 값(android\handover-unsigned.sha256)과 같아야 한다. 전에는(같은 날의 첫
-    # 판) 함께 온 기록만 보았다.
-    $localOut = (Join-Path $RepoRoot "android\app\build\outputs\yw").TrimEnd('\') + "\"
-    if ($Apk.StartsWith($localOut, [StringComparison]::OrdinalIgnoreCase)) {
-        Write-Host "sign-android: the expected SHA-256 comes from this checkout's build record beside the APK"
-    } else {
-        $handover = Get-YwHandoverSha256 $RepoRoot
-        if ($Sha256 -ne $handover) {
-            Stop-Yw "this APK was not built in this checkout, and its record's SHA-256 is not the committed handover value in android\handover-unsigned.sha256 ($(if ($handover) { $handover } else { 'none' })): nothing was signed. Give -Sha256 from a source you trust if you mean another file"
-        }
-        Write-Host "sign-android: the record's SHA-256 equals the committed handover value (android\handover-unsigned.sha256)"
+    # 2026-12-15 검토([15] §18 139 (5)): 옆의 기록은 파일과 함께 바뀔 수 있으므로, 그 값이 저장소에 커밋된 넘길 파일의 값
+    # (android\handover-unsigned.sha256)과 같아야 한다. 어디 놓였는지로 믿지 않는다(같은 날의 둘째 판은 이 체크아웃의 빌드 출력
+    # 폴더에 놓인 파일의 기록을 믿어, 넘겨받은 파일을 그 폴더에 두면 대조가 빠졌다; 첫 판은 함께 온 기록만 보았다). 직접 빌드한
+    # 파일은 release-android.ps1이 그 빌드의 값을 -Sha256으로 넘긴다.
+    $handover = Get-YwHandoverSha256 $RepoRoot
+    if ($Sha256 -ne $handover) {
+        Stop-Yw "the record's SHA-256 $Sha256 is not the committed handover value in android\handover-unsigned.sha256 ($(if ($handover) { $handover } else { 'none' })): nothing was signed. A build you made: use release-android.ps1 (it passes the build's own value) or give -Sha256 from the record it just wrote"
     }
+    Write-Host "sign-android: the record's SHA-256 equals the committed handover value (android\handover-unsigned.sha256)"
 }
 $expected = ConvertTo-YwSha256 $Sha256 "-Sha256"
 $KeyDir = Get-YwKeyDir $KeyDir
