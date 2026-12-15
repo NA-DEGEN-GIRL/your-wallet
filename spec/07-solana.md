@@ -899,6 +899,8 @@ pub fn encode_message_any(m: &SolTxMessage) -> Vec<u8>;
 
 ### 20.6 승인 요청: 필드와 규칙
 
+(2026-12-15: 주인 위임 결정(2026-12-15)으로 내 지갑을 대상으로 하는 계정 생성은 소유자·공간 값과 무관하게 X06이다. 전에는 할당과 소유자 지정만 포함했다.)
+
 draft: `kind = ApprovalKind::SolTransaction (0x23)`, origin 사이트, `ChainRef::Solana { cluster, genesis }`, `AccountRef::Sol(public)`, `Signer::FromPayload`, `SigningPayload::SolTx(SolTxPayload)`, 시뮬레이션 묶음 `NotApplicable`([03] §11.1). 제목(≤ 256 B): `[Solana {cluster}] 사이트 거래 서명` / `… 서명 후 전송` / `… 거래 {n}건 서명`. AI 패널은 끈다([06]).
 
 payload digest(transcript `"your-wallet/v3/sol-tx"`, `u16 1`): 출처 태그·인자(태그 8이면 record id, §19.1과 같은 규칙), `public`, `u8 mode`, `u8 skip_preflight`, `u8 commitment(0 = 없음)`, `u8 has_min ‖ u64 min`, `u16 count`, 거래마다 `push_bytes(wire)`·`u8 signer_slot`·`u8 loaded.is_some()`·`u16 w ‖ w×32`·`u16 r ‖ r×32`. `validate()`: 1 ≤ 거래 ≤ 32, 전송이면 1건, 각 wire 파싱·슬롯 일치, `loaded`는 `None`(조회가 있을 때만) 또는 개수가 조회의 Σw·Σr와 같음, 전송이면 다른 슬롯 모두 0 아님·nonce 아님, 복구 스캔 출처 아님.
@@ -933,7 +935,7 @@ payload digest(transcript `"your-wallet/v3/sol-tx"`, `u16 1`): 출처 태그·�
 | X03 | 고위험 | 내 지갑(서명자)이나 내 토큰 계정이 해석하지 않은 명령에 전달됩니다 — 이 명령이 자산을 옮길 수 있습니다 |
 | X04 | 고위험 | 토큰 사용 권한 위임(Approve) — 위임받은 주소가 내 토큰을 옮길 수 있습니다 |
 | X05 | 고위험 | 계정 권한 변경(SetAuthority) |
-| X06 | 고위험 | 내 지갑 계정의 소유 프로그램을 바꿉니다(Assign·Allocate) |
+| X06 | 고위험 | 내 지갑 계정의 소유 프로그램을 바꿉니다(Assign·Allocate·CreateAccount와 각 WithSeed) |
 | X07 | 고위험 | 내 토큰 계정을 닫고 남은 SOL을 다른 주소로 보냅니다 |
 | X08 | 고위험 | durable nonce 거래 — 만료되지 않아 나중에 언제든 처리될 수 있습니다 |
 | X09 | 고위험 | 시뮬레이션이 실패했거나 결과가 없습니다 — 실제 효과를 확인할 수 없습니다 |
@@ -952,6 +954,8 @@ payload digest(transcript `"your-wallet/v3/sol-tx"`, `u16 1`): 출처 태그·�
 - `is_simulation_status`에 X09를 더한다. 해석하지 않은 프로그램은 고위험이지만 승인할 수 있다(차단은 X01뿐, D16). 고위험은 체크박스 + 2초 누르기([04] §3).
 
 ### 20.7 시뮬레이션과 차이
+
+(2026-12-15: 조회 목록에서 내 지갑이 명시적으로 없으면 기존 소유자를 시스템 프로그램으로 보고 생성 후 소유자가 다르면 X15로 표시한다. 미조회는 제외한다. 전에는 기존 계정만 비교했다.)
 
 - 미리보기(`dapp_preview`, 30 s 예산, `preview` 순서): ① 제네시스(불일치 → `Rpc006`, 전송 오류 → 그 코드: 요청을 만들지 않고 승인 창 `Failed`([04] §3.5, 거부만, EVM 준비 실패와 같다 — X01이 아니다). 창을 닫으면 dApp에는 4001 `UserRejected`, [05] §5) ② 모든 조회 테이블(≤ 100) `getMultipleAccounts` → 거래마다 해석(결과는 거래별 `Result`) ③ 거래마다 쓰기 가능한 계정(정적 + 해석한 키, ≤ 128)의 실행 전 상태(`dataSlice 0/166`) ④ 그 토큰 계정과 토큰 명령의 민트(≤ 16 KiB, `parse_mint_any`, TLV ≤ 64개. Token-2022 소유인데 16 KiB를 넘거나 해석되지 않는 계정은 "읽지 못한 민트"로 모든 확장이 있는 것처럼 X17·X12를 낸다 — 참고는 차단 방향만, 조용히 빠지지 않는다. 없는 계정·다른 프로그램 소유는 민트가 아니어서 그 토큰 명령이 실패한다) ⑤ `isBlockhashValid(processed)`(nonce면 생략) ⑥ `getFeeForMessage`(§20.4 범위와 비교, X20) ⑦ `simulateTransaction`(§15.2, `replaceRecentBlockhash:false`, `BlockhashNotFound`이고 nonce가 아니면 `true`로 한 번 더 + X19). 예산 안에 끝나지 않은 거래는 시뮬레이션 결과 없음(X09).
 - 감시 집합(`watch_set`, 시뮬레이션 `accounts.addresses`): 지갑, 소유자·위임자·닫기 권한이 지갑인 쓰기 가능한 Token·Token-2022 계정, 실행 전 상태가 없는 쓰기 가능한 계정. 언제나 거래 자신의 키의 부분집합이고 `min(64, 키 수)` 이하.

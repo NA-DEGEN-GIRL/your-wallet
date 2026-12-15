@@ -2147,3 +2147,22 @@ fn english_dapp_displays_have_no_korean() {
     let draft = english(&batch, &facts(vec![item; 3]));
     assert!(draft.display.title.ends_with("Sign 3 site transactions"));
 }
+
+#[test]
+fn review2_creation_at_wallet_and_missing_pre_state() {
+    let mut create = vec![0; 20];
+    create.extend_from_slice(key(0x77).as_bytes());
+    let draft = draft_of(one_ix(SYSTEM_PROGRAM, &[], &[1, 0], &create), ok_facts());
+    assert!(rules(&draft).contains(&X06));
+    let post = [(wallet(), Some(snapshot(key(0x77), 0, Vec::new())))];
+    assert!(changes(&wallet(), CLUSTER, &[], &post, &[]).is_empty());
+    assert_eq!(
+        changes(&wallet(), CLUSTER, &[(wallet(), None)], &post, &[]),
+        vec![Change::Authority {
+            account: wallet(),
+            what: AuthorityKind::WalletOwnerProgram,
+            before: Some(SYSTEM_PROGRAM),
+            after: Some(key(0x77))
+        }]
+    );
+}

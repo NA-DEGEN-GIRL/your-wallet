@@ -1192,7 +1192,10 @@ fn instruction_rules(
                 );
             }
             DecodedIx::System(
-                SystemIx::Assign { account, .. }
+                // 2026-12-15: creating the wallet account can also set its owner.
+                SystemIx::CreateAccount { to: account, .. }
+                | SystemIx::CreateAccountWithSeed { to: account, .. }
+                | SystemIx::Assign { account, .. }
                 | SystemIx::Allocate { account, .. }
                 | SystemIx::AssignWithSeed { account, .. }
                 | SystemIx::AllocateWithSeed { account, .. },

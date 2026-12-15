@@ -235,18 +235,21 @@ pub fn calldata_approvals(call: &DecodedCall, to: &Address) -> Vec<ApprovalInten
 }
 
 fn approval_intents(input: &TxRiskInput<'_>) -> Vec<ApprovalIntent> {
-    match input.sim.diff() {
-        Some(diff) => diff
-            .approvals
-            .iter()
-            .map(|change| ApprovalIntent {
+    // 2026-12-15: logs can add risk, never replace a decoded grant.
+    let mut intents = calldata_approvals(input.call, &input.tx.to);
+    if let Some(diff) = input.sim.diff() {
+        for change in &diff.approvals {
+            let intent = ApprovalIntent {
                 token: change.asset,
                 spender: change.spender,
                 kind: change.kind,
-            })
-            .collect(),
-        None => calldata_approvals(input.call, &input.tx.to),
+            };
+            if !intents.contains(&intent) {
+                intents.push(intent);
+            }
+        }
     }
+    intents
 }
 
 /// R6: whether an interpreted intent is confirmed by a log of the same class and addresses.
@@ -277,22 +280,28 @@ fn r6_confirmed(call: &DecodedCall, input: &TxRiskInput<'_>, events: &[LogEvent]
             matches!(event, LogEvent::Erc1155Transfer { token, from, to: dst, .. }
                 if *token == to && Some(*from) == address("from") && Some(*dst) == address("to"))
         }),
-        "erc20_approve" => events.iter().any(|event| {
-            matches!(event, LogEvent::Erc20Approval { token, owner, spender, amount }
-                if *token == to && *owner == user && Some(*spender) == address("spender")
-                    && Some(*amount) == uint("amount"))
-        }),
+        // The diff keeps the signing owner's last approval per key. Intermediate
+        // events cannot confirm a different final amount, token id, flag or expiry.
+        "erc20_approve"
+        | "erc721_approve"
+        | "set_approval_for_all"
+        | "permit2_approve"
+        | "permit2_lockdown" => {
+            let expected = calldata_approvals(call, &to);
+            !expected.is_empty()
+                && input.sim.diff().is_some_and(|diff| {
+                    expected.iter().all(|intent| {
+                        diff.approvals.iter().any(|change| {
+                            change.asset == intent.token
+                                && change.spender == intent.spender
+                                && change.kind == intent.kind
+                        })
+                    })
+                })
+        }
         "erc20_increase_allowance" | "erc20_decrease_allowance" => events.iter().any(|event| {
             matches!(event, LogEvent::Erc20Approval { token, owner, spender, .. }
                 if *token == to && *owner == user && Some(*spender) == address("spender"))
-        }),
-        "erc721_approve" => events.iter().any(|event| {
-            matches!(event, LogEvent::Erc721Approval { token, approved, .. }
-                if *token == to && Some(*approved) == address("approved"))
-        }),
-        "set_approval_for_all" => events.iter().any(|event| {
-            matches!(event, LogEvent::ApprovalForAll { token, owner, operator, .. }
-                if *token == to && *owner == user && Some(*operator) == address("operator"))
         }),
         "weth_deposit" => events.iter().any(|event| {
             matches!(event, LogEvent::WethDeposit { token, dst, wad }
@@ -301,17 +310,6 @@ fn r6_confirmed(call: &DecodedCall, input: &TxRiskInput<'_>, events: &[LogEvent]
         "weth_withdraw" => events.iter().any(|event| {
             matches!(event, LogEvent::WethWithdrawal { token, src, wad }
                 if *token == to && *src == user && Some(*wad) == uint("amount"))
-        }),
-        "permit2_approve" => events.iter().any(|event| {
-            matches!(event, LogEvent::Permit2Approval { owner, token, spender, .. }
-                if *owner == user && Some(*token) == address("token")
-                    && Some(*spender) == address("spender"))
-        }),
-        "permit2_lockdown" => calldata_approvals(call, &to).iter().all(|intent| {
-            events.iter().any(|event| {
-                matches!(event, LogEvent::Permit2Lockdown { owner, token, spender }
-                    if *owner == user && *token == intent.token && *spender == intent.spender)
-            })
         }),
         "erc2612_permit_submit" => events.iter().any(|event| {
             matches!(event, LogEvent::Erc20Approval { token, owner, spender, .. }

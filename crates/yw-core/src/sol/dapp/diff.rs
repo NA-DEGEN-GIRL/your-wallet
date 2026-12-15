@@ -4,7 +4,7 @@
 //! `0x0515`; nothing here is signed.
 #![deny(clippy::indexing_slicing)]
 
-use crate::sol::address::{SolAddress, SolCluster, TOKEN_PROGRAM};
+use crate::sol::address::{SYSTEM_PROGRAM, SolAddress, SolCluster, TOKEN_PROGRAM};
 use crate::sol::template::spl_entry;
 use crate::sol::token::{MintView, TokenAccountView, parse_token_account_any};
 
@@ -234,13 +234,15 @@ pub fn changes(
                     post: post_lamports,
                 });
             }
-            if let (Some(before), Some(after)) = (before, after)
-                && before.owner != after.owner
+            // A listed null account starts with the system owner. Unlisted was skipped above.
+            let owner = before.map_or(SYSTEM_PROGRAM, |snapshot| snapshot.owner);
+            if let Some(after) = after
+                && owner != after.owner
             {
                 authority.push(Change::Authority {
                     account: *account,
                     what: AuthorityKind::WalletOwnerProgram,
-                    before: Some(before.owner),
+                    before: Some(owner),
                     after: Some(after.owner),
                 });
             }

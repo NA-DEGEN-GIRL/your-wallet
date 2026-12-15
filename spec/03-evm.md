@@ -278,7 +278,7 @@ pub enum Delta { Zero, In(U256), Out(U256) }    // Σin − Σout 결과
   - decimals: 결과가 정확히 32바이트, 상위 31바이트 0, 값 ≤ 36. 실패·초과 → 원시 단위(정수) + `(원시 단위)` 표시 + E25.
   - symbol: `archive/spec-v2.4:demo/sepolia-wallet/src/erc20.rs:156-201` 디코더(빈 값, bytes32, 정규 동적 string). 허용 문자 0x21–0x7E, 1–16자. 실패 → `?` + E26.
   - 미등록 토큰 심볼 뒤에 항상 `(미확인)`을 붙이고 컨트랙트 주소를 함께 보인다(E33). decimals는 그 토큰 컨트랙트가 RPC로 알려 준 값이므로 주 금액을 만들지 않는다: decimals 조회 실패와 같은 모양으로 원시 정수를 앞에 두고, RPC decimals로 환산한 값은 꼬리표를 단 참고로만 붙인다 — `{format_units(v, 0)} (원시 단위) {symbol} (미확인 · decimals {d} 적용 시 {format_units(v, d)})`(예 `1,000,000 (원시 단위) TT (미확인 · decimals 6 적용 시 1)`). 악성 RPC가 `decimals = 0`을 줘도 미등록 토큰이 등록 토큰(`1,000,000 USDC`)과 같은 모양으로 보이지 않는다(보안 검토 L10).
-- 캐시: (chain_id, address)별 앱 실행 중 메모리 캐시(디스크에 쓰지 않음). 한 승인 요청에서 조회하는 토큰 ≤ 16, 주소 분류(§8.5) ≤ 16(거래의 `to`는 이 한도 밖의 자기 칸이다 — multicall 승인 16건의 spender가 모두 분류된다), 승인 잔액 `balanceOf` ≤ 16. 넘으면 나머지는 원시 표시 + E27. 잔액은 calldata 승인(R8)과 시뮬레이션 diff 승인(ERC-20, 0이 아닌 금액)의 합집합에서 조회한다 — 규칙은 diff가 있으면 diff 승인을 판정하므로(E14 "잔액보다 큰 승인") diff에만 있는 승인도 잔액을 알아야 한다.
+- 캐시: (chain_id, address)별 앱 실행 중 메모리 캐시(디스크에 쓰지 않음). 한 승인 요청에서 조회하는 토큰 ≤ 16, 주소 분류(§8.5) ≤ 16(거래의 `to`는 이 한도 밖의 자기 칸이다 — multicall 승인 16건의 spender가 모두 분류된다), 승인 잔액 `balanceOf` ≤ 16. 넘으면 나머지는 원시 표시 + E27. 잔액은 calldata 승인(R8)과 시뮬레이션 diff 승인(ERC-20, 0이 아닌 금액)의 합집합에서 조회한다 — 규칙은 diff 승인도 판정하므로(E14 "잔액보다 큰 승인") diff에만 있는 승인도 잔액을 알아야 한다.
 
 ## 3. 트랜잭션 모델
 
@@ -760,9 +760,9 @@ sim_digest = SHA-256(T)
 - **R3** WETH·Permit2·Seaport 셀렉터는 그 체인 레지스트리 주소에서만 해석한다. 다른 주소면 `Uninterpreted`. 사용자 체인은 레지스트리가 비어 있으므로 항상 `Uninterpreted`(§1.2). 그 밖 셀렉터(ERC-20·721·1155 등)는 체인과 무관하게 해석한다.
 - **R4** `0x095ea7b3`, `0x23b872dd`: 시뮬레이션에서 `to`가 낸 Approval/Transfer 로그가 topics 3이면 ERC-20, 4면 ERC-721. 로그가 없으면 인수를 `amount_or_token_id`로 표시하고, 시뮬레이션 로그를 쓸 수 있었으면(verdict `Ok`·`Incomplete`) E13. **로그의 읽기는 `approve`의 위험을 낮추지 않는다(2026-12-13 A7-11, 검토 F3):** 로그만이 `approve`를 `erc721_approve`(E20, 주의)로 바꾸므로, 거짓말하거나 고장 난 RPC가 무제한 토큰 승인을 체크박스·누르기 없는 NFT 승인으로 보이게 할 수 있었다. 이제 두 읽기를 모두 판정하고 높은 쪽이 선다: `to`가 레지스트리(§1.2)의 ERC-20 토큰이면 NFT 읽기는 레지스트리와 어긋나 E13(원인 줄 "등록된 ERC-20 토큰인데 시뮬레이션 로그는 NFT 승인으로 읽습니다 — 토큰 승인으로도 판정합니다")이고 같은 값을 토큰 승인으로도 판정한다(E14/E20, 잔액 포함); 그 밖의 `to`에서는 같은 값이 토큰 금액으로 크기만으로 무제한(2^256−1 또는 2^128 이상, E14의 기준; 잔액은 보지 않는다 — NFT 계약의 `balanceOf`는 개수다)이면 로그가 무엇이라 하든 E14(원인 줄 "시뮬레이션은 NFT 승인으로 읽지만, 같은 값을 토큰 금액으로 읽으면 2^128 이상의 무제한 승인입니다"). NFT 읽기의 표시(제목·`token_id`)와 E20은 그대로 함께 보인다. 승인 해제(받는 주소 0)와 2^128 아래의 토큰 id는 전처럼 E20이다. 전에는 로그의 읽기만으로 정했다. 해시로 만든 토큰 id(예: ENS 이름)의 개별 승인은 대개 2^128 이상이라 이제 고위험이다 — 더 안전한 쪽을 택한 비용이다([15] §18 130 (3)). `transferFrom`의 두 읽기는 그대로다(이 검토의 몫이 아니다).
 - **R5** multicall: 한 단계만, 내부 호출 ≤ 16, 각 내부 호출은 같은 `to`에 대해 이 표로 해석, 내부 multicall은 `Uninterpreted`. 빈 내부 호출(0바이트)은 네이티브 전송이 아니라 `Uninterpreted { selector: None }`(fallback/receive 호출). 내부 하나라도 `Uninterpreted`면 전체에 E12("해석되지 않은 호출 포함"), 내부 호출이 없는 `multicall([])`도 E12("내부 호출이 없는 묶음 호출"). `deadline`은 UTC 시각으로 표시.
-- **R6** 해석된 승인·이동·WETH 변환마다 emitter == `to`(Permit2 함수는 Permit2)이고 같은 종류(§6.4 분류)·같은 주소 인수(owner/spender/operator/from/to/dst/src)를 가진 로그가 있어야 한다. 금액은 `transfer`·`transferFrom`·`approve`·`deposit`(= value)·`withdraw`에서만 비교한다. 없거나 다르면 E13. 시뮬레이션 로그를 쓸 수 없으면(`None`·`Reverted`) R6 검사와 E13을 생략한다(E01·E02·E36이 이미 고위험). 승인 위험 등급은 시뮬레이션 로그(§6.4)로 판정하고, 로그를 쓸 수 없으면 R8.
+- **R6** (2026-12-15: 금액을 지정하는 approve, NFT 개별·전체 승인, Permit2 승인·lockdown은 내 계정의 키별 마지막 승인과 대조한다. 금액·토큰 번호·승인 여부·만료도 일치해야 한다. 전에는 중간 로그나 일부 인수만 맞아도 확인했다.) 해석된 승인·이동·WETH 변환마다 emitter == `to`(Permit2 함수는 Permit2)이고 같은 종류(§6.4 분류)·같은 주소 인수(owner/spender/operator/from/to/dst/src)를 가진 로그가 있어야 한다. 금액은 `transfer`·`transferFrom`·`approve`·`deposit`(= value)·`withdraw`에서만 비교한다. 없거나 다르면 E13. 시뮬레이션 로그를 쓸 수 없으면(`None`·`Reverted`) R6 검사와 E13을 생략한다(E01·E02·E36이 이미 고위험). 승인 위험 등급은 R8과 시뮬레이션 최종 승인(§6.4)을 모두 판정하여 높은 쪽을 적용한다.
 - **R7** (D16) `Uninterpreted`는 허용하고 E12(고위험 → §10.1 공통 체크박스 1개 + 2초 누르기). 시뮬레이션 결과까지 없으면 E12와 E01(또는 E36)을 함께 표시하고 체크박스는 여전히 1개다.
-- **R8** 시뮬레이션 로그를 쓸 수 없을 때(`None`·`Reverted`) 승인 위험(E14–E16, E20–E22, E30)은 해석된 calldata 인수로 판정한다: `approve`(R4로 정할 수 없으면 ERC-20으로 본다), `increaseAllowance`, `setApprovalForAll`, Permit2 `approve`·`lockdown`, multicall 내부 같은 함수.
+- **R8** 시뮬레이션 로그 유무와 관계없이 승인 위험(E14–E16, E20–E22, E30, E39)은 해석된 calldata 인수로 판정한다: `approve`(R4로 정할 수 없으면 ERC-20으로 본다), `increaseAllowance`, `setApprovalForAll`, Permit2 `approve`·`lockdown`, multicall 내부 같은 함수.
 
 ```rust
 pub enum DecodedCall { NativeTransfer,
@@ -979,6 +979,8 @@ pub struct RuleId(pub u16);   // 상위 바이트 = 'E'(0x45)·'T'(0x54)·'P'(0x
 
 ### 10.2 거래 규칙 (E)
 
+(2026-12-15: 승인 규칙은 해석한 호출과 시뮬레이션의 최종 승인 양쪽에 적용한다. 전에는 차이가 있으면 그쪽만 판정해 호출의 위험을 놓칠 수 있었다.)
+
 | ID | 조건 | 등급 |
 |---|---|---|
 | E01 | 시뮬레이션 결과 없음: 전송 오류·시간 초과·429·최상위 RPC 오류·응답 이상·크기 초과(§6.3). 문구 "시뮬레이션 결과 없음 — 실제 효과를 확인할 수 없습니다" + 원인 | 고위험 |
@@ -994,7 +996,7 @@ pub struct RuleId(pub u16);   // 상위 바이트 = 'E'(0x45)·'T'(0x54)·'P'(0x
 | E11 | 서명 거래 > 131,072바이트 | 차단 |
 | E12 | 해석되지 않은 calldata, 라벨만, multicall 내 미해석·빈 내부 호출, 내부 호출 없는 multicall (D16, R5). 문구 "해석되지 않은 컨트랙트 호출" | 고위험 |
 | E13 | 해석된 의도가 시뮬레이션 로그로 확인되지 않음 (R4·R6, 로그를 쓸 수 있을 때만); 레지스트리 ERC-20 토큰의 `approve`를 로그가 NFT 승인으로 읽음(R4, 2026-12-13 A7-11) | 고위험 |
-| E14 | 사실상 무제한 승인 로그(로그를 쓸 수 없으면 R8 인수): ERC-20 amount == 2^256−1, Permit2 amount == 2^160−1, 또는 (ERC-20·Permit2) amount ≥ 2^128(원인 줄 "2^128 이상의 승인 — 사실상 무제한"), 또는 현재 `balanceOf`를 알 때 amount > 잔액(원인 줄 "잔액보다 큰 승인 — 사실상 무제한"); 로그가 NFT 승인으로 읽은 `approve`라도 같은 값이 토큰 금액으로 2^256−1 또는 2^128 이상(R4, 2026-12-13 A7-11; 전에는 E20만) | 고위험 |
+| E14 | 사실상 무제한 승인(R8 인수 또는 최종 승인 로그): ERC-20 amount == 2^256−1, Permit2 amount == 2^160−1, 또는 (ERC-20·Permit2) amount ≥ 2^128(원인 줄 "2^128 이상의 승인 — 사실상 무제한"), 또는 현재 `balanceOf`를 알 때 amount > 잔액(원인 줄 "잔액보다 큰 승인 — 사실상 무제한"); 로그가 NFT 승인으로 읽은 `approve`라도 같은 값이 토큰 금액으로 2^256−1 또는 2^128 이상(R4, 2026-12-13 A7-11; 전에는 E20만) | 고위험 |
 | E15 | ApprovalForAll(true) | 고위험 |
 | E16 | 승인 spender/operator가 `Eoa` 또는 `Delegated7702` | 고위험 |
 | E17 | 서명 계정에 코드 있음(7702 위임 포함) | 고위험 |

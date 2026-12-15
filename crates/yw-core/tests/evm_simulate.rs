@@ -2208,3 +2208,35 @@ fn f3_a_lying_rpc_cannot_lower_an_unlimited_approve() -> Fallible<()> {
     assert!(has(&labels, "E13") && has(&labels, "E14"), "{labels:?}");
     Ok(())
 }
+
+#[test]
+fn review2_calldata_and_final_approval_are_both_checked() -> Fallible<()> {
+    let approve = tx(
+        TOKEN,
+        0,
+        encode_call(
+            SEL_APPROVE,
+            &[AbiValue::Address(SPENDER), AbiValue::Uint(U256::MAX)],
+        ),
+    );
+    let approval = |amount| {
+        log(
+            TOKEN,
+            vec![TOPIC_APPROVAL, pad_address(&USER), pad_address(&SPENDER)],
+            word(amount).to_vec(),
+        )
+    };
+    let draft = try_request(
+        &sepolia(),
+        &approve,
+        &ok(vec![approval(U256::MAX), approval(U256::ZERO)]),
+        site()?,
+        &facts(),
+        Vec::new(),
+    )?;
+    let labels = labels_of(&draft);
+    for rule in ["E14", "E13", "E21"] {
+        assert!(has(&labels, rule), "{labels:?}");
+    }
+    Ok(())
+}
