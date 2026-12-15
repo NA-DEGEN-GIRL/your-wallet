@@ -172,7 +172,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher()
                     .registerOnBackInvokedCallback(
-                            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
+                            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> back(true));
         }
         link = BrowserLink.get(this);
         link.listen(configured);
@@ -367,7 +367,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         back = navButton(buttons);
-        back.setOnClickListener(view -> back());
+        back.setOnClickListener(view -> back(false));
         forward = navButton(buttons);
         forward.setOnClickListener(view -> {
             BrowserTab tab = tabs.current();
@@ -451,7 +451,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         }
         BrowserTab tab = tabs.current();
         address.setText(addressLine(tab));
-        back.setEnabled(overlay != null || editing() || tab != null);
+        updateBack();
         forward.setEnabled(tab != null && tab.canGoForward());
         reload.setEnabled(tab != null && tab.url() != null);
         // 2026-12-06 A4-8 review: the count over every browser Activity (the link's), as addTab enforces it; before,
@@ -512,6 +512,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         edit.setText(origin == null ? "" : origin);
         address.setVisibility(View.GONE);
         editRow.setVisibility(View.VISIBLE);
+        updateBack();
         edit.requestFocus();
         edit.selectAll();
         android.view.inputmethod.InputMethodManager keyboard = getSystemService(
@@ -519,6 +520,12 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         if (keyboard != null) {
             keyboard.showSoftInput(edit, 0);
         }
+    }
+
+    // 2026-12-15: the toolbar can dismiss a layer or navigate, never close a tab.
+    private void updateBack() {
+        BrowserTab tab = tabs.current();
+        back.setEnabled(overlay != null || editing() || (tab != null && tab.canGoBack()));
     }
 
     private boolean editing() {
@@ -537,6 +544,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         edit.setText("");
         editRow.setVisibility(View.GONE);
         address.setVisibility(View.VISIBLE);
+        updateBack();
     }
 
     private void go() {
@@ -906,12 +914,14 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         page.addView(shade, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         overlay = shade;
+        updateBack();
     }
 
     private void removeOverlay() {
         if (overlay != null) {
             page.removeView(overlay);
             overlay = null;
+            updateBack();
         }
         tabListShown = false;
     }
@@ -1051,7 +1061,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         }
     }
 
-    private void back() {
+    private void back(boolean system) {
         if (overlay != null) {
             dismissOverlay();
             return;
@@ -1065,6 +1075,10 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
             tab.back();
             return;
         }
+        if (!system) {
+            updateBack();
+            return;
+        }
         if (tab != null && tabs.size() > 1) {
             closeTab(tab);
             return;
@@ -1074,7 +1088,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
 
     @Override
     public void onBackPressed() {
-        back();
+        back(true);
     }
 
     @Override

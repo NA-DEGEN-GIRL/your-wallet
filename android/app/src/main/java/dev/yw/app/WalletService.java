@@ -108,6 +108,8 @@ public final class WalletService extends Service {
             }
             // 2026-12-15: reserve before publishing a session. Rejected calls queue no work.
             if (!RELAY.budget.reserveSmall()) {
+                // 2026-12-15: count this in both over_budget and refused_hello.
+                RELAY.refused(Relay.REFUSED_HELLO);
                 return false;
             }
             Session session = new Session();

@@ -247,7 +247,11 @@ final class ScreenView {
                 // a view that had the focus already. Before, scroll.requestChildFocus(view, view) named the edit as the
                 // scroll view's own child, which it is not: the focus chain broke and the focus was gone right after
                 // every reveal, so keys typed next went nowhere (spec/15 §17 'A5-1 부분', §18 86).
-                view.requestFocus();
+                // 2026-12-15: keep an existing selection, but start a newly focused edit at the end.
+                boolean hadFocus = view.hasFocus();
+                if (view.requestFocus() && !hadFocus && view instanceof EditText edit) {
+                    edit.setSelection(edit.length());
+                }
                 scroll.post(() -> {
                     if (view.isAttachedToWindow()) {
                         scroll.scrollToDescendant(view);

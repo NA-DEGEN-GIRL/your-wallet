@@ -4,6 +4,12 @@
      transparency on API 36+. Backups, device transfers and audio capture by other apps are off.
      Only the launcher and the disabled-by-default wc: LinkActivity are exported and have intent filters.
      The label is the only resource text shown by Java (§3.3 N24, spec/14).
+     2026-12-15: before the later permissions and wc: entry point, the header read:
+     spec/15 §5.1, §12, §13 (2026-11-24 A2-3). One permission: INTERNET (2026-11-26 A3-2, the first; before, none,
+     §18 42 N16), with the network security config of res/xml (cleartext off but for the WebView's localhost toggle,
+     system CAs only, certificate transparency on API 36+ in res/xml-v36).
+     Backups and device transfers are off (§5.1); no other app may capture its audio. Every component is
+     exported="false" except the launcher Activity (2026-11-25 A2-7: SecretActivity added, exported="false"; 2026-11-28 A3-10: ApprovalActivity, exported="false"). The label is the only text of the Java side (§3.3 N24, spec/14).
      scripts/check-android-deps.mjs checks the packaged manifest and both network security configs.
      2026-11-28 A5-1 (spec/15 §8.2, §8.3): HIDE_OVERLAY_WINDOWS, a normal permission (API 31+), so the approval and
      secret windows can hide other apps' overlay windows while they are up; and one <queries> entry, the

@@ -905,15 +905,22 @@ test("Android forwards generic motion and shares Back and edit selection handlin
   assert.match(approval, /dispatchGenericMotionEvent[^]*?!= MotionEvent\.ACTION_HOVER_MOVE\s*\|\| \(event\.getFlags\(\) & DrawnScroll\.OBSCURED_FLAGS\) != 0\) \{\s*touch\(event, true\)/u);
   assert.match(approval, /if \(!generic \|\| \(event\.getFlags\(\) & DrawnScroll\.OBSCURED_FLAGS\) != 0\) \{\s*view\.touched/u);
   assert.match(approval, /onFilterTouchEventForSecurity\(MotionEvent event\) \{\s*touch\(event, false\)/u);
-  assert.match(androidSource("BrowserActivity"), /back\.setOnClickListener\(view -> back\(\)\)/u);
+  const browser = androidSource("BrowserActivity");
+  assert.ok(browser.includes("back.setOnClickListener(view -> back(false))"));
+  assert.ok(browser.includes("back.setEnabled(overlay != null || editing() || (tab != null && tab.canGoBack()))"));
+  assert.match(browser, /void back\(boolean system\)[^]*?if \(!system\) \{\s*updateBack\(\);\s*return;\s*\}[^]*?closeTab\(tab\)[^]*?onBackPressed\(\) \{\s*back\(true\);/u);
+  for (const change of ["overlay = shade;", "overlay = null;", "editRow.setVisibility(View.VISIBLE);", "address.setVisibility(View.VISIBLE);"]) {
+    assert.ok(browser.includes(change + "\n        updateBack();") || browser.includes(change + "\n            updateBack();"));
+  }
   const screen = androidSource("ScreenView");
   assert.ok(screen.includes("focused.getSelectionStart()") && screen.includes("focused.getSelectionEnd()"));
-  assert.doesNotMatch(screen, /\(\(EditText\) view\)\.setSelection/u);
+  assert.match(screen, /boolean hadFocus = view\.hasFocus\(\);\s*if \(view\.requestFocus\(\) && !hadFocus && view instanceof EditText edit\) \{\s*edit\.setSelection\(edit\.length\(\)\);/u);
 });
 
 test("Binder refusals stay off MAIN and HELLO takes a bounded slot", () => {
   const service = androidSource("WalletService");
   assert.equal(service.includes("MAIN.post(() -> RELAY.refused"), false);
+  assert.match(service, /if \(!RELAY\.budget\.reserveSmall\(\)\) \{[^{}]*RELAY\.refused\(Relay\.REFUSED_HELLO\);\s*return false;/u);
   assert.ok(service.includes("RELAY.budget.reserveSmall()") && service.indexOf("RELAY.budget.reserveSmall()") < service.indexOf("new Session()"));
 });
 
