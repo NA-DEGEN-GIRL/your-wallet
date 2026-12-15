@@ -3294,6 +3294,9 @@ impl Wallet {
     pub fn save_settings(&mut self, settings: Settings, key: &'static str) {
         let written =
             settings.read_only().is_some() || self.store.write_settings(&settings.to_json());
+        let btc_changed = written
+            && (self.settings.bitcoin.enabled != settings.bitcoin.enabled
+                || self.settings.bitcoin.network != settings.bitcoin.network);
         if written {
             if settings.log_level != self.settings.log_level {
                 logging::set_level(settings.log_level);
@@ -3323,6 +3326,10 @@ impl Wallet {
             self.error_banner(ErrorCode::App002);
         }
         self.refresh();
+        if btc_changed {
+            // 2026-12-15: refresh published the new network to the browser.
+            self.card_site_check();
+        }
     }
 
     /// Encrypts and writes `apikeys.dpapi`; on failure reloads the previous file (E-APP-002).

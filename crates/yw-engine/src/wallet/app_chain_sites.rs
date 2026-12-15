@@ -835,9 +835,14 @@ impl Wallet {
     /// before a message signature leaves the wallet, 2026-11-13).
     pub(crate) fn btc_grant_holds(&self, origin: &BrowserOrigin, address: &str) -> bool {
         self.browser.as_ref().is_some_and(|browser| {
-            browser.core.btc_grants().iter().any(|grant| {
-                grant.origin == *origin && grant.addresses.iter().any(|e| e.address == address)
-            })
+            // 2026-12-15: recheck the current dispatcher view as well as the retained grant.
+            let view = browser.core.wallet();
+            view.btc_enabled
+                && browser.core.btc_grants().iter().any(|grant| {
+                    grant.network == view.btc_network
+                        && grant.origin == *origin
+                        && grant.addresses.iter().any(|e| e.address == address)
+                })
         })
     }
 

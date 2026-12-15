@@ -2037,6 +2037,8 @@ fn each_card_step_kind_ends_on_its_own_familys_revoke() {
     use yw_engine::wallet::app_browser::SignWaiter;
     use yw_engine::wallet::app_card::{CardJobKind, T_CARD_SITE_REVOKED};
     let mut app = app(true);
+    // The Bitcoin waiter below must remain eligible until its own revocation.
+    app.settings.bitcoin.enabled = true;
     let (events, frames, conn) = recorded(&mut app);
     let origin = BrowserOrigin::parse("https://app.example").unwrap();
     let btc_address = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
@@ -3023,4 +3025,59 @@ fn a_dapp_hears_not_sent_only_once_the_flag_is_committed() {
     app.mode = yw_engine::wallet::AppMode::Locked;
     sent_as(&mut app, 0x44, refused);
     assert_eq!(answers(&frames), vec![hash_answer(0x44)]);
+}
+
+#[test]
+fn review2_bitcoin_answers_follow_settings() {
+    use yw_engine::events::ChainMessageSigned;
+    use yw_engine::wallet::app_browser::SignWaiter;
+    let mut app = app(true);
+    let (events, frames, conn) = recorded(&mut app);
+    let origin = BrowserOrigin::parse("https://app.example").unwrap();
+    let btc_address = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+    let core = core(&app);
+    core.upsert_grant(evm_grant());
+    assert!(core.upsert_btc_grant(yw_core::policy::BtcGrant {
+        origin: origin.clone(),
+        network: yw_core::btc::BtcNetwork::Mainnet,
+        addresses: vec![BtcGrantAddress {
+            purpose: BtcPurpose::Payment,
+            address: btc_address.to_owned(),
+            pubkey: BtcPubKey::Compressed([2; 33]),
+            script_type: ScriptType::P2wpkh,
+        }],
+        granted_at_unix_ms: 1,
+    }));
+    let mut n = 0_u8;
+    let mut reply = |app: &App| {
+        n += 1;
+        queued_sol_tx(app, &events, conn, n).reply
+    };
+    let btc = || ChainAnswer::Btc {
+        address: btc_address.to_owned(),
+        origin: origin.clone(),
+        protocol: BtcMessageProtocol::Ecdsa,
+    };
+    let btc_signature = || {
+        ChainSignature::Btc(BtcMessageSignature {
+            signature: "AA==".to_owned(),
+            message_hash: [0; 32],
+        })
+    };
+
+    for enabled in [false, true] {
+        let ticket = app.push_sign_waiter(SignWaiter::Chain(reply(&app), Box::new(btc())));
+        app.settings.bitcoin.enabled = enabled;
+        app.settings.bitcoin.network = if enabled {
+            yw_engine::network::BtcNet::Testnet4
+        } else {
+            yw_engine::network::BtcNet::Mainnet
+        };
+        core.set_wallet(app.wallet_view());
+        app.browser_chain_message_signed(&ChainMessageSigned {
+            ticket,
+            result: Ok(btc_signature()),
+        });
+        assert_eq!(answers(&frames), vec![Err(ProviderError::Unauthorized)]);
+    }
 }
