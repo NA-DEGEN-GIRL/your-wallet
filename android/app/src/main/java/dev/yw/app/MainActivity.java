@@ -37,8 +37,8 @@ import android.widget.TextView;
  * zone changed while the app was away, or a new year, reaches the screens; Rust draws again only a changed table.
  *
  * <p>2026-12-05 A4-8 (spec/15 §7.1): between the bands and the screen, the in-app browser's button (its label is Rust's,
- * {@link Screen}'s {@code b_config}; hidden with the screen behind the background gate). It is Java's, not the screen
- * model's: the browser is an Android Activity of its own, and the Windows screens stay as they are.
+ * {@link Screen}'s {@code b_config}; hidden with the screen behind the background gate). Since 2026-12-16 the
+ * current model must also ask for the button (unlocked S10 or S13). Before, the label alone was enough.
  */
 public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -47,6 +47,7 @@ public final class MainActivity extends Activity {
     private ScrollView scroll;
     private ScreenView screen;
     private Button browser;
+    private boolean browserRequested;
     private String label;
     private boolean shownNow = true;
     /** The offset the scroll memory asked for, applied again after the next model's draw (2026-12-11 A7-4), or -1. */
@@ -187,6 +188,8 @@ public final class MainActivity extends Activity {
     void drawModel(Object model) {
         long before = screen.rev();
         long focus = screen.draw(model);
+        browserRequested = Boolean.TRUE.equals(Json.bool(model, "browser"));
+        browserLabel(label);
         Screen.send(UiWire.rendered(screen.rev(), focus, before));
         // 2026-12-11 A7-4 (spec/04 §1.7): the remembered offset once the new content is laid out.
         if (pendingScroll >= 0) {
@@ -216,7 +219,7 @@ public final class MainActivity extends Activity {
      */
     void browserLabel(String text) {
         label = text;
-        boolean on = text != null && !text.isEmpty() && shownNow;
+        boolean on = UiWire.showBrowserButton(browserRequested, shownNow, text);
         browser.setText(on ? text : "");
         browser.setVisibility(on ? android.view.View.VISIBLE : android.view.View.GONE);
     }

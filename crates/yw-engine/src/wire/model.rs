@@ -19,6 +19,8 @@
 //! edit's), `badge`, `compact`, `face`, `tip` — every member present, `null` where it does not
 //! apply. A plain edit whose field never goes on the wire (`super::field_on_wire`: the
 //! `WalletConnect` pairing link) is sent as `cred`, with no text (2026-11-25 A2-6 review).
+//! 2026-12-16: optional `browser:true` on the model (show the shortcut) and `hint`
+//! on a writable credential control (the app keyboard prompt, never a field value).
 
 use yw_core::lang::Lang;
 use yw_core::secret::Zeroize;
@@ -214,19 +216,27 @@ fn item_ctls(item: &Item, index: usize, visit: &mut dyn FnMut(usize, &Ctl), dept
 }
 
 /// The model `items` as revision `rev` on the wire (module doc), its texts already in `lang` but
-/// for the banner tags, which are looked up in it here.
+/// for the banner tags and credential hint. No browser shortcut outside a wallet draw.
 #[must_use]
 pub fn encode_model(rev: u64, items: &[Item], lang: Lang) -> Vec<u8> {
+    encode_screen(rev, items, lang, false)
+}
+
+pub(crate) fn encode_screen(rev: u64, items: &[Item], lang: Lang, browser: bool) -> Vec<u8> {
     let mut slot = 0_u64;
     let encoded = items
         .iter()
         .map(|item| encode_item(item, lang, &mut slot, BADGED_DEPTH))
         .collect();
-    yw_json::to_vec(&object(vec![
+    let mut model = vec![
         ("t", string("model")),
         ("rev", Value::Number(Number::from_u64(rev))),
         ("items", Value::Array(encoded)),
-    ]))
+    ];
+    if browser {
+        model.push(("browser", Value::Bool(true)));
+    }
+    yw_json::to_vec(&object(model))
 }
 
 fn object(members: Vec<(&str, Value)>) -> Value {
@@ -261,7 +271,7 @@ fn text_item(kind: &str, text: &str) -> Value {
 )]
 fn encode_item(item: &Item, lang: Lang, slot: &mut u64, depth: u32) -> Value {
     let ctls = |ctls: &[Ctl], slot: &mut u64| {
-        Value::Array(ctls.iter().map(|ctl| encode_ctl(ctl, slot)).collect())
+        Value::Array(ctls.iter().map(|ctl| encode_ctl(ctl, slot, lang)).collect())
     };
     match item {
         Item::Title(text) => text_item("title", text),
@@ -273,7 +283,7 @@ fn encode_item(item: &Item, lang: Lang, slot: &mut u64, depth: u32) -> Value {
         Item::DisplayMuted(text) => text_item("display_muted", text),
         Item::Mono(text) => text_item("mono", text),
         Item::CopyLine { value, actions } => {
-            let value = encode_ctl(value, slot);
+            let value = encode_ctl(value, slot, lang);
             object(vec![
                 ("k", string("copy")),
                 ("value", value),
@@ -374,7 +384,7 @@ fn encode_item(item: &Item, lang: Lang, slot: &mut u64, depth: u32) -> Value {
     }
 }
 
-fn encode_ctl(ctl: &Ctl, slot: &mut u64) -> Value {
+fn encode_ctl(ctl: &Ctl, slot: &mut u64, lang: Lang) -> Value {
     let at = *slot;
     *slot = slot.saturating_add(1);
     let hidden = match ctl.act {
@@ -392,7 +402,7 @@ fn encode_ctl(ctl: &Ctl, slot: &mut u64) -> Value {
         }
     };
     let flag = |value: Option<bool>| value.map_or(Value::Null, Value::Bool);
-    object(vec![
+    let mut members = vec![
         ("s", number(at)),
         ("c", string(kind)),
         ("style", optional(style)),
@@ -411,7 +421,16 @@ fn encode_ctl(ctl: &Ctl, slot: &mut u64) -> Value {
         ("compact", Value::Bool(ctl.compact)),
         ("face", ctl.face.as_ref().map_or(Value::Null, encode_face)),
         ("tip", optional(ctl.tip.as_deref())),
-    ])
+    ];
+    // 2026-12-16 (§9.2): previously an empty box had no prompt. A hidden plain
+    // field (the pairing link) cannot open a keyboard and must not invite a tap.
+    if super::credential_edit(ctl.act, ctl.kind, ctl.enabled) {
+        members.push((
+            "hint",
+            string(crate::screen::model::text::CRED_HINT.get(lang)),
+        ));
+    }
+    object(members)
 }
 
 fn encode_lines(lines: &[Vec<(String, bool)>]) -> Value {

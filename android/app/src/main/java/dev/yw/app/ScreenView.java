@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.Layout;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextWatcher;
@@ -397,15 +398,43 @@ final class ScreenView {
                 if (value != null) {
                     line.addView(value);
                 }
-                line.addView(row(Json.list(item, "actions")));
+                // 2026-12-16 (§11.3): previously even an empty action list added a scroll row.
+                List<?> actions = Json.list(item, "actions");
+                if (!actions.isEmpty()) {
+                    line.addView(row(actions));
+                }
                 return line;
             }
             case "list": {
-                LinearLayout line = new LinearLayout(context);
-                line.setOrientation(LinearLayout.HORIZONTAL);
-                line.addView(text(Json.string(item, "title") + "  ", 15, true, INK));
-                line.addView(text(Json.string(item, "value") + "  ", 15, true, INK));
-                line.addView(text(Json.string(item, "note"), 13, false, MUTED));
+                // 2026-12-16 (§11.3): the note used to compete for the amount's space.
+                LinearLayout line = column();
+                TextView title = text(Json.string(item, "title"), 15, true, INK);
+                TextView value = text(Json.string(item, "value"), 15, true, INK);
+                value.setGravity(Gravity.END);
+                LinearLayout pair = new LinearLayout(context) {
+                    @Override
+                    protected void onMeasure(int widthSpec, int heightSpec) {
+                        // Leave a short symbol at its natural width. If both sides are
+                        // long, reserve at least a third for the title and let both wrap.
+                        int room = Math.max(0, MeasureSpec.getSize(widthSpec) - dp(8));
+                        int name = (int) Math.ceil(Layout.getDesiredWidth(title.getText(), title.getPaint()));
+                        int limit = room - Math.min(name, room / 3);
+                        if (value.getMaxWidth() != limit) {
+                            value.setMaxWidth(limit);
+                        }
+                        super.onMeasure(widthSpec, heightSpec);
+                    }
+                };
+                pair.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams start = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                start.setMarginEnd(dp(8));
+                pair.addView(title, start);
+                pair.addView(value);
+                line.addView(pair);
+                String note = Json.string(item, "note");
+                if (note != null && !note.isEmpty()) {
+                    line.addView(text(note, 13, false, MUTED));
+                }
                 if (Boolean.TRUE.equals(Json.bool(item, "dim"))) {
                     line.setAlpha(0.5f);
                 }
@@ -538,17 +567,18 @@ final class ScreenView {
         return shape;
     }
 
-    /** 2026-12-16: previously every control had its own line. Keep the same Views in slot order
-     * and group only consecutive plain buttons within this item, never across a field or a row. */
+    /** 2026-12-16: previously only secondary buttons shared a line. Keep tabs
+     * separate from button pairs and never group across a field or item boundary. */
     private LinearLayout stack(Object item) {
         LinearLayout stack = column();
         String kind = Json.string(item, "k");
         ButtonRun run = null;
         for (Object ctl : Json.list(item, "ctls")) {
             View view = control(ctl);
-            if (view instanceof Button && ButtonRows.plain(kind, ctl)) {
-                if (run == null) {
-                    run = new ButtonRun(context);
+            boolean tab = ButtonRows.tab(kind, ctl);
+            if (view instanceof Button && (tab || ButtonRows.plain(kind, ctl))) {
+                if (run == null || run.tabs != tab) {
+                    run = new ButtonRun(context, tab);
                     stack.addView(run, spaced());
                 }
                 run.addView(view);
@@ -566,10 +596,13 @@ final class ScreenView {
      * (including font scale, padding and minimum width) on each size change. No reparenting on
      * reflow: keyboard and accessibility traversal follow the original child order. */
     private final class ButtonRun extends ViewGroup {
+        private final boolean tabs;
         private int[] tops;
+        private int[] starts;
 
-        ButtonRun(Context context) {
+        ButtonRun(Context context, boolean tabs) {
             super(context);
+            this.tabs = tabs;
         }
 
         @Override
@@ -578,6 +611,7 @@ final class ScreenView {
             int count = getChildCount();
             int[] wanted = new int[count];
             tops = new int[count];
+            starts = new int[count];
             int natural = 0;
             int free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
             for (int i = 0; i < count; i++) {
@@ -587,19 +621,32 @@ final class ScreenView {
                 natural = Math.max(natural, wanted[i]);
             }
             int width = resolveSize(natural, widthSpec);
+            int[] grid = tabs ? ButtonRows.tabWidths(width, gap, dp(48), wanted) : null;
             int height = 0;
             for (int i = 0; i < count; ) {
-                int columns = ButtonRows.columns(width, gap, wanted, i);
-                int cell = columns == 2 ? (width - gap) / 2 : width;
+                int columns = tabs ? grid.length : ButtonRows.columns(width, gap, wanted, i);
                 int line = 0;
+                int x = 0;
                 if (i > 0) {
                     height += gap;
                 }
-                for (int end = i + columns; i < end; i++) {
+                int first = i;
+                for (int col = 0; col < columns && i < count; col++, i++) {
+                    int cell = tabs ? grid[col] : (width - gap * (columns - 1)) / columns;
                     View child = getChildAt(i);
                     child.measure(MeasureSpec.makeMeasureSpec(cell, MeasureSpec.EXACTLY), free);
+                    starts[i] = x;
                     tops[i] = height;
                     line = Math.max(line, child.getMeasuredHeight());
+                    x += cell + gap;
+                }
+                // A wrapped label sets the height of its whole row, including hit areas.
+                for (int at = first; at < i; at++) {
+                    View child = getChildAt(at);
+                    if (child.getMeasuredHeight() < line) {
+                        child.measure(MeasureSpec.makeMeasureSpec(child.getMeasuredWidth(), MeasureSpec.EXACTLY),
+                                MeasureSpec.makeMeasureSpec(line, MeasureSpec.EXACTLY));
+                    }
                 }
                 height += line;
             }
@@ -611,9 +658,8 @@ final class ScreenView {
             boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
             for (int i = 0; i < getChildCount(); i++) {
                 View child = getChildAt(i);
-                boolean second = i > 0 && tops[i] == tops[i - 1];
                 int width = child.getMeasuredWidth();
-                int x = second != rtl ? right - left - width : 0;
+                int x = rtl ? right - left - width - starts[i] : starts[i];
                 child.layout(x, tops[i], x + width, tops[i] + child.getMeasuredHeight());
             }
         }
@@ -667,16 +713,17 @@ final class ScreenView {
         return scroll;
     }
 
-    private TextView badge(Object badge) {
+    private String badgeGlyph(Object badge) {
         String mark = Json.string(badge, "mark");
-        String face;
         if ("letter".equals(mark)) {
             String letter = Json.string(badge, "ch");
-            face = letter == null ? "" : letter;
-        } else {
-            face = Tones.markGlyph(mark);
+            return letter == null ? "" : letter;
         }
-        TextView view = text(face, 12, true, (int) (0xff000000L | Json.number(badge, "ink", 0xffffff)));
+        return Tones.markGlyph(mark);
+    }
+
+    private TextView badge(Object badge) {
+        TextView view = text(badgeGlyph(badge), 12, true, (int) (0xff000000L | Json.number(badge, "ink", 0xffffff)));
         GradientDrawable disc = new GradientDrawable();
         disc.setShape(GradientDrawable.OVAL);
         disc.setColor((int) (0xff000000L | Json.number(badge, "color", 0x888888)));
@@ -688,6 +735,33 @@ final class ScreenView {
             view.setAlpha(0.6f);
         }
         return view;
+    }
+
+    /** 2026-12-16 (§11.3): a tab used to have a separate, untappable badge View.
+     * Include it in the actual button's measurement, hit area and accessible node. */
+    private GradientDrawable tabBadge(Object badge) {
+        String glyph = badgeGlyph(badge);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setTypeface(Typeface.DEFAULT_BOLD);
+        paint.setTextSize(dp(12));
+        paint.setTextAlign(Paint.Align.CENTER);
+        paint.setColor((int) (0xff000000L | Json.number(badge, "ink", 0xffffff)));
+        GradientDrawable disc = new GradientDrawable() {
+            @Override
+            public void draw(Canvas canvas) {
+                super.draw(canvas);
+                paint.setAlpha(getAlpha());
+                canvas.drawText(glyph, getBounds().exactCenterX(),
+                        getBounds().exactCenterY() - (paint.ascent() + paint.descent()) / 2, paint);
+            }
+        };
+        disc.setShape(GradientDrawable.OVAL);
+        disc.setColor((int) (0xff000000L | Json.number(badge, "color", 0x888888)));
+        disc.setBounds(0, 0, dp(22), dp(22));
+        if (Boolean.TRUE.equals(Json.bool(badge, "testnet"))) {
+            disc.setAlpha(153);
+        }
+        return disc;
     }
 
     private CharSequence faceText(Object ctl) {
@@ -707,29 +781,13 @@ final class ScreenView {
             case "value":
             case "copied": {
                 SpannableStringBuilder out = new SpannableStringBuilder();
-                for (Object line : Json.list(face, "lines")) {
-                    if (out.length() > 0) {
-                        out.append('\n');
+                UiWire.copySpans(face, (piece, bold) -> {
+                    int start = out.length();
+                    out.append(piece);
+                    if (bold && out.length() > start) {
+                        out.setSpan(new StyleSpan(Typeface.BOLD), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     }
-                    if (line instanceof List) {
-                        for (Object span : (List<?>) line) {
-                            if (span instanceof List && ((List<?>) span).size() == 2) {
-                                Object piece = ((List<?>) span).get(0);
-                                int start = out.length();
-                                out.append(piece instanceof String ? (String) piece : "");
-                                if (Boolean.TRUE.equals(((List<?>) span).get(1))) {
-                                    out.setSpan(new StyleSpan(Typeface.BOLD), start, out.length(),
-                                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                                }
-                            }
-                        }
-                    }
-                }
-                if ("copied".equals(kind)) {
-                    out.append(" ✓\n").append(Json.string(face, "note"));
-                } else {
-                    out.append(" ⧉");
-                }
+                });
                 return out;
             }
             default:
@@ -752,10 +810,12 @@ final class ScreenView {
                 TextView button;
                 if ("link".equals(style)) {
                     button = text("", 15, false, LINK);
+                    button.setTextColor(Tones.buttonInk(LINK));
                     button.setPadding(dp(4), dp(8), dp(4), dp(8));
                 } else {
                     Button plain = new Button(context);
                     plain.setAllCaps(false);
+                    plain.setMinHeight(dp(48));
                     Tones.styleButton(plain, style);
                     button = plain;
                 }
@@ -771,8 +831,34 @@ final class ScreenView {
                 if (Boolean.TRUE.equals(Json.bool(ctl, "compact"))) {
                     button.setTextSize(13);
                 }
+                String faceKind = Json.string(Json.get(ctl, "face"), "f");
+                if ("value".equals(faceKind) || "copied".equals(faceKind)) {
+                    // 2026-12-16 (§11.3): retain Rust's bold edges and the copy mark
+                    // on a monospace face. Never insert hyphens into a wrapped value.
+                    button.setTypeface(Typeface.MONOSPACE);
+                    button.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
+                    button.setTextDirection(View.TEXT_DIRECTION_LTR);
+                    button.setMinHeight(dp(48));
+                } else if ("glyph".equals(faceKind)) {
+                    button.setGravity(Gravity.CENTER);
+                    button.setMinWidth(dp(48));
+                    button.setMinHeight(dp(48));
+                    button.setTextSize(18);
+                }
                 Object badge = Json.get(ctl, "badge");
-                if (badge instanceof Map) {
+                if ("tab_on".equals(style) || "tab_off".equals(style)) {
+                    button.setSelected("tab_on".equals(style));
+                    button.setText(face.toString().trim());
+                    button.setMinWidth(dp(48));
+                    button.setMinimumWidth(dp(48));
+                    button.setPadding(dp(6), dp(6), dp(6), dp(6));
+                    button.setSingleLine(false);
+                    button.setEllipsize(null);
+                    if (badge instanceof Map) {
+                        button.setCompoundDrawablesRelative(tabBadge(badge), null, null, null);
+                        button.setCompoundDrawablePadding(dp(4));
+                    }
+                } else if (badge instanceof Map) {
                     LinearLayout line = new LinearLayout(context);
                     line.setOrientation(LinearLayout.HORIZONTAL);
                     line.setGravity(Gravity.CENTER_VERTICAL);
@@ -863,16 +949,18 @@ final class ScreenView {
                 break;
             }
             case "cred": {
-                // Never the system keyboard (class doc): a tap asks Rust for the secure window; the box shows dots only.
+                // 2026-12-16 (§9.2): the once blank box shows a hint behind the dots.
+                // Still a TextView, with only Rust's counts and no system keyboard.
                 TextView box = new TextView(context);
                 GradientDrawable shape = new GradientDrawable();
                 shape.setStroke(dp(1), RULE);
                 shape.setCornerRadius(dp(4));
                 box.setBackground(shape);
-                box.setMinHeight(dp(40));
+                box.setMinHeight(dp(48));
                 box.setPadding(dp(8), dp(8), dp(8), dp(8));
                 box.setTextColor(INK);
-                box.setSingleLine(true);
+                box.setHintTextColor(MUTED);
+                box.setHint(Json.string(ctl, "hint"));
                 box.setFocusable(false);
                 box.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
                 box.setOnClickListener(clicked -> sink.cred(drawnRev, slot));

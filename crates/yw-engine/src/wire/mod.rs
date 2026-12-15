@@ -557,10 +557,14 @@ pub(crate) fn takes_edit(slot: &SlotInfo) -> bool {
 /// See [`takes_press`]: an enabled, writable credential edit (2026-11-27 A3-3). The pairing link,
 /// a plain field drawn like a credential, is not one.
 pub(crate) fn takes_cred(slot: &SlotInfo) -> bool {
-    slot.enabled
-        && matches!(slot.act, Act::Cred(_))
+    credential_edit(slot.act, slot.kind, slot.enabled)
+}
+
+fn credential_edit(act: Act, kind: CtlKind, enabled: bool) -> bool {
+    enabled
+        && matches!(act, Act::Cred(_))
         && matches!(
-            slot.kind,
+            kind,
             CtlKind::Edit {
                 readonly: false,
                 ..

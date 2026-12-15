@@ -17,7 +17,8 @@ final class BrowserTests {
     /** b_config → CONFIG → :browser's texts, and every frame out of its bounds refused. */
     static void config() {
         Object frame = Json.parse(utf8("{\"t\":\"b_config\",\"localhost\":true,\"modes\":\"off,off,off\","
-                + "\"texts\":{\"OPEN\":\"In-app browser\",\"TABS\":\"Tabs {0}/{1}\",\"DIALOG_FROM\":\"From {0}\"}}"));
+                + "\"texts\":{\"OPEN\":\"In-app browser\",\"TABS\":\"Tabs {0}/{1}\",\"TAB_COUNT\":\"{0}/{1}\","
+                + "\"BACK_ICON\":\"‹\",\"BACK\":\"Back\",\"DIALOG_FROM\":\"From {0}\"}}"));
         RelayFrame config = BrowserTexts.configFrame(frame);
         check(config != null && config.kind == RelayFrame.CONFIG, "a CONFIG");
         check(config.flags == (RelayFrame.FLAG_LOCALHOST | RelayFrame.FLAG_SAFE_BROWSING), "the toggle (sb missing: on)");
@@ -26,6 +27,8 @@ final class BrowserTests {
         check(texts != null && "In-app browser".equals(texts.get("OPEN")), "a text by name");
         check("".equals(texts.get("MISSING")), "a missing name is the empty text");
         check("Tabs 3/8".equals(texts.fill("TABS", "3", "8")), "a template filled");
+        check("3/8".equals(texts.fill("TAB_COUNT", "3", "8")), "compact count");
+        check("‹".equals(texts.get("BACK_ICON")) && "Back".equals(texts.get("BACK")), "icon and name");
         check("From {1}x".equals(BrowserTexts.fillTemplate("From {0}", "{1}x")), "one pass: a value is not read again");
         check("{2}".equals(BrowserTexts.fillTemplate("{2}", "a")), "a placeholder with no value stays");
         Object off = Json.parse(utf8("{\"t\":\"b_config\",\"localhost\":false,\"modes\":\"\",\"texts\":{\"OK\":\"OK\"}}"));

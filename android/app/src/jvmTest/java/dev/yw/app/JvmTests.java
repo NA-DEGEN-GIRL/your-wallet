@@ -39,6 +39,9 @@ public final class JvmTests {
         run("a redrawn edit keeps Java's text only over a text it showed before", JvmTests::keptTexts);
         run("only adjacent plain buttons in one control row can pair", JvmTests::plainButtons);
         run("both measured buttons must fit half the row after spacing", JvmTests::buttonWidths);
+        run("tab grids use measured widths and keep touch targets", JvmTests::tabWidths);
+        run("copy faces keep the full value, emphasis, mark and reminder", JvmTests::copySpans);
+        run("only the requested, labelled foreground shortcut is visible", JvmTests::browserButton);
         run("QR modules are read from their hex", JvmTests::qrModules);
         run("secret window inputs are the bytes Rust decodes", JvmTests::secretInputs);
         run("the app keyboard types every printable ASCII unit", JvmTests::keyLayout);
@@ -155,6 +158,32 @@ public final class JvmTests {
         }
     }
 
+    private static void copySpans() {
+        for (String kind : new String[] {"value", "copied"}) {
+            Object face = Json.parse(utf8("{\"f\":\"" + kind + "\",\"note\":\"Check after pasting\","
+                    + "\"lines\":[[[\"head\",true],[\"middle\",false]],[[\"tail\",true]]]}"));
+            StringBuilder full = new StringBuilder();
+            StringBuilder strong = new StringBuilder();
+            UiWire.copySpans(face, (text, bold) -> {
+                full.append(text);
+                if (bold) {
+                    strong.append(text);
+                }
+            });
+            String mark = kind.equals("value") ? " ⧉" : " ✓\nCheck after pasting";
+            check(("headmiddle\ntail" + mark).contentEquals(full), kind + " value and mark");
+            check("headtail".contentEquals(strong), kind + " emphasis");
+        }
+    }
+
+    private static void browserButton() {
+        check(UiWire.showBrowserButton(true, true, "Open"), "labelled and visible");
+        check(!UiWire.showBrowserButton(false, true, "Open"), "another model");
+        check(!UiWire.showBrowserButton(true, false, "Open"), "waiting for foreground check");
+        check(!UiWire.showBrowserButton(true, true, null), "no CONFIG");
+        check(!UiWire.showBrowserButton(true, true, ""), "missing label");
+    }
+
     private static void plainButtons() {
         var ctl = new java.util.HashMap<String, Object>();
         ctl.put("c", "button");
@@ -172,18 +201,47 @@ public final class JvmTests {
             check(!ButtonRows.plain("row", ctl), key);
             ctl.remove(key);
         }
-        for (String kind : new String[] {"check", "radio", "edit", "cred"}) {
+        for (String kind : new String[] {"check", "radio", "edit", "cred", "hold", "progress"}) {
             ctl.put("c", kind);
             check(!ButtonRows.plain("row", ctl), kind);
         }
         ctl.put("c", "button");
-        for (String style : new String[] {"primary", "danger", "link", "tab_on", "tab_off", "entry", "entry_on"}) {
+        for (String style : new String[] {"primary", "danger", "secondary"}) {
+            ctl.put("style", style);
+            check(ButtonRows.plain("row", ctl) && !ButtonRows.tab("row", ctl), style);
+            check(!ButtonRows.plain("hold", ctl) && !ButtonRows.plain("progress", ctl), "hold and progress");
+        }
+        for (String style : new String[] {"link", "tab_on", "tab_off", "entry", "entry_on"}) {
             ctl.put("style", style);
             check(!ButtonRows.plain("row", ctl), style);
+        }
+        for (String style : new String[] {"tab_on", "tab_off"}) {
+            ctl.put("style", style);
+            ctl.put("badge", java.util.Map.of("mark", "hexagon"));
+            check(ButtonRows.tab("row", ctl) && ButtonRows.tab("lrow", ctl), style);
+            check(!ButtonRows.tab("menu", ctl) && !ButtonRows.tab("bar", ctl), "only rows");
+            ctl.remove("badge");
         }
         ctl.put("style", "secondary");
         ctl.put("text", "two\nlines");
         check(!ButtonRows.plain("row", ctl), "explicit line break");
+    }
+
+    private static void tabWidths() {
+        int[] chains = {70, 90, 92, 86};
+        check(Arrays.equals(ButtonRows.tabWidths(350, 4, 48, chains), chains), "exact fit with badges");
+        check(Arrays.equals(ButtonRows.tabWidths(349, 4, 48, chains), new int[] {172, 172}), "one pixel short");
+        check(Arrays.equals(ButtonRows.tabWidths(390, 4, 48, chains), new int[] {80, 100, 102, 96}), "unfolded");
+        check(Arrays.equals(ButtonRows.tabWidths(304, 4, 48, new int[] {170, 175}), new int[] {150, 150}),
+                "long network names wrap inside two targets");
+        for (int count : new int[] {5, 8, 9}) {
+            int[] settings = new int[count];
+            Arrays.fill(settings, 115);
+            check(Arrays.equals(ButtonRows.tabWidths(328, 4, 48, settings), new int[] {106, 106, 106}), "settings");
+            check(ButtonRows.tabWidths(152, 4, 48, settings).length == 3, "three minimum targets");
+            check(ButtonRows.tabWidths(151, 4, 48, settings).length == 2, "too narrow for three");
+            check(ButtonRows.tabWidths(99, 4, 48, settings).length == 1, "too narrow for two");
+        }
     }
 
     private static void buttonWidths() {
@@ -711,6 +769,10 @@ public final class JvmTests {
         check(letters.equals(az), "letters: " + letters);
         az.add(KeyLayout.SPACE);
         check(words.equals(az), "words: " + words);
+        int[][] rows = KeyLayout.rows("words", 0);
+        check(rows.length == 4 && Arrays.equals(rows[2], new int[] {
+                'z', 'x', 'c', 'v', 'b', 'n', 'm', KeyLayout.BACKSPACE}), "centred third row");
+        check(Arrays.equals(rows[3], new int[] {KeyLayout.SPACE, KeyLayout.ENTER}), "space and enter");
         check(KeyLayout.rows("none", 0).length == 0 && KeyLayout.rows(null, 0).length == 0, "none");
         check(KeyLayout.next(KeyLayout.LOWER, KeyLayout.SHIFT) == KeyLayout.UPPER, "shift");
         check(KeyLayout.next(KeyLayout.UPPER, KeyLayout.SHIFT) == KeyLayout.LOWER, "shift back");
@@ -872,7 +934,18 @@ public final class JvmTests {
      */
     private static void keyModes() {
         check(reachable("hex").equals(units("0123456789abcdefx")), "hex: " + reachable("hex"));
-        check(KeyLayout.rows("hex", KeyLayout.UPPER).length == 3, "hex has one layer");
+        check(Arrays.deepEquals(KeyLayout.rows("hex", KeyLayout.LOWER), KeyLayout.rows("hex", KeyLayout.UPPER)),
+                "hex has one layer");
+        for (String mode : new String[] {"words", "hex", "base58"}) {
+            for (int layer : new int[] {KeyLayout.LOWER, KeyLayout.UPPER}) {
+                int[][] rows = KeyLayout.rows(mode, layer);
+                for (int[] row : rows) {
+                    check(row.length > 1 && Arrays.stream(row).map(KeyLayout::span).sum() <= 10, mode + " row");
+                }
+                int[] last = rows[rows.length - 1];
+                check(last[last.length - 1] == KeyLayout.ENTER, mode + " enter");
+            }
+        }
         String base58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
         check(reachable("base58").equals(units(base58)), "base58: " + reachable("base58"));
         StringBuilder key = new StringBuilder(" [],");

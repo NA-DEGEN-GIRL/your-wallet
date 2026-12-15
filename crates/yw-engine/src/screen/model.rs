@@ -44,6 +44,8 @@ pub mod text {
         /// The paste check alone: after the row of a text button that says `복사됨` for an
         /// address.
         T_PASTE_CHECK = "붙여넣은 뒤 전체 확인" / "Check it whole after pasting";
+        /// Android only, for a writable empty credential box (spec/15 §9.2).
+        CRED_HINT = "탭하여 보안 키보드로 입력" / "Tap to enter with the secure keyboard";
     }
 }
 

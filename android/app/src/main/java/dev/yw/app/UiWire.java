@@ -140,6 +140,11 @@ final class UiWire {
         return utf8("{\"t\":\"timer\",\"id\":" + Json.quote(id) + "}");
     }
 
+    /** Model, foreground check and CONFIG can arrive in any order (2026-12-16, §7.1). */
+    static boolean showBrowserButton(boolean requested, boolean shown, String label) {
+        return requested && shown && label != null && !label.isEmpty();
+    }
+
     /**
      * {@code {"t":"b_open"}}: the main screen's browser button (2026-12-07 A4-11, spec/15 §7.1, §7.4). Rust opens the
      * browser with the frame {@code b_open}, after its first-run notice; before, the button started it itself.
@@ -236,6 +241,36 @@ final class UiWire {
             dots.append('…');
         }
         return dots.toString();
+    }
+
+    /** A piece of a CopyLine, with the emphasis chosen by Rust. */
+    interface CopySpan {
+        void append(String text, boolean bold);
+    }
+
+    /** 2026-12-16 (§11.3): keep the value whole on both faces, including line
+     * breaks and the pasted-address reminder that accompanies the check mark. */
+    static void copySpans(Object face, CopySpan out) {
+        boolean first = true;
+        for (Object line : Json.list(face, "lines")) {
+            if (!first) {
+                out.append("\n", false);
+            }
+            first = false;
+            if (line instanceof List<?> spans) {
+                for (Object span : spans) {
+                    if (span instanceof List<?> pair && pair.size() == 2 && pair.get(0) instanceof String piece) {
+                        out.append(piece, Boolean.TRUE.equals(pair.get(1)));
+                    }
+                }
+            }
+        }
+        if ("copied".equals(Json.string(face, "f"))) {
+            out.append(" ✓\n", false);
+            out.append(Json.string(face, "note"), false);
+        } else {
+            out.append(" ⧉", false);
+        }
     }
 
     /** {@code {"t":"copied","id":N,"ok":B}}. */

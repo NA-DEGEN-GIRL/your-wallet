@@ -82,6 +82,12 @@ final class KeyLayout {
         return codes;
     }
 
+    private static int[] ending(String keys, int last) {
+        int[] row = Arrays.copyOf(chars(keys), keys.length() + 1);
+        row[keys.length()] = last;
+        return row;
+    }
+
     /** The layer a keyboard of {@code mode} opens on (2026-12-09 A6-4: the number pad for {@code pin}). */
     static int first(String mode) {
         return "pin".equals(mode) ? PIN : LOWER;
@@ -105,27 +111,26 @@ final class KeyLayout {
             }
             return text;
         }
+        // 2026-12-16 (§9.2): Space used to squeeze the third row into twelve units.
+        // Keep all three modes within ten and put Enter beside other keys, away from Delete.
         if ("words".equals(mode)) {
             return new int[][] {
-                chars("qwertyuiop"), chars("asdfghjkl"), with(SPACE, "zxcvbnm", BACKSPACE), new int[] {ENTER}
+                chars("qwertyuiop"), chars("asdfghjkl"), ending("zxcvbnm", BACKSPACE), new int[] {SPACE, ENTER}
             };
         }
         if ("letters".equals(mode)) {
             return new int[][] {chars("qwertyuiop"), chars("asdfghjkl"), with(BACKSPACE, "zxcvbnm", ENTER)};
         }
         if ("hex".equals(mode)) {
-            int[] letters = Arrays.copyOf(chars("abcdefx"), 8);
-            letters[7] = BACKSPACE;
-            return new int[][] {chars("1234567890"), letters, new int[] {ENTER}};
+            return new int[][] {chars("1234567890"), with(BACKSPACE, "abcdefx", ENTER)};
         }
         boolean upper = layer == UPPER;
         if ("base58".equals(mode)) {
             return new int[][] {
-                chars("123456789"),
+                ending("123456789", BACKSPACE),
                 chars(upper ? "QWERTYUP" : "qwertyuiop"),
                 chars(upper ? "ASDFGHJKL" : "asdfghjk"),
-                with(SHIFT, upper ? "ZXCVBNM" : "zxcvbnm", BACKSPACE),
-                new int[] {ENTER}
+                with(SHIFT, upper ? "ZXCVBNM" : "zxcvbnm", ENTER)
             };
         }
         if ("key".equals(mode)) {

@@ -57,6 +57,16 @@ final class Tones {
         }
     }
 
+    // 2026-12-16 (§11.3): a disabled action used to keep its enabled colours.
+    // Disabled tabs still distinguish the selection, even with all choices disabled.
+    private static ColorStateList states(int on, int off) {
+        return new ColorStateList(new int[][] {{-android.R.attr.state_enabled}, {}}, new int[] {off, on});
+    }
+
+    static ColorStateList buttonInk(int enabled) {
+        return states(enabled, 0xff57606a);
+    }
+
     /** A button of {@code style} (null: secondary). */
     static void styleButton(Button button, String style) {
         int background;
@@ -71,8 +81,8 @@ final class Tones {
             background = 0xffeaeef2;
             text = 0xff1f2328;
         }
-        button.setBackgroundTintList(ColorStateList.valueOf(background));
-        button.setTextColor(text);
+        button.setBackgroundTintList(states(background, "tab_on".equals(style) ? 0xffb6d4fa : 0xffd0d7de));
+        button.setTextColor(buttonInk(text));
     }
 
     /** The symbol of a badge mark (no letters: the letter mark carries its own). */
