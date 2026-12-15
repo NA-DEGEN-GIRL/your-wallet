@@ -1466,9 +1466,13 @@ mod tests {
 
     /// The `abandon … about` wallet, unlocked with its password, on a fake fingerprint device.
     fn worker() -> (KeyWorker, FakeBio) {
+        worker_on(MemPlatform::default())
+    }
+
+    fn worker_on(platform: MemPlatform) -> (KeyWorker, FakeBio) {
         let fake = FakeBio::new();
         let deps = KeyDeps {
-            platform: Box::new(BioMem(MemPlatform::default(), fake.clone())),
+            platform: Box::new(BioMem(platform, fake.clone())),
             clock: Box::new(FixedClock),
             cards: Box::new(crate::yubikey::NoReaders),
         };
@@ -1605,6 +1609,47 @@ mod tests {
         assert!(!worker.vault.as_ref().unwrap().password_session());
         // A second answer of the same ticket finds no prompt: nothing.
         assert!(answer_key(&mut worker, &fake, ticket).is_empty());
+    }
+
+    #[test]
+    fn a_failed_deferred_write_does_not_undo_a_fingerprint_unlock() {
+        use super::super::platform::DEVICE_LOCKED;
+        let platform = MemPlatform::default();
+        let store = platform.0.clone();
+        let (mut worker, fake) = worker_on(platform);
+        assert_eq!(
+            arm(&mut worker, &fake, KeyLevel::Tee),
+            BioOutcome::Enabled(Ok(()))
+        );
+        let Some(KeyOutcome::Meta(Ok(loaded))) = worker.handle(KeyJob::LoadMeta).pop() else {
+            unreachable!("meta");
+        };
+        store.refuse_next_meta(DEVICE_LOCKED);
+        assert!(matches!(
+            worker
+                .handle(KeyJob::SaveMeta { meta: loaded.meta })
+                .as_slice(),
+            [KeyOutcome::MetaDeferred]
+        ));
+        worker.lock();
+        worker.handle(KeyJob::Load);
+        let ticket = start_unlock(&mut worker, &fake);
+        store.refuse_next_meta(DEVICE_LOCKED);
+        let out = answer_key(&mut worker, &fake, ticket);
+        assert!(matches!(
+            out.as_slice(),
+            [
+                KeyOutcome::Status(Ok(VaultStatus::Unlocked {
+                    alt_passphrase: false
+                })),
+                KeyOutcome::MetaDeferredDropped,
+            ]
+        ));
+        assert!(!worker.vault().unwrap().has_deferred_meta());
+        assert!(matches!(
+            worker.handle(KeyJob::LoadMeta).as_slice(),
+            [KeyOutcome::Meta(Ok(_))]
+        ));
     }
 
     /// A lock while the prompt is up cancels it; its late answer, even with the right key,

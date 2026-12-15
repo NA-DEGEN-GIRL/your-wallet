@@ -19,8 +19,8 @@ mod session;
 
 pub use format::{check_vault_header, peek_generation};
 pub use session::{
-    BetweenRuns, DeferredMeta, HardwareKey, ImportedKeys, MnemonicInfo, PasswordChange,
-    PendingPassphrase, SidecarCheck, SidecarContents, Vault,
+    BetweenRuns, HardwareKey, ImportedKeys, MnemonicInfo, PasswordChange, PendingPassphrase,
+    SidecarCheck, SidecarContents, Vault,
 };
 
 /// `vault.ywv` magic.

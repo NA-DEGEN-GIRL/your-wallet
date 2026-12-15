@@ -404,13 +404,10 @@ public final class QrScanActivity extends Activity {
                             request.addTarget(surface);
                         }
                         int[] modes = camera.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
-                        if (modes != null) {
-                            for (int mode : modes) {
-                                if (mode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) {
-                                    request.set(CaptureRequest.CONTROL_AF_MODE, mode);
-                                    break;
-                                }
-                            }
+                        int focus = QrFrame.continuousFocus(modes, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+                                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                        if (focus >= 0) {
+                            request.set(CaptureRequest.CONTROL_AF_MODE, focus);
                         }
                         if (Build.VERSION.SDK_INT >= 30) {
                             android.util.Range<Float> zoom = camera.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);

@@ -2065,6 +2065,16 @@ impl Wallet {
             KeyOutcome::YubiKey(outcome) => self.on_yk_outcome(outcome),
             KeyOutcome::Mnemonics(outcome) => self.on_mn_outcome(outcome, now),
             KeyOutcome::Bio(outcome) => self.on_bio_outcome(outcome, now),
+            KeyOutcome::MetaDeferredDropped => {
+                if self.info.as_deref() == Some(text::META_DEFERRED.get(lang)) {
+                    self.info = None;
+                }
+                self.notice(
+                    text::META_DEFERRED_DROPPED.get(lang).to_owned(),
+                    crate::screen::Tone::Warn,
+                );
+                self.refresh();
+            }
             KeyOutcome::MetaDeferred => {
                 self.info = Some(text::META_DEFERRED.get(lang).to_owned());
                 self.refresh();

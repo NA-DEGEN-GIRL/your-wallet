@@ -404,9 +404,6 @@ pub struct Input<'a> {
     pub height: i32,
     /// Density × 1 000.
     pub density: u32,
-    /// Status and step lines kept for the bar so far (it only grows while the window's map
-    /// stands, so a countdown or a hold's seconds do not move the buttons).
-    pub reserved: (usize, usize),
 }
 
 /// The content (scrolled), in content coordinates.
@@ -429,12 +426,27 @@ pub struct Bar {
     pub height: i32,
     /// Its touch zones.
     pub zones: Vec<(Rect, Hit)>,
-    /// The status and step lines it keeps.
-    pub reserved: (usize, usize),
+    /// None for the fixed, reject-only unfold hint.
+    space: Option<BarSpace>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BarSpace {
+    status: usize,
+    step: usize,
+    compact_limit: Option<i32>,
+}
+
+impl Bar {
+    /// The bar offers an approval target as well as rejection.
+    #[must_use]
+    pub fn has_approve(&self) -> bool {
+        self.zones.iter().any(|(_, hit)| *hit == Hit::Approve)
+    }
 }
 
 /// The whole window.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
     /// The warning bands, window coordinates.
     pub top: Vec<Item>,
@@ -444,9 +456,33 @@ pub struct Window {
     pub content: Content,
     /// The bar.
     pub bar: Bar,
+    status: Option<String>,
+    label: Text,
 }
 
 impl Window {
+    /// A new status message (e.g. a fingerprint refusal) or button label is a layout
+    /// change. Clock, queue count, step and hold progress are already accounted for.
+    #[must_use]
+    pub fn same_bar_layout(&self, input: &Input<'_>) -> bool {
+        self.status.as_deref() == input.status && self.label == input.bar.label
+    }
+
+    /// 2026-12-16 (§8.5): repaint into the measured space. Previously a shorter
+    /// step could bring approval targets back mid-gesture, or a longer one hide them.
+    pub fn redraw_bar(&mut self, input: &Input<'_>, fonts: &Fonts) -> Missing {
+        let Some(space) = self.bar.space else {
+            return Missing::default();
+        };
+        let mut pen = Pen {
+            fonts,
+            missing: Missing::default(),
+            density: input.density,
+        };
+        self.bar = bar(&mut pen, input, space);
+        pen.missing
+    }
+
     /// The content's visible box in window pixels: below the bands, above the bar.
     #[must_use]
     pub fn viewport(&self, width: i32, height: i32) -> Rect {
@@ -473,7 +509,7 @@ impl Window {
                 hit: *hit,
             })
             .collect();
-        if !zones.is_empty() {
+        if self.bar.has_approve() {
             zones.extend(self.content.zones.iter().copied());
         }
         zones
@@ -498,22 +534,11 @@ pub fn window(input: &Input<'_>, fonts: &Fonts) -> (Window, Missing) {
             top_height,
             content,
             bar,
+            status: input.status.map(str::to_owned),
+            label: input.bar.label,
         },
         pen.missing,
     )
-}
-
-/// Lays the bar alone out again (the countdown, a hold's progress, the next step of a view whose
-/// content was laid out already).
-#[must_use]
-pub fn bar_only(input: &Input<'_>, fonts: &Fonts, top_height: i32) -> (Bar, Missing) {
-    let mut pen = Pen {
-        fonts,
-        missing: Missing::default(),
-        density: input.density,
-    };
-    let bar = fitted_bar(&mut pen, input, top_height);
-    (bar, pen.missing)
 }
 
 /// The monospace columns of a window `width` pixels wide whose `0` is `mono` pixels wide (spec/15
@@ -1229,7 +1254,7 @@ fn status_line(input: &Input<'_>) -> (String, u32) {
 /// The longest status line the window can show while its view stands (2026-11-28 A3-8 review):
 /// the countdown, the most requests that can wait (63: 64 in all, spec/04 §3.6), the status
 /// message whole, and on a High-risk view a hold's seconds. The bar keeps its lines.
-fn widest_status(input: &Input<'_>) -> String {
+fn widest_status(pen: &mut Pen<'_>, input: &Input<'_>) -> String {
     let lang = input.lang;
     let facts = &input.bar;
     let remaining = if facts.countdown {
@@ -1247,7 +1272,13 @@ fn widest_status(input: &Input<'_>) -> String {
     if input.view.high {
         parts.push(text::HELD.fill(lang, ["1", "9"]));
     }
-    parts.join(" · ")
+    // Ask for every digit up front, including on a proportional font.
+    let digit = ('0'..='9')
+        .max_by_key(|c| pen.width(Role::Caption, *c))
+        .unwrap_or('0');
+    parts
+        .join(" · ")
+        .replace(|c: char| c.is_ascii_digit(), &digit.to_string())
 }
 
 /// Every next step the bar can show (yw-engine `approval::flow` `next_step`): the bar keeps room
@@ -1269,16 +1300,54 @@ fn fitted_bar(pen: &mut Pen<'_>, input: &Input<'_>, top_height: i32) -> Bar {
     let room = input.height.saturating_sub(top_height);
     let limit = (input.height.saturating_mul(2) / 5)
         .min(room.saturating_sub(pen.height(Role::Body).saturating_mul(3)));
-    let full = bar(pen, input, None);
+    let margin = pen.px(MARGIN_DIP);
+    let width = input.width.saturating_sub(2 * margin).max(1);
+    let widest = widest_status(pen, input);
+    let status = pen.lines(Role::Caption, &widest, width).len();
+    let ack = input
+        .view
+        .blocks
+        .iter()
+        .any(|block| matches!(block, Block::Ack));
+    let step = STEPS
+        .iter()
+        .filter(|&&step| {
+            !input.view.blocked
+                && (ack || step != text::ACK_FIRST)
+                && (input.view.high || ![text::HOLD_EARLY, text::HOLD_NOW].contains(&step))
+                && (input.bar.label == text::CONNECT || step != text::CONNECT_PICK)
+        })
+        .map(|step| pen.lines(Role::Bold, step.get(input.lang), width).len())
+        .max()
+        .unwrap_or(0);
+    let full = bar(
+        pen,
+        input,
+        BarSpace {
+            status: status.max(2),
+            step: step.max(2),
+            compact_limit: None,
+        },
+    );
     if full.height <= limit {
         return full;
     }
-    let compact = bar(pen, input, Some(limit));
+    let compact = bar(
+        pen,
+        input,
+        BarSpace {
+            status,
+            step,
+            compact_limit: Some(limit),
+        },
+    );
     if compact.height <= limit {
         return compact;
     }
-    let margin = pen.px(MARGIN_DIP);
-    let width = input.width.saturating_sub(2 * margin).max(1);
+    unfold_hint(pen, input, margin, width)
+}
+
+fn unfold_hint(pen: &mut Pen<'_>, input: &Input<'_>, margin: i32, width: i32) -> Bar {
     let mut hint = Bar::default();
     for (line, _, _) in pen.lines(Role::Bold, text::UNFOLD.get(input.lang), width) {
         hint.items.push(Item::Text {
@@ -1291,24 +1360,40 @@ fn fitted_bar(pen: &mut Pen<'_>, input: &Input<'_>, top_height: i32) -> Bar {
         });
         hint.height = hint.height.saturating_add(pen.height(Role::Bold));
     }
-    // With no actionable zones the hint still needs a visible line, even if
-    // the fixed bands alone would consume the entire window.
-    hint.height = hint.height.min(input.height.max(0));
+    // Only rejection remains touchable, even if the fixed bands consume all
+    // remaining space. Keep the button at the bottom of a very short window.
+    let label = text::REJECT.get(input.lang);
+    let lines = pen.lines(Role::Bold, label, width.saturating_sub(pen.px(16)).max(1));
+    let height = pen.px(52).max(
+        pen.height(Role::Bold)
+            .saturating_mul(i32::try_from(lines.len()).unwrap_or(1))
+            .saturating_add(pen.px(16)),
+    );
+    hint.height = hint
+        .height
+        .saturating_add(pen.px(8))
+        .saturating_add(height)
+        .min(input.height.max(0));
+    let rect = Rect::new(
+        margin,
+        hint.height.saturating_sub(height).max(0),
+        margin.saturating_add(width),
+        hint.height,
+    );
+    button(pen, &mut hint.items, rect, label, Ink::Card, Ink::Text);
+    hint.zones.push((rect, Hit::Reject));
     hint
 }
 
 /// The bottom bar (spec/04 §3.2 하단, spec/15 §8.1): the retry buttons when offered, the status
 /// line, the next step (bold), and the buttons, `거부` at the bottom left where the thumb lands
-/// first and `승인` opposite. In the full layout, the status and step keep at least two lines each and never fewer
-/// than `input.reserved`, so the buttons stay put while the texts change. 2026-11-28 A3-8 review:
-/// and never fewer than the longest status ([`widest_status`]) and the longest next step
-/// ([`STEPS`]) take — before, the first time a status wrapped to a third line (a High-risk hold's
-/// seconds on a narrow window) the bar grew, the map changed and that hold was cut.
+/// first and `승인` opposite. Both sizes keep room for every step and the widest
+/// status. Only the full size adds spare lines (2026-12-16, §8.5).
 #[expect(
     clippy::too_many_lines,
     reason = "the bar's rows top to bottom in one pass"
 )]
-fn bar(pen: &mut Pen<'_>, input: &Input<'_>, compact: Option<i32>) -> Bar {
+fn bar(pen: &mut Pen<'_>, input: &Input<'_>, space: BarSpace) -> Bar {
     let lang = input.lang;
     let mut bar = Bar::default();
     let margin = pen.px(MARGIN_DIP);
@@ -1380,12 +1465,7 @@ fn bar(pen: &mut Pen<'_>, input: &Input<'_>, compact: Option<i32>) -> Bar {
         y = y.saturating_add(status_h);
         used_status = used_status.saturating_add(1);
     }
-    let widest = pen.lines(Role::Caption, &widest_status(input), width).len();
-    let keep_status = if compact.is_some() {
-        used_status
-    } else {
-        used_status.max(2).max(input.reserved.0).max(widest)
-    };
+    let keep_status = space.status;
     y = y.saturating_add(
         status_h
             .saturating_mul(i32::try_from(keep_status.saturating_sub(used_status)).unwrap_or(0)),
@@ -1408,16 +1488,7 @@ fn bar(pen: &mut Pen<'_>, input: &Input<'_>, compact: Option<i32>) -> Bar {
             used_step = used_step.saturating_add(1);
         }
     }
-    let longest_step = STEPS
-        .iter()
-        .map(|step| pen.lines(Role::Bold, step.get(lang), width).len())
-        .max()
-        .unwrap_or(0);
-    let keep_step = if compact.is_some() {
-        used_step
-    } else {
-        used_step.max(2).max(input.reserved.1).max(longest_step)
-    };
+    let keep_step = space.step;
     y = y.saturating_add(
         step_h.saturating_mul(i32::try_from(keep_step.saturating_sub(used_step)).unwrap_or(0)),
     );
@@ -1437,7 +1508,7 @@ fn bar(pen: &mut Pen<'_>, input: &Input<'_>, compact: Option<i32>) -> Bar {
             .saturating_mul(count)
             .saturating_add(pen.px(16)),
     );
-    if let Some(limit) = compact {
+    if let Some(limit) = space.compact_limit {
         y = y.max(limit.saturating_sub(button_h).saturating_sub(pen.px(12)));
     }
     let reject = Rect::new(
@@ -1488,7 +1559,7 @@ fn bar(pen: &mut Pen<'_>, input: &Input<'_>, compact: Option<i32>) -> Bar {
     bar.zones.push((reject, Hit::Reject));
     bar.zones.push((approve, Hit::Approve));
     bar.height = approve.bottom.saturating_add(pen.px(12));
-    bar.reserved = (keep_status, keep_step);
+    bar.space = Some(space);
     bar
 }
 

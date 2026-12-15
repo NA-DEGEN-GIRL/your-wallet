@@ -35,14 +35,17 @@ use yw_engine::app_store::{AppStore, SealedRead};
 use yw_engine::browser::envelope::{Id16, Id32};
 use yw_engine::browser::read::ReadContext;
 use yw_engine::browser::{ConnId, DappEvent, Outbound, RequestKey, VaultView};
+use yw_engine::events::{KeyJob, KeyOutcome, KeyResult, UiEvent};
 use yw_engine::meta::Meta;
 use yw_engine::services::Services;
 use yw_engine::settings::Settings;
+use yw_engine::testkit::WalletTestExt;
 use yw_engine::testkit::{RecordingShell, Schedule};
 use yw_engine::wallet::app_browser::{BrowserUi, GrantWrite, SiteRows};
 use yw_engine::wallet::app_evm::QueuedItem;
 use yw_engine::wallet::approval_flow::ApprovalFlow;
 use yw_engine::wallet::{AppMode, Wallet};
+use yw_engine::workers::key::bio::{BioJob, BioOutcome, BioPeek, BioUnlockEnd};
 
 const SITE: &str = "https://app.example";
 const A0: &str = "0x9858effd232b4033e47d90003d41ec34ecaeda94";
@@ -213,6 +216,16 @@ impl Run {
             wallet.on_dapp_event(DappEvent::Request(Box::new(site)));
         });
         let _ = self.shell.take_log();
+    }
+
+    fn bio(&mut self, outcome: BioOutcome) {
+        self.shell.entry(&mut self.wallet, |wallet| {
+            let epoch = wallet.lock_epoch();
+            wallet.worker_event(UiEvent::Key(Box::new(KeyResult {
+                epoch,
+                outcome: KeyOutcome::Bio(outcome),
+            })));
+        });
     }
 
     fn key(&self, from: Side, request: u8) -> RequestKey {
@@ -544,9 +557,6 @@ fn closed_with_keys_the_queue_does_not_hold() {
 
 #[test]
 fn locked_sites_share_one_fingerprint_attempt_and_fall_back_to_password() {
-    use yw_engine::events::{KeyJob, KeyOutcome, KeyResult, UiEvent};
-    use yw_engine::testkit::WalletTestExt;
-    use yw_engine::workers::key::bio::{BioJob, BioOutcome, BioPeek, BioUnlockEnd};
     for schedule in [Schedule::Immediate, Schedule::Deferred] {
         for end in [
             None,
@@ -564,37 +574,55 @@ fn locked_sites_share_one_fingerprint_attempt_and_fall_back_to_password() {
             };
             assert!(matches!(pop(&run.wallet), Some(KeyJob::Bio(BioJob::Peek))));
             assert!(run.wallet.key_queue.is_empty());
-            let answer = |run: &mut Run, outcome| {
-                run.shell.entry(&mut run.wallet, |wallet| {
-                    let epoch = wallet.lock_epoch();
-                    wallet.worker_event(UiEvent::Key(Box::new(KeyResult {
-                        epoch,
-                        outcome: KeyOutcome::Bio(outcome),
-                    })));
-                });
-            };
-            answer(
-                &mut run,
-                BioOutcome::Peeked {
-                    offer: if end.is_some() {
-                        BioPeek::Ready
-                    } else {
-                        BioPeek::Off
-                    },
-                    file: end.is_some(),
+            run.bio(BioOutcome::Peeked {
+                offer: if end.is_some() {
+                    BioPeek::Ready
+                } else {
+                    BioPeek::Off
                 },
-            );
+                file: end.is_some(),
+            });
             if let Some(reason) = end {
                 assert!(!run.wallet.secret_open());
                 assert!(matches!(
                     pop(&run.wallet),
                     Some(KeyJob::Bio(BioJob::Unlock { .. }))
                 ));
-                answer(&mut run, BioOutcome::UnlockEnded(reason));
+                run.bio(BioOutcome::UnlockEnded(reason));
             }
             assert!(run.wallet.secret_open(), "{schedule:?}");
             assert!(run.wallet.key_queue.is_empty());
             assert_eq!(run.wallet.mode, AppMode::Locked);
+        }
+    }
+}
+
+#[test]
+fn fingerprint_back_needs_a_live_site_after_cancel_deadline_or_disconnect() {
+    for schedule in SCHEDULES {
+        for end in ["cancel", "deadline", "disconnect"] {
+            let mut run = Run::with_biometrics(schedule, true);
+            run.wallet.mode = AppMode::Locked;
+            run.ask(Side::A, 1);
+            run.ask(Side::B, 2);
+            run.bio(BioOutcome::Peeked {
+                offer: BioPeek::Ready,
+                file: true,
+            });
+            let a = run.key(Side::A, 1);
+            let b = run.key(Side::B, 2);
+            run.closed(vec![a]);
+            assert_eq!(run.queued(), [b]);
+            assert!(run.wallet.browser.as_ref().is_some_and(|ui| ui.dapp_unlock));
+            run.shell.entry(&mut run.wallet, |wallet| match end {
+                "cancel" => wallet.on_dapp_event(DappEvent::Cancel(b)),
+                "deadline" => wallet.tick_approval(T0 + 600_001),
+                _ => wallet.on_dapp_event(DappEvent::Closed(vec![b])),
+            });
+            assert!(run.queued().is_empty(), "{end}");
+            run.bio(BioOutcome::UnlockEnded(BioUnlockEnd::Back));
+            assert!(!run.wallet.secret_open(), "{schedule:?} {end}");
+            assert!(!run.wallet.browser.as_ref().is_some_and(|ui| ui.dapp_unlock));
         }
     }
 }

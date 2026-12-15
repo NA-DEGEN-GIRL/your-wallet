@@ -1804,4 +1804,71 @@ fn short_windows_keep_body_space_or_refuse_to_show_approval_controls() {
         let _ = short.tick();
     }
     assert!(short.host.approval().armed_since().is_none());
+    let jobs = short.key_jobs();
+    assert_eq!(short.map().zones.len(), 1);
+    let _ = short.tap(Hit::Reject);
+    assert!(short.shown().is_none());
+    assert_eq!(short.key_jobs(), jobs);
+}
+
+/// 2026-12-16 (§8.5): on this width `HOLD_NOW` takes one line while `ACK_FIRST`
+/// takes two. Even the shorter step must not briefly expose approval controls.
+#[test]
+fn compact_and_unfold_stay_put_across_every_high_risk_step() {
+    use super::layout::{Input, window};
+    use yw_engine::approval::text;
+    let mut lab = Lab::new();
+    lab.high = true;
+    lab.width = 840;
+    lab.mono = 20;
+    let _ = lab.opened(20_000);
+    let paint = lab.wallet().evm.approval.as_ref().unwrap().paint();
+    let mut fonts = lab.host.approval().open.as_ref().unwrap().fonts.clone();
+    for (height, fits) in [(1000, false), (1100, true)] {
+        let mut input = Input {
+            lang: paint.lang,
+            view: paint.view,
+            ack_checked: true,
+            ai: None,
+            bar: paint.bar(lab.now),
+            status: None,
+            waiting: 0,
+            bands: &[],
+            width: lab.width,
+            height,
+            density: 2625,
+        };
+        input.bar.step = Some(text::HOLD_NOW);
+        // The ticked checkbox and the unfold hint can require their own widths.
+        for (role, chars) in window(&input, &fonts).1.chars {
+            let widths = vec![24; chars.len()];
+            fonts.insert(role, 60, &chars.into_iter().collect::<Vec<_>>(), &widths);
+        }
+        let (mut laid, missing) = window(&input, &fonts);
+        assert!(missing.is_empty(), "{missing:?}");
+        let zones = laid.zones(height);
+        assert_eq!(laid.bar.has_approve(), fits, "{height} {}", laid.bar.height);
+        assert!(zones.iter().any(|z| z.hit == Hit::Reject));
+        if fits {
+            assert_eq!(laid.bar.height, height * 2 / 5);
+        } else {
+            assert_eq!(zones.len(), 1);
+        }
+        for step in [
+            Some(text::ACK_FIRST),
+            Some(text::ARM_WAIT_BACKGROUND),
+            Some(text::ARM_WAIT),
+            Some(text::HOLD_EARLY),
+            Some(text::HOLD_NOW),
+            None,
+        ] {
+            input.bar.step = step;
+            input.bar.held_ms = step.is_none().then_some(1_999);
+            input.waiting = 63;
+            assert!(laid.redraw_bar(&input, &fonts).is_empty());
+            assert_eq!(laid.zones(height), zones);
+            let (again, _) = window(&input, &fonts);
+            assert_eq!(again.zones(height), zones);
+        }
+    }
 }

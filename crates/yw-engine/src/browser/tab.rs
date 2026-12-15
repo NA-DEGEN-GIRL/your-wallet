@@ -29,8 +29,9 @@ pub mod text {
         RELOAD = "새로 고침" / "Reload";
         /// The tab list button: open tabs of the most.
         TABS(2) = "탭 {0}/{1}" / "Tabs {0}/{1}";
-        /// Opens an empty tab.
+        /// Brings the wallet to the front without closing the current tab.
         WALLET = "지갑" / "Wallet";
+        /// Opens an empty tab.
         NEW_TAB = "새 탭" / "New tab";
         /// Closes a tab in the tab list.
         CLOSE_TAB = "닫기" / "Close";
@@ -125,6 +126,18 @@ pub mod text {
 mod tests {
     use super::text;
     use yw_core::lang::{Lang, placeholders};
+
+    #[test]
+    fn empty_tab_documentation_belongs_to_new_tab() {
+        let source = include_str!("tab.rs");
+        let mut lines = source.lines().map(str::trim);
+        assert!(lines.any(|line| line == "/// Opens an empty tab."));
+        assert!(
+            lines
+                .next()
+                .is_some_and(|line| line.starts_with("NEW_TAB ="))
+        );
+    }
 
     /// Every text has a name Java can look up, both languages, and only the placeholders Java
     /// fills (`{0}`, `{1}`), each used.

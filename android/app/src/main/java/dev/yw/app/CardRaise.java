@@ -27,6 +27,11 @@ final class CardRaise {
     private boolean waiting;
     private boolean raised;
 
+    /** During the wait, swallow external keyboard input (including OTP Enter) before any control sees it. */
+    static boolean blocksKey(boolean external, boolean keyboard, boolean back) {
+        return external && keyboard && !back;
+    }
+
     /** The same Rust wait that controls automatic foregrounding. */
     boolean waiting() {
         return waiting;

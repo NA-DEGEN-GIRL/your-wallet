@@ -93,7 +93,6 @@ final class ScreenView {
     private final Context context;
     private final LinearLayout root;
     private final Sink sink;
-    private final float density;
     private long rev = -1;
     /** Each drawn plain edit by slot. */
     private final Map<Long, EditText> edits = new HashMap<>();
@@ -126,7 +125,6 @@ final class ScreenView {
         this.context = context;
         this.root = root;
         this.sink = sink;
-        this.density = context.getResources().getDisplayMetrics().density;
     }
 
     /** The revision drawn (-1: none). */
@@ -140,6 +138,18 @@ final class ScreenView {
      * and the focus (class doc).
      */
     long draw(Object model) {
+        return draw(model, null);
+    }
+
+    // 2026-12-16 (§10): replay only this revision. A field frame or a user edit may have
+    // changed any slot since the model arrived. Keep those texts, history and sent counts.
+    void relayout(Object model) {
+        if (rev >= 0 && Json.number(model, "rev", -1) == rev) {
+            draw(model, new HashMap<>(edits));
+        }
+    }
+
+    private long draw(Object model, Map<Long, EditText> current) {
         long focus = -1;
         for (Map.Entry<Long, EditText> entry : edits.entrySet()) {
             if (entry.getValue().hasFocus()) {
@@ -155,8 +165,10 @@ final class ScreenView {
         rev = Json.number(model, "rev", -1);
         edits.clear();
         shapes.clear();
-        sent.clear();
-        shownTexts.clear();
+        if (current == null) {
+            sent.clear();
+            shownTexts.clear();
+        }
         controls.clear();
         creds.clear();
         holdArea = null;
@@ -187,6 +199,14 @@ final class ScreenView {
                 View view = item(item);
                 if (view != null) {
                     cards.peek().addView(view, spaced());
+                }
+            }
+        }
+        if (current != null) {
+            for (Map.Entry<Long, EditText> entry : current.entrySet()) {
+                EditText target = edits.get(entry.getKey());
+                if (target != null) {
+                    write(target, entry.getValue().getText().toString());
                 }
             }
         }
@@ -319,7 +339,7 @@ final class ScreenView {
     }
 
     private int dp(int value) {
-        return Math.round(value * density);
+        return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
     private LinearLayout column() {
@@ -768,7 +788,7 @@ final class ScreenView {
                     shapes.put(slot, UiWire.editShape(limit, Boolean.TRUE.equals(Json.bool(ctl, "password"))));
                     List<String> shown = new ArrayList<>();
                     shown.add(edit.getText().toString());
-                    shownTexts.put(slot, shown);
+                    shownTexts.putIfAbsent(slot, shown);
                 }
                 view = edit;
                 break;

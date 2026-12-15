@@ -534,6 +534,16 @@ final class Screen {
         }
     }
 
+    /** The same attached model, including credential dots, after the display changed (2026-12-16, §10). */
+    static void relayout(MainActivity activity) {
+        if (shown == activity && model != null) {
+            activity.relayout(model);
+            for (Object dots : DOTS.values()) {
+                activity.applyFrame(dots);
+            }
+        }
+    }
+
     /** The Activity stopped drawing. */
     static void detach(MainActivity activity) {
         if (shown == activity) {

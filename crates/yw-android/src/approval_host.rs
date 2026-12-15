@@ -172,7 +172,6 @@ struct OpenWin {
     blank_due: bool,
     /// `AiPaint` was sent for the layout that follows.
     ai_painted: bool,
-    reserved: (usize, usize),
     /// The last layout, for a bar-only redraw of the same view.
     laid: Option<(u64, layout::Window)>,
     sent: Option<Sent>,
@@ -211,7 +210,6 @@ impl OpenWin {
             waiting: false,
             blank_due: false,
             ai_painted: false,
-            reserved: (0, 0),
             laid: None,
             sent: None,
             armed_since: None,
@@ -225,7 +223,6 @@ impl OpenWin {
         self.asks.clear();
         self.refusals = 0;
         self.refused_logged = false;
-        self.reserved = (0, 0);
         self.laid = None;
         self.dirty = true;
         self.waiting = false;
@@ -927,13 +924,13 @@ impl ApprovalHost {
             width: open.metrics.width,
             height: open.metrics.height,
             density: open.metrics.density,
-            reserved: open.reserved,
         };
         let bar_armed = input.bar.armed;
         let laid = match open.laid.take() {
-            Some((view_rev, mut laid)) if !full && view_rev == paint.view_rev => {
-                let (bar, missing) = layout::bar_only(&input, &open.fonts, laid.top_height);
-                laid.bar = bar;
+            Some((view_rev, mut laid))
+                if !full && view_rev == paint.view_rev && laid.same_bar_layout(&input) =>
+            {
+                let missing = laid.redraw_bar(&input, &open.fonts);
                 (laid, missing)
             }
             _ => layout::window(&input, &open.fonts),
@@ -987,10 +984,6 @@ impl ApprovalHost {
             return Plan::Map(map);
         }
         let (width, height) = (open.metrics.width, open.metrics.height);
-        open.reserved = (
-            open.reserved.0.max(laid.bar.reserved.0),
-            open.reserved.1.max(laid.bar.reserved.1),
-        );
         let mut map = HitMap {
             rev: open.rev,
             view_rev: paint.view_rev,
@@ -1064,7 +1057,7 @@ impl ApprovalHost {
             items,
             bar,
             fonts_known: known,
-            armed: bar_armed && !laid.bar.zones.is_empty(),
+            armed: bar_armed && laid.bar.has_approve(),
         });
         open.dirty = false;
         open.bar_dirty = false;

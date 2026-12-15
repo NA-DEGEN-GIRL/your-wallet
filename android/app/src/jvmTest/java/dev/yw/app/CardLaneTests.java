@@ -507,6 +507,10 @@ final class CardLaneTests {
         check("card_wait".equals(Json.string(on, "t")) && Boolean.TRUE.equals(Json.bool(on, "on")), "on read");
         check(Boolean.FALSE.equals(Json.bool(off, "on")), "off read");
         // From the tab: W11 still started when the frame comes, then it stops.
+        check(CardRaise.blocksKey(true, true, false), "external keyboard Enter and OTP keys");
+        check(!CardRaise.blocksKey(false, true, false), "phone volume and system keys share SOURCE_KEYBOARD");
+        check(!CardRaise.blocksKey(true, false, false), "external non-keyboard device");
+        check(!CardRaise.blocksKey(true, true, true), "Back still works");
         CardRaise raise = new CardRaise();
         check(raise.wait(true, false, false) == CardRaise.NONE, "W11 still started: not yet");
         check(raise.waiting(), "hardware keys ignored before raising the main screen");

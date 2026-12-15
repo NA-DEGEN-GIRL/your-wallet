@@ -323,6 +323,12 @@ pub fn broadcast_answer(
     }
 }
 
+/// Only a page request can keep the shared dApp unlock prompt alive (§4.4).
+pub(super) fn waits_for_unlock(item: &QueuedItem) -> bool {
+    matches!(item, QueuedItem::Site(site)
+        if !crate::walletconnect::is_session_origin(&site.origin))
+}
+
 impl Wallet {
     pub(crate) fn vault_view(&self) -> VaultView {
         let locking = self.browser.as_ref().is_some_and(|browser| browser.locking);
@@ -558,12 +564,10 @@ impl Wallet {
         if !waiting {
             return;
         }
-        let for_unlock = self.evm.queue.waiting_payloads().any(|item| {
-            matches!(item, QueuedItem::Site(site)
-                if !crate::walletconnect::is_session_origin(&site.origin))
-        });
         match self.mode {
-            AppMode::Locked if for_unlock => self.open_unlock_for_dapp(),
+            AppMode::Locked if self.evm.queue.waiting_payloads().any(waits_for_unlock) => {
+                self.open_unlock_for_dapp();
+            }
             AppMode::NoVault
             | AppMode::Corrupt { .. }
             | AppMode::MainMissing
@@ -912,6 +916,15 @@ impl Wallet {
     /// A finished site item: its dApp answer per spec/04 §3.1 (none for `Approved`: the flow
     /// answers with the result) and the send slot release.
     pub(crate) fn site_finished(&mut self, site: &SiteRequest, outcome: QueueOutcome) {
+        // 2026-12-16 (§6.2): cancel, timeout and disconnect all remove the item
+        // before this call. A late fingerprint Back must not open a password window.
+        if let Some(ui) = &mut self.browser
+            && ui.dapp_unlock
+            && !self.evm.queue.waiting_payloads().any(waits_for_unlock)
+        {
+            ui.dapp_unlock = false;
+            self.bio.dapp_peek = false;
+        }
         if let Some(error) = outcome_error(outcome) {
             self.respond(&site.reply, Err(error));
         }

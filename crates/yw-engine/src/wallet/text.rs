@@ -7,6 +7,8 @@
 yw_core::texts! {
     META_DEFERRED = "폰이 잠겨 저장을 미뤘습니다. 앱을 닫기 전에 지갑 잠금을 풀면 다시 저장합니다."
         / "Saving paused because the phone locked. Unlock the wallet before closing the app to retry.";
+    META_DEFERRED_DROPPED = "미룬 저장을 다시 시도했지만 실패해 사본을 버렸습니다. 최근 변경 사항을 확인해 주세요."
+        / "The deferred save failed again and was discarded. Check your recent changes.";
     /// T-CLIP-NOT-CLEARED (spec/04 §4.8): the main-window banner while a secret copy could not
     /// be cleared.
     T_CLIP_NOT_CLEARED = "복사한 복구 단어·개인키를 클립보드에서 지우지 못했습니다(다른 프로그램이 클립보드를 쓰고 있습니다). 아직 클립보드에 남아 있을 수 있으니 다른 텍스트를 복사해 덮어쓰세요."

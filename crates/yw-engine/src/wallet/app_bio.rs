@@ -332,9 +332,11 @@ impl Wallet {
                             && !self.bio.prompting
                             && !self.secret_open()
                             && !self.reset.running
-                            && self.evm.queue.waiting_payloads().any(|item| {
-                                matches!(item, crate::wallet::app_evm::QueuedItem::Site(_))
-                            })
+                            && self
+                                .evm
+                                .queue
+                                .waiting_payloads()
+                                .any(super::app_browser::waits_for_unlock)
                         {
                             if offer == BioPeek::Ready {
                                 self.on_bio_press(CorePress::BioUnlock);

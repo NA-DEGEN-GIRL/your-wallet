@@ -71,9 +71,6 @@ pub struct KeyWorker {
     /// until a load succeeds, so a document the UI queued before is never sealed over it (the
     /// vault itself only refuses a file that failed to open, spec/02 §6.3).
     meta_unreadable: bool,
-    /// 2026-12-16 (§5.2): previously only revocations survived a refused lock flush.
-    /// Never keep the Meta itself across lock (it can include relay keys).
-    deferred_meta: Option<yw_core::vault::DeferredMeta>,
     /// The app language (`KeyJob::SetLanguage`, spec/14 §1): the default labels this worker
     /// writes (`계정 1` / `Account 1` …). Korean until the app says otherwise.
     lang: yw_core::lang::Lang,
@@ -712,7 +709,6 @@ impl KeyWorker {
             platform,
             clock,
             meta_unreadable: false,
-            deferred_meta: None,
             lang: yw_core::lang::Lang::Ko,
             epoch: 0,
             bio_ticket: 0,
@@ -1406,8 +1402,11 @@ impl KeyWorker {
             || storage.any_present(FileKind::Journal)
             || self.platform.kept_keys_block_a_new_key(&self.dir);
         match Vault::load(storage) {
-            Ok(vault) => {
+            Ok(mut vault) => {
                 let status = vault.status();
+                if let Some(previous) = &mut self.vault {
+                    vault.inherit_deferred_meta(previous);
+                }
                 self.vault = Some(vault);
                 // 2026-12-12 (A7-7, spec/15 §5.2): a load that opened ends any device-key record.
                 let _ = self.platform.device_key_check(&self.dir, None);
@@ -1965,8 +1964,13 @@ impl KeyWorker {
                 ),
             ],
         );
-        if bio_unknown && kind == FileKind::Meta {
-            self.meta_bio_unknown();
+        if kind == FileKind::Meta {
+            if let Some(vault) = &mut self.vault {
+                vault.discard_deferred_meta();
+            }
+            if bio_unknown {
+                self.meta_bio_unknown();
+            }
         }
         Ok(moves)
     }
@@ -2007,37 +2011,26 @@ impl KeyWorker {
         let mut outcomes = self.handle_job(job);
         // Before returning an unlocked state to the UI, so even the first LoadMeta's
         // reconciliation cannot overwrite the pending document. Alt sessions never write.
-        if self.deferred_meta.is_some() {
-            for outcome in &mut outcomes {
-                if matches!(
-                    outcome,
-                    KeyOutcome::Status(Ok(VaultStatus::Unlocked {
-                        alt_passphrase: false
-                    } | VaultStatus::BackupPending))
-                ) && let Err(error) = self.retry_deferred_meta()
-                {
-                    self.lock();
-                    *outcome = KeyOutcome::Status(Err(error));
-                }
-            }
+        // 2026-12-16 (§5.3): failure used to replace the successful status and
+        // lock again forever, even before the normal E-VLT-006 recovery choice.
+        if outcomes.iter().any(|outcome| {
+            matches!(
+                outcome,
+                KeyOutcome::Status(Ok(VaultStatus::Unlocked {
+                    alt_passphrase: false
+                } | VaultStatus::BackupPending))
+            )
+        }) && let Some(vault) = &mut self.vault
+            && vault.retry_deferred_meta(&sidecar_readable).is_err()
+        {
+            logging::warn("key", "meta.deferred_dropped", &[]);
+            outcomes.push(KeyOutcome::MetaDeferredDropped);
         }
         if load {
             self.hardware_before_meta(&mut outcomes);
         }
         self.persist_card_nonces();
         outcomes
-    }
-
-    fn retry_deferred_meta(&mut self) -> Result<(), VaultError> {
-        let Some(pending) = self.deferred_meta.as_ref() else {
-            return Ok(());
-        };
-        let vault = self.vault.as_mut().ok_or(VaultError::InvalidState)?;
-        // A newer or damaged document must never be replaced with our snapshot.
-        Self::read_meta(vault, self.lang)?;
-        pending.retry(vault)?;
-        self.deferred_meta = None;
-        Ok(())
     }
 
     /// A meta load of a wallet with enrolled cards answers their slot maps first, as
@@ -2503,14 +2496,10 @@ impl KeyWorker {
                             platform::DEVICE_LOCKED
                         )))
                     ) {
-                        self.deferred_meta =
-                            Some(yw_core::vault::DeferredMeta::seal(vault, &bytes)?);
+                        vault.defer_meta(&bytes)?;
                         return Ok(true);
                     }
-                    result.map(|_| {
-                        self.deferred_meta = None;
-                        false
-                    })
+                    result.map(|_| false)
                 })();
                 match saved {
                     Ok(true) => KeyOutcome::MetaDeferred,
@@ -2584,7 +2573,6 @@ impl KeyWorker {
                 let resets = self.platform.resets_wallet();
                 let bio_gone = !resets || self.bio_before_reset();
                 self.lock();
-                self.vault = None;
                 let result = if bio_gone {
                     self.platform
                         .move_wallet_files(&self.dir, &stamp, include_settings, lang)
@@ -2594,7 +2582,7 @@ impl KeyWorker {
                     ))
                 };
                 if result.is_ok() {
-                    self.deferred_meta = None;
+                    self.vault = None;
                 }
                 KeyOutcome::WalletReset(result)
             }
@@ -3261,11 +3249,13 @@ pub(crate) mod tests {
         assert!(crate::events::accept_result(&results[0], 2));
         assert!(matches!(results[1].outcome, KeyOutcome::LockDone));
         assert_eq!(store.main_of(FileKind::Meta), previous);
+        worker.handle(KeyJob::Load);
+        assert!(worker.vault().unwrap().has_deferred_meta());
         let _ = worker.handle(KeyJob::Unlock {
             password: Zeroizing::new(LOCK_SAVE_PASSWORD.as_bytes().to_vec()),
         });
         assert_ne!(store.main_of(FileKind::Meta), previous);
-        assert!(worker.deferred_meta.is_none());
+        assert!(!worker.vault().unwrap().has_deferred_meta());
         let Some(KeyOutcome::Meta(Ok(loaded))) = worker.handle(KeyJob::LoadMeta).pop() else {
             unreachable!("meta after the unlock");
         };
@@ -3274,12 +3264,7 @@ pub(crate) mod tests {
         assert!(loaded.meta.other_device.is_marked(&key));
     }
 
-    #[test]
-    fn a_deferred_lock_flush_never_replaces_a_different_commit() {
-        use yw_core::error::{StorageError, VaultError};
-        use yw_core::secret::Zeroizing;
-        use yw_core::vault::FileKind;
-        let (mut worker, store, mut meta) = unlocked_worker("conflicting-meta");
+    fn defer(worker: &mut KeyWorker, store: &testing::MemStore, meta: &crate::meta::Meta) {
         store.refuse_next_meta(super::platform::DEVICE_LOCKED);
         assert!(matches!(
             worker
@@ -3289,6 +3274,90 @@ pub(crate) mod tests {
                 .as_slice(),
             [KeyOutcome::MetaDeferred]
         ));
+    }
+
+    #[test]
+    fn deferred_failure_is_reported_once_and_damaged_meta_reaches_the_choice() {
+        use yw_core::secret::Zeroizing;
+        use yw_core::vault::{FileKind, VaultError, VaultStatus};
+        for damaged in [false, true] {
+            let (mut worker, store, mut meta) = unlocked_worker("retry-failure");
+            meta.evm_accounts[0].label = "Pending".into();
+            defer(&mut worker, &store, &meta);
+            worker.lock();
+            worker.handle(KeyJob::Load);
+            if damaged {
+                let mut bytes = store.main_of(FileKind::Meta);
+                *bytes.last_mut().unwrap() ^= 1;
+                store.set_main(FileKind::Meta, bytes);
+            } else {
+                store.refuse_next_meta(super::platform::DEVICE_LOCKED);
+            }
+            let stored = store.main_of(FileKind::Meta);
+            let unlock = || KeyJob::Unlock {
+                password: Zeroizing::new(LOCK_SAVE_PASSWORD.as_bytes().to_vec()),
+            };
+            let (answers, lines) = crate::logging::capture(|| worker.handle(unlock()));
+            assert!(matches!(
+                answers.as_slice(),
+                [
+                    KeyOutcome::Status(Ok(VaultStatus::Unlocked {
+                        alt_passphrase: false
+                    })),
+                    KeyOutcome::MetaDeferredDropped
+                ]
+            ));
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|line| line.contains("meta.deferred_dropped"))
+                    .collect::<Vec<_>>(),
+                ["1970-01-01T00:00:00.000Z WARN key meta.deferred_dropped\n"]
+            );
+            assert!(!worker.vault().unwrap().has_deferred_meta());
+            assert_eq!(store.main_of(FileKind::Meta), stored);
+            let result = worker.handle(KeyJob::LoadMeta);
+            if damaged {
+                assert!(matches!(
+                    result.as_slice(),
+                    [KeyOutcome::Meta(Err(VaultError::SidecarCorrupt(
+                        FileKind::Meta
+                    )))]
+                ));
+            } else {
+                assert!(matches!(result.as_slice(), [KeyOutcome::Meta(Ok(_))]));
+            }
+            worker.lock();
+            assert!(matches!(
+                worker.handle(unlock()).as_slice(),
+                [KeyOutcome::Status(Ok(_))]
+            ));
+        }
+    }
+
+    #[test]
+    fn worker_meta_writes_supersede_a_deferred_save_before_lock() {
+        use yw_core::yubikey::record::HwPublicKey;
+        let (mut worker, store, meta) = unlocked_worker("supersede");
+        defer(&mut worker, &store, &meta);
+        worker.meta_bio_unknown();
+        assert!(!worker.vault().unwrap().has_deferred_meta());
+        defer(&mut worker, &store, &meta);
+        worker
+            .card_nonces
+            .check(&HwPublicKey::Secp256k1([2; 33]), &[7; 32], &[1; 32])
+            .unwrap();
+        worker.persist_card_nonces();
+        assert!(!worker.vault().unwrap().has_deferred_meta());
+    }
+
+    #[test]
+    fn a_deferred_lock_flush_never_replaces_a_different_commit() {
+        use yw_core::secret::Zeroizing;
+        use yw_core::vault::{FileKind, VaultStatus};
+        let (mut worker, store, mut meta) = unlocked_worker("conflicting-meta");
+        let previous = store.main_of(FileKind::Meta);
+        // Simulate a different writer landing its own authenticated next generation.
         meta.evm_accounts[0].label = "Other commit".into();
         worker
             .vault()
@@ -3296,18 +3365,28 @@ pub(crate) mod tests {
             .save_sidecar(FileKind::Meta, &meta.to_json())
             .unwrap();
         let committed = store.main_of(FileKind::Meta);
+        store.set_main(FileKind::Meta, previous);
+        let _ = worker.handle(KeyJob::LoadMeta);
+        meta.evm_accounts[0].label = "Pending".into();
+        defer(&mut worker, &store, &meta);
+        store.set_main(FileKind::Meta, committed.clone());
         worker.lock();
+        worker.handle(KeyJob::Load);
         let answers = worker.handle(KeyJob::Unlock {
             password: Zeroizing::new(LOCK_SAVE_PASSWORD.as_bytes().to_vec()),
         });
         assert!(matches!(
-            answers.as_slice(),
-            [KeyOutcome::Status(Err(VaultError::Storage(
-                StorageError::GenerationConflict
-            )))]
+            answers.first(),
+            Some(KeyOutcome::Status(Ok(VaultStatus::Unlocked {
+                alt_passphrase: false
+            })))
+        ));
+        assert!(matches!(
+            answers.get(1),
+            Some(KeyOutcome::MetaDeferredDropped)
         ));
         assert_eq!(store.main_of(FileKind::Meta), committed);
-        assert!(worker.deferred_meta.is_some());
+        assert!(!worker.vault().unwrap().has_deferred_meta());
     }
 
     /// 2026-12-13 (A7-13, spec/10 §6.6, spec/02 §5.3): the card nonce record a job changed is

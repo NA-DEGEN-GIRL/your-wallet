@@ -229,6 +229,10 @@ final class RelayTests {
      * pixelStride after its little-endian size, the bounds, and the scanner inputs Rust decodes (no pixel in any).
      */
     static void qrFrames() {
+        check(QrFrame.continuousFocus(new int[] {4, 3}, 3, 4) == 3, "video wins regardless of order");
+        check(QrFrame.continuousFocus(new int[] {4, 1}, 3, 4) == 4, "continuous picture fallback");
+        check(QrFrame.continuousFocus(new int[] {1}, 3, 4) == -1, "no continuous mode");
+        check(QrFrame.continuousFocus(null, 3, 4) == -1, "no mode list");
         int[] widths = {1920, 1280, 1280, 640, 4000};
         int[] heights = {1080, 720, 960, 480, 3000};
         check(QrFrame.pick(widths, heights, 1080, 2400, 90) == 1, "portrait cover, prefer HD");

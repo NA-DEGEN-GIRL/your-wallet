@@ -20,6 +20,22 @@ final class QrFrame {
 
     private QrFrame() {}
 
+    /** 2026-12-16 (§12.2): video first, then picture. Leave the template alone if neither is advertised. */
+    static int continuousFocus(int[] modes, int video, int picture) {
+        int fallback = -1;
+        if (modes != null) {
+            for (int mode : modes) {
+                if (mode == video) {
+                    return video;
+                }
+                if (mode == picture) {
+                    fallback = picture;
+                }
+            }
+        }
+        return fallback;
+    }
+
     /**
      * One camera open's life (2026-12-11 A7-3 review), pure so the JVM tests reach it: {@code CameraManager.openCamera}
      * answers later, on the open's own thread, so the scanner may end the open before its device exists. The open is
