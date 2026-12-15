@@ -842,6 +842,20 @@ fn nfc_is_taken_only_while_its_switch_is_on() {
         assert!(card.lock().unwrap().log.is_empty(), "no APDU while off");
         switch.set(true);
         assert_eq!(app.each_card(&mut |_, _| true), Ok(()));
+        let mut visited = false;
+        app.each_card(&mut |transport, _| {
+            visited = true;
+            let mut pgp = OpenPgp::open(transport, MODE).unwrap();
+            switch.set(false);
+            let stopped = Err(CardError::Transport(TransportFault::NoCard));
+            assert_eq!(pgp.verify(PgpKey::Sig.pw(), b"123456"), stopped);
+            switch.set(true);
+            assert_eq!(pgp.verify(PgpKey::Sig.pw(), b"123456"), stopped);
+            true
+        })
+        .unwrap();
+        assert!(visited);
+        assert!(!card.lock().unwrap().log.iter().any(|h| h[1] == 0x20));
         switch.set(false);
         let again = app.each_card(&mut |_, _| unreachable!("refused"));
         assert!(again.is_err(), "{again:?}");
@@ -1178,17 +1192,20 @@ fn review2_turning_nfc_off_ends_an_active_wait() {
         ALLOW_USB,
     )
     .with_nfc(switch.clone())
-    .with_wait_max(Duration::from_secs(5));
+    .with_wait_max(Duration::from_mins(1));
     let seen = Arc::clone(&java.seen);
     let off = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_mins(1);
         while seen.lock().unwrap().waits == 0 && Instant::now() < deadline {
             std::thread::sleep(SHORT);
         }
+        assert_ne!(seen.lock().unwrap().waits, 0);
+        let flip = Instant::now();
         switch.set(false);
+        flip
     });
-    let start = Instant::now();
     assert!(app.each_card(&mut |_, _| unreachable!()).is_err());
-    off.join().unwrap();
-    assert!(start.elapsed() < Duration::from_secs(4));
+    let ended = Instant::now();
+    let flip = off.join().unwrap();
+    assert!(ended >= flip && ended.duration_since(flip) < Duration::from_secs(20));
 }

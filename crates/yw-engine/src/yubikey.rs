@@ -1790,7 +1790,7 @@ fn on_serial_any<T>(
 
 /// Changes a PIN or PUK of card `serial` (spec/10 §9.3: `OpenPGP` CHANGE REFERENCE DATA `81` /
 /// `83`, PIV `80` / `81`). A factory value ([`yw_core::yubikey::FACTORY_SECRETS`]) is never set.
-/// The last try of the admin PIN, the PUK or (2026-12-14 A7-14 review) the PIV PIN needs
+/// The last try of either `OpenPGP` PIN, the PUK or the PIV PIN needs
 /// `last_try` ([`admin_guard`], [`puk_guard`], [`pin_guard`]).
 ///
 /// # Errors
@@ -1817,11 +1817,16 @@ pub fn change_card_pin(
                 if target == PinTarget::OpenPgpAdmin {
                     admin_guard(transport, last_try)?;
                 }
-                yw_core::yubikey::openpgp::OpenPgp::open(transport, MODE)?.change_pin(
-                    target == PinTarget::OpenPgpAdmin,
-                    old,
-                    new,
-                )
+                let mut pgp = yw_core::yubikey::openpgp::OpenPgp::open(transport, MODE)?;
+                // 2026-12-15: W12 on a tap source has no preflight. Read PW1 on
+                // this very card before CHANGE, even on hosts with a preflight.
+                if target == PinTarget::OpenPgpUser
+                    && !last_try
+                    && pgp.app.retries.first() == Some(&1)
+                {
+                    return Err(CardError::UserLastTry);
+                }
+                pgp.change_pin(target == PinTarget::OpenPgpAdmin, old, new)
             }
             PinTarget::PivPin | PinTarget::PivPuk => {
                 if target == PinTarget::PivPuk {

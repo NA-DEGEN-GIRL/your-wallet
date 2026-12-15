@@ -336,8 +336,7 @@ impl CardSource for AndroidCards {
             }
         };
         let mut session = Session {
-            broker: self.broker,
-            stop: &self.stop,
+            source: self,
             link,
             committed: false,
             ended: None,
@@ -368,8 +367,7 @@ enum Link<'s> {
 
 /// One card session (module doc, step 3): the engine's [`CardTransport`].
 struct Session<'s> {
-    broker: &'static IoBroker,
-    stop: &'s CardStop,
+    source: &'s AndroidCards,
     link: Link<'s>,
     /// A reset-needing frame went out: never stopped from here on, and reset at the end.
     committed: bool,
@@ -414,7 +412,11 @@ impl CardTransport for Session<'_> {
             return Err(CardError::TooLarge);
         }
         if !self.committed {
-            if self.stop.stopped() {
+            // 2026-12-15: also recheck after acceptance, up to and including the
+            // first committing frame. A generic USB reader may be contactless too.
+            if self.source.stop.stopped()
+                || (self.link() == CardLink::Nfc && self.source.allow_now() & ALLOW_NFC == 0)
+            {
                 let error = CardError::Transport(TransportFault::NoCard);
                 self.ended = Some(error);
                 logging::info("card", "card.stopped", &[]);
@@ -425,10 +427,10 @@ impl CardTransport for Session<'_> {
         }
         self.frames = self.frames.saturating_add(1);
         // 2026-12-08 A6-1 review: a frame before the commit line is stopped while it runs too.
-        let stop = (!self.committed).then_some(self.stop);
+        let stop = (!self.committed).then_some(&self.source.stop);
         let answer = match &mut self.link {
             Link::Nfc => exchange(
-                self.broker,
+                self.source.broker,
                 Op::CardNfc,
                 command,
                 RESPONSE_MAX,

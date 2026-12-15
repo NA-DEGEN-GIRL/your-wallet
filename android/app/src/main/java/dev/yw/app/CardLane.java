@@ -141,7 +141,15 @@ final class CardLane implements Runnable {
     private Link held;
     private Thread thread;
 
+    private final java.util.function.LongConsumer beforeServe;
+
     CardLane(Ports ports, Sink sink) {
+        this(ports, sink, id -> {});
+    }
+
+    // JVM tests pause here after the running abort is visible and before any transport call.
+    CardLane(Ports ports, Sink sink, java.util.function.LongConsumer beforeServe) {
+        this.beforeServe = beforeServe;
         this.ports = ports;
         this.sink = sink;
     }
@@ -218,6 +226,7 @@ final class CardLane implements Runnable {
             }
             releaseIfAsked();
             if (frame != null) {
+                beforeServe.accept(IoFrame.id(frame));
                 serve(frame, abort);
             }
         }
@@ -350,6 +359,10 @@ final class CardLane implements Runnable {
         }
         byte[] in = Arrays.copyOfRange(frame, IoFrame.HEADER, frame.length);
         try {
+            // 2026-12-15: previously a cancelled USB frame could still start bulk OUT.
+            if (abort.isSet()) {
+                throw new Fault(IoFrame.OTHER);
+            }
             lastAnswer = link.exchange(in, abort);
             return IoFrame.OK;
         } catch (Fault fault) {

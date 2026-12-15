@@ -182,6 +182,8 @@ pub enum CardError {
     /// The `OpenPGP` admin PIN has one try left and the user did not confirm spending it: nothing
     /// was sent (spec/10 §9.1).
     AdminLastTry,
+    /// One PW1 try remains. Changing the user PIN needs a confirmed resubmission.
+    UserLastTry,
     /// More than one `YubiKey` is inserted where the wallet must know which card it writes to
     /// (enrolment, adoption, the credentials probe; spec/10 §7.3).
     MultipleCards,
@@ -296,6 +298,7 @@ impl CardError {
             Self::PinFormat => "pin_format",
             Self::Ed25519ImportRefused => "ed25519_import_refused",
             Self::AdminLastTry => "admin_last_try",
+            Self::UserLastTry => "user_last_try",
             Self::MultipleCards => "multiple_cards",
             Self::DefaultPin => "default_pin",
             Self::NotBlocked => "not_blocked",
@@ -324,6 +327,7 @@ impl CardError {
                 retries: retries @ 2..,
             } => return text::ERR_WRONG_PIN.fill(lang, [&retries.to_string()]),
             Self::AdminLastTry => text::ERR_ADMIN_LAST_TRY,
+            Self::UserLastTry => text::ERR_USER_LAST_TRY,
             Self::MultipleCards => text::ERR_MULTIPLE_CARDS,
             Self::DefaultPin => text::ERR_DEFAULT_PIN,
             Self::NotBlocked => text::ERR_NOT_BLOCKED,

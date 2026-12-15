@@ -2745,6 +2745,39 @@ pub(crate) mod tests {
     use crate::testkit::yubikey_wallet;
 
     #[test]
+    fn step_limits_the_management_exception_to_the_card_job() {
+        use crate::yubikey::{CardSource, CardStop, CardVisit};
+        use std::sync::Arc;
+        struct Observe(CardStop, Arc<std::sync::atomic::AtomicBool>);
+        impl CardSource for Observe {
+            fn each_card(
+                &mut self,
+                _: &mut CardVisit<'_>,
+            ) -> Result<(), yw_core::yubikey::CardError> {
+                assert!(!self.0.stopped());
+                self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        let queue = Arc::new(KeyQueue::default());
+        let stop = CardStop::new(Arc::clone(&queue));
+        let visited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut worker = KeyWorker::new(&testing::temp_name("scope"), testing::deps())
+            .with_card_source(Box::new(Observe(stop.clone(), Arc::clone(&visited))));
+        queue.stop_card();
+        assert!(stop.stopped());
+        let job = KeyJob::YubiKey(super::yubikey::YkJob::Identify);
+        assert!(super::step(
+            &mut worker,
+            &queue,
+            (1, job),
+            &|_| assert!(stop.stopped()),
+            &LockSignal::default()
+        ));
+        assert!(visited.load(std::sync::atomic::Ordering::SeqCst) && stop.stopped());
+    }
+
+    #[test]
     fn lk2_lock_jumps_the_queue_and_cancels_pending_jobs() {
         let dir = testing::temp_name("lk2");
         let queue = KeyQueue::default();
@@ -4988,6 +5021,53 @@ pub(crate) mod tests {
             unreachable!("counters");
         };
         assert_eq!(counters.pw3, Some(3));
+    }
+
+    #[test]
+    fn pw1_change_requires_confirmation_before_the_last_try() {
+        use super::yubikey::{YkJob, YkOutcome};
+        use crate::yubikey::{CardJobError, MockSource, PinTarget};
+        use std::sync::Arc;
+        use yw_core::secret::Zeroizing;
+        use yw_core::yubikey::{CardError, mock::MockCard};
+        let serial = 9_900_103;
+        let mut card = MockCard::new(serial);
+        card.pgp_retries[0] = 1;
+        let cards = Arc::new(Mutex::new(vec![card]));
+        let mut worker = KeyWorker::new(&testing::temp_name("pw1"), testing::deps())
+            .with_card_source(Box::new(MockSource {
+                cards: Arc::clone(&cards),
+            }));
+        let mut change = |last_try| {
+            worker
+                .handle(KeyJob::YubiKey(YkJob::ChangePin {
+                    serial,
+                    target: PinTarget::OpenPgpUser,
+                    old: Zeroizing::new(b"123456".to_vec()),
+                    new: Zeroizing::new(b"87654321".to_vec()),
+                    last_try,
+                }))
+                .pop()
+        };
+        assert!(matches!(
+            change(false),
+            Some(KeyOutcome::YubiKey(YkOutcome::PinChanged(
+                _,
+                _,
+                Err(CardJobError::Card(CardError::UserLastTry))
+            )))
+        ));
+        assert!(
+            !cards.lock().unwrap()[0]
+                .log
+                .iter()
+                .any(|h| matches!(h[1], 0x24 | 0x20))
+        );
+        assert!(matches!(
+            change(true),
+            Some(KeyOutcome::YubiKey(YkOutcome::PinChanged(_, _, Ok(()))))
+        ));
+        assert_eq!(cards.lock().unwrap()[0].pw1, b"87654321");
     }
 
     /// The platform of [`argon2_calls_take_the_platform_leave`]: the in-memory folder, a record of

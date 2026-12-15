@@ -1669,8 +1669,7 @@ fn yubikey_catalogue_is_complete() {
 /// Hangul (spec/14).
 #[test]
 fn english_yubikey_texts_have_no_korean() {
-    use super::TransportFault;
-    use super::connect::ScanNote;
+    use super::{TransportFault, connect::ScanNote};
     use crate::lang::{Lang, has_hangul};
     let errors = [
         CardError::Transport(TransportFault::NoService),
@@ -1703,6 +1702,7 @@ fn english_yubikey_texts_have_no_korean() {
         CardError::PinFormat,
         CardError::Ed25519ImportRefused,
         CardError::AdminLastTry,
+        CardError::UserLastTry,
         CardError::MultipleCards,
         CardError::DefaultPin,
         CardError::NotBlocked,

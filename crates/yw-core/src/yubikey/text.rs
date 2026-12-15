@@ -20,6 +20,8 @@ crate::texts! {
     ERR_WRONG_PIN_LAST = "PIN이 틀렸습니다. 남은 시도 1회 — 한 번 더 틀리면 잠깁니다."
         / "Wrong PIN. 1 try left — one more wrong PIN locks it.";
     ERR_WRONG_PIN(1) = "PIN이 틀렸습니다. 남은 시도 {0}회." / "Wrong PIN. {0} tries left.";
+    ERR_USER_LAST_TRY = "OpenPGP 사용자 PIN 시도가 1회 남았습니다. 한 번 더 틀리면 잠깁니다. 현재 PIN이 확실하면 다시 입력해 제출하세요. 그러면 마지막 시도를 사용합니다."
+        / "One OpenPGP user PIN try remains. A wrong PIN will block it. If you are sure of the current PIN, enter it again and submit to use the last try.";
     ERR_ADMIN_LAST_TRY = "OpenPGP 관리자 PIN 시도가 1회 남았습니다. 한 번 더 틀리면 잠깁니다(잠기면 'YubiKey의 키 지우기'의 OpenPGP 애플릿 초기화 뒤 다시 등록해야 합니다). 정확한 관리자 PIN이 확실하면 다시 입력해 제출하세요 — 그때는 마지막 시도로 카드에 보냅니다."
         / "1 OpenPGP admin PIN try is left. One more wrong PIN locks it (then you must reset the OpenPGP applet with 'Erase keys on the YubiKey' and enrol again). If you are sure of the admin PIN, enter it again and submit — it is then sent to the card as the last try.";
     ERR_MULTIPLE_CARDS = "YubiKey가 둘 이상 연결되어 있습니다. YubiKey를 하나만 연결하세요."

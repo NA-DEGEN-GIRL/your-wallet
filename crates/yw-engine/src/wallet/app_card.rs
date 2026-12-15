@@ -460,6 +460,8 @@ pub struct CardUi {
     /// The card whose next admin-PIN job may spend the PIN's last try: the user saw
     /// `AdminLastTry` and submits again (spec/10 §9.1). Used once.
     pub admin_last_try: Option<u32>,
+    /// W12 warned for this card’s PW1 change, consumed by its next submission.
+    pub(crate) user_last_try: Option<u32>,
     /// The same for the PIV PUK (`PukLastTry`).
     pub puk_last_try: Option<u32>,
     /// The same for the PIV PIN of an enrolment, the management-key protection and an applet
@@ -504,6 +506,7 @@ impl CardUi {
         self.pending_unhide.clear();
         self.manage = None;
         self.admin_last_try = None;
+        self.user_last_try = None;
         self.puk_last_try = None;
         self.piv_last_try = None;
         self.pin_needed = None;

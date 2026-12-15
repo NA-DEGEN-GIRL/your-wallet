@@ -3030,50 +3030,81 @@ fn a_dapp_hears_not_sent_only_once_the_flag_is_committed() {
 #[test]
 fn review2_bitcoin_answers_follow_settings() {
     use yw_engine::events::ChainMessageSigned;
+    use yw_engine::network::{BtcNet, NetworkId};
     use yw_engine::wallet::app_browser::SignWaiter;
-    let mut app = app(true);
-    let (events, frames, conn) = recorded(&mut app);
-    let origin = BrowserOrigin::parse("https://app.example").unwrap();
-    let btc_address = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
-    let core = core(&app);
-    core.upsert_grant(evm_grant());
-    assert!(core.upsert_btc_grant(yw_core::policy::BtcGrant {
-        origin: origin.clone(),
-        network: yw_core::btc::BtcNetwork::Mainnet,
-        addresses: vec![BtcGrantAddress {
-            purpose: BtcPurpose::Payment,
-            address: btc_address.to_owned(),
-            pubkey: BtcPubKey::Compressed([2; 33]),
-            script_type: ScriptType::P2wpkh,
-        }],
-        granted_at_unix_ms: 1,
-    }));
-    let mut n = 0_u8;
-    let mut reply = |app: &App| {
-        n += 1;
-        queued_sol_tx(app, &events, conn, n).reply
-    };
-    let btc = || ChainAnswer::Btc {
-        address: btc_address.to_owned(),
-        origin: origin.clone(),
-        protocol: BtcMessageProtocol::Ecdsa,
-    };
-    let btc_signature = || {
-        ChainSignature::Btc(BtcMessageSignature {
-            signature: "AA==".to_owned(),
-            message_hash: [0; 32],
-        })
-    };
-
-    for enabled in [false, true] {
-        let ticket = app.push_sign_waiter(SignWaiter::Chain(reply(&app), Box::new(btc())));
-        app.settings.bitcoin.enabled = enabled;
-        app.settings.bitcoin.network = if enabled {
-            yw_engine::network::BtcNet::Testnet4
-        } else {
-            yw_engine::network::BtcNet::Mainnet
+    use yw_engine::wallet::app_card::CardJobKind;
+    for disable in [true, false] {
+        let mut app = app(true);
+        std::fs::create_dir_all(&app.paths.data).unwrap();
+        app.settings.bitcoin.enabled = true;
+        app.apikeys.set_rpc(
+            NetworkId::Bitcoin(BtcNet::Testnet4),
+            &yw_platform::http::HttpsUrl::parse("https://btc.example.test/").unwrap(),
+        );
+        app.mode = yw_engine::wallet::AppMode::Unlocked {
+            alt_passphrase: false,
         };
-        core.set_wallet(app.wallet_view());
+        app.browser.as_mut().unwrap().unlocked = true;
+        let (events, frames, conn) = recorded(&mut app);
+        let origin = BrowserOrigin::parse("https://app.example").unwrap();
+        let btc_address = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+        let core = core(&app);
+        core.upsert_grant(evm_grant());
+        assert!(core.upsert_btc_grant(yw_core::policy::BtcGrant {
+            origin: origin.clone(),
+            network: yw_core::btc::BtcNetwork::Mainnet,
+            addresses: vec![BtcGrantAddress {
+                purpose: BtcPurpose::Payment,
+                address: btc_address.to_owned(),
+                pubkey: BtcPubKey::Compressed([2; 33]),
+                script_type: ScriptType::P2wpkh,
+            }],
+            granted_at_unix_ms: 1,
+        }));
+        let mut n = 0_u8;
+        let mut reply = |app: &App| {
+            n += 1;
+            queued_sol_tx(app, &events, conn, n).reply
+        };
+        let btc = || ChainAnswer::Btc {
+            address: btc_address.to_owned(),
+            origin: origin.clone(),
+            protocol: BtcMessageProtocol::Ecdsa,
+        };
+        let btc_signature = || {
+            ChainSignature::Btc(BtcMessageSignature {
+                signature: "AA==".to_owned(),
+                message_hash: [0; 32],
+            })
+        };
+
+        let ticket = app.push_sign_waiter(SignWaiter::Chain(reply(&app), Box::new(btc())));
+        let waiting = app.push_sign_waiter(SignWaiter::Chain(reply(&app), Box::new(btc())));
+        assert!(
+            app.card_begin(
+                approved_card_message(),
+                CardJobKind::ChainMessage,
+                Some(waiting)
+            )
+            .is_ok()
+        );
+        assert!(app.card_waiting_id().is_some());
+        assert!(core.wallet().btc_enabled);
+        if disable {
+            app.btc_disable();
+            assert!(!app.settings.bitcoin.enabled && !core.wallet().btc_enabled);
+        } else {
+            app.btc_choose_network(yw_core::btc::BtcNetwork::Testnet4);
+            assert!(app.card_waiting_id().is_some());
+            app.btc_confirm_yes();
+            assert_eq!(app.settings.bitcoin.network, BtcNet::Testnet4);
+            assert_eq!(
+                core.wallet().btc_network,
+                yw_core::btc::BtcNetwork::Testnet4
+            );
+        }
+        assert!(app.card.step.is_none());
+        assert_eq!(answers(&frames), vec![Err(ProviderError::Unauthorized)]);
         app.browser_chain_message_signed(&ChainMessageSigned {
             ticket,
             result: Ok(btc_signature()),

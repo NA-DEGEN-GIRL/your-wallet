@@ -843,3 +843,31 @@ fn yubikey_app_catalogues_are_complete() {
         }
     }
 }
+
+#[test]
+fn w12_pw1_warning_authorizes_just_the_resubmission() {
+    use yw_engine::yubikey::PinTarget;
+    let serial = 8_900_035;
+    let (mut h, cards) = card_harness("yk-user-last", serial);
+    about_wallet(&mut h);
+    h.app.services_mut().card_tap = true;
+    h.app.card.pin_serial = Some(serial);
+    cards.lock().unwrap()[0].pgp_retries[0] = 1;
+    let submit = |h: &mut Harness| {
+        h.submit(
+            Purpose::YubiKey(YkPurpose::ChangePin(PinTarget::OpenPgpUser)),
+            &[b"123456", b"87654321", b"87654321"],
+        );
+        h.pump();
+    };
+    h.app.on_command(yk::CHANGE_PW1);
+    assert!(h.app.key_queue.is_empty(), "no preflight tap");
+    submit(&mut h);
+    assert_eq!(cards.lock().unwrap()[0].pw1, b"123456");
+    // Reopening cancels the warning. Only resubmitting in the same W12 can spend it.
+    h.app.on_command(yk::CHANGE_PW1);
+    submit(&mut h);
+    assert_eq!(cards.lock().unwrap()[0].pw1, b"123456");
+    submit(&mut h);
+    assert_eq!(cards.lock().unwrap()[0].pw1, b"87654321");
+}

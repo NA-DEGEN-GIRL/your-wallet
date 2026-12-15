@@ -284,14 +284,44 @@ final class CardLaneTests {
         // A cancel for an id no one knows does nothing.
         lane.cancel(99);
         check(answers.none(50), "nothing");
-        // 2026-12-15: race the dequeue, then use the release as a barrier. An unobserved
-        // cancel strands the next request behind an indefinite wait on these mock ports.
-        for (long id = 100; id < 300; id += 2) {
-            lane.submit(id, frame(IoFrame.OP_CARD_WAIT, id, new byte[] {IoFrame.ALLOW_NFC}));
-            lane.cancel(id);
-            lane.submit(id + 1, frame(IoFrame.OP_CARD_RELEASE, id + 1, new byte[] {0}));
-            check(answers.next().id == id + 1, "immediate cancellation leaves the lane available");
+        cancelAfterTake(false);
+        cancelAfterTake(true);
+    }
+
+    private static void cancelAfterTake(boolean usb) {
+        Ports ports = new Ports();
+        Answers answers = new Answers();
+        Card card = new Card(IoFrame.KIND_USB);
+        java.util.concurrent.CountDownLatch taken = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch resume = new java.util.concurrent.CountDownLatch(1);
+        CardLane lane = new CardLane(ports, answers, id -> {
+            if (id == 2) {
+                taken.countDown();
+                try {
+                    resume.await();
+                } catch (InterruptedException interrupted) {
+                    throw new AssertionError(interrupted);
+                }
+            }
+        });
+        if (usb) {
+            ports.cards.add(card);
+            lane.submit(1, frame(IoFrame.OP_CARD_WAIT, 1, new byte[] {IoFrame.ALLOW_USB}));
+            check(answers.next().status == IoFrame.OK, "USB card held");
         }
+        lane.submit(2, usb ? frame(IoFrame.OP_CARD_USB, 2, new byte[4])
+                : frame(IoFrame.OP_CARD_WAIT, 2, new byte[] {IoFrame.ALLOW_USB}));
+        try {
+            check(taken.await(10, TimeUnit.SECONDS), "dequeued before serve");
+            lane.cancel(2);
+        } catch (InterruptedException interrupted) {
+            throw new AssertionError(interrupted);
+        } finally {
+            resume.countDown();
+        }
+        lane.submit(3, frame(IoFrame.OP_CARD_RELEASE, 3, new byte[] {0}));
+        check(answers.next().id == 3, "cancelled after dequeue, no answer or stranded wait");
+        check(!card.seen.contains("frame 4"), "no cancelled USB write");
     }
 
     /** A full queue answers busy. */

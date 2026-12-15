@@ -1326,7 +1326,7 @@ impl Wallet {
                     PinTarget::PivPuk => self.yk_take_puk_last_try(serial),
                     // 2026-12-14 (A7-14 review): the PIV PIN's change sends the current PIN.
                     PinTarget::PivPin => self.yk_take_piv_last_try(serial),
-                    PinTarget::OpenPgpUser => false,
+                    PinTarget::OpenPgpUser => self.card.user_last_try.take() == Some(serial),
                 };
                 self.secret_form(SecretFormOp::Busy(true));
                 self.key(KeyJob::YubiKey(YkJob::ChangePin {
@@ -1464,6 +1464,8 @@ impl Wallet {
         purpose: YkPurpose,
         serial: u32,
     ) {
+        // 2026-12-15: a new W12 cannot reuse an earlier window’s PW1 warning.
+        self.card.user_last_try = None;
         self.open_input_then(
             SecretKind::CardSecret(kind),
             Purpose::YubiKey(purpose),
@@ -2253,6 +2255,14 @@ impl Wallet {
                     target.kind(),
                     &self.pin_context(serial, target.kind()),
                 );
+                if target == PinTarget::OpenPgpUser
+                    && matches!(
+                        error,
+                        CardJobError::Card(yw_core::yubikey::CardError::UserLastTry)
+                    )
+                {
+                    self.card.user_last_try = Some(serial);
+                }
                 self.yk_note_last_try(serial, error);
                 self.secret_form(SecretFormOp::Busy(false));
                 self.secret_form(SecretFormOp::Error(Some(text)));
