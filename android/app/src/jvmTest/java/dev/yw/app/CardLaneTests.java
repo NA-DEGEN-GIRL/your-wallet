@@ -284,6 +284,14 @@ final class CardLaneTests {
         // A cancel for an id no one knows does nothing.
         lane.cancel(99);
         check(answers.none(50), "nothing");
+        // 2026-12-15: race the dequeue, then use the release as a barrier. An unobserved
+        // cancel strands the next request behind an indefinite wait on these mock ports.
+        for (long id = 100; id < 300; id += 2) {
+            lane.submit(id, frame(IoFrame.OP_CARD_WAIT, id, new byte[] {IoFrame.ALLOW_NFC}));
+            lane.cancel(id);
+            lane.submit(id + 1, frame(IoFrame.OP_CARD_RELEASE, id + 1, new byte[] {0}));
+            check(answers.next().id == id + 1, "immediate cancellation leaves the lane available");
+        }
     }
 
     /** A full queue answers busy. */

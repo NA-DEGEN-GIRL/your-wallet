@@ -1758,12 +1758,13 @@ impl KeyWorker {
             Some(core::mem::take(&mut document.card_nonces))
         };
         if let Some(sealed) = sealed {
-            if self.card_nonces_loaded {
-                self.card_nonces.merge(&sealed);
-            } else {
+            // 2026-12-15: a first successful read may follow an alt-session read failure.
+            if self.card_nonces.is_empty() && !self.card_nonces_loaded {
                 self.card_nonces = sealed;
-                self.card_nonces_loaded = true;
+            } else {
+                self.card_nonces.merge(&sealed);
             }
+            self.card_nonces_loaded = true;
         }
         if !alt {
             let mut copy = self.card_nonces.clone();
@@ -2700,7 +2701,15 @@ pub fn step(
         }
         other => {
             worker.epoch = epoch;
-            for outcome in worker.handle(other) {
+            let managing = matches!(other, KeyJob::YubiKey(_));
+            queue
+                .managing_card
+                .store(managing, core::sync::atomic::Ordering::SeqCst);
+            let results = worker.handle(other);
+            queue
+                .managing_card
+                .store(false, core::sync::atomic::Ordering::SeqCst);
+            for outcome in results {
                 sink(KeyResult { epoch, outcome });
             }
             true
@@ -3244,6 +3253,18 @@ pub(crate) mod tests {
                 }
             )))
         ));
+        // The first readable meta can arrive after a block was already recorded locally.
+        let local = HwPublicKey::Secp256k1([0x04; 33]);
+        worker
+            .card_nonces
+            .check(&local, &[7; 32], &[1; 32])
+            .unwrap();
+        assert!(
+            worker
+                .card_nonces
+                .check(&local, &[7; 32], &[2; 32])
+                .is_err()
+        );
         let before = store.main_of(yw_core::vault::FileKind::Meta);
         let Some(KeyOutcome::Meta(Ok(alt))) = worker.handle(KeyJob::LoadMeta).pop() else {
             unreachable!("alt meta");
@@ -3253,6 +3274,7 @@ pub(crate) mod tests {
             "the alt meta shows nothing"
         );
         assert!(worker.card_nonces.blocked(&key), "the main session's block");
+        assert!(worker.card_nonces.blocked(&local), "kept the local block");
         let other = HwPublicKey::Secp256k1([0x03; 33]);
         worker
             .card_nonces

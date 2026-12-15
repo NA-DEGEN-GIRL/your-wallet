@@ -8851,3 +8851,28 @@ fn suspend_sends_load_after_the_key_lock_wait() {
     assert!(matches!(jobs.last(), Some(KeyJob::Load)), "`Load` last");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn review2_one_tap_w12_does_not_poll_counters() {
+    use yw_engine::approval::flow::OpenOutcome;
+    use yw_engine::cmd::Cmd;
+    use yw_engine::secret::{CardSecretKind, SecretKind};
+    use yw_engine::wallet::app_yubikey::YkPurpose;
+    use yw_engine::wallet::secret_session::AfterShown;
+    let dir = temp_dir("one-tap-counters");
+    let mut app = app_at(&dir);
+    app.services_mut().card_tap = true;
+    let serial = app.begin_secret(
+        SecretKind::CardSecret(CardSecretKind::AdminPin),
+        Purpose::YubiKey(YkPurpose::AdminPin),
+        false,
+    );
+    app.then_when_secret_shown(AfterShown::CardCounters { card: 7_700_011 });
+    app.dispatch(Cmd::SecretOpened {
+        serial,
+        outcome: OpenOutcome::Shown {
+            capture_excluded: true,
+        },
+    });
+    assert!(app.key_queue.is_empty());
+}

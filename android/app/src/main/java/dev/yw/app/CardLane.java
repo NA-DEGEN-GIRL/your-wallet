@@ -1,7 +1,7 @@
 package dev.yw.app;
 
 import java.util.Arrays;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.ArrayDeque;
 
 /**
  * The card thread's rules (spec/15 §10, §3.2; 2026-12-08 A6-3), platform-neutral and JVM-tested: one thread serves the
@@ -128,12 +128,9 @@ final class CardLane implements Runnable {
         Link await(int allow, Abort abort) throws Fault;
     }
 
-    /** The queue's wake-up marker (a release a cancel asked for). */
-    private static final byte[] WAKE = new byte[0];
-
     private final Ports ports;
     private final Sink sink;
-    private final LinkedBlockingQueue<byte[]> queue = new LinkedBlockingQueue<>(QUEUE_MAX);
+    private final ArrayDeque<byte[]> queue = new ArrayDeque<>(QUEUE_MAX);
     private final Object lock = new Object();
     /** Under lock: the request running, its abort, the wait whose card is held, a release a cancel asked for. */
     private long runningId = -1;
@@ -152,34 +149,37 @@ final class CardLane implements Runnable {
     /** Takes a valid card frame; this lane owns it from here. */
     void submit(long id, byte[] frame) {
         start();
-        if (!queue.offer(frame)) {
-            Arrays.fill(frame, (byte) 0);
-            sink.complete(id, IoFrame.CARD_BUSY, null);
+        synchronized (lock) {
+            if (queue.size() < QUEUE_MAX) {
+                queue.addLast(frame);
+                lock.notifyAll();
+                return;
+            }
         }
+        Arrays.fill(frame, (byte) 0);
+        sink.complete(id, IoFrame.CARD_BUSY, null);
     }
 
     /** A cancel frame of id (class doc). Never answered. */
     void cancel(long id) {
-        for (byte[] frame : queue.toArray(new byte[0][])) {
-            if (frame.length >= IoFrame.HEADER && IoFrame.id(frame) == id && queue.remove(frame)) {
-                Arrays.fill(frame, (byte) 0);
-            }
-        }
         Runnable hook = null;
-        boolean wake = false;
         synchronized (lock) {
+            queue.removeIf(frame -> {
+                if (IoFrame.id(frame) != id) {
+                    return false;
+                }
+                Arrays.fill(frame, (byte) 0);
+                return true;
+            });
             if (runningId == id && runningAbort != null) {
                 hook = runningAbort.trip();
             } else if (heldBy == id) {
                 releaseFor = id;
-                wake = true;
+                lock.notifyAll();
             }
         }
         if (hook != null) {
             hook.run();
-        }
-        if (wake) {
-            queue.offer(WAKE);
         }
     }
 
@@ -200,14 +200,25 @@ final class CardLane implements Runnable {
     public void run() {
         while (true) {
             byte[] frame;
-            try {
-                frame = queue.take();
-            } catch (InterruptedException interrupted) {
-                continue;
+            Abort abort = new Abort();
+            synchronized (lock) {
+                while (queue.isEmpty() && releaseFor == -1) {
+                    try {
+                        lock.wait();
+                    } catch (InterruptedException interrupted) {
+                        // Recheck both conditions under the lock.
+                    }
+                }
+                // 2026-12-15: a cancel must always see either the queued frame or its abort.
+                frame = queue.pollFirst();
+                if (frame != null) {
+                    runningId = IoFrame.id(frame);
+                    runningAbort = abort;
+                }
             }
             releaseIfAsked();
-            if (frame != WAKE) {
-                serve(frame);
+            if (frame != null) {
+                serve(frame, abort);
             }
         }
     }
@@ -241,14 +252,9 @@ final class CardLane implements Runnable {
         return true;
     }
 
-    private void serve(byte[] frame) {
+    private void serve(byte[] frame, Abort abort) {
         long id = IoFrame.id(frame);
         int op = IoFrame.op(frame);
-        Abort abort = new Abort();
-        synchronized (lock) {
-            runningId = id;
-            runningAbort = abort;
-        }
         int status = IoFrame.OTHER;
         byte[] body = null;
         Link found = null;

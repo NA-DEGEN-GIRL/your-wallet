@@ -78,7 +78,9 @@ final class CardWorker {
                 NfcReader.waiting(true);
             }
             try {
-                while (!abort.isSet()) {
+                // 2026-12-15: bound reader mode even if no cancellation reaches this process.
+                long started = System.nanoTime();
+                while (!abort.isSet() && System.nanoTime() - started < 120_000_000_000L) {
                     if (nfc) {
                         CardLane.Link tag = NfcReader.take();
                         if (tag != null) {

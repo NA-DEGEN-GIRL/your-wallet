@@ -699,6 +699,8 @@ Gradle은 빌드 때 사용자 PC에서 많은 제3자 코드를 실행하는 �
 
 ## 10. YubiKey ([10])
 
+(2026-12-15: NFC를 끄면 NFC 허용 대기를 끝내고 이미 도착한 응답도 현재 허용 범위로 제한한다. 전에는 대기 시작 때만 확인했다. W12를 열 때 횟수 조회용 탭을 요구하지 않는다. 카드 큐에서는 꺼내기와 실행 등록을 한 잠금에서 처리한다. 전에는 그 사이 취소가 사라질 수 있었다. Java의 카드 탐색도 120초로 제한한다.)
+
 - APDU·PIN·슬롯·등록·서명 규칙은 [10] 그대로다(`yw_core::yubikey`는 전송과 무관하다). Android는 플랫폼 지점 둘을 새로 구현한다:
   - `CardTransport`(아래 NFC·USB-C).
   - `yw_core::yubikey::piv::MgmtCipher`(PIV 관리 키 상호 인증의 AES·3DES 한 블록, [10] §4·§5.3): Windows는 yw-app이 CNG로 구현한다. Android는 `yw-android`가 플랫폼 I/O 요청으로 Java `javax.crypto.Cipher`(`AES/ECB/NoPadding`, `DESede/ECB/NoPadding`)에 맡기고 `ioComplete`로 결과 블록을 받는다. 잔여: 관리 키 바이트가 `SecretKeySpec`과 Java 배열로 Java 힙에 들어가며 지울 수 없는 사본이 남을 수 있다(§6.2의 bio 키 잔여와 같은 급; 2026-11-26 §18 72, 전에는 'DEK 잔여'). 관리 키는 지갑 비밀이 아니지만 카드에 쓰는 권한이다.

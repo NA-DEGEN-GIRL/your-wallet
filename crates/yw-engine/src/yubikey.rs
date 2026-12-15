@@ -2745,6 +2745,12 @@ mod tests {
         assert!(!stop.stopped(), "an empty queue");
         queue.push(1, KeyJob::Load);
         assert!(!stop.stopped(), "another job");
+        queue.stop_card();
+        assert!(stop.stopped(), "signing was cancelled");
+        queue
+            .managing_card
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!stop.stopped(), "the management job has no signing ticket");
         queue.push(2, KeyJob::Lock);
         assert!(stop.stopped(), "a lock waits");
         assert!(format!("{stop:?}").contains("stopped: true"));

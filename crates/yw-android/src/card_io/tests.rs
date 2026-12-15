@@ -1164,3 +1164,31 @@ fn one_tap_is_the_one_value_the_shell_reads() {
     assert!(shell.contains("card_tap: crate::card_io::ONE_TAP,"));
     assert!(!shell.contains("card_tap: true"));
 }
+
+#[test]
+fn review2_turning_nfc_off_ends_an_active_wait() {
+    let card = Arc::new(Mutex::new(MockCard::new(7_700_022)));
+    let broker = broker();
+    let java = Java::start(broker, card, Found::Never, false);
+    let switch = yw_engine::yubikey::NfcSwitch::new();
+    switch.set(true);
+    let mut app = AndroidCards::new(
+        broker,
+        CardStop::new(Arc::new(KeyQueue::default())),
+        ALLOW_USB,
+    )
+    .with_nfc(switch.clone())
+    .with_wait_max(Duration::from_secs(5));
+    let seen = Arc::clone(&java.seen);
+    let off = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seen.lock().unwrap().waits == 0 && Instant::now() < deadline {
+            std::thread::sleep(SHORT);
+        }
+        switch.set(false);
+    });
+    let start = Instant::now();
+    assert!(app.each_card(&mut |_, _| unreachable!()).is_err());
+    off.join().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(4));
+}

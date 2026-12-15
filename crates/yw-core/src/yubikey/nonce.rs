@@ -221,7 +221,13 @@ impl NonceRecord {
                 added.push(theirs.clone());
                 continue;
             };
-            if theirs.blocked && !ours.blocked {
+            // 2026-12-15: check across both histories before trimming older entries.
+            let conflict = theirs.seen.iter().any(|pair| {
+                ours.seen
+                    .iter()
+                    .any(|prior| pair.get(..TAG_LEN) == prior.get(..TAG_LEN) && pair != prior)
+            });
+            if (theirs.blocked || conflict) && !ours.blocked {
                 ours.blocked = true;
                 self.changed = true;
             }
@@ -362,6 +368,18 @@ mod tests {
         let mut bytes = [0x02_u8; 33];
         bytes[1] = n;
         HwPublicKey::Secp256k1(bytes)
+    }
+
+    #[test]
+    fn review2_merge_checks_conflicts_between_records() {
+        let mut memory = NonceRecord::default();
+        memory.check(&key(1), &[7; 32], &[1; 32]).unwrap();
+        let mut sealed = NonceRecord::default();
+        sealed.check(&key(1), &[7; 32], &[2; 32]).unwrap();
+        let _ = memory.take_changed();
+        memory.merge(&sealed);
+        assert!(memory.blocked(&key(1)));
+        assert!(memory.take_changed());
     }
 
     #[test]

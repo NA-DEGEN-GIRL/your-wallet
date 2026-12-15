@@ -1057,6 +1057,9 @@ pub struct KeyQueue {
     /// §10, spec/10 §9.2): the step's site went away while a tap source waited for the card
     /// ([`Self::stop_card`]; cleared by [`Self::card_go`]).
     card_stop: core::sync::atomic::AtomicBool,
+    // 2026-12-15: only the single key worker writes this scope. A delayed cancellation
+    // of a signing ticket must not stop an unrelated management operation.
+    pub(crate) managing_card: core::sync::atomic::AtomicBool,
 }
 
 impl KeyQueue {
@@ -1165,7 +1168,10 @@ impl KeyQueue {
     /// Whether [`Self::stop_card`] was asked since the last [`Self::card_go`].
     #[must_use]
     pub fn card_stop_asked(&self) -> bool {
-        self.card_stop.load(core::sync::atomic::Ordering::SeqCst)
+        !self
+            .managing_card
+            .load(core::sync::atomic::Ordering::SeqCst)
+            && self.card_stop.load(core::sync::atomic::Ordering::SeqCst)
     }
 
     /// Number of queued jobs.

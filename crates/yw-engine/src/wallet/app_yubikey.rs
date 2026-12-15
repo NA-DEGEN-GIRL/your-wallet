@@ -1475,6 +1475,10 @@ impl Wallet {
     /// The PIN counters read of a shown W12 (`AfterShown::CardCounters`, 2026-11-20 S4 P7a2;
     /// read-only, spec/10 §9.1): `on_yk_counters` shows them in the open window.
     pub(crate) fn yk_card_counters(&self, card: u32) {
+        // 2026-12-15: a one-tap job needs its own user gesture, including W12.
+        if self.services.card_tap {
+            return;
+        }
         self.key(KeyJob::YubiKey(YkJob::Counters(CounterTarget::Card(card))));
     }
 

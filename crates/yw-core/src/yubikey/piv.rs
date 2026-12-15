@@ -328,9 +328,12 @@ pub fn verify_pin(pin: &[u8]) -> Result<Command, CardError> {
 ///
 /// [`CardError::PinFormat`].
 pub fn change_reference(puk: bool, old: &[u8], new: &[u8]) -> Result<Command, CardError> {
+    // 2026-12-15: keep both padded values in wiping buffers until validation succeeds.
+    let old = padded_pin(old)?;
+    let new = padded_pin(new)?;
     let mut data = Vec::with_capacity(16);
-    data.extend_from_slice(padded_pin(old)?.as_slice());
-    data.extend_from_slice(padded_pin(new)?.as_slice());
+    data.extend_from_slice(old.as_slice());
+    data.extend_from_slice(new.as_slice());
     Ok(Command::no_response(
         0x00,
         INS_CHANGE_REFERENCE,
@@ -1226,6 +1229,10 @@ mod tests {
                 0x00
             ]
         );
+        for puk in [false, true] {
+            assert!(change_reference(puk, b"123456", b"12345").is_err());
+            assert!(change_reference(puk, b"123456", b"654321").is_ok());
+        }
         assert!(padded_pin(b"12345").is_err());
         assert!(padded_pin(b"123456789").is_err());
         let key = MgmtKey::default_for(MgmtAlgorithm::Aes192).unwrap();

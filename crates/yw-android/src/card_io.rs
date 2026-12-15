@@ -189,6 +189,10 @@ impl AndroidCards {
             if let Some(why) = self.stop.reason() {
                 return Err(self.end_wait(id, why));
             }
+            // 2026-12-15: switching off ends a wait that still permits a contactless card.
+            if allow & !self.allow_now() != 0 {
+                return Err(self.end_wait(id, "nfc_off"));
+            }
             if started.elapsed() >= self.wait_max {
                 return Err(self.end_wait(id, "time"));
             }
@@ -223,6 +227,7 @@ impl AndroidCards {
     /// reader was taken under [`ALLOW_USB`] alone, so the app's USB-only source ran PIN VERIFY
     /// and signatures through a contactless reader).
     fn facts_of(&self, answer: &[u8], allow: u8) -> Result<Facts, CardError> {
+        let allow = allow & self.allow_now();
         if answer.first() == Some(&KIND_USB_READER) && allow & ALLOW_NFC == 0 {
             self.release(false, false);
             return Err(CardError::Transport(TransportFault::NoReader));
