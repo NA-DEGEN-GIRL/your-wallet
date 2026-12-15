@@ -150,11 +150,70 @@ fn funded_mode(fixture: &mut Fixture, single_address: bool) -> TestResult<OutPoi
                 max_tip_seen: TIP,
                 now_unix: 1_000,
                 skipped: Vec::new(),
+                spent_frozen: Vec::new(),
             }),
         },
     )?;
     assert!(matches!(done, BtcMetaDone::Refreshed(report) if report.inserted == 1));
     Ok(outpoint)
+}
+
+#[test]
+fn only_a_still_missing_spent_coin_loses_its_user_freeze() -> TestResult {
+    let mut fixture = fixture("spent-freeze")?;
+    let outpoint = funded(&mut fixture)?;
+    let network = BtcNetwork::Testnet4;
+    let account = yw_core::btc::BtcAccountId::PRIMARY;
+    meta_op(
+        &mut fixture,
+        BtcMetaOp::Freeze {
+            network,
+            account,
+            outpoint,
+            frozen: true,
+        },
+    )?;
+    let coin = fixture.state.btc_meta().ok_or("meta")?.verified()[0];
+    let refresh = |fixture: &mut Fixture, present: bool, spent: bool| -> TestResult<BtcMeta> {
+        let listed = ListedUtxo {
+            outpoint,
+            chain: coin.chain,
+            index: coin.index,
+            height: coin.height,
+        };
+        meta_op(
+            fixture,
+            BtcMetaOp::Refreshed {
+                network,
+                account,
+                update: Box::new(BtcRefreshUpdate {
+                    listed: present.then_some(listed).into_iter().collect(),
+                    newly: present.then_some(coin).into_iter().collect(),
+                    history: vec![(BtcChain::Receive, 0, 2)],
+                    max_tip_seen: TIP,
+                    now_unix: 1_001,
+                    skipped: vec![],
+                    spent_frozen: spent.then_some(outpoint).into_iter().collect(),
+                }),
+            },
+        )?;
+        meta_on_disk(&fixture.vault)?.ok_or_else(|| "missing meta".into())
+    };
+    for _ in 0..3 {
+        let absent = refresh(&mut fixture, false, false)?;
+        assert!(absent.verified().is_empty());
+        assert_eq!(absent.frozen().len(), 1);
+    }
+    // Even a stale positive answer cannot free a reappearing or currently verified coin.
+    let back = refresh(&mut fixture, true, true)?;
+    assert_eq!(back.verified(), [coin]);
+    assert_eq!(back.frozen().len(), 1);
+    assert!(back.spendable(TIP, &[]).is_empty());
+    assert_eq!(refresh(&mut fixture, false, true)?.frozen().len(), 1);
+    let spent = refresh(&mut fixture, false, true)?;
+    assert!(spent.frozen().is_empty());
+    assert!(spent.unfrozen().is_empty());
+    Ok(())
 }
 
 fn plan(meta: &BtcMeta, seed: u8) -> TestResult<SendPlan> {
@@ -799,6 +858,7 @@ fn accounts_are_stored_selected_and_imported_keys_need_their_record() -> TestRes
                 max_tip_seen: TIP,
                 now_unix: 1_000,
                 skipped: Vec::new(),
+                spent_frozen: Vec::new(),
             }),
         },
     )?;
@@ -881,6 +941,7 @@ fn accounts_are_stored_selected_and_imported_keys_need_their_record() -> TestRes
                 max_tip_seen: TIP,
                 now_unix: 1_000,
                 skipped: Vec::new(),
+                spent_frozen: Vec::new(),
             }),
         },
     )?;

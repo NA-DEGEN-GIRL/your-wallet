@@ -40,6 +40,9 @@ pub const MAX_TOKENS_PER_NETWORK: usize = 100;
 const MAX_TOKENS_TOTAL: usize = 1_000;
 const MAX_ACTIVITY_PER_NETWORK: usize = 500;
 const MAX_ACTIVITY_TOTAL: usize = 3_000;
+// (2026-12-16: 6ff09173 rejects both extra row fields and new statuses, but keeps unknown
+// top-level keys. Keep the richer status in memory, including the journal overlay, only.)
+const EVM_DROP_REASONS: &str = "evm_drop_reasons";
 /// Largest meta plaintext (spec/02 §5.2).
 const META_MAX_BYTES: usize = 8 * 1_024 * 1_024;
 /// The top-level keys of `yw-meta/3`, in write order.
@@ -1532,6 +1535,10 @@ fn valid_token(value: &Value) -> bool {
     check().is_some()
 }
 
+fn is_drop_reason(word: &str) -> bool {
+    matches!(word, "replaced_elsewhere" | "cancel_lost")
+}
+
 fn valid_activity(value: &Value) -> bool {
     let check = || -> Option<()> {
         let object = value.as_object()?;
@@ -1558,19 +1565,20 @@ fn valid_activity(value: &Value) -> bool {
             && amount.len() <= 78
             && amount.bytes().all(|byte| byte.is_ascii_digit()))
         .then_some(())?;
-        matches!(
-            object.get("status")?.as_str()?,
-            "succeeded"
-                | "failed"
-                | "dropped"
-                | "replaced_elsewhere"
-                | "cancel_lost"
-                | "replaced"
-                | "expired"
-                | "rejected"
-                | "conflicted"
-                | "abandoned"
-        )
+        // Also read the two interim statuses written by 26f47466. The next save migrates them.
+        let status = object.get("status")?.as_str()?;
+        (is_drop_reason(status)
+            || matches!(
+                status,
+                "succeeded"
+                    | "failed"
+                    | "dropped"
+                    | "replaced"
+                    | "expired"
+                    | "rejected"
+                    | "conflicted"
+                    | "abandoned"
+            ))
         .then_some(())?;
         u64_of(object.get("time_unix_ms")?)?;
         Some(())
@@ -1725,6 +1733,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
                 && *key != OTHER_DEVICE_KEY
                 && *key != HC_LAST_NONCE_KEY
                 && *key != HW_CARD_NONCES_KEY
+                && *key != EVM_DROP_REASONS
         })
         .map(|(key, value)| (key.to_owned(), value.clone()))
         .collect();
@@ -1812,7 +1821,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         valid_token,
     )
     .ok_or(MetaError)?;
-    let activity = parse_network_map(
+    let mut activity = parse_network_map(
         get("activity")?,
         MAX_ACTIVITY_PER_NETWORK,
         MAX_ACTIVITY_TOTAL,
@@ -1820,6 +1829,9 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         valid_activity,
     )
     .ok_or(MetaError)?;
+    if let Some(reasons) = object.get(EVM_DROP_REASONS).and_then(Value::as_array) {
+        restore_drop_reasons(&mut activity, reasons);
+    }
     let (sol_raw_accounts, sol_raw_selected) = parse_raw_lists(object).ok_or(MetaError)?;
     let snapshot = match object.get(SECURITY_KEY) {
         None => None,
@@ -2026,6 +2038,7 @@ impl Meta {
         };
         // spec/08 §12.3b: `btc`/`btc_accounts` hold only what earlier builds decode.
         let btc_values = btc_meta_values(self.btc.as_deref(), &self.btc_accounts);
+        let (activity, reasons) = self.activity_json();
         let mut members = vec![
             ("schema", json_str(META_SCHEMA)),
             (
@@ -2058,7 +2071,7 @@ impl Meta {
                 Value::Array(self.connected_sites.clone()),
             ),
             ("tokens", network_map_json(&self.tokens)),
-            ("activity", network_map_json(&self.activity)),
+            ("activity", activity),
             (
                 "prefs",
                 json_object(vec![
@@ -2180,6 +2193,9 @@ impl Meta {
         }
         if let Some(nonces) = self.card_nonces.to_json() {
             members.push((HW_CARD_NONCES_KEY, nonces));
+        }
+        if !reasons.is_empty() {
+            members.push((EVM_DROP_REASONS, Value::Array(reasons)));
         }
         members
     }
@@ -2520,7 +2536,7 @@ pub struct ActivityEntry {
     pub amount: String,
     /// Recipient.
     pub counterparty: String,
-    /// `succeeded` | `failed` | `dropped` | `replaced` | ….
+    /// In memory an EVM `dropped` can carry its more specific reason here.
     pub status: String,
     /// Terminal observation time.
     pub time_unix_ms: u64,
@@ -2772,7 +2788,74 @@ fn network_items<'map>(map: &'map [(String, Vec<Value>)], network: &str) -> &'ma
         .map_or(&[], |(_, items)| items.as_slice())
 }
 
+// An older app may have evicted or replaced rows while retaining the optional key. Only
+// decorate a matching drop. A malformed display hint never makes the wallet unreadable.
+fn restore_drop_reasons(activity: &mut [(String, Vec<Value>)], reasons: &[Value]) {
+    if reasons.len() > MAX_ACTIVITY_TOTAL {
+        return;
+    }
+    let hints: std::collections::BTreeMap<_, _> = reasons
+        .iter()
+        .filter_map(|value| {
+            let [network, tx, time, reason] = value.as_array()? else {
+                return None;
+            };
+            let reason = reason.as_str()?;
+            is_drop_reason(reason)
+                .then_some(((network.as_str()?, tx.as_str()?, u64_of(time)?), reason))
+        })
+        .collect();
+    for (network, items) in activity {
+        if !network.starts_with("eip155:") {
+            continue;
+        }
+        for value in items {
+            if let Some(mut row) = ActivityEntry::from_value(value)
+                && row.status == "dropped"
+                && let Some(reason) =
+                    hints.get(&(network.as_str(), row.tx_id.as_str(), row.time_unix_ms))
+            {
+                row.status = (*reason).to_owned();
+                *value = row.to_value();
+            }
+        }
+    }
+}
+
 impl Meta {
+    /// Derive the optional key from the surviving rows, so trimming or overwriting a row
+    /// cannot leave its reason behind. Keep the eight-member activity schema of spec/02 §5.3.
+    fn activity_json(&self) -> (Value, Vec<Value>) {
+        let mut reasons = Vec::new();
+        let mut networks = Vec::new();
+        for (network, items) in &self.activity {
+            let mut rows = items.clone();
+            for value in &mut rows {
+                if let Some(status) = value
+                    .as_object()
+                    .and_then(|o| o.get("status"))
+                    .and_then(Value::as_str)
+                    && is_drop_reason(status)
+                    && let Some(mut row) = ActivityEntry::from_value(value)
+                {
+                    reasons.push(Value::Array(vec![
+                        json_str(network),
+                        json_str(&row.tx_id),
+                        json_u64(row.time_unix_ms),
+                        json_str(status),
+                    ]));
+                    "dropped".clone_into(&mut row.status);
+                    *value = row.to_value();
+                }
+            }
+            networks.push((network.clone(), Value::Array(rows)));
+        }
+        (
+            json_object_owned(networks).unwrap_or_else(|| json_object(Vec::new())),
+            reasons,
+        )
+    }
+
     /// Activity rows of a network (newest first as stored).
     #[must_use]
     pub fn activity_of(&self, network: &str) -> Vec<ActivityEntry> {
@@ -3048,6 +3131,126 @@ mod tests {
         Account, BOOK_FAVORITES_KEY, BookChain, Contact, EvmAccountPref, HW_CARD_NAMES_KEY, LIMITS,
         Meta, RawAccount, SolBookEntry, SolRawAccount, Tab, parse,
     };
+
+    // Copy of the 6ff09173 reader. In particular, neither another member nor another
+    // status word is accepted. Test the serialized rows, independently of today's parser.
+    fn valid_activity_6ff09173(value: &yw_json::Value) -> bool {
+        use super::{exact_keys, u64_of};
+        let check = || -> Option<()> {
+            let object = value.as_object()?;
+            exact_keys(
+                object,
+                &[
+                    "account",
+                    "tx_id",
+                    "title",
+                    "asset",
+                    "amount",
+                    "counterparty",
+                    "status",
+                    "time_unix_ms",
+                ],
+            )
+            .then_some(())?;
+            for key in ["account", "tx_id", "asset", "counterparty"] {
+                (object.get(key)?.as_str()?.len() <= 128).then_some(())?;
+            }
+            (object.get("title")?.as_str()?.len() <= 256).then_some(())?;
+            let amount = object.get("amount")?.as_str()?;
+            (!amount.is_empty()
+                && amount.len() <= 78
+                && amount.bytes().all(|byte| byte.is_ascii_digit()))
+            .then_some(())?;
+            matches!(
+                object.get("status")?.as_str()?,
+                "succeeded"
+                    | "failed"
+                    | "dropped"
+                    | "replaced"
+                    | "expired"
+                    | "rejected"
+                    | "conflicted"
+                    | "abandoned"
+            )
+            .then_some(())?;
+            u64_of(object.get("time_unix_ms")?)?;
+            Some(())
+        };
+        check().is_some()
+    }
+
+    #[test]
+    fn evm_drop_reasons_survive_an_old_reader_and_follow_only_their_row() {
+        use super::{ActivityEntry, EVM_DROP_REASONS};
+        let mut meta = Meta::default();
+        let mut entry = ActivityEntry {
+            account: format!("0x{}", "11".repeat(20)),
+            tx_id: format!("0x{}", "22".repeat(32)),
+            title: "As approved".to_owned(),
+            asset: "native".to_owned(),
+            amount: "0".to_owned(),
+            counterparty: format!("0x{}", "33".repeat(20)),
+            status: String::new(),
+            time_unix_ms: 15,
+        };
+        let networks = [
+            ("eip155:1", "cancel_lost"),
+            ("eip155:56", "replaced_elsewhere"),
+            ("eip155:999", "dropped"),
+        ];
+        for (network, status) in networks {
+            entry.status = status.to_owned();
+            meta.upsert_activity(network, &entry);
+        }
+        let bytes = meta.to_json();
+        let root = yw_json::parse(&bytes, &LIMITS).unwrap();
+        let object = root.as_object().unwrap();
+        let mut older = Meta {
+            activity: super::parse_network_map(
+                object.get("activity").unwrap(),
+                500,
+                3_000,
+                false,
+                valid_activity_6ff09173,
+            )
+            .unwrap(),
+            ..Meta::default()
+        };
+        let reasons = object.get(EVM_DROP_REASONS).unwrap();
+        assert_eq!(reasons.as_array().unwrap().len(), 2);
+        // The intermediate build wrote the two reasons as statuses with no top-level key.
+        let interim = String::from_utf8(older.to_json())
+            .unwrap()
+            .replacen("\"dropped\"", "\"cancel_lost\"", 1)
+            .replacen("\"dropped\"", "\"replaced_elsewhere\"", 1);
+        assert_eq!(parse(interim.as_bytes()).unwrap().meta.to_json(), bytes);
+
+        older
+            .unknown
+            .push((EVM_DROP_REASONS.to_owned(), reasons.clone()));
+        for (network, _) in networks {
+            assert_eq!(older.activity_of(network), [entry.clone()]);
+        }
+        assert_eq!(older.to_json(), bytes);
+        let restored = parse(&older.to_json()).unwrap().meta;
+        assert_eq!(restored.activity, meta.activity);
+        assert!(restored.unknown.is_empty());
+        assert_eq!(restored.to_json(), bytes);
+
+        // The old app replaces one row and re-archives another drop at a different time.
+        entry.time_unix_ms += 1;
+        older.upsert_activity("eip155:1", &entry);
+        entry.status = "succeeded".to_owned();
+        older.upsert_activity("eip155:56", &entry);
+        let back = parse(&older.to_json()).unwrap().meta;
+        assert_eq!(back.activity_of("eip155:1")[0].status, "dropped");
+        assert_eq!(back.activity_of("eip155:56")[0].status, "succeeded");
+        assert!(
+            !String::from_utf8(back.to_json())
+                .unwrap()
+                .contains(EVM_DROP_REASONS)
+        );
+    }
 
     /// `btc_account_view` (2026-11-15, spec/08 §12.3d): default names `Bitcoin N` stored by the
     /// reconcile in account-card order, names and hidden marks round-trip under the account

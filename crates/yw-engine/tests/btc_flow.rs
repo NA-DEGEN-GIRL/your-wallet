@@ -32,8 +32,8 @@ use yw_engine::btc::broadcast::{
     send_raw_transaction, test_mempool_accept,
 };
 use yw_engine::btc::flow::{
-    DiscoveryJob, EsploraTestOutcome, RawSource, RefreshJob, TrackJob, VerifyFailure, discover,
-    esplora_test, observe_tx, prev_transaction, refresh,
+    DiscoveryJob, EsploraTestOutcome, KnownOutput, RawSource, RefreshJob, TrackJob, VerifyFailure,
+    discover, esplora_test, observe_tx, prev_transaction, refresh,
 };
 use yw_engine::btc::{BtcClient, BtcError, ChainSession, IndexerError, Trigger};
 use yw_engine::errors::ErrorCode;
@@ -329,10 +329,10 @@ fn refresh_verifies_candidates_through_core() -> TestResult {
     let client = BtcClient::new(rig.env(), &rig.endpoint);
     let mut session = new_session();
     let mut job = refresh_job(3, 2);
-    job.known = vec![OutPoint {
+    job.known = vec![KnownOutput::Verified(OutPoint {
         txid: txid_known,
         vout: 0,
-    }];
+    })];
     job.inflight_change = vec![(BtcChain::Change, 0)];
     let result = refresh(&client, &mut session, &job)?;
     assert_eq!(result.chain.tip_height, TIP);
@@ -1022,6 +1022,105 @@ fn confirmation_waits_for_replacement_absent_from_core() -> TestResult {
 }
 
 #[test]
+fn missing_user_freezes_need_chain_absence_and_confirmed_funding() -> TestResult {
+    let point = |byte| OutPoint {
+        txid: Txid::from_bytes([byte; 32]),
+        vout: 0,
+    };
+    let mut job = refresh_job(1, 0);
+    job.known = vec![
+        KnownOutput::Verified(point(1)),
+        KnownOutput::MissingFreeze(point(2)),
+        KnownOutput::MissingFreeze(point(3)),
+        KnownOutput::MissingFreeze(point(4)),
+        KnownOutput::MissingFreeze(point(5)),
+        KnownOutput::MissingFreeze(point(6)),
+    ];
+    let rig = Rig::new(BtcIndexer::Esplora, move |call| {
+        if call.method == "gettxout" {
+            assert!(call.params.ends_with(",false]"));
+            if first_param(call) == point(2).txid.to_display_hex() {
+                // Spent only in the mempool, still unspent on chain.
+                return Reply::Result(r#"{"confirmations":4,"value":0.001,"scriptPubKey":{"hex":"51"},"coinbase":false}"#.into());
+            }
+            Reply::Result("null".into())
+        } else if call.path().ends_with("/status") {
+            if call.path().contains(&point(3).txid.to_display_hex()) {
+                Reply::json(r#"{"confirmed":false}"#)
+            } else {
+                Reply::json(&format!(
+                    r#"{{"confirmed":true,"block_height":{},"block_time":1,"block_hash":"{}"}}"#,
+                    TIP - 3,
+                    "11".repeat(32)
+                ))
+            }
+        } else {
+            healthy(call)
+        }
+    });
+    let client = BtcClient::new(rig.env(), &rig.endpoint);
+    let result = refresh(&client, &mut new_session(), &job)?;
+    assert_eq!(result.spent_frozen, [point(4), point(5)]);
+    assert_eq!(
+        rig.fake
+            .calls()
+            .iter()
+            .filter(|c| c.method == "gettxout")
+            .count(),
+        4
+    );
+
+    // An unsupported method or rate limit cannot erase a freeze or fail the balance.
+    for answer in [Reply::RpcError(-32_601), Reply::status(429)] {
+        let rig = Rig::new(BtcIndexer::Esplora, move |call| {
+            if call.method == "gettxout" {
+                answer.clone()
+            } else {
+                healthy(call)
+            }
+        });
+        let client = BtcClient::new(rig.env(), &rig.endpoint);
+        assert!(
+            refresh(&client, &mut new_session(), &job)?
+                .spent_frozen
+                .is_empty()
+        );
+        assert!(
+            rig.fake
+                .calls()
+                .iter()
+                .filter(|call| call.method == "gettxout")
+                .all(|call| first_param(call) == point(2).txid.to_display_hex())
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn relisted_frozen_coin_is_verified_again_and_never_pruned() -> TestResult {
+    let (raw, id) = prev_tx(&[(ours(BtcChain::Receive, 0)?.script_pubkey(), 50_000)], 8)?;
+    let rig = Rig::new(BtcIndexer::Esplora, move |call| {
+        if call.path().ends_with("/utxo") {
+            Reply::json(&format!("[{}]", utxo_entry(&id, 0, 50_000, Some(TIP - 1))))
+        } else if call.path() == format!("/address/{ADDRESS_0_0}") {
+            Reply::json(&address_json(ADDRESS_0_0, [1, 0, 1], [0; 3]))
+        } else if call.method == "getrawtransaction" {
+            Reply::Result(format!("\"{}\"", yw_core::hex::encode(&raw)))
+        } else {
+            healthy(call)
+        }
+    });
+    let mut job = refresh_job(1, 0);
+    let op = OutPoint { txid: id, vout: 0 };
+    job.known = vec![KnownOutput::MissingFreeze(op)];
+    let client = BtcClient::new(rig.env(), &rig.endpoint);
+    let result = refresh(&client, &mut new_session(), &job)?;
+    assert!(result.spent_frozen.is_empty());
+    assert_eq!(result.verified[0].outpoint, op);
+    Ok(())
+}
+
+#[test]
 fn optional_spend_history_failure_keeps_verified_balance() -> TestResult {
     for status in [429, 500, 404] {
         let (raw, id) = prev_tx(&[(ours(BtcChain::Receive, 0)?.script_pubkey(), 50_000)], 8)?;
@@ -1051,6 +1150,40 @@ fn optional_spend_history_failure_keeps_verified_balance() -> TestResult {
                 .ok_or("history")?
                 .path()
                 .ends_with("/txs")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn blockbook_positive_net_can_include_an_outgoing_payment() -> TestResult {
+    for (balance, count) in [(0, 2), (1000, 1), (1000, 2)] {
+        let spend = Txid::from_bytes([5; 32]);
+        let rig = Rig::new(BtcIndexer::BbRpc, move |call| match call.method.as_str() {
+            "bb_getAddress" if call.params.contains(r#""details":"txs""#) => {
+                Reply::Result(format!(
+                    r#"{{"address":"{ADDRESS_0_0}","transactions":[{{"txid":"{}","confirmations":0,"vin":[{{"addresses":["{ADDRESS_0_0}"],"value":"1000"}}],"vout":[]}}]}}"#,
+                    spend.to_display_hex()
+                ))
+            }
+            "bb_getAddress" => Reply::Result(format!(
+                r#"{{"address":"{ADDRESS_0_0}","balance":"{balance}","unconfirmedBalance":"1500","unconfirmedTxs":{count},"txs":1}}"#
+            )),
+            "bb_getUTXOs" => Reply::Result("[]".into()),
+            _ => healthy(call),
+        });
+        let client = BtcClient::new(rig.env(), &rig.endpoint);
+        let result = refresh(&client, &mut new_session(), &refresh_job(1, 0))?;
+        assert!(result.pending_incoming());
+        assert_eq!(result.pending_spends, [spend]);
+        assert!(!result.spends_unavailable);
+        assert_eq!(
+            rig.fake
+                .calls()
+                .iter()
+                .filter(|call| call.params.contains(r#""details":"txs""#))
+                .count(),
+            1
         );
     }
     Ok(())

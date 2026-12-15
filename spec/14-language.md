@@ -3642,6 +3642,7 @@
 | PENDING_INCOMING_UNREAD | 미확정 입금 있음 (0 확인, 미검증 — 바뀌거나 취소될 수 있습니다). 받은 내역에서 아직 다 찾지 못했습니다. | Unconfirmed incoming funds (0 confirmations, unverified — they may change or be cancelled). The received history has not found all of them yet. |
 | APPROVAL_EXPIRED | 승인 시간이 지났습니다. 다시 검토하세요. | The approval timed out. Review again. |
 | BTC_PREPARING | 수수료를 계산하는 중… | Calculating the fee… |
+| CANCEL_TARGET_CHANGED | 취소할 거래가 바뀌었거나 더 이상 대기 중이 아닙니다. 거래 ID를 다시 확인하세요. | The transaction to cancel changed or is no longer pending. Check the transaction ID again. |
 | SERVER_BASED | (서버 기준) | (server data) |
 | RESET_TIP_TEXT | 이 지갑이 기록한 가장 높은 블록 높이를 지웁니다. 노드(RPC)가 전에 잘못된(너무 높은) 높이를 알려 줘 지금 연결 검사가 계속 실패하는 경우에만 하세요. 노드가 오래된 체인을 보여 주는 경우라면 초기화하지 말고 노드 설정을 확인하세요. 초기화할까요? | This clears the highest block height this wallet recorded. Do it only if the node (RPC) once reported a wrong (too high) height and the connection check now keeps failing. If the node shows an old chain, do not reset; check the node settings instead. Reset? |
 | INDEXER_ONLY | 인덱서만 확인(노드 미확인) | Indexer only (not confirmed by the node) |

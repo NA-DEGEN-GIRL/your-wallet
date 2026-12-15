@@ -197,7 +197,7 @@ receive_next = next[0]; change_next = next[1]; last_used_* = last; 그 다음 §
 | `testmempoolaccept` | `[[hex], maxfeerate]` | 전송 전 검사 | 원소 1개, §11.3 | 16 KiB |
 | `sendrawtransaction` | `[hex, maxfeerate, 0]` | 전송 | txid hex 64자 | 4 KiB |
 | `getmempoolentry` | `[txid]` | 미확정 추적·외부 취소 | 추적은 객체면 멤풀에 있음, `-5`면 없음. §9.1은 `wtxid` 필수, `descendantcount` 선택 | 16 KiB |
-| `gettxout` | `[txid, vout, true]` | UTXO 후보 확인(§4.7-3) | 객체(`value` BTC 10진, `scriptPubKey.hex` 소문자, `confirmations`, `coinbase`)면 미사용, `result: null`이면 사용됨(멤풀 포함)·없음. 이 메서드만 `null` 결과를 답으로 받는다 | 16 KiB |
+| `gettxout` | `[txid, vout, include_mempool]` | UTXO 후보 확인(§4.7-3)은 `true`, 사라진 사용자 동결 확인(§7.6)은 `false` | 객체(`value` BTC 10진, `scriptPubKey.hex` 소문자, `confirmations`, `coinbase`)면 미사용, `result: null`이면 사용됨·없음. `false`일 때 멤풀에서만 쓰인 출력은 미사용이다. 이 메서드만 `null` 결과를 답으로 받는다 | 16 KiB |
 
 - 메서드·params는 Bitcoin Core 표준이며 공급자와 무관하다. QuickNode 공개 문서(2026-10 확인)에는 `getblockchaininfo`·`getrawtransaction`(`txid`, `verbose`, `blockhash`)·`estimatesmartfee`·`getmempoolinfo`·`testmempoolaccept`(`rawtxs`, `maxfeerate`) 페이지가 있고, `getmempoolentry` 문서 페이지는 찾지 못했다. 문서 유무와 관계없이 표의 9개 메서드 모두 사용자 엔드포인트에서 구현 시 확인한다(§4.5 C1·C2). `getblockhash`·`getblockchaininfo`는 2026-10-27 두 네트워크에서 확인했다(§4.5 사전 실측).
 - 호출 비용 단위는 공급자마다 다르다(알케미 호출당 10 CU, QuickNode 메서드별 크레딧은 이 문서에 고정하지 않음, §3.4).
@@ -216,7 +216,7 @@ pub enum BtcIndexerResp {
     TxRaw(Vec<u8>),             // 디코드한 원본 바이트. §5 검증 전에는 쓰지 않는다
     GenesisHash([u8; 32]),      // 표시 순서 hex를 디코드한 바이트(§2 상수와 같은 순서)
     TipHeight(u32),             // esplora만
-    AddressTxs(Vec<AddrTx>),    // [04] §2.6 opt-in 받은 내역만(2026-11-11 esplora, 2026-11-13 모든 인덱서)
+    AddressTxs(Vec<AddrTx>),    // [04] §2.6 opt-in 받은 내역, §9.1 대기 지출 확인(2026-12-16)
 }
 pub struct UtxoCandidate { pub outpoint: OutPoint, pub value_hint: Sats, pub height: Option<u32> }   // None = 미확정
 pub struct AddrSummary { pub tx_count: u64, pub confirmed_unspent: bool, pub unconfirmed_incoming: bool }
@@ -235,7 +235,7 @@ pub fn conf(height: u32, tip_height: u32) -> u32;   // tip_height >= height ? ti
 | `TxRaw` 원본 대체(Core `getrawtransaction` 실패 시만, §4.7-4) | `/tx/{txid}/hex` (`text/plain`) | `bb_getTx [txid]`의 `hex` | `tx/{txid}`의 `hex` | `esplora` 801 KiB, `bb-*` 2 MiB |
 | `GenesisHash` 인덱서 네트워크 고정(§2 3단계) | `/block-height/0` (`text/plain`) | `bb_getBlockHash ["0"]` | `block-index/0` | 4 KiB |
 | `TipHeight` 팁 교차 확인(§2 4단계) | `/blocks/tip/height` (`text/plain`) | 만들지 않음 | 만들지 않음 | 4 KiB |
-| `AddressTxs` 받은 내역([04] §2.6 opt-in) | `/address/{addr}/txs` (`application/json`, 멤풀 최대 50 + 확정 25) | `bb_getAddress [addr, {"details":"txs","page":1,"size":25}]` | `address/{addr}?details=txs&page=1&pageSize=25` | 4 MiB, 거래 ≤ 200 |
+| `AddressTxs` 받은 내역([04] §2.6 opt-in)·대기 지출(§9.1) | `/address/{addr}/txs` (`application/json`, 멤풀 최대 50 + 확정 25) | `bb_getAddress [addr, {"details":"txs","page":1,"size":25}]` | `address/{addr}?details=txs&page=1&pageSize=25` | 4 MiB, 거래 ≤ 200 |
 
 **`esplora` 응답 → 내부 타입.** 근거: Blockstream `esplora/API.md`, mempool.space REST 문서, 2026-10-27 mempool.space mainnet·testnet4 실측(§4.5). 성공은 HTTP 200뿐이다. 정수는 §4.1 Esplora 정수 규칙, txid·해시는 위 hex 규칙을 따른다.
 
@@ -533,7 +533,12 @@ feasible(S, A): k=|S|, V=ΣS
 
 ### 7.6 보내기 최대와 동결
 
-(2026-12-16: 전에는 새로고침으로 `verified`에서 빠진 입력의 사용자 동결도 사라졌다.) 목록에서 빠지면 자동 동결만 지운다. 직접 동결은 해제 또는 §12.2의 확정 지출 처리까지 유지하며 기존 1,024건 한도에 포함한다. §9.1은 이미 원본에 함께 쓰인 입력만 그대로 돌려보내므로 새로 연결되는 입력이 없다. 이 경우에만 자동 동결 및 금액 기준을 적용하지 않고 직접 동결을 계획과 서명 직전에 모두 검사한다. 일반 보내기의 자동 동결 규칙은 그대로다.
+(2026-12-16: 전에는 새로고침으로 `verified`에서 빠진 입력의 사용자 동결도 사라졌다.) 목록에서 빠졌다는 이유만으로 지우는 것은 자동 동결뿐이다. 직접 동결은 사용자 해제, §12.2의 확정 지출 처리 또는 아래의 다른 기기 지출 확인까지 유지하며 기존 1,024건 한도에 포함한다. §9.1은 이미 원본에 함께 쓰인 입력만 그대로 돌려보내므로 새로 연결되는 입력이 없다. 이 경우에만 자동 동결 및 금액 기준을 적용하지 않고 직접 동결을 계획과 서명 직전에 모두 검사한다. 일반 보내기의 자동 동결 규칙은 그대로다.
+
+(2026-12-16: 다른 기기에서 쓴 출력은 §12.2의 로컬 저널에 없어 직접 동결 1,024자리를 계속 차지했다.) 직전 새로고침에서 `verified`에서 빠졌고 이번에도 인덱서 후보에 없는 직접 동결은 다음 조건을 모두 만족하면 새 입금 자동 동결 전에 지운다. 사용자가 해제한 것이 아니므로 `unfrozen`에 넣지 않는다.
+
+- 주소를 건너뛰거나 §9.1의 지출 조회 대상이 있거나 팁이 후퇴했거나 인덱서 지연 경고가 있으면 정리하지 않는다. 잔액 검증을 마친 뒤 회당 최대 4건을 돌아가며 확인한다. §4.4의 속도 제한·재시도·대기를 적용한다. 미지원·오류면 남은 정리만 멈추고 잔액은 돌려준다.
+- Core `gettxout [txid, vout, false]`가 `null`이고 해당 출력이 생긴 거래의 인덱서 `TxStatus`가 높이 1 이상, 현재 팁 이하에서 확정이어야 한다. 멤풀 지출만으로는 지우지 않는다. 키 작업자는 저장 직전에 다시 확인해 `verified`·이번 목록·§4.7-5 보존 대상에 있는 출력은 지우지 않는다. 다시 나타난 동결 출력도 §5의 원본 검증을 다시 거치고 동결을 유지한다.
 
 - **보내기 최대(send-max):** 입력은 `C`를 2번 정렬로 최대 100개 쓰고, 출력은 수신자 1개다. `amount = V - fee_n(k)`이고 수신 종류 dust 미만이면 `DustAmount`. `C`가 100개를 넘으면 "UTXO n개는 포함되지 않음"(§10 B06)을 표시한다.
 - **동결:** UTXO 목록(S10 Bitcoin 탭, 한 번에 300행까지 보이고 나머지는 개수만 적는다)에서 outpoint별로 동결·해제한다(`BtcMeta.frozen`, 사유 1=사용자, 2=자동). 처음 본 남의 UTXO가 `BTC_AUTO_FREEZE_BELOW`(1,000 sats) 미만이면 자동 동결하고 "작은 입금 자동 동결(먼지 공격 방지)"을 표시한다. 사용자가 해제할 수 있고, 해제 기록은 `BtcMeta.unfrozen`에 남겨 다시 동결하지 않는다.
@@ -595,7 +600,8 @@ pub fn parse_user_sat_per_vb(text: &str) -> Result<FeeRate, AmountError>; // ^[0
 
 (2026-12-16: 주인 위임 결정(2026-11-23). 전에는 저널에 있는 자기 거래의 수수료만 올렸다.) 양쪽 앱에서만 쓴다. 사이트와 WalletConnect가 거래를 지정할 수 없다.
 
-- §4.7의 감시 주소에서 Esplora의 멤풀 지출 건수가 양수이거나 Blockbook의 미확정 건수가 양수이고 미확정 순잔액이 0 이하일 때 해당 주소의 §4.3 `AddressTxs` 첫 페이지를 읽는다. (2026-12-16: 전에는 Blockbook의 입금만 있는 주소도 조회했다. 순입금인 주소의 지출은 놓칠 수 있다.) 받은 내역 설정과 독립적이다. 미확정이고 입력이 감시 주소를 가리키는 txid를 중복 없이 최대 100개까지 보관한다. 계정·네트워크가 일치하고 저널에 그 txid가 없을 때만 선택할 수 있다. 주소 목록·입력 주소 누락이나 지원하지 않는 인덱서에서는 발견하지 못할 수 있다. (2026-12-16: 전에는 누를 때 목록의 첫 거래를 새로 골랐다. 마지막으로 그린 취소 버튼과 함께 txid를 기억하고, 누를 때·검토할 때·준비 결과를 받을 때 선택한 txid가 바뀌었으면 중단한다. 내역이 일부라도 실패하면 제안하지 않는다.) 이 목록은 지출 후보가 아니다. 다른 기기의 미확정 잔돈은 계속 §4.7·§7.4에서 제외한다. UTXO 응답의 높이와 충돌해도 미확정 지출로 본 txid의 출력은 갱신과 선택 양쪽에서 뺀다.
+- §4.7의 감시 주소 중 Esplora의 멤풀 지출 건수가 양수인 주소와 Blockbook의 미확정 거래가 있는 주소에서 §4.3 `AddressTxs` 첫 페이지만 읽는다. (2026-12-16: 전에는 Blockbook에서 미확정 순잔액이 양수이면 지출과 더 큰 입금이 겹쳐도 조회하지 않았다.) Blockbook에서 확정 잔액이 0이고 미확정 거래가 단 한 건이며 순입금이면 그 주소에서 쓸 확정 출력도 미확정 부모도 없으므로 생략한다. 받은 내역 설정과 독립적이다.
+- 미확정이고 입력이 감시 주소를 가리키는 txid를 중복 없이 최대 100개까지 보관한다. 계정·네트워크가 일치하고 저널에 그 txid가 없을 때만 선택할 수 있다. 첫 페이지 밖의 거래, 주소 목록·입력 주소 누락이나 지원하지 않는 인덱서에서는 발견하지 못할 수 있다. (2026-12-16: 전에는 누를 때 목록의 첫 거래를 새로 골랐다. 마지막으로 그린 취소 버튼과 함께 txid를 기억하고, 누를 때·검토할 때·준비 결과를 받을 때 선택한 txid가 바뀌었으면 중단한다. 내역이 일부라도 실패하면 제안하지 않는다.) 이 목록은 지출 후보가 아니다. 다른 기기의 미확정 잔돈은 계속 §4.7·§7.4에서 제외한다. UTXO 응답의 높이와 충돌해도 미확정 지출로 본 txid의 출력은 갱신과 선택 양쪽에서 뺀다.
 - 검토 시 체인·팁 확인 뒤 인덱서에 미확정 상태를 다시 묻는다. 원본과 모든 부모를 Core 원본 hex 또는 §4.7의 인덱서 대체 경로로 구한다. 원본 재직렬화와 txid, 각 부모 txid·vout·값·스크립트를 검증한다. 원본 입력·출력 합으로 수수료를 구하고 증인 포함 바이트에서 vsize를 구한다. 입력 경로는 선택 계정의 로컬 공개 파생으로만 찾는다. 타 계정 입력 하나라도 있으면 전부 거부한다. 누락·중복·사용자 동결·음수 수수료·100개 초과도 거부한다. (2026-12-16: 전에는 Core `getmempoolentry` 객체의 존재만 확인해 txid가 보장하지 않는 증인으로 크기와 수수료율을 계산했다.) 원본을 어느 경로로 받았든 부모 검증·계산·표시 전에 증인 포함 재직렬화의 wtxid와 Core의 해당 멤풀 항목 `wtxid`를 바이트 순서를 맞춰 대조한다. 조회 실패·누락·형식 오류·불일치는 모두 중단한다.
 - 모든 입력 그대로, 추가 입력 없이 받기 0번 출력 하나에 합계에서 새 수수료를 뺀 전액을 돌려보낸다. §9 send-max 방식과 BIP125 3·4 및 비율 하한을 모두 적용한다. 예를 들어 1,000 sats/200 vB를 110 vB로 바꾸고 증분이 1 sat/vB면 최소 1,110 sats다. 1,000 sats/100 vB를 200 vB로 바꾸면 최소 2,001 sats다. dust·상한 초과는 중단하며 외부 취소에는 상한 해제가 없다. 실제 서명 크기로도 상한을 확인한다.
 - 하나라도 sequence < 0xfffffffe이면 직접 RBF 표시다. 그렇지 않아도 검토할 수 있으며 전체 RBF 정책을 알 수 없어 거부될 수 있다고 명시한다. (2026-12-16: 전에는 자손 영향을 A01에 표시하지 않았다.) 필수 표시 0x0609에 교체 시 미확정 자손도 멤풀에서 제거되며 이 때문에 노드가 거절할 수 있음을 적는다. 같은 응답에 `descendantcount`가 있으면 양의 u32에서 원본 1건을 빼서 표시하고 없으면 건수 모름으로 표시한다. 자손·클러스터·실제 교체 정책은 §11.3의 노드 사전 검사에 맡긴다.

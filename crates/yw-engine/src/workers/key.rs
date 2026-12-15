@@ -4547,6 +4547,7 @@ pub(crate) mod tests {
                         max_tip_seen: TIP,
                         now_unix: 1_000,
                         skipped: Vec::new(),
+                        spent_frozen: Vec::new(),
                     }),
                 },
             })

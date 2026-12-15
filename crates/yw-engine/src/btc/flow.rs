@@ -282,6 +282,16 @@ pub fn discover(
     })
 }
 
+/// The previous refresh's view of an output. A disappeared user freeze has no cached
+/// verification: if the coin comes back its previous transaction must be verified again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnownOutput {
+    /// In the verified cache.
+    Verified(OutPoint),
+    /// User-frozen and already absent from that cache.
+    MissingFreeze(OutPoint),
+}
+
 /// Refresh input (spec/08 §4.7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefreshJob {
@@ -291,8 +301,8 @@ pub struct RefreshJob {
     pub receive_count: u32,
     /// Watch set change `[0, change_count)` (= `change_next`).
     pub change_count: u32,
-    /// Outpoints already in `BtcMeta.verified` (not fetched again).
-    pub known: Vec<OutPoint>,
+    /// Cached outpoints and missing user freezes (spec/08 §7.6).
+    pub known: Vec<KnownOutput>,
     /// `(chain, index)` of the addresses the change of in-flight journal entries pays
     /// (`BtcRecord::change_paid_to`: `(Change, i)` or the fixed address `(Receive, 0)`); no
     /// "미확정 입금" for them.
@@ -399,6 +409,9 @@ pub struct RefreshResult {
     pub pending_spends: Vec<Txid>,
     /// A partial result can exclude change, but cannot offer cancellation.
     pub spends_unavailable: bool,
+    /// Missing user freezes whose funding transaction is confirmed and whose output is
+    /// absent from the chain UTXO set even with mempool transactions excluded.
+    pub spent_frozen: Vec<OutPoint>,
     /// The full current candidate list (verified entries absent from it may be dropped by the
     /// caller, except outpoints of in-flight journal entries and of `skipped` addresses).
     pub candidates: Vec<Candidate>,
@@ -537,7 +550,7 @@ fn core_check(
     job: &RefreshJob,
     tip_height: u32,
     candidates: Vec<Candidate>,
-) -> Result<Vec<Candidate>, BtcError> {
+) -> Result<(Vec<Candidate>, bool), BtcError> {
     let mut out = Vec::with_capacity(candidates.len());
     let mut supported = true;
     for mut candidate in candidates {
@@ -584,7 +597,37 @@ fn core_check(
             Err(_) => out.push(candidate),
         }
     }
-    Ok(out)
+    Ok((out, supported))
+}
+
+/// (2026-12-16: a coin spent on another device used to occupy a freeze slot forever.)
+/// Check only after two absences. A null chain-only answer can also mean unknown, so
+/// require a confirmed funding transaction at our tip. Any uncertainty keeps the freeze.
+/// These calls run last, with the usual pacing and backoff, and never cost us the balance.
+fn spent_freezes(
+    client: &BtcClient<'_>,
+    job: &RefreshJob,
+    seen: &HashSet<OutPoint>,
+    tip: u32,
+) -> Vec<OutPoint> {
+    let missing = job.known.iter().filter_map(|known| match known {
+        KnownOutput::MissingFreeze(op) if !seen.contains(op) => Some(*op),
+        _ => None,
+    });
+    let mut spent = Vec::new();
+    for op in missing.take(4) {
+        match rpc::query_tx_out(client, &op, false) {
+            Ok(TxOutAnswer::Unspent(_)) => continue,
+            Ok(TxOutAnswer::Missing) => {}
+            Ok(TxOutAnswer::Unsupported) | Err(_) => break,
+        }
+        match tx_status(client, &op.txid) {
+            Ok(TxSeen::Confirmed { height }) if (1..=tip).contains(&height) => spent.push(op),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    spent
 }
 
 /// Refresh (spec/08 §4.7 steps 1–4). One crowded address (its `Utxo` answer is E-BTC-005:
@@ -662,7 +705,7 @@ pub fn refresh(
             }
         }
     }
-    let mut candidates = core_check(client, job, status.tip_height, candidates)?;
+    let (mut candidates, gettxout) = core_check(client, job, status.tip_height, candidates)?;
     let (mut verified, mut failed) = verify_candidates(client, session, job, &candidates)?;
     // 2026-12-16: optional history used to abort the balance on a 429. Run it
     // last so a cooldown can stop all further calls without losing the balance.
@@ -674,10 +717,21 @@ pub fn refresh(
     candidates.retain(|u| !pending_spends.contains(&u.outpoint.txid));
     verified.retain(|u| !pending_spends.contains(&u.outpoint.txid));
     failed.retain(|u| !pending_spends.contains(&u.outpoint.txid));
+    let spent_frozen = if gettxout
+        && skipped.is_empty()
+        && spend_checks.is_empty()
+        && status.lag_warning.is_none()
+        && status.tip_height == status.max_tip_seen
+    {
+        spent_freezes(client, job, &seen, status.tip_height)
+    } else {
+        Vec::new()
+    };
     Ok(RefreshResult {
         chain: status,
         pending_spends,
         spends_unavailable,
+        spent_frozen,
         mempool,
         addresses,
         candidates,
@@ -693,7 +747,14 @@ fn verify_candidates(
     job: &RefreshJob,
     candidates: &[Candidate],
 ) -> Result<(Vec<VerifiedUtxo>, Vec<FailedUtxo>), BtcError> {
-    let known: HashSet<OutPoint> = job.known.iter().copied().collect();
+    let known: HashSet<OutPoint> = job
+        .known
+        .iter()
+        .filter_map(|known| match known {
+            KnownOutput::Verified(op) => Some(*op),
+            KnownOutput::MissingFreeze(_) => None,
+        })
+        .collect();
     let mut raws: HashMap<Txid, Option<(Vec<u8>, RawSource)>> = HashMap::new();
     let mut verified = Vec::new();
     let mut failed = Vec::new();

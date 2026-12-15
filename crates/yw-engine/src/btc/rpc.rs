@@ -416,10 +416,20 @@ pub fn tx_out_of(value: &Value) -> Result<TxOutAnswer, RpcFailure> {
 ///
 /// [`RpcFailure`].
 pub fn get_tx_out(client: &BtcClient<'_>, outpoint: &OutPoint) -> Result<TxOutAnswer, RpcFailure> {
+    query_tx_out(client, outpoint, true)
+}
+
+/// (2026-12-16: a mempool spend also hides a frozen coin from the normal candidate check.
+/// Only a chain-only lookup can distinguish that case when pruning a missing freeze.)
+pub(super) fn query_tx_out(
+    client: &BtcClient<'_>,
+    outpoint: &OutPoint,
+    include_mempool: bool,
+) -> Result<TxOutAnswer, RpcFailure> {
     let params = Value::Array(vec![
         json_str(&outpoint.txid.to_display_hex()),
         Value::Number(Number::from_u64(u64::from(outpoint.vout))),
-        Value::Bool(true),
+        Value::Bool(include_mempool),
     ]);
     match client.core_call_nullable("gettxout", &params, CAP_GETTXOUT, Some(outpoint.txid)) {
         Ok(value) => tx_out_of(&value),

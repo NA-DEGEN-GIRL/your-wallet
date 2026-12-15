@@ -117,8 +117,7 @@ pub struct AddrSummary {
     pub confirmed_unspent: bool,
     /// Unconfirmed incoming funds ("미확정 입금", unverified).
     pub unconfirmed_incoming: bool,
-    /// Esplora reports a spend, or Blockbook has non-positive net pending activity.
-    /// 2026-12-16: previously even an incoming-only deposit triggered a history read.
+    /// Esplora reports a spend, or Blockbook's pending activity could include one.
     pub check_spends: bool,
 }
 
@@ -820,7 +819,10 @@ fn bb_address(value: &Value, requested: &BtcAddress) -> Result<AddrSummary, Inde
         tx_count: txs + unconfirmed_txs,
         confirmed_unspent: balance != 0,
         unconfirmed_incoming: !negative && unconfirmed > 0,
-        check_spends: unconfirmed_txs > 0 && (negative || unconfirmed == 0),
+        // (2026-12-16: a positive net can hide an outgoing payment. A single net deposit
+        // with no confirmed funds has neither a confirmed input nor a pending parent here.)
+        check_spends: unconfirmed_txs > 0
+            && (negative || unconfirmed == 0 || balance != 0 || unconfirmed_txs > 1),
     })
 }
 

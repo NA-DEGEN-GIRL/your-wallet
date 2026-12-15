@@ -5403,10 +5403,7 @@ impl Wallet {
         facts: &dyn crate::screen::facts::ScreenFacts,
     ) -> Vec<crate::screen::model::Item> {
         let items = crate::screen::build::Screen::new(self, facts).worded_model();
-        *self.form_sync.built.borrow_mut() = Some(
-            crate::form::FormPlan::of(&items)
-                .bind_outside(|| self.btc.outside_target(&self.btc_ctx())),
-        );
+        *self.form_sync.built.borrow_mut() = Some(crate::form::FormPlan::of(&items));
         items
     }
 }

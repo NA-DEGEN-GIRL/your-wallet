@@ -1000,7 +1000,8 @@ pub enum ActivityStatus {
 }
 
 impl ActivityStatus {
-    /// The meta string.
+    /// The in-memory activity word. The two drop reasons go in a separate meta key
+    /// (2026-12-16: older builds reject them as statuses, spec/02 §5.3).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

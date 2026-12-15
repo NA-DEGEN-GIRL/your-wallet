@@ -712,8 +712,9 @@ impl BtcMeta {
             report.inserted = report.inserted.saturating_add(1);
         }
         let verified = &self.verified;
-        // 2026-12-16: before, a pending spend could erase a user's explicit
-        // freeze just before external review. Confirmed local spends use forget_spent.
+        // (2026-12-16: a pending spend could erase a user's explicit freeze just before
+        // external review. The worker uses forget_spent for confirmed spends, including
+        // missing frozen outputs checked against the chain-only UTXO set, spec/08 §7.6.)
         self.frozen.retain(|(outpoint, reason)| {
             *reason == FreezeReason::User
                 || verified.iter().any(|entry| entry.outpoint == *outpoint)

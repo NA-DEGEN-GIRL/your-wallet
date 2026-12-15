@@ -42,7 +42,7 @@ use crate::apikeys::ApiKeys;
 use crate::approval::QueueOutcome;
 use crate::btc::broadcast::{EsploraPostOutcome, ManualBroadcastGate};
 use crate::btc::chain::{BtcBlock, ChainInput, CoreCheckFailure};
-use crate::btc::flow::{DiscoveryJob, RefreshJob, TrackItem};
+use crate::btc::flow::{DiscoveryJob, KnownOutput, RefreshJob, TrackItem};
 use crate::btc::work::{
     BtcRpcEvent, BtcRpcJob, BtcTarget, FeeInput, FeeQuote, PrepareError, PrepareJob, PrepareKind,
     SignedTxRef,
@@ -1092,6 +1092,8 @@ pub struct BtcUi {
     pub pending_spends: Vec<Txid>,
     /// The last refresh could not complete spend discovery.
     pub spends_unavailable: bool,
+    /// Rotate the bounded checks so an unresolved freeze cannot hide later ones.
+    freeze_cursor: usize,
     /// "검증 실패 UTXO n개".
     pub verify_failures: u32,
     /// Outputs whose indexer value differed from the verified one ("서버 응답 불일치").
@@ -1174,6 +1176,7 @@ impl Default for BtcUi {
             pending_incoming_at: Vec::new(),
             pending_spends: Vec::new(),
             spends_unavailable: false,
+            freeze_cursor: 0,
             verify_failures: 0,
             hint_mismatch: Vec::new(),
             indexer_only: Vec::new(),
@@ -2422,9 +2425,15 @@ impl BtcUi {
         ctx: &BtcCtx<'_>,
         shown: Option<Txid>,
     ) -> Vec<BtcAction> {
-        let Some(id) = shown.filter(|id| self.outside_target(ctx) == Some(*id)) else {
-            return Vec::new();
-        };
+        // Ignore a command for a button that was never drawn (e.g. on a locked screen).
+        let Some(id) = shown else { return Vec::new() };
+        if self.outside_target(ctx) != Some(id) {
+            // (2026-12-16: a stale click used to do nothing without telling the user why.)
+            return vec![BtcAction::Banner(
+                None,
+                text::CANCEL_TARGET_CHANGED.get(ctx.lang).to_owned(),
+            )];
+        }
         self.bump = BtcBumpForm {
             external: true,
             target: Some(id),
@@ -2464,7 +2473,7 @@ impl BtcUi {
                 .target
                 .filter(|id| self.outside_target(ctx) == Some(*id))
             else {
-                self.bump.info = Some(texts::NOT_BUMPABLE.get(ctx.lang).to_owned());
+                self.bump.info = Some(text::CANCEL_TARGET_CHANGED.get(ctx.lang).to_owned());
                 return Vec::new();
             };
             PrepareKind::CancelExternal(id)
@@ -3169,11 +3178,31 @@ impl BtcUi {
         }
         target.meta_net = meta.network();
         let records = of_account(ctx.all_records(), meta.network(), meta.id());
+        // (2026-12-16: send missing user freezes separately. Treating them as cached
+        // outputs would skip verification if the indexer listed them again.)
+        let verified: std::collections::HashSet<_> =
+            meta.verified().iter().map(|u| u.outpoint).collect();
+        let mut known: Vec<_> = meta
+            .frozen()
+            .iter()
+            .filter(|(op, reason)| *reason == FreezeReason::User && !verified.contains(op))
+            .map(|(op, _)| KnownOutput::MissingFreeze(*op))
+            .collect();
+        if !known.is_empty() {
+            let start = self.freeze_cursor % known.len();
+            known.rotate_left(start);
+            self.freeze_cursor = start.saturating_add(1);
+        }
+        known.extend(
+            meta.verified()
+                .iter()
+                .map(|u| KnownOutput::Verified(u.outpoint)),
+        );
         let work = RefreshJob {
             account: *meta.account(),
             receive_count: meta.receive_next(),
             change_count: meta.change_next(),
-            known: meta.verified().iter().map(|utxo| utxo.outpoint).collect(),
+            known,
             // The address each in-flight change output pays: `(Change, i)`, or the fixed address
             // `(Receive, 0)` of a one-key account or of fixed-address mode (our own change is
             // not an unverified deposit, spec/08 §4.7-2).
@@ -3557,6 +3586,7 @@ impl BtcUi {
                                     max_tip_seen: refreshed.chain.max_tip_seen,
                                     now_unix: ctx.now_unix_ms / 1_000,
                                     skipped: refreshed.skipped.clone(),
+                                    spent_frozen: refreshed.spent_frozen,
                                 }),
                             },
                         })]
@@ -3596,7 +3626,8 @@ impl BtcUi {
                                 || self.bump.target.is_none()
                                 || self.outside_target(ctx) != self.bump.target)
                         {
-                            self.bump.info = Some(texts::NOT_BUMPABLE.get(ctx.lang).to_owned());
+                            self.bump.info =
+                                Some(text::CANCEL_TARGET_CHANGED.get(ctx.lang).to_owned());
                             return Vec::new();
                         }
                         self.note_chain(prepared.chain.tip_height, prepared.chain.lag_warning);

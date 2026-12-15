@@ -933,6 +933,8 @@
 
 (2026-12-16: 전에는 BIP125 벡터가 일반 교체 판정 함수만 호출했다.) `bip125_absolute_and_strict_rate_vectors`는 외부 원본과 부모를 검증하고 실제 취소 계획을 만든다. 원본 1,000 sats, 교체 110 vB, 증분 1 sat/vB에서 원본 200 vB이면 절대 하한 1,110 sats, 80 vB이면 같은 비율인 1,375 sats를 넘어 1,376 sats가 된다. 별도 모의 시험은 증인 누락·불일치, 자손 수, 동결, 지출 조회 실패·입금 전용 주소, 표시한 txid 변경, 전송된 EVM 취소의 수수료·상한·재승인, 계정별 E06과 보관 제목·상태를 검사한다.
 
+(2026-12-16: 전에는 이전 빌드의 활동 행 검증과 Android의 txid 줄 변경을 시험하지 않았다.) `evm_drop_reasons_survive_an_old_reader_and_follow_only_their_row`는 `6ff09173`의 행 검증과 모르는 키를 보존하는 저장을 거쳐 두 사유와 제목을 확인한다. `btc_commands`와 `wire`는 txid가 바뀐 누르기에서 폼·승인 창 없이 안내가 뜨고 다시 그린 뒤 새 대상을 열 수 있는지 확인한다. `btc_flow`와 `btc_journal_worker`는 Blockbook 순입금 속 지출, 직접 동결한 출력의 멤풀 지출·재등장·확정 지출과 조회 실패를 모의 응답과 임시 meta로 검사한다.
+
 ### 3.1 파일 규칙
 
 | 파일(`crates/yw-core/tests/vectors/`) | 내용 | 출처 |

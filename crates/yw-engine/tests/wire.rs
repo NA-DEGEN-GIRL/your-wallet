@@ -5,6 +5,7 @@
 //! yw-app, no window, no file, no network.
 #![expect(clippy::panic, reason = "a test fails by panicking")]
 
+mod btc_support;
 mod wire_support;
 
 use wire_support::{Facts, first_run_wallet, take_all};
@@ -876,6 +877,71 @@ fn a_check_box_press_turns_the_drawn_state_over() {
     let slot = slot_of(&wallet, verified);
     assert_eq!(wallet.on_input(press(2, slot), &Facts), InputOutcome::Done);
     assert!(!wallet.book.form.verified, "drawn on, pressed: off");
+}
+
+#[test]
+fn bitcoin_cancel_checks_the_txid_line_even_when_the_button_row_is_unchanged() {
+    use yw_core::btc::{BtcMeta, BtcNetwork, Discovery, Txid};
+    use yw_engine::cmd::BtcPress;
+    use yw_engine::events::JournalView;
+    use yw_engine::meta::{Meta, Tab};
+    use yw_engine::network::{BtcNet, NetworkId};
+    use yw_platform::http::HttpsUrl;
+
+    let mut wallet = first_run_wallet();
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.screen = Screen::Main;
+    wallet.settings.bitcoin.enabled = true;
+    wallet.settings.bitcoin.network = BtcNet::Testnet4;
+    wallet.apikeys.set_rpc(
+        NetworkId::Bitcoin(BtcNet::Testnet4),
+        &HttpsUrl::parse("https://btc.example.test/").unwrap(),
+    );
+    let mut btc = BtcMeta::new(BtcNetwork::Testnet4, btc_support::xpub());
+    let mut discovery = Discovery::full();
+    while !discovery.is_done() {
+        discovery.observe(0);
+    }
+    discovery.apply(&mut btc).unwrap();
+    let mut meta = Meta {
+        btc: Some(Box::new(btc)),
+        ..Meta::default()
+    };
+    meta.prefs.tab = Tab::Btc;
+    wallet.meta = Some(meta);
+    wallet.evm.journal = Some(JournalView {
+        btc_room: true,
+        ..JournalView::default()
+    });
+    let first = Txid::from_bytes([1; 32]);
+    let second = Txid::from_bytes([2; 32]);
+    wallet.btc.pending_spends = vec![first, second];
+    let cancel = Act::Press(Press::Btc(BtcPress::CancelExternal));
+    let _ = wallet.draw(&Facts);
+    rendered(&mut wallet, 1, None);
+    let slot = slot_of(&wallet, cancel);
+    wallet.btc.pending_spends.reverse();
+    assert_eq!(
+        wallet.on_input(press(1, slot), &Facts),
+        InputOutcome::Changed
+    );
+    assert_eq!(wallet.screen, Screen::Main);
+    assert_eq!(wallet.btc.bump.target, None);
+    assert_eq!(
+        wallet.banners.last().unwrap().text,
+        yw_engine::wallet::app_btc::text::CANCEL_TARGET_CHANGED.get(wallet.settings.language)
+    );
+    let effects = take_all(&mut wallet);
+    assert!(effects.contains(&Effect::Render));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Approval(_))));
+    let _ = wallet.draw(&Facts);
+    rendered(&mut wallet, 2, None);
+    let slot = slot_of(&wallet, cancel);
+    assert_eq!(wallet.on_input(press(2, slot), &Facts), InputOutcome::Done);
+    assert_eq!(wallet.btc.bump.target, Some(second));
+    assert_eq!(wallet.screen, Screen::BtcBump);
 }
 
 fn book_form_wallet() -> Wallet {

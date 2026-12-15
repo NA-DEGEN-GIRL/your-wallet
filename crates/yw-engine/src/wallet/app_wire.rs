@@ -344,7 +344,21 @@ impl Wallet {
         // shell's next `Rendered` answers), in the shell's words as it was drawn (2026-11-28 A3-5b
         // review: before, without the Android words, so a swapped item never matched).
         let mut now = crate::screen::build::Screen::new(self, facts).worded_model();
-        if !wire::item_unchanged(drawn, &info, &mut now) {
+        // (2026-12-16: the button row alone stays identical when the pending txid changes.)
+        let cancel = press == Press::Btc(crate::cmd::BtcPress::CancelExternal);
+        let changed = cancel && {
+            let line = crate::form::FormPlan::outside_line;
+            line(drawn.items(), info.item).is_none_or(|id| line(&now, info.item) != Some(id))
+        };
+        if changed || !wire::item_unchanged(drawn, &info, &mut now) {
+            if cancel {
+                self.notice(
+                    super::app_btc::text::CANCEL_TARGET_CHANGED
+                        .get(self.settings.language)
+                        .to_owned(),
+                    crate::screen::Tone::Warn,
+                );
+            }
             self.refresh();
             return InputOutcome::Changed;
         }

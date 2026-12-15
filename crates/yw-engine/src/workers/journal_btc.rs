@@ -57,6 +57,8 @@ pub struct BtcRefreshUpdate {
     /// `(chain, index)` of paid addresses whose UTXO list was too large this round: their
     /// `verified` entries are kept as last seen (not listed is not "spent" here).
     pub skipped: Vec<(BtcChain, u32)>,
+    /// Earlier missing user freezes absent from the chain UTXO set (spec/08 §7.6).
+    pub spent_frozen: Vec<OutPoint>,
 }
 
 /// A `BtcMeta` change made and persisted by the key worker. Every op names the network it was
@@ -1143,6 +1145,22 @@ impl JournalState {
                 })
                 .map(|entry| entry.outpoint),
         );
+        // (2026-12-16: reclaim slots before auto-freezing new deposits. A delayed result
+        // must never remove a live, re-listed or journal-reserved coin's user freeze.)
+        if update.skipped.is_empty() {
+            let gone: Vec<_> = update
+                .spent_frozen
+                .iter()
+                .copied()
+                .filter(|op| {
+                    meta.frozen_reason(op) == Some(yw_core::btc::meta::FreezeReason::User)
+                        && !keep.contains(op)
+                        && !meta.verified().iter().any(|u| u.outpoint == *op)
+                        && !update.listed.iter().any(|u| u.outpoint == *op)
+                })
+                .collect();
+            meta.forget_spent(&gone);
+        }
         meta.apply_refresh(
             &update.listed,
             &update.newly,

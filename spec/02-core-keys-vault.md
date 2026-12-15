@@ -540,6 +540,7 @@ journal_key = HKDF-SHA256(salt = 없음,                   ikm = DEK, info = "yo
 | `android_other_device` (선택, 2026-12-12 A7-7) | `string[]` | Android의 계정 설정 `다른 기기에서도 씀`([15](15-android.md) §1.2, §18 127): 켠 계정의 식별자, 켠 순서. 식별자는 체인 접두사(`evm:`·`sol:`·`btc:`·`zec:`)와 그 체인이 meta에서 계정을 부르는 말이다 — `evm:` 소문자 주소(같은 키의 HyperCore 보내기도 이것), `sol:` base58 주소, `btc:<망>:` 계정 식별자의 JSON(`btc_account_view`의 `account`와 같은 값; Bitcoin 계정은 주소가 여럿이다), `zec:<망>:` 공개키 hex. 0..=256개(`MAX_OTHER_DEVICE`), 각 1..=256바이트(`OTHER_DEVICE_ID_MAX`), 그래픽 ASCII, 중복 없음. 하나도 켜지 않았으면 쓰지 않는다 — 그래서 Windows의 meta(늘 없음)는 바이트 그대로다. 이 빌드가 읽지 못하는 값은 문서를 거부하지 않고 읽은 그대로 들고 있다가 바꾸지 않고 다시 쓰며(`OtherDevice::from_meta`·`meta_value`), 그동안 **모든 계정**의 보내기 화면에 띠를 보인다(경고는 읽지 못한 값으로 숨겨지지 않는다); (2026-12-12 A7-7 검토) 그동안 스위치는 아무것도 바꾸지 않고 값을 그대로 두며 그렇다고 알린다(`OtherDeviceRefusal::Unread`) — 전에는 스위치를 바꾸면 이 빌드가 읽은 목록(빈 목록)에서 다시 시작해, 더 새 빌드가 적은 다른 계정의 표시가 말없이 사라졌다. 계정을 지워도 그 식별자는 남는다(띠를 더 보일 뿐). 시험 `meta::tests::other_device_key_is_written_only_when_marked`. Windows는 스위치를 그리지 않고 쓰지 않으며(`PlatformFlags::other_device`), Android가 쓴 값은 이전 빌드가 모르는 최상위 키로 보존한다 |
 | `hypercore_last_nonce` (선택, 2026-12-13 A7-12) | `number` | 이 지갑이 마지막으로 낸 HyperCore 작업 nonce(Unix ms, [11](11-hypercore.md) §4, 검토 F-05): 다음 nonce는 `max(벽시계 ms, 이 값과 이 실행의 마지막 nonce 중 큰 것 + 1)`이라 재시작·시계 되돌림 뒤에도 같은 nonce를 두 번 서명하지 않는다. 검토할 때 쓴다. 두 플랫폼 모두, 0이면 쓰지 않는다. 읽을 수 없는 값은 0으로 읽고 문서는 거부하지 않는다(다음 작업이 읽을 수 있는 값을 쓴다; 같은 nonce는 Hyperliquid가 서명자별로 한 번만 받아 두 번째는 거부된다). 이전 버전은 알 수 없는 키로 그대로 보존한다. |
 | `hw_card_nonces` (선택, 2026-12-13 A7-13) | `CardNonces[]` | YubiKey 카드 서명의 nonce 기록([10](10-yubikey.md) §6.6, 주인 위임 결정(2026-11-26), RNG 검토 F-06). 두 플랫폼. 항목 `{"key": hex(16), "seen": hex(n × 32), "blocked"?: true}` — `key`는 카드 공개키의 SHA-256 태그(`yw.card.nonce.key.v1`), `seen`은 받아들인 서명마다 `H(r) ‖ H(digest)`(각 16바이트, 오래된 것부터, n ≤ 256), `blocked`는 반복된 nonce를 본 키에만 `true`로 쓴다. 가장 오래 안 쓴 키부터, 막히지 않은 키 64개 이하(막힌 키는 버리지 않는다), 같은 `key` 두 번 금지. 비어 있으면 쓰지 않는다(그래서 카드 서명이 없는 지갑의 meta는 바이트 그대로다). **키 작업자만 쓴다**: 잠금 해제 때 읽고, 기록을 바꾼 작업 뒤 meta를 읽어 이 키만 바꿔 쓰며, 지갑이 보내는 모든 `SaveMeta`에 자기 사본을 덮어쓴다(UI의 사본은 쓰이지 않는다; 그 잠금 해제의 meta를 읽기 전이면 봉인된 값을 다시 읽어 싣고, 읽지 못하면 저장을 거부한다). 막힌 키가 막히지 않은 것으로 읽히는 일이 없도록 이 빌드가 쓰지 않는 값(모르는 멤버, `false`, 길이·hex·개수 위반, 빈 배열)은 **문서 전체를 거부**한다(보안 키, `android_card_nfc`와 같음). 이전 버전은 모르는 최상위 키로 보존하고 다시 쓴다 |
+| `evm_drop_reasons` (선택) | `[NetworkId, tx_id, time_unix_ms, 사유][]` | [03] §5.4의 EVM `dropped` 행에 붙는 표시용 사유. 1..=3,000개, 없으면 쓰지 않음. 네트워크·거래 해시·종결 관측 시각이 모두 일치해야 함 |
 
 ```
 Account          = { "index": u32(0..=999), "label": Label, "address": string, "hidden": bool }
@@ -559,7 +560,6 @@ TokenView        = { "hidden": { NetworkId: string[1..=200] }, "hide_zero": bool
 ActivityEntry    = { "account": string, "tx_id": string, "title": string, "asset": string, "amount": string,
                      "counterparty": string, "status": ActivityStatus, "time_unix_ms": u64 }
 ActivityStatus   = "succeeded" | "failed" | "dropped" | "replaced" | "expired" | "rejected" | "conflicted" | "abandoned"
-                 | "replaced_elsewhere" | "cancel_lost"
 Label    = UTF-8 문자열 1..=32 스칼라. C0·C1 제어문자, U+200B–U+200F, U+202A–U+202E, U+2066–U+2069, U+FEFF 금지,
            선후행 공백 금지
 EvmAddr  = "0x" + 소문자 hex 40자 (표시용 EIP-55는 UI가 만든다)
@@ -579,7 +579,7 @@ NetworkId = "eip155:" ChainIdDec | "solana:mainnet" | "solana:devnet"
 ChainIdDec = u64 값 1..=2^64−1의 10진 표기, 앞자리 0 없음 (예 "eip155:1", "eip155:11155111", "eip155:999")
 ```
 
-- (2026-12-16: 전에는 EVM의 다른 거래가 nonce를 사용한 사유를 제목에 넣었다.) [03] §5.4의 `replaced_elsewhere`와 `cancel_lost`는 각각 일반 거래 교체와 외부 취소 실패를 뜻한다. 예전 `dropped` 행도 계속 읽는다. 새 상태를 모르는 이전 빌드는 해당 meta를 거부한다.
+- (2026-12-16: 서명 당시 제목을 보존하려고 사유를 새 상태로 저장했으나, 이전 빌드 `6ff09173`의 `valid_activity`는 상태 추가와 행 멤버 추가를 모두 문서 전체 오류로 처리한다. E-VLT-006을 피하려고 기존 8개 멤버와 상태를 유지한다.) 다른 거래가 nonce를 썼을 때도 `status`는 `dropped`다. 최상위 `evm_drop_reasons`에 일반 거래 교체는 `replaced_elsewhere`, 외부 취소 실패는 `cancel_lost`로 기록한다. 사용자 폐기와 사유 없는 옛 행에는 기록하지 않는다. 이전 빌드는 이 키를 모르는 최상위 키로 보존한다(§5.2 용량 한도 내). 읽을 때 배열 형식·개수 위반은 키를, 형식이 틀리거나 대응 행이 없는 항목은 그 항목을 무시한다. 같은 행에 유효한 사유가 여럿이면 마지막 것을 쓴다. 저장할 때 남은 행에서만 키를 다시 만든다. 중간 빌드 `26f47466`이 두 사유를 직접 `status`로 쓴 행도 읽고 다음 저장 때 이 형식으로 옮긴다.
 - EVM 네트워크는 고정 목록이 아니다. 등록된 EVM 체인(D14: 내장 7개 1·11155111·999·42161·8453·56·4663 + `settings.json`에 정의된 사용자 추가 체인, [04](04-app-ui.md) §6.1)마다 `eip155:<chainId>` 하나다. 등록 가능한 chainId 범위·추가 시 검증은 [03](03-evm.md) §1이 정한다.
 - meta 검증은 `eip155:*` 키와 `ConnectedSite.chain_id`의 **형식만** 본다. 레지스트리(평문 settings, 잠긴 동안에도 바뀜)에 없는 chainId도 유효하다. 따라서 사용자 체인을 지워도 meta가 무효가 되지 않는다: `tokens`·`activity`의 그 네트워크 항목은 그대로 보존하고(화면은 등록된 체인만 보이며 같은 chainId를 다시 추가하면 다시 보인다, 전체 상한에는 포함), `connected_sites`의 미등록 `chain_id`는 [05](05-browser.md) §4.3 잠금 해제 규칙이 활성 체인으로 바꾼다.
 - 체인 수가 정해져 있지 않으므로 `tokens`·`activity`는 네트워크당 상한과 함께 전체 상한을 둔다. 최악 크기(`ActivityEntry` ≤ 약 1 KiB × 3,000, `TokenEntry` ≤ 약 210바이트 × 1,000)가 meta 평문 8 MiB(§5.2) 안에 든다.

@@ -268,11 +268,20 @@ fn cancel_press_requires_the_txid_in_the_last_rendered_model() {
     draw(&mut app, first);
     app.btc.pending_spends.reverse();
     assert!(app.on_btc_command(ids::CANCEL_EXTERNAL));
+    assert_eq!(app.screen, Screen::Main);
+    assert!(app.evm.approval.is_none());
+    assert_eq!(
+        app.banners.last().unwrap().text,
+        yw_engine::wallet::app_btc::text::CANCEL_TARGET_CHANGED.get(app.settings.language)
+    );
     assert_eq!(app.btc.bump.target, None);
     draw(&mut app, second);
     assert!(app.on_btc_command(ids::CANCEL_EXTERNAL));
+    assert_eq!(app.screen, Screen::BtcBump);
     assert_eq!(app.btc.bump.target, Some(second));
     app.btc.pending_spends.reverse();
     app.btc_call(|btc, ctx| btc.review_bump(ctx, [0; 32]));
     assert!(app.btc.bump.preparing.is_none());
+    assert!(app.evm.approval.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -759,24 +759,27 @@ impl FormPlan {
     /// The plan of `items`.
     pub(crate) fn of(items: &[Item]) -> Self {
         let mut plan = Self::default();
-        for item in items {
+        for (at, item) in items.iter().enumerate() {
+            // (2026-12-16: bind the native button to the txid actually printed above it.
+            // Recomputing the target from wallet state did not check the displayed line.)
+            if let Item::Row(controls) = item
+                && controls
+                    .iter()
+                    .any(|ctl| ctl.sends(Press::Btc(crate::cmd::BtcPress::CancelExternal)))
+            {
+                plan.outside_txid = Self::outside_line(items, at);
+            }
             plan.item(item);
         }
         plan
     }
 
-    /// 2026-12-16: the native button carries only a fixed id. Remember the
-    /// target with its rendered model instead of choosing again at click time.
-    pub(crate) fn bind_outside(
-        mut self,
-        target: impl FnOnce() -> Option<yw_core::btc::Txid>,
-    ) -> Self {
-        if self.slots.iter().any(|slot| {
-            slot.key.act == Act::Press(Press::Btc(crate::cmd::BtcPress::CancelExternal))
-        }) {
-            self.outside_txid = target();
-        }
-        self
+    /// The txid is the separate monospace line immediately before the cancellation row.
+    pub(crate) fn outside_line(items: &[Item], at: usize) -> Option<yw_core::btc::Txid> {
+        let Item::Mono(id) = items.get(at.checked_sub(1)?)? else {
+            return None;
+        };
+        yw_core::btc::Txid::from_display_hex(id).ok()
     }
 
     fn item(&mut self, item: &Item) {

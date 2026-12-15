@@ -19,6 +19,8 @@ yw_core::texts! {
     APPROVAL_EXPIRED = "승인 시간이 지났습니다. 다시 검토하세요." / "The approval timed out. Review again.";
     /// `검토`'s progress line.
     BTC_PREPARING = "수수료를 계산하는 중…" / "Calculating the fee…";
+    CANCEL_TARGET_CHANGED = "취소할 거래가 바뀌었거나 더 이상 대기 중이 아닙니다. 거래 ID를 다시 확인하세요."
+        / "The transaction to cancel changed or is no longer pending. Check the transaction ID again.";
     /// "(서버 기준)" suffix of confirmations (spec/08 §12.2-4).
     SERVER_BASED = "(서버 기준)" / "(server data)";
     /// The "블록 높이 기록 초기화" confirmation (spec/08 §2 step 2).
