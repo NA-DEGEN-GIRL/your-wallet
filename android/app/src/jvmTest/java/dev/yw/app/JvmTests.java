@@ -1770,11 +1770,12 @@ public final class JvmTests {
                 .equals("{\"t\":\"a_widths\",\"win\":2,\"req\":1,\"h\":40,\"w\":[10,0,22]}"), "widths");
         check(text(ApprovalWire.widths(2, 3, 40, new int[0])).equals("{\"t\":\"a_widths\",\"win\":2,\"req\":3,\"h\":40,\"w\":[]}"),
                 "a height-only answer");
-        check(text(ApprovalWire.touch(2, 4, 0, 1, new long[][] {{10, -3, 1000}, {12, 20, 1004}}, 1000, 1005, 30, 2, 4098, 1, true))
-                .equals("{\"t\":\"a_touch\",\"win\":2,\"rev\":4,\"a\":0,\"p\":1,\"s\":[[10,-3,1000],[12,20,1004]],\"down\":1000,"
+        check(text(ApprovalWire.touch(2, 4, false, 0, 1, new long[][] {{10, -3, 1000}, {12, 20, 1004}},
+                1000, 1005, 30, 2, 4098, 1, true))
+                .equals("{\"t\":\"a_touch\",\"win\":2,\"rev\":4,\"generic\":false,\"a\":0,\"p\":1,\"s\":[[10,-3,1000],[12,20,1004]],\"down\":1000,"
                         + "\"sent\":1005,\"scroll\":30,\"flags\":2,\"src\":4098,\"tool\":1,\"focus\":true}"), "touch");
         // Flags and sources are unsigned on the wire (a high bit set in Java's int is not a negative number).
-        check(text(ApprovalWire.touch(2, 4, 2, 1, new long[][] {{0, 0, 1}}, 1, 1, 0, 0x80000000, 0x1002, 1, false))
+        check(text(ApprovalWire.touch(2, 4, false, 2, 1, new long[][] {{0, 0, 1}}, 1, 1, 0, 0x80000000, 0x1002, 1, false))
                 .contains("\"flags\":2147483648,\"src\":4098"), "unsigned flags");
         check(text(ApprovalWire.key(2, 4, true, 0, 900, 905))
                 .equals("{\"t\":\"a_key\",\"win\":2,\"code\":4,\"down\":true,\"rep\":0,\"at\":900,\"sent\":905}"), "key");
@@ -1814,7 +1815,7 @@ public final class JvmTests {
         for (int at = 0; at < samples.length; at++) {
             samples[at] = new long[] {at, at, 1000 + at};
         }
-        java.util.List<byte[]> facts = ApprovalWire.touches(2, 4, 1, 1, samples, 900, 1200, 0, 0, 4098, 1, true);
+        java.util.List<byte[]> facts = ApprovalWire.touches(2, 4, false, 1, 1, samples, 900, 1200, 0, 0, 4098, 1, true);
         check(facts.size() == 3, "three facts");
         Object first = Json.parse(facts.get(0));
         Object last = Json.parse(facts.get(2));
@@ -1824,13 +1825,18 @@ public final class JvmTests {
         check(Json.number(last, "a", -1) == 1 && Json.list(last, "s").size() == 22, "the event's own action with the rest");
         long expected = 1000;
         for (byte[] fact : facts) {
+            check(Boolean.FALSE.equals(Json.bool(Json.parse(fact), "generic")), "touch dispatch on every part");
             for (Object sample : Json.list(Json.parse(fact), "s")) {
                 check(((Long) ((java.util.List<?>) sample).get(2)) == expected, "in order, none lost");
                 expected++;
             }
         }
         check(expected == 1150, "every sample sent");
-        check(ApprovalWire.touches(2, 4, 0, 1, new long[][] {{1, 2, 3}}, 3, 3, 0, 0, 4098, 1, true).size() == 1, "one fact");
+        for (byte[] fact : ApprovalWire.touches(2, 4, true, 8, 1, samples, 900, 1200, 0, 0, 0x2002, 3, true)) {
+            check(Boolean.TRUE.equals(Json.bool(Json.parse(fact), "generic")), "generic dispatch even on split moves");
+        }
+        check(ApprovalWire.touches(2, 4, false, 0, 1, new long[][] {{1, 2, 3}}, 3, 3, 0, 0, 4098, 1, true).size() == 1,
+                "one fact");
         // 2026-11-28 A3-10 review: the bounds (a `>=` in the split loop passed the 150 case): {samples, facts, last's}.
         int[][] bounds = {{1, 1, 1}, {64, 1, 64}, {65, 2, 1}, {128, 2, 64}, {129, 3, 1}};
         for (int[] bound : bounds) {
@@ -1838,7 +1844,7 @@ public final class JvmTests {
             for (int at = 0; at < some.length; at++) {
                 some[at] = new long[] {at, at, 1000 + at};
             }
-            java.util.List<byte[]> split = ApprovalWire.touches(2, 4, 1, 1, some, 900, 1200, 0, 0, 4098, 1, true);
+            java.util.List<byte[]> split = ApprovalWire.touches(2, 4, false, 1, 1, some, 900, 1200, 0, 0, 4098, 1, true);
             check(split.size() == bound[1], bound[0] + " samples: " + bound[1] + " facts");
             int sent = 0;
             for (int at = 0; at < split.size(); at++) {

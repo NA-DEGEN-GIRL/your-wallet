@@ -30,7 +30,8 @@ import android.widget.FrameLayout;
  * facts read for this open, then its resume and focus state. A window the system restored (after a process death), one
  * of an approval window Rust closed already and one with no approval window finish before they send anything.
  *
- * <p><b>Facts</b> (§8.6): every MotionEvent reaches Rust from the root's {@code onFilterTouchEventForSecurity} with its
+ * <p><b>Facts</b> (§8.6): the root reports whether a MotionEvent came from {@code dispatchGenericMotionEvent}
+ * or {@code onFilterTouchEventForSecurity}. It skips unobscured hover moves and sends each other event with its
  * raw flags (the obscured flags are never filtered here: {@code filterTouchesWhenObscured} stays off, §8.2), source, tool,
  * pointer count, every batched sample with its event time, the down time, the time it is sent, this window's focus, the
  * revision drawn and the scroll before the view moves it. Keys, Back (the dispatcher from API 33), focus and lifecycle
@@ -456,7 +457,7 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
             Math.round(event.getX(0) - dx), Math.round(event.getY(0) - dy), event.getEventTime()
         };
         long sent = SystemClock.uptimeMillis();
-        for (byte[] fact : ApprovalWire.touches(win, view.drawnRev(), event.getActionMasked(),
+        for (byte[] fact : ApprovalWire.touches(win, view.drawnRev(), generic, event.getActionMasked(),
                 Math.min(255, event.getPointerCount()), samples, event.getDownTime(), sent, view.scrollY0(),
                 event.getFlags(), event.getSource(), Math.min(255, Math.max(0, event.getToolType(0))),
                 hasWindowFocus())) {

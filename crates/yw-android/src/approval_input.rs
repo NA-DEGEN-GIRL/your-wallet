@@ -362,6 +362,8 @@ pub struct Sample {
 pub struct Touch {
     /// The layout revision Java had drawn.
     pub rev: u64,
+    /// Delivered by `dispatchGenericMotionEvent` instead of `onFilterTouchEventForSecurity`.
+    pub generic: bool,
     /// `getActionMasked()` ([`raw`]).
     pub action: i32,
     /// `getPointerCount()`.
@@ -458,7 +460,7 @@ pub struct ApprovalTouch {
     last_key_ms: u64,
     last_sent_ms: Option<u64>,
     last_now_ms: Option<u64>,
-    /// The last touch had an obscured flag: scroll reports count no region.
+    /// An obscured motion has not yet been followed by an unobscured touch.
     obscured: bool,
     /// Per region of the map, per line: seen.
     seen: Vec<Vec<bool>>,
@@ -764,19 +766,9 @@ impl ApprovalTouch {
             & (raw::FLAG_WINDOW_IS_OBSCURED | raw::FLAG_WINDOW_IS_PARTIALLY_OBSCURED)
             != 0;
         let canceled = touch.flags & raw::FLAG_CANCELED != 0;
-        // 2026-12-15: generic motion can block seen reports but never clear the block.
-        if obscured
-            || matches!(
-                touch.action,
-                raw::ACTION_DOWN
-                    | raw::ACTION_UP
-                    | raw::ACTION_MOVE
-                    | raw::ACTION_CANCEL
-                    | raw::ACTION_POINTER_DOWN
-                    | raw::ACTION_POINTER_UP
-                    | raw::ACTION_OUTSIDE
-            )
-        {
+        // 2026-12-15 (§8.6): use the same dispatch path as Java. ACTION_MOVE is also
+        // sent for joysticks and split generic batches, which used to clear this block.
+        if obscured || !touch.generic {
             self.obscured = obscured;
         }
         let facts = Facts {
@@ -788,7 +780,7 @@ impl ApprovalTouch {
                 && touch.flags & raw::FLAG_IS_ACCESSIBILITY_EVENT == 0,
             obscured,
             canceled,
-            clean_window: touch.pointers == 1 && touch.focus && self.foreground(),
+            clean_window: !touch.generic && touch.pointers == 1 && touch.focus && self.foreground(),
         };
         let at = if times_ok { current.event_ms } else { now_ms };
         match touch.action {
@@ -1214,7 +1206,7 @@ struct Facts {
     obscured: bool,
     /// `FLAG_CANCELED` is set.
     canceled: bool,
-    /// One pointer, the touch's own focus and the window's foreground.
+    /// Touch dispatch, one pointer, the touch's own focus and the window's foreground.
     clean_window: bool,
 }
 

@@ -98,6 +98,7 @@ fn ready(high: bool) -> ApprovalTouch {
 fn finger(action: i32, (x, y): (i32, i32), at: u64) -> Touch {
     Touch {
         rev: 1,
+        generic: false,
         action,
         pointers: 1,
         samples: vec![Sample { x, y, event_ms: at }],
@@ -1265,13 +1266,37 @@ fn a_draw_refused_out_of_the_foreground_counts_when_reported_again() {
     assert_eq!(feed(&mut touch, &obscured), [OTHER]);
     assert_eq!(signals(&touch.scrolled(1, 0)), []);
     assert_eq!(touch.scroll_note(), ScrollNote::Obscured);
-    for action in [ACTION_HOVER_MOVE, ACTION_SCROLL, ACTION_BUTTON_RELEASE] {
-        feed(&mut touch, &finger(action, CONTENT, T + 20));
-        assert!(touch.scrolled(1, 0).is_empty());
+    for (action, source) in [
+        (ACTION_HOVER_MOVE, SOURCE_MOUSE),
+        (ACTION_SCROLL, SOURCE_MOUSE),
+        (ACTION_BUTTON_RELEASE, SOURCE_MOUSE),
+        (ACTION_MOVE, 0x0100_0010),        // InputDevice.SOURCE_JOYSTICK
+        (ACTION_MOVE, SOURCE_TOUCHSCREEN), // A split generic batch also sends moves.
+    ] {
+        let generic = Touch {
+            generic: true,
+            source,
+            ..finger(action, CONTENT, T + 20)
+        };
+        feed(&mut touch, &generic);
+        assert!(touch.scrolled(1, 0).is_empty(), "{action} {source:#x}");
         assert_eq!(touch.scroll_note(), ScrollNote::Obscured);
     }
     assert_eq!(feed(&mut touch, &up(CONTENT, T, T + 50)), []);
     assert_eq!(signals(&touch.scrolled(1, 0)), [seen(0b1)]);
+}
+
+#[test]
+fn generic_motion_can_set_the_obscured_state() {
+    let mut touch = ready(false);
+    let hover = Touch {
+        generic: true,
+        flags: FLAG_WINDOW_IS_PARTIALLY_OBSCURED,
+        ..finger(ACTION_HOVER_MOVE, CONTENT, T)
+    };
+    assert_eq!(feed(&mut touch, &hover), [OTHER]);
+    assert!(touch.scrolled(1, 0).is_empty());
+    assert_eq!(touch.scroll_note(), ScrollNote::Obscured);
 }
 
 #[test]

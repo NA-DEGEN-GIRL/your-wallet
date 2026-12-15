@@ -79,11 +79,12 @@ fn the_java_facts() {
         })
     );
     assert_eq!(
-        decode(br#"{"t":"a_touch","win":2,"rev":4,"a":0,"p":1,"s":[[10,-3,1000],[12,20,1004]],"down":1000,"sent":1005,"scroll":30,"flags":2,"src":4098,"tool":1,"focus":true}"#),
+        decode(br#"{"t":"a_touch","win":2,"rev":4,"generic":false,"a":0,"p":1,"s":[[10,-3,1000],[12,20,1004]],"down":1000,"sent":1005,"scroll":30,"flags":2,"src":4098,"tool":1,"focus":true}"#),
         Some(Fact::Touch {
             win: 2,
             touch: Touch {
                 rev: 4,
+                generic: false,
                 action: raw::ACTION_DOWN,
                 pointers: 1,
                 samples: vec![
@@ -201,6 +202,24 @@ fn the_java_facts() {
 }
 
 #[test]
+fn touch_requires_the_dispatch_path() {
+    let frame = r#"{"t":"a_touch","win":2,"rev":4,"generic":true,"a":2,"p":1,"s":[[1,2,3]],"down":1,"sent":3,"scroll":0,"flags":0,"src":16777232,"tool":0,"focus":true}"#;
+    assert!(matches!(
+        decode(frame.as_bytes()),
+        Some(Fact::Touch {
+            touch: Touch { generic: true, .. },
+            ..
+        })
+    ));
+    for bad in ["", r#""generic":1,"#, r#""generic":true,"extra":0,"#] {
+        assert_eq!(
+            decode(frame.replace(r#""generic":true,"#, bad).as_bytes()),
+            None
+        );
+    }
+}
+
+#[test]
 fn everything_else_is_refused() {
     for bad in [
         // A member too few or too many, a value out of range or of another type.
@@ -218,13 +237,13 @@ fn everything_else_is_refused() {
         br#"{"t":"a_widths","win":2,"req":1,"h":40,"w":[-1]}"#,
         br#"{"t":"a_widths","win":2,"req":1,"h":40,"w":[4097]}"#,
         br#"{"t":"a_widths","win":2,"req":1,"h":40,"w":[1.5]}"#,
-        br#"{"t":"a_touch","win":2,"rev":4,"a":256,"p":1,"s":[],"down":1,"sent":1,"scroll":0,"flags":0,"src":4098,"tool":1,"focus":true}"#,
-        br#"{"t":"a_touch","win":2,"rev":4,"a":0,"p":256,"s":[],"down":1,"sent":1,"scroll":0,"flags":0,"src":4098,"tool":1,"focus":true}"#,
-        br#"{"t":"a_touch","win":2,"rev":4,"a":0,"p":1,"s":[[1,2]],"down":1,"sent":1,"scroll":0,"flags":0,"src":4098,"tool":1,"focus":true}"#,
-        br#"{"t":"a_touch","win":2,"rev":4,"a":0,"p":1,"s":[[1,2,-1]],"down":1,"sent":1,"scroll":0,"flags":0,"src":4098,"tool":1,"focus":true}"#,
-        br#"{"t":"a_touch","win":2,"rev":4,"a":0,"p":1,"s":[[1,2,3]],"down":1,"sent":1,"scroll":-1,"flags":0,"src":4098,"tool":1,"focus":true}"#,
-        br#"{"t":"a_touch","win":2,"rev":4,"a":0,"p":1,"s":[[1,2,3]],"down":1,"sent":1,"scroll":0,"flags":0,"src":4098,"tool":256,"focus":true}"#,
-        br#"{"t":"a_touch","win":2,"rev":4,"a":0,"p":1,"s":[[1,2,3]],"down":1,"sent":1,"scroll":0,"flags":0,"src":4098,"tool":1,"focus":1}"#,
+        br#"{"t":"a_touch","win":2,"rev":4,"generic":false,"a":256,"p":1,"s":[],"down":1,"sent":1,"scroll":0,"flags":0,"src":4098,"tool":1,"focus":true}"#,
+        br#"{"t":"a_touch","win":2,"rev":4,"generic":false,"a":0,"p":256,"s":[],"down":1,"sent":1,"scroll":0,"flags":0,"src":4098,"tool":1,"focus":true}"#,
+        br#"{"t":"a_touch","win":2,"rev":4,"generic":false,"a":0,"p":1,"s":[[1,2]],"down":1,"sent":1,"scroll":0,"flags":0,"src":4098,"tool":1,"focus":true}"#,
+        br#"{"t":"a_touch","win":2,"rev":4,"generic":false,"a":0,"p":1,"s":[[1,2,-1]],"down":1,"sent":1,"scroll":0,"flags":0,"src":4098,"tool":1,"focus":true}"#,
+        br#"{"t":"a_touch","win":2,"rev":4,"generic":false,"a":0,"p":1,"s":[[1,2,3]],"down":1,"sent":1,"scroll":-1,"flags":0,"src":4098,"tool":1,"focus":true}"#,
+        br#"{"t":"a_touch","win":2,"rev":4,"generic":false,"a":0,"p":1,"s":[[1,2,3]],"down":1,"sent":1,"scroll":0,"flags":0,"src":4098,"tool":256,"focus":true}"#,
+        br#"{"t":"a_touch","win":2,"rev":4,"generic":false,"a":0,"p":1,"s":[[1,2,3]],"down":1,"sent":1,"scroll":0,"flags":0,"src":4098,"tool":1,"focus":1}"#,
         br#"{"t":"a_key","win":2,"code":4,"down":true,"rep":0,"at":900}"#,
         br#"{"t":"a_life","win":2,"e":"stop"}"#,
         br#"{"t":"a_tick","win":2,"at":1000}"#,
@@ -247,7 +266,8 @@ fn everything_else_is_refused() {
     assert!(!is_approval_fact(br#"{"t":"s_back"}"#));
     assert!(!is_approval_fact(br#"{"t":"press"}"#));
     // Past the samples' bound and the size bound.
-    let mut many = String::from(r#"{"t":"a_touch","win":2,"rev":4,"a":2,"p":1,"s":["#);
+    let mut many =
+        String::from(r#"{"t":"a_touch","win":2,"rev":4,"generic":false,"a":2,"p":1,"s":["#);
     for index in 0..65 {
         if index > 0 {
             many.push(',');

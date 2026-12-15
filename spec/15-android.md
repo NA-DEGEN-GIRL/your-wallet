@@ -627,6 +627,8 @@ Gradle은 빌드 때 사용자 PC에서 많은 제3자 코드를 실행하는 �
 
 ### 8.6 입력 사상 (2026-11-28 A3-9, 주인 위임 결정(2026-11-26), §18 60·82)
 
+(2026-12-15 후속 검토: `a_touch`의 필수 불리언 `generic`은 Java가 받은 경로를 나타낸다. `dispatchGenericMotionEvent`면 참, `onFilterTouchEventForSecurity`면 거짓이며 일괄 표본을 나눠 보낼 때도 각 조각에 같은 값을 싣는다. 일반 동작은 가림을 설정할 수만 있다. 터치 필터를 거친 사실만 가림 플래그가 없을 때 가림을 풀 수 있고 깨끗한 터치가 될 수 있다. 전에는 Rust가 동작 코드로 경로를 짐작해 조이스틱의 `ACTION_MOVE`에도 가림을 풀고 스크롤 보고를 셌다.)
+
 (2026-12-15: 가리지 않은 호버 이동은 생략하고 나머지 일반 동작은 원래 플래그와 함께 Rust로 보낸다. 일반 동작은 가림을 설정할 수만 있고, 터치 필터의 가리지 않은 터치만 이를 푼다. 전에는 호버 이동을 매번 보냈고 가림까지 풀 수 있었다. 가려진 스크롤·호버와 추가 버튼 누름은 진행 중인 누르기를 끊는다. 전에는 스크롤·호버 등은 터치 필터를 거치지 않았다.)
 
 - 승인 창 하나의 모든 입력(`yw_engine::approval::flow::ApprovalInput`)은 yw-android `approval_input::ApprovalTouch` 한 곳에서만 만든다(Windows `ui::approval_input`의 짝; 이 크레이트의 원천 검사 `no_approval_input_is_decoded`와 yw-app `android_approval_input_is_built_only_by_the_mapper`: 이 파일만 포인터 사건·`InteractionEvent::`·`ApprovalSignal::`·`ApprovalInput {`를 이름하고, 그 글자 그대로의 값은 fn `input` 하나, `PointerPressed`는 fn `down` 하나에서만 만들며, 크레이트 어디에도 `ApproveActivated`·`SpacePressed`·`SpaceReleased`가 없다. `Cmd::Approval(`은 A3-8의 승인 호스트가 사상의 출력을 보내는 한 곳을 더할 때까지 없다. 2026-11-28 A3-9 검토: 이 파일 밖에서는 `ApprovalInput`·`ApprovalSignal`·`InteractionEvent`라는 낱말 자체를 쓰지 않고, 어느 파일도 셋을 `as`로 바꿔 부르지 않으며, 이 크레이트의 검사는 `src` 아래 폴더의 파일도 읽는다 — 전에는 `ui_host/` 같은 폴더 파일이 바꿔 부른 이름이나 별칭으로 `ToggleAck`·`Seen`을 만들어도 두 검사를 지났다). Java는 Rust의 배치를 그리고 날 사실만 보낸다: 터치(`getActionMasked()`, 포인터 수, 일괄 표본의 위치와 `getHistoricalEventTime`, `getDownTime`, 플래그, 소스, 도구 종류, `hasWindowFocus`, 그린 판, 스크롤, 보낸 시각), 키, 포커스·수명, 50 ms 틱, 스크롤 보고. 승인하는 사실은 Java에서 만들어지지 않는다.

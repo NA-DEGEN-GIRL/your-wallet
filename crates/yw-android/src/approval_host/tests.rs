@@ -329,7 +329,7 @@ impl Lab {
     fn touch_at(&mut self, action: i32, (x, y): (i32, i32), down: u64, flags: u32) -> Vec<String> {
         let (win, rev, at) = (self.win, self.map().rev, self.now);
         let frames = self.send(&format!(
-            r#"{{"t":"a_touch","win":{win},"rev":{rev},"a":{action},"p":1,"s":[[{x},{y},{at}]],"down":{down},"sent":{at},"scroll":0,"flags":{flags},"src":4098,"tool":1,"focus":true}}"#
+            r#"{{"t":"a_touch","win":{win},"rev":{rev},"generic":false,"a":{action},"p":1,"s":[[{x},{y},{at}]],"down":{down},"sent":{at},"scroll":0,"flags":{flags},"src":4098,"tool":1,"focus":true}}"#
         ));
         self.answer(frames)
     }
@@ -649,7 +649,7 @@ fn a_tap_on_reject_rejects() {
     let old = rev - 1;
     for action in [0, 1] {
         let _ = lab.send(&format!(
-            r#"{{"t":"a_touch","win":{win},"rev":{old},"a":{action},"p":1,"s":[[{},{},{at}]],"down":{at},"sent":{at},"scroll":0,"flags":0,"src":4098,"tool":1,"focus":true}}"#,
+            r#"{{"t":"a_touch","win":{win},"rev":{old},"generic":false,"a":{action},"p":1,"s":[[{},{},{at}]],"down":{at},"sent":{at},"scroll":0,"flags":0,"src":4098,"tool":1,"focus":true}}"#,
             point.0, point.1
         ));
     }

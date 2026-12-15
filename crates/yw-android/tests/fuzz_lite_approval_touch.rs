@@ -235,6 +235,7 @@ fn finger(action: i32, x: i32, y: i32, at: u64, down: u64) -> Touch {
         flags: 0,
         source: SOURCE_TOUCHSCREEN,
         tool: TOOL_TYPE_FINGER,
+        generic: false,
         focus: true,
     }
 }
@@ -586,6 +587,7 @@ fn gen_touch(rng: &mut Rng, state: &mut Gen) -> Touch {
         },
         source,
         tool,
+        generic: noisy && rng.chance(15),
         focus: !noisy || rng.chance(95),
     }
 }
@@ -635,20 +637,8 @@ fn gen_fact(rng: &mut Rng, state: &mut Gen) -> Fact {
                 state.touch_at = event;
                 return Fact::Touch(Touch {
                     rev: state.rev,
-                    action: ACTION_UP,
-                    pointers: 1,
-                    samples: vec![Sample {
-                        x,
-                        y,
-                        event_ms: event,
-                    }],
-                    down_ms: state.down,
                     sent_ms: state.now,
-                    scroll: 0,
-                    flags: 0,
-                    source: SOURCE_TOUCHSCREEN,
-                    tool: TOOL_TYPE_FINGER,
-                    focus: true,
+                    ..finger(ACTION_UP, x, y, event, state.down)
                 });
             }
             // The release (`gen_touch` reads the hold), then the hold is over.
@@ -700,20 +690,7 @@ fn gen_fact(rng: &mut Rng, state: &mut Gen) -> Fact {
         }
         return Fact::Touch(Touch {
             rev: state.rev,
-            action: ACTION_DOWN,
-            pointers: 1,
-            samples: vec![Sample {
-                x,
-                y,
-                event_ms: state.now,
-            }],
-            down_ms: state.now,
-            sent_ms: state.now,
-            scroll: 0,
-            flags: 0,
-            source: SOURCE_TOUCHSCREEN,
-            tool: TOOL_TYPE_FINGER,
-            focus: true,
+            ..finger(ACTION_DOWN, x, y, state.now, state.now)
         });
     }
     match rng.below(100) {
@@ -743,7 +720,8 @@ fn clean_on_approve(touch: &Touch, rev: u64, foreground: bool, scroll: i32, now:
         && touch.source & SOURCE_MOUSE != SOURCE_MOUSE
         && matches!(touch.tool, TOOL_TYPE_FINGER | TOOL_TYPE_STYLUS);
     let flags = FLAG_WINDOW_IS_OBSCURED | FLAG_WINDOW_IS_PARTIALLY_OBSCURED | FLAG_CANCELED;
-    device
+    !touch.generic
+        && device
         && touch.flags & flags == 0
         && touch.pointers == 1
         && touch.focus

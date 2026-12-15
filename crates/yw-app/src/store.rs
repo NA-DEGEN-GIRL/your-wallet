@@ -60,7 +60,7 @@ impl FileStorage {
         Ok(Self {
             inner: yw_engine::file_storage::FileStorage::open_for_choice(WinFiles, dir, kind)?,
             #[cfg(test)]
-            stop_after: None,
+            stop_after: tests::CHOICE_STOP_AFTER.take(),
         })
     }
 

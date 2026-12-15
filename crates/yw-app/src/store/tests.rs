@@ -299,15 +299,23 @@ fn win_key_platform_gives_the_locked_slot_and_the_folder_storage() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+std::thread_local! {
+    // The platform returns a trait object. Arm the next choice open on this test thread
+    // before the concrete FileStorage and its commit_until method are hidden.
+    pub(super) static CHOICE_STOP_AFTER: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
 #[test]
 fn explicit_choice_keeps_the_commit_fault_point() {
+    use yw_engine::workers::key::platform::KeyPlatform;
+
     let dir = temp_dir("choice");
     let kind = FileKind::Meta;
     fs::write(dir.join("meta.ywm.restore.tmp"), b"waiting").unwrap();
-    let mut storage = FileStorage::open_for_choice(&dir, kind).unwrap();
+    CHOICE_STOP_AFTER.set(Some(1));
+    let mut storage = super::WinKeyPlatform.open_for_choice(&dir, kind).unwrap();
     assert_eq!(storage.load(kind), Ok(None));
     assert_eq!(storage.quarantine_main(kind, 1), Ok(None));
-    storage.commit_until(1);
     assert_eq!(storage.commit(kind, None, b"new"), Err(StorageError::Io(0)));
     assert_eq!(storage.load(kind), Ok(None));
     let _ = fs::remove_dir_all(&dir);

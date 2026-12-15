@@ -115,7 +115,7 @@ const SEEDS: [&str; 13] = [
     r#"{"t":"a_ready","shown":3,"win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26,"sdk":35,"patch":"2026-10-01","adb":false,"adbw":false,"a11yn":0,"a11y":[]}"#,
     r#"{"t":"a_metrics","win":2,"w":1080,"h":2200,"dens":2625,"font":1000,"mono":26}"#,
     r#"{"t":"a_widths","win":2,"req":1,"h":40,"w":[10,0,22,4096]}"#,
-    r#"{"t":"a_touch","win":2,"rev":4,"a":0,"p":1,"s":[[10,-3,1000],[12,20,1004]],"down":1000,"sent":1005,"scroll":30,"flags":2,"src":4098,"tool":1,"focus":true}"#,
+    r#"{"t":"a_touch","win":2,"rev":4,"generic":false,"a":0,"p":1,"s":[[10,-3,1000],[12,20,1004]],"down":1000,"sent":1005,"scroll":30,"flags":2,"src":4098,"tool":1,"focus":true}"#,
     r#"{"t":"a_key","win":2,"code":4,"down":true,"rep":0,"at":900,"sent":905}"#,
     r#"{"t":"a_life","win":2,"e":"resume"}"#,
     r#"{"t":"a_tick","win":2,"at":1000,"sent":1001}"#,
@@ -354,7 +354,8 @@ fn harmless_touch(
         mutator.below(3_000)
     };
     format!(
-        r#"{{"t":"a_touch","win":{win},"rev":{rev},"a":{action},"p":{pointers},"s":[[{x},{y},{event}]],"down":{event},"sent":{now},"scroll":{scroll},"flags":{flags},"src":4098,"tool":{tool},"focus":{}}}"#,
+        r#"{{"t":"a_touch","win":{win},"rev":{rev},"generic":{},"a":{action},"p":{pointers},"s":[[{x},{y},{event}]],"down":{event},"sent":{now},"scroll":{scroll},"flags":{flags},"src":4098,"tool":{tool},"focus":{}}}"#,
+        mutator.chance(25),
         mutator.chance(90)
     )
 }

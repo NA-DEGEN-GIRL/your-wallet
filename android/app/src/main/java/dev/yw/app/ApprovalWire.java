@@ -117,12 +117,13 @@ final class ApprovalWire {
     }
 
     /**
-     * {@code {"t":"a_touch","win":W,"rev":R,"a":A,"p":P,"s":[[X,Y,T],…],"down":T,"sent":T,"scroll":Y,"flags":F,
+     * {@code {"t":"a_touch","win":W,"rev":R,"generic":B,"a":A,"p":P,"s":[[X,Y,T],…],"down":T,"sent":T,"scroll":Y,"flags":F,
      * "src":S,"tool":K,"focus":B}}: one MotionEvent with at most {@link #SAMPLES_MAX} samples (each {x, y, time}).
      */
-    static byte[] touch(int win, long rev, int action, int pointers, long[][] samples, long down, long sent, int scroll,
-            int flags, int source, int tool, boolean focus) {
+    static byte[] touch(int win, long rev, boolean generic, int action, int pointers, long[][] samples, long down,
+            long sent, int scroll, int flags, int source, int tool, boolean focus) {
         StringBuilder out = new StringBuilder("{\"t\":\"a_touch\",\"win\":").append(win).append(",\"rev\":").append(rev)
+                .append(",\"generic\":").append(generic)
                 .append(",\"a\":").append(action).append(",\"p\":").append(pointers).append(",\"s\":[");
         for (int at = 0; at < samples.length; at++) {
             if (at > 0) {
@@ -145,19 +146,19 @@ final class ApprovalWire {
      * (f)), so the split loses none of them: before Rust refused a fact past the bound, and a dropped batch could hide
      * a finger leaving {@code 승인}.
      */
-    static List<byte[]> touches(int win, long rev, int action, int pointers, long[][] samples, long down, long sent,
-            int scroll, int flags, int source, int tool, boolean focus) {
+    static List<byte[]> touches(int win, long rev, boolean generic, int action, int pointers, long[][] samples, long down,
+            long sent, int scroll, int flags, int source, int tool, boolean focus) {
         List<byte[]> out = new ArrayList<>();
         int at = 0;
         while (samples.length - at > SAMPLES_MAX) {
             long[][] part = new long[SAMPLES_MAX][];
             System.arraycopy(samples, at, part, 0, SAMPLES_MAX);
-            out.add(touch(win, rev, ACTION_MOVE, pointers, part, down, sent, scroll, flags, source, tool, focus));
+            out.add(touch(win, rev, generic, ACTION_MOVE, pointers, part, down, sent, scroll, flags, source, tool, focus));
             at += SAMPLES_MAX;
         }
         long[][] last = new long[samples.length - at][];
         System.arraycopy(samples, at, last, 0, last.length);
-        out.add(touch(win, rev, action, pointers, last, down, sent, scroll, flags, source, tool, focus));
+        out.add(touch(win, rev, generic, action, pointers, last, down, sent, scroll, flags, source, tool, focus));
         return out;
     }
 

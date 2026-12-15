@@ -25,9 +25,10 @@
 //!   scale or posture changed (a display change, spec/15 §8.5);
 //! - `{"t":"a_widths","win":W,"req":N,"h":PX,"w":[…]}`: the answer to `a_chars` `N`: the role's
 //!   line height and each asked code point's advance in pixels (rounded up), in the order asked;
-//! - `{"t":"a_touch","win":W,"rev":R,"a":A,"p":P,"s":[[X,Y,T],…],"down":T,"sent":T,"scroll":Y,
+//! - `{"t":"a_touch","win":W,"rev":R,"generic":B,"a":A,"p":P,"s":[[X,Y,T],…],"down":T,"sent":T,"scroll":Y,
 //!   "flags":F,"src":S,"tool":K,"focus":B}`: one `MotionEvent` (`crate::approval_input::Touch`:
-//!   the drawn revision, `getActionMasked()`, the pointer count, the batched samples with their
+//!   the drawn revision, whether delivered by `dispatchGenericMotionEvent`,
+//!   `getActionMasked()`, the pointer count, the batched samples with their
 //!   event times oldest first, `getDownTime()`, the uptime it was sent at, the content's scroll,
 //!   `getFlags()`, `getSource()`, `getToolType(0)`, `hasWindowFocus()`);
 //! - `{"t":"a_key","win":W,"code":C,"down":B,"rep":N,"at":T,"sent":T}`: one `KeyEvent`;
@@ -287,6 +288,7 @@ fn touch_of(object: &Object) -> Option<Touch> {
     }
     Some(Touch {
         rev: u64_of(object, "rev")?,
+        generic: bool_of(object, "generic")?,
         action: i32_of(object, "a").filter(|action| (0..=255).contains(action))?,
         pointers: u8::try_from(u64_of(object, "p")?).ok()?,
         samples: samples.iter().map(sample_of).collect::<Option<Vec<_>>>()?,
@@ -354,7 +356,7 @@ pub fn decode(bytes: &[u8]) -> Option<Fact> {
                     .collect::<Option<Vec<_>>>()?,
             })
         }
-        "a_touch" if members == 13 => Some(Fact::Touch {
+        "a_touch" if members == 14 => Some(Fact::Touch {
             win: win_of(object)?,
             touch: touch_of(object)?,
         }),
