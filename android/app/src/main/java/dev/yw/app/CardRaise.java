@@ -27,6 +27,16 @@ final class CardRaise {
     private boolean waiting;
     private boolean raised;
 
+    /** During the wait, swallow external keyboard input (including OTP Enter) before any control sees it. */
+    static boolean blocksKey(boolean external, boolean keyboard, boolean back) {
+        return external && keyboard && !back;
+    }
+
+    /** The same Rust wait that controls automatic foregrounding. */
+    boolean waiting() {
+        return waiting;
+    }
+
     /**
      * Rust's {@code card_wait} frame: {@code on}, with whether only {@code :browser} is in front now and whether a
      * secret or approval window is live, starting or pending.

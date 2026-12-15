@@ -25,7 +25,7 @@ use yw_core::lang::{Lang, Text};
 
 use crate::approval::interaction::{
     ApprovalSession, HIGH_RISK_HOLD_MS, InteractionEvent, InteractionStatus, MAX_LIFETIME_MS,
-    PrepareStage, PrepareState, RegionSet,
+    PrepareStage, PrepareState,
 };
 use crate::approval::text;
 use crate::approval::view::ApprovalView;
@@ -107,22 +107,10 @@ pub enum ApprovalSignal {
     /// change: the hold and the checkbox are cleared, the arm delay restarts and the view is
     /// rebuilt for the columns (8-byte hex rows below 40, never armed below 28). Sent by a shell
     /// that lays the window out from its columns (Android, A3-8), whose flows never arm before
-    /// the first one (`Services::seen_all`); Windows never sends it. 2026-11-28 (A3-7 review):
-    /// the platform flag no longer rides here (it was `seen_all: bool`, which turned the "모두 본
-    /// 뒤 arm" rule on only with this signal): the wallet opens every flow of such a shell with
-    /// the rule on.
+    /// the first one. Windows never sends it.
     Metrics {
         /// Monospace columns of the window's content.
         mono_columns: u16,
-    },
-    /// Critical regions of the view drawn at `view_rev` were on screen (spec/15 §8.5;
-    /// 2026-11-28 A3-7): positions in `approval::view::seen_regions` of that view. A report of an
-    /// older view changes nothing. Windows never sends it.
-    Seen {
-        /// The revision of the view the regions were drawn from.
-        view_rev: u64,
-        /// The regions seen.
-        regions: RegionSet,
     },
 }
 
@@ -354,16 +342,7 @@ pub fn bar_facts(source: &BarSource<'_>, now: u64) -> BarFacts {
     } else {
         text::APPROVE
     };
-    // 2026-11-28 (A3-7, spec/15 §8.5): while a critical region of the view drawn was not seen,
-    // the button says so (never on Windows, whose sessions have the rule off). 2026-11-28 (A3-7
-    // review): only for content that can be approved (`Ready`); before, a `Building` or `Failed`
-    // window asked to be scrolled to its end too.
     let ready = matches!(gate.prepare, PrepareState::Ready(_));
-    let label = if ready && source.session.seen_pending() && !source.view.blocked && !simulating {
-        text::SEEN_ALL
-    } else {
-        label
-    };
     BarFacts {
         remaining_ms,
         countdown: ready,
@@ -378,9 +357,7 @@ pub fn bar_facts(source: &BarSource<'_>, now: u64) -> BarFacts {
 /// The user's next step on the status line (display only; the gate is unchanged): what is still
 /// to do, then why the button waits (the 1 s arm delay, spec/04 §3.4-2), then how to approve a
 /// high-risk request. 2026-11-28 (A3-7, spec/15 §8.5): first, a window too narrow to arm asks to
-/// be widened; a region not seen yet is the button's label, and the arm-delay line is not shown
-/// while it holds the button (`arm_waiting`). Neither happens on Windows. 2026-11-28 (A3-7
-/// review): the widen line only for `Ready` content (before, also ahead of a failure's lines).
+/// be widened. Only show that line on ready content.
 fn next_step(source: &BarSource<'_>, held: bool, now: u64) -> Option<Text> {
     let session = source.session;
     let gate = &session.gate;

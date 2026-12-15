@@ -1,9 +1,12 @@
 package dev.yw.app;
 
 import android.app.Activity;
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -127,7 +130,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        drawBands(App.loaded() ? Wire.bands(Native.call(DeviceFacts.input(this))) : null);
+        refreshBands();
         Screen.send(TimeZones.input());
         Screen.started(this);
         Screen.attach(this);
@@ -194,7 +197,7 @@ public final class MainActivity extends Activity {
         // 2026-11-25 A2 device run (spec/15 §8.2, spec/14): the bands are asked again with every model, so that they
         // follow a language change at once and fresh facts (before, only at onStart: after switching to English the
         // main screen kept its Korean bands until the app was started again).
-        drawBands(App.loaded() ? Wire.bands(Native.call(DeviceFacts.input(this))) : null);
+        refreshBands();
     }
 
     /**
@@ -216,6 +219,43 @@ public final class MainActivity extends Activity {
         boolean on = text != null && !text.isEmpty() && shownNow;
         browser.setText(on ? text : "");
         browser.setVisibility(on ? android.view.View.VISIBLE : android.view.View.GONE);
+    }
+
+    // 2026-12-16 (§10): configChanges keeps the Activity alive across a fold or HID attach.
+    // Redraw locally, without another rendered answer or a new edit revision.
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        screen.endHold();
+        int padding = dp(16);
+        scroll.getChildAt(0).setPadding(padding, padding, padding, padding);
+        LinearLayout.LayoutParams place = (LinearLayout.LayoutParams) browser.getLayoutParams();
+        place.setMargins(padding, padding / 2, padding, 0);
+        browser.setLayoutParams(place);
+        Screen.relayout(this);
+    }
+
+    void relayout(Object model) {
+        screen.relayout(model);
+        refreshBands();
+    }
+
+    // 2026-12-16 (§10): SOURCE_KEYBOARD alone also matches the phone's own volume buttons.
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (Screen.cardWaiting()) {
+            InputDevice device = event.getDevice();
+            if (CardRaise.blocksKey(device != null && device.isExternal() && !device.isVirtual(),
+                    event.isFromSource(InputDevice.SOURCE_KEYBOARD), event.getKeyCode() == KeyEvent.KEYCODE_BACK)) {
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    void showCardWait() {
+        pendingScroll = -1;
+        scroll.post(() -> scroll.scrollTo(0, 0));
     }
 
     /** A field, reveal or top frame. */
@@ -260,6 +300,13 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == REQUEST_LOG) {
             Screen.logPicked(result == RESULT_OK && data != null ? data.getData() : null);
+        }
+    }
+
+    private void refreshBands() {
+        drawBands(App.loaded() ? Wire.bands(Native.call(DeviceFacts.input(this))) : null);
+        if (Screen.cardWaiting()) {
+            showCardWait();
         }
     }
 

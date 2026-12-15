@@ -188,6 +188,10 @@ mod tests {
         assert_eq!(DeviceCode::KEY_MISSING, DEVICE_KEY_MISSING);
         assert_eq!(DeviceCode::KEY_FAILED, DEVICE_KEY_FAILED);
         assert_eq!(
+            DeviceCode::of(crate::io_request::IoError::Status(status::DEVICE_LOCKED)),
+            yw_engine::workers::key::platform::DEVICE_LOCKED
+        );
+        assert_eq!(
             DeviceCode::of(crate::io_request::IoError::Status(status::KEY_MISSING)),
             DEVICE_KEY_MISSING
         );

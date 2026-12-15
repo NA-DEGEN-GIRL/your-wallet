@@ -34,15 +34,11 @@ import java.util.Map;
  *
  * <p>Each code point is drawn alone at the position the model gives it, with the role's paint whose advances this view
  * reported ({@link #advance}), so a line is as wide as Rust laid it out. The revision {@link #drawnRev} is the one last
- * drawn (0 before any, and while no model is held: no map Rust holds has revision 0), and touches carry it; after every
- * draw whose revision or scroll changed, {@code a_scroll} reports what that draw put on the screen ({@link DrawnScroll}).
+ * drawn. Touches name it and the scroll position. There is no separate scroll report (2026-12-16).
  */
 final class ApprovalView extends View {
     /** What the view tells its window. */
     interface Sink {
-        /** Revision {@code rev} is drawn scrolled to {@code y}. */
-        void scrolled(long rev, int y);
-
         /** The view's size changed (or it was laid out the first time). */
         void sized();
 
@@ -79,13 +75,11 @@ final class ApprovalView extends View {
     /** The main screen's gate (2026-11-28 A3-10 review, {@link #setShown}). */
     private boolean shown = true;
     private int scroll;
-    /** The revision and scroll of the last draw, reported once each (2026-11-30 A3-13, {@link DrawnScroll}). */
-    private final DrawnScroll drawnScroll = new DrawnScroll();
+    private long drawnRevision;
     private boolean dragging;
     private boolean inViewport;
     private float downY;
     private float lastY;
-    private final Runnable report = this::report;
     /** The screen-reader nodes (2026-12-04 A5-6). */
     private final VirtualNodes nodes;
 
@@ -228,7 +222,7 @@ final class ApprovalView extends View {
         }
         shown = on;
         if (!on) {
-            drawnScroll.hidden();
+            drawnRevision = 0;
             scroller.forceFinished(true);
         }
         invalidate();
@@ -240,25 +234,9 @@ final class ApprovalView extends View {
         return model;
     }
 
-    /**
-     * The draw is reported again (2026-12-01 A3-13 review, {@link DrawnScroll#again}): called after the window's focus
-     * or resume came back was sent, so the next draw's report reaches Rust after it and counts what is on the screen.
-     */
-    void reportAgain() {
-        drawnScroll.again();
-        invalidate();
-    }
-
-    /** A touch with {@code flags} was sent: when it cleared the obscured state, the draw is reported again. */
-    void touched(int flags) {
-        if (drawnScroll.touched(flags)) {
-            invalidate();
-        }
-    }
-
     /** The revision on the screen now (0: none; touches name it). */
     long drawnRev() {
-        return drawnScroll.rev();
+        return drawnRevision;
     }
 
     /** The content's scroll now (touches carry it). */
@@ -287,20 +265,8 @@ final class ApprovalView extends View {
             canvas.restore();
             draw(canvas, drawn, drawn.bar, 0, 0, Integer.MIN_VALUE, Integer.MAX_VALUE);
         }
-        // 2026-11-30 A3-13: the scroll this draw used, not the field when the report runs (a touch may move it first).
-        if (drawnScroll.drew(drawn == null ? 0 : drawn.rev, scroll)) {
-            removeCallbacks(report);
-            post(report);
-        }
+        drawnRevision = drawn == null ? 0 : drawn.rev;
     }
-
-    private void report() {
-        long[] due = drawnScroll.take();
-        if (due != null) {
-            sink.scrolled(due[0], (int) due[1]);
-        }
-    }
-
     /**
      * Draws {@code items} moved by ({@code dx}, {@code dy}), skipping those wholly outside [{@code from}, {@code to})
      * in their own coordinates (2026-11-28 A3-10 review: every content item was drawn, code point by code point, at
@@ -441,7 +407,6 @@ final class ApprovalView extends View {
 
     @Override
     protected void onDetachedFromWindow() {
-        removeCallbacks(report);
         if (velocity != null) {
             velocity.recycle();
             velocity = null;

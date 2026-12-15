@@ -1127,6 +1127,60 @@ fn assert_wallet_contents_with(vault: &Vault, journal: bool, label: &str) {
 }
 
 #[test]
+fn deferred_meta_is_invalidated_by_every_meta_commit_and_password_rotation() {
+    let (storage, mut vault) = rotation_wallet();
+    vault.defer_meta(META_1).unwrap();
+    vault.save_sidecar(FileKind::Journal, JOURNAL_2).unwrap();
+    assert!(vault.has_deferred_meta());
+    vault.save_sidecar(FileKind::Meta, META_2).unwrap();
+    assert!(!vault.has_deferred_meta());
+
+    vault.defer_meta(META_1).unwrap();
+    assert_eq!(
+        vault.change_password(
+            &pw(OTHER_PASSWORD),
+            &pw(NEW_PASSWORD),
+            &any_sidecar,
+            &mut || Ok(())
+        ),
+        Err(VaultError::UnlockFailed)
+    );
+    assert!(vault.has_deferred_meta());
+    // Fail the very next commit after Rewrap. No meta writer can mask a
+    // missing invalidation at the moment the DEK changes.
+    storage.set_fail_from(Some(storage.commits() + 1), false);
+    assert_eq!(
+        vault.change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || Ok(
+            ()
+        )),
+        Ok(PasswordChange::PrevNotRefreshed)
+    );
+    assert!(!vault.has_deferred_meta());
+}
+
+#[test]
+fn deferred_meta_with_a_different_dek_fails_authentication_only_once() {
+    let (storage, mut old) = rotation_wallet();
+    old.defer_meta(META_1).unwrap();
+    let mut current = reload(&storage);
+    current.unlock(&pw(PASSWORD), new_slot()).unwrap();
+    current
+        .change_password(&pw(PASSWORD), &pw(NEW_PASSWORD), &any_sidecar, &mut || {
+            Ok(())
+        })
+        .unwrap();
+    current.inherit_deferred_meta(&mut old);
+    let committed = storage.main(FileKind::Meta);
+    assert_eq!(
+        current.retry_deferred_meta(&any_sidecar),
+        Err(VaultError::SidecarCorrupt(FileKind::Meta))
+    );
+    assert!(!current.has_deferred_meta());
+    assert_eq!(current.retry_deferred_meta(&any_sidecar), Ok(()));
+    assert_eq!(storage.main(FileKind::Meta), committed);
+}
+
+#[test]
 fn change_password_rotates_dek() {
     let (storage, mut vault) = rotation_wallet();
     let old_dek = held_dek(&vault);

@@ -1,5 +1,5 @@
 # S3 scenarios (2026-11-18): send timer, plain copies (command = the copy mark's anchor), S22 phrase, card name; then vault lifecycles (key ~ = jobs left to the worker)
-evm-timer 0 setup | Unlocked{alt_passphrase:false} | Main | items#ee6f895ba2c21bfb | banners - | info - | copied - | key - | rpc - | launch 0 | -
+evm-timer 0 setup | Unlocked{alt_passphrase:false} | Main | items#afa3ca22d224c607 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 evm-timer 1 press 900 | Unlocked{alt_passphrase:false} | Send | items#44e949ecab1c0785 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh | command 900
 evm-timer 2 type 910 len=4 | Unlocked{alt_passphrase:false} | Send | items#000c1187ce4173b8 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh; timer.start send 500 | command 900
 evm-timer 3 type 910 len=42 | Unlocked{alt_passphrase:false} | Send | items#463d264c35f215a6 | banners - | info - | copied - | key - | rpc - | launch 0 | timer.start send 40 | command 900
@@ -9,24 +9,24 @@ evm-timer 6 call fire-late | Unlocked{alt_passphrase:false} | Send | items#f1f70
 evm-timer 7 type 911 len=4 | Unlocked{alt_passphrase:false} | Send | items#19432ad7a226f618 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh; timer.start send 40 | command 900
 evm-timer 8 call fire-early | Unlocked{alt_passphrase:false} | Send | items#19432ad7a226f618 | banners - | info - | copied - | key - | rpc - | launch 0 | timer.stop send; refresh; timer.start send 250 | command 900
 evm-timer 9 type 911 len=0 | Unlocked{alt_passphrase:false} | Send | items#588914c53208e5a7 | banners - | info - | copied - | key - | rpc - | launch 0 | timer.start send 40 | command 900
-sol-timer 0 setup | Unlocked{alt_passphrase:false} | Main | items#2ab1ab23d8e6253e | banners - | info - | copied - | key - | rpc - | launch 0 | -
+sol-timer 0 setup | Unlocked{alt_passphrase:false} | Main | items#c2cc3d747153643f | banners - | info - | copied - | key - | rpc - | launch 0 | -
 sol-timer 1 press 7005 | Unlocked{alt_passphrase:false} | SolSend | items#48ae2b99b5d7e937 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh | command 7005
 sol-timer 2 type 7020 len=3 | Unlocked{alt_passphrase:false} | SolSend | items#3324b026deb43a05 | banners - | info - | copied - | key - | rpc - | launch 0 | timer.start send 500 | command 7005
 sol-timer 3 type 7020 len=43 | Unlocked{alt_passphrase:false} | SolSend | items#52ee3caaa072ea69 | banners - | info - | copied - | key - | rpc - | launch 0 | timer.start send 40 | command 7005
 sol-timer 4 type 7021 len=2 | Unlocked{alt_passphrase:false} | SolSend | items#6d233b58c92effd9 | banners - | info - | copied - | key - | rpc - | launch 0 | timer.start send 500 | command 7005
 sol-timer 5 type 7021 len=3 | Unlocked{alt_passphrase:false} | SolSend | items#94816867d3605841 | banners - | info - | copied - | key - | rpc - | launch 0 | timer.start send 40 | command 7005
 sol-timer 6 call fire | Unlocked{alt_passphrase:false} | SolSend | items#fa10ac1b77f12878 | banners - | info - | copied - | key - | rpc - | launch 0 | timer.stop send; refresh | command 7005
-copy-evm 0 setup | Unlocked{alt_passphrase:false} | Main | items#ee6f895ba2c21bfb | banners - | info - | copied - | key - | rpc - | launch 0 | -
-copy-evm 1 press 1000 | Unlocked{alt_passphrase:false} | Main | items#ee6f895ba2c21bfb | banners - | info - | copied - | key - | rpc - | launch 0 | copy len=42 address=true; refresh | command 1000
+copy-evm 0 setup | Unlocked{alt_passphrase:false} | Main | items#afa3ca22d224c607 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+copy-evm 1 press 1000 | Unlocked{alt_passphrase:false} | Main | items#afa3ca22d224c607 | banners - | info - | copied - | key - | rpc - | launch 0 | copy len=42 address=true; refresh | command 1000
 copy-evm 2 press 901 | Unlocked{alt_passphrase:false} | Receive | items#dca4a4fcdb57a570 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh | command 901
-copy-sol 0 setup | Unlocked{alt_passphrase:false} | Main | items#2ab1ab23d8e6253e | banners - | info - | copied - | key - | rpc - | launch 0 | -
-copy-sol 1 press 7014 | Unlocked{alt_passphrase:false} | Main | items#2ab1ab23d8e6253e | banners - | info - | copied - | key - | rpc - | launch 0 | copy len=43 address=true; refresh | command 7014
-copy-btc 0 setup | Unlocked{alt_passphrase:false} | Main | items#6b752c9c94135d97 | banners - | info - | copied - | key - | rpc - | launch 0 | -
-copy-btc 1 press 9034 | Unlocked{alt_passphrase:false} | Main | items#6b752c9c94135d97 | banners - | info - | copied - | key - | rpc - | launch 0 | copy len=42 address=true; refresh*2 | command 9034
-copy-btc 2 press 9060 | Unlocked{alt_passphrase:false} | Main | items#6b752c9c94135d97 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh | command 9060
-copy-zec 0 setup | Unlocked{alt_passphrase:false} | Main | items#c48a63a696c630ea | banners - | info - | copied - | key - | rpc - | launch 0 | -
-copy-zec 1 press 8018 | Unlocked{alt_passphrase:false} | Main | items#c48a63a696c630ea | banners - | info - | copied - | key - | rpc - | launch 0 | copy len=35 address=true; refresh | command 8018
-copy-zec 2 press 8005 | Unlocked{alt_passphrase:false} | Main | items#c48a63a696c630ea | banners - | info - | copied - | key - | rpc - | launch 0 | copy len=35 address=true; refresh | command 8005
+copy-sol 0 setup | Unlocked{alt_passphrase:false} | Main | items#c2cc3d747153643f | banners - | info - | copied - | key - | rpc - | launch 0 | -
+copy-sol 1 press 7014 | Unlocked{alt_passphrase:false} | Main | items#c2cc3d747153643f | banners - | info - | copied - | key - | rpc - | launch 0 | copy len=43 address=true; refresh | command 7014
+copy-btc 0 setup | Unlocked{alt_passphrase:false} | Main | items#b625371cb6544baa | banners - | info - | copied - | key - | rpc - | launch 0 | -
+copy-btc 1 press 9034 | Unlocked{alt_passphrase:false} | Main | items#b625371cb6544baa | banners - | info - | copied - | key - | rpc - | launch 0 | copy len=42 address=true; refresh*2 | command 9034
+copy-btc 2 press 9060 | Unlocked{alt_passphrase:false} | Main | items#b625371cb6544baa | banners - | info - | copied - | key - | rpc - | launch 0 | refresh | command 9060
+copy-zec 0 setup | Unlocked{alt_passphrase:false} | Main | items#57c78993ff9c8096 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+copy-zec 1 press 8018 | Unlocked{alt_passphrase:false} | Main | items#57c78993ff9c8096 | banners - | info - | copied - | key - | rpc - | launch 0 | copy len=35 address=true; refresh | command 8018
+copy-zec 2 press 8005 | Unlocked{alt_passphrase:false} | Main | items#57c78993ff9c8096 | banners - | info - | copied - | key - | rpc - | launch 0 | copy len=35 address=true; refresh | command 8005
 reset-phrase 0 setup | Unlocked{alt_passphrase:false} | Settings(Security) | items#79cb4c7c76d4721f | banners - | info - | copied - | key - | rpc - | launch 0 | -
 reset-phrase 1 press 13400 | Unlocked{alt_passphrase:false} | Reset | items#5693227e3db153b8 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh | command 13400
 reset-phrase 2 type 13401 len=5 | Unlocked{alt_passphrase:false} | Reset | items#5693227e3db153b8 | banners - | info - | copied - | key - | rpc - | launch 0 | - | command 13400

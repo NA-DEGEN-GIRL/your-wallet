@@ -3,8 +3,7 @@
 //! scrolled content (header, simulation band, the view's blocks, the AI panel) and the bottom bar —
 //! from the character widths Java measured (`a_widths`), breaking every text only with
 //! `yw_engine::approval::layout` (spec/15 §8.5: the same function as Windows, never cutting a
-//! value). It gives the items Java draws, the touch zones and the critical regions' line rects the
-//! input map (`crate::approval_input::HitMap`) judges touches and scroll reports against. The block
+//! value). Java draws the items, Rust judges touches against the zones. The block
 //! arms follow the Windows builder (yw-app `app_approval::build_layout`) in DIP, scaled by the
 //! window's density.
 //!
@@ -26,9 +25,7 @@ use yw_core::lang::{Lang, Text};
 use yw_engine::approval::flow::BarFacts;
 use yw_engine::approval::layout::{Break, layout};
 use yw_engine::approval::text;
-use yw_engine::approval::view::{
-    ApprovalView, Block, SeenRegion, Tone, escape_spans, seen_regions,
-};
+use yw_engine::approval::view::{ApprovalView, Block, Tone, escape_spans};
 use yw_engine::explain::panel::{BODY_LINES, PANEL_TITLE, PanelLine, RETRY_LABEL};
 use yw_engine::protection::Band;
 use yw_engine::screen::address::{address_spans, address_with_notes, whole_address};
@@ -407,9 +404,6 @@ pub struct Input<'a> {
     pub height: i32,
     /// Density × 1 000.
     pub density: u32,
-    /// Status and step lines kept for the bar so far (it only grows while the window's map
-    /// stands, so a countdown or a hold's seconds do not move the buttons).
-    pub reserved: (usize, usize),
 }
 
 /// The content (scrolled), in content coordinates.
@@ -421,8 +415,6 @@ pub struct Content {
     pub height: i32,
     /// Its touch zones (`Frame::Content`).
     pub zones: Vec<Zone>,
-    /// The critical regions (`seen_regions` order), each its line rects.
-    pub regions: Vec<Vec<Rect>>,
 }
 
 /// The bottom bar, in bar coordinates (`y` from its top).
@@ -434,12 +426,27 @@ pub struct Bar {
     pub height: i32,
     /// Its touch zones.
     pub zones: Vec<(Rect, Hit)>,
-    /// The status and step lines it keeps.
-    pub reserved: (usize, usize),
+    /// None for the fixed, reject-only unfold hint.
+    space: Option<BarSpace>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BarSpace {
+    status: usize,
+    step: usize,
+    compact_limit: Option<i32>,
+}
+
+impl Bar {
+    /// The bar offers an approval target as well as rejection.
+    #[must_use]
+    pub fn has_approve(&self) -> bool {
+        self.zones.iter().any(|(_, hit)| *hit == Hit::Approve)
+    }
 }
 
 /// The whole window.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
     /// The warning bands, window coordinates.
     pub top: Vec<Item>,
@@ -449,9 +456,33 @@ pub struct Window {
     pub content: Content,
     /// The bar.
     pub bar: Bar,
+    status: Option<String>,
+    label: Text,
 }
 
 impl Window {
+    /// A new status message (e.g. a fingerprint refusal) or button label is a layout
+    /// change. Clock, queue count, step and hold progress are already accounted for.
+    #[must_use]
+    pub fn same_bar_layout(&self, input: &Input<'_>) -> bool {
+        self.status.as_deref() == input.status && self.label == input.bar.label
+    }
+
+    /// 2026-12-16 (§8.5): repaint into the measured space. Previously a shorter
+    /// step could bring approval targets back mid-gesture, or a longer one hide them.
+    pub fn redraw_bar(&mut self, input: &Input<'_>, fonts: &Fonts) -> Missing {
+        let Some(space) = self.bar.space else {
+            return Missing::default();
+        };
+        let mut pen = Pen {
+            fonts,
+            missing: Missing::default(),
+            density: input.density,
+        };
+        self.bar = bar(&mut pen, input, space);
+        pen.missing
+    }
+
     /// The content's visible box in window pixels: below the bands, above the bar.
     #[must_use]
     pub fn viewport(&self, width: i32, height: i32) -> Rect {
@@ -478,7 +509,9 @@ impl Window {
                 hit: *hit,
             })
             .collect();
-        zones.extend(self.content.zones.iter().copied());
+        if self.bar.has_approve() {
+            zones.extend(self.content.zones.iter().copied());
+        }
         zones
     }
 }
@@ -494,29 +527,18 @@ pub fn window(input: &Input<'_>, fonts: &Fonts) -> (Window, Missing) {
     };
     let (top, top_height) = bands(&mut pen, input);
     let content = content(&mut pen, input);
-    let bar = bar(&mut pen, input);
+    let bar = fitted_bar(&mut pen, input, top_height);
     (
         Window {
             top,
             top_height,
             content,
             bar,
+            status: input.status.map(str::to_owned),
+            label: input.bar.label,
         },
         pen.missing,
     )
-}
-
-/// Lays the bar alone out again (the countdown, a hold's progress, the next step of a view whose
-/// content was laid out already).
-#[must_use]
-pub fn bar_only(input: &Input<'_>, fonts: &Fonts) -> (Bar, Missing) {
-    let mut pen = Pen {
-        fonts,
-        missing: Missing::default(),
-        density: input.density,
-    };
-    let bar = bar(&mut pen, input);
-    (bar, pen.missing)
 }
 
 /// The monospace columns of a window `width` pixels wide whose `0` is `mono` pixels wide (spec/15
@@ -588,8 +610,6 @@ struct Builder<'p, 'f> {
     w: i32,
     card: Option<(i32, Ink, Ink)>,
     last_gap: i32,
-    /// The critical region the lines laid now belong to.
-    region: Option<usize>,
 }
 
 impl Builder<'_, '_> {
@@ -603,14 +623,14 @@ impl Builder<'_, '_> {
             .max(1)
     }
 
-    /// Lays `text` out from `x`, `width` wide; every line goes to the current region.
+    /// Lay out text line by line.
     fn text(&mut self, text: &str, role: Role, ink: Ink, x: i32, width: i32) {
         let whole = matches!(role, Role::Mono)
             .then(|| whole_address(text))
             .flatten();
         let text = whole.as_ref().map_or(text, |(address, _)| address.as_str());
         let height = self.pen.height(role);
-        for (line, line_width, lf) in self.pen.lines(role, text, width.max(1)) {
+        for (line, _, lf) in self.pen.lines(role, text, width.max(1)) {
             let marks = marks_of(&line, role, lf);
             self.content.items.push(Item::Text {
                 x,
@@ -620,16 +640,6 @@ impl Builder<'_, '_> {
                 text: line,
                 marks,
             });
-            if let Some(region) = self.region
-                && let Some(rects) = self.content.regions.get_mut(region)
-            {
-                rects.push(Rect::new(
-                    x,
-                    self.y,
-                    x.saturating_add(line_width.max(1)),
-                    self.y.saturating_add(height),
-                ));
-            }
             self.y = self.y.saturating_add(height);
         }
         self.last_gap = 0;
@@ -832,7 +842,7 @@ impl Builder<'_, '_> {
 /// The header (origin, network, account, badges and the Bitcoin banner) and the simulation band
 /// head the content on Android: on a phone nothing but the bands and the bar is pinned, so the
 /// scroll reaches every critical region (spec/15 §8.5).
-fn header(builder: &mut Builder<'_, '_>, view: &ApprovalView, header: Option<usize>) {
+fn header(builder: &mut Builder<'_, '_>, view: &ApprovalView) {
     use yw_engine::approval::view::BtcBanner;
     let (fill, border, banner_ink) = match view.btc_banner {
         Some(BtcBanner::Mainnet) => (Ink::DangerBg, Ink::DangerAccent, Ink::DangerText),
@@ -840,7 +850,6 @@ fn header(builder: &mut Builder<'_, '_>, view: &ApprovalView, header: Option<usi
         None if view.testnet => (Ink::WarnBg, Ink::WarnAccent, Ink::WarnText),
         None => (Ink::Card, Ink::CardBorder, Ink::Text),
     };
-    builder.region = header;
     builder.open_card(fill, border);
     let (x, w) = (builder.x, builder.w);
     if let Some(banner) = view.btc_banner {
@@ -893,7 +902,7 @@ fn header(builder: &mut Builder<'_, '_>, view: &ApprovalView, header: Option<usi
             );
             builder.shape(rect, fill, line, 12);
             let mut ly = row_top.saturating_add(builder.px(4));
-            for (piece, piece_w, _) in lines {
+            for (piece, _, _) in lines {
                 builder.content.items.push(Item::Text {
                     x: px_x.saturating_add(pad),
                     y: ly,
@@ -902,17 +911,6 @@ fn header(builder: &mut Builder<'_, '_>, view: &ApprovalView, header: Option<usi
                     text: piece,
                     marks: Vec::new(),
                 });
-                if let Some(region) = builder.region
-                    && let Some(rects) = builder.content.regions.get_mut(region)
-                {
-                    let left = px_x.saturating_add(pad);
-                    rects.push(Rect::new(
-                        left,
-                        ly,
-                        left.saturating_add(piece_w.max(1)),
-                        ly.saturating_add(height),
-                    ));
-                }
                 ly = ly.saturating_add(height);
             }
             row_bottom = row_bottom.max(rect.bottom);
@@ -924,11 +922,10 @@ fn header(builder: &mut Builder<'_, '_>, view: &ApprovalView, header: Option<usi
     builder.close_card();
 }
 
-fn sim_band(builder: &mut Builder<'_, '_>, view: &ApprovalView, region: Option<usize>) {
+fn sim_band(builder: &mut Builder<'_, '_>, view: &ApprovalView) {
     let Some(band) = view.band.as_ref() else {
         return;
     };
-    builder.region = region;
     builder.open_card(Ink::WarnBg, Ink::WarnAccent);
     let (x, w) = (builder.x, builder.w);
     builder.text(&band.head, Role::Bold, Ink::WarnText, x, w);
@@ -945,15 +942,10 @@ fn sim_band(builder: &mut Builder<'_, '_>, view: &ApprovalView, region: Option<u
 )]
 fn content(pen: &mut Pen<'_>, input: &Input<'_>) -> Content {
     let view = input.view;
-    let order = seen_regions(view);
-    let position = |region: SeenRegion| order.iter().position(|item| *item == region);
     let margin = pen.px(MARGIN_DIP);
     let mut builder = Builder {
         lang: view.lang,
-        content: Content {
-            regions: vec![Vec::new(); order.len()],
-            ..Content::default()
-        },
+        content: Content::default(),
         width: input.width,
         y: margin,
         margin,
@@ -961,14 +953,11 @@ fn content(pen: &mut Pen<'_>, input: &Input<'_>) -> Content {
         w: input.width.saturating_sub(margin.saturating_mul(2)).max(1),
         card: None,
         last_gap: 0,
-        region: None,
         pen,
     };
-    header(&mut builder, view, position(SeenRegion::Header));
-    sim_band(&mut builder, view, position(SeenRegion::Band));
-    for (index, block) in view.blocks.iter().enumerate() {
-        builder.region = position(SeenRegion::Block(index));
-        let region_top = builder.y;
+    header(&mut builder, view);
+    sim_band(&mut builder, view);
+    for block in &view.blocks {
         match block {
             Block::Summary {
                 sentence,
@@ -1133,36 +1122,10 @@ fn content(pen: &mut Pen<'_>, input: &Input<'_>) -> Content {
                 builder.gap(8);
             }
         }
-        // A critical block that laid no line (none does today) still has one rect, its span,
-        // so that a map always has a line per region (fail closed: it must be on screen).
-        if let Some(region) = builder.region
-            && let Some(rects) = builder.content.regions.get_mut(region)
-            && rects.is_empty()
-        {
-            rects.push(Rect::new(
-                builder.x,
-                region_top,
-                builder.x.saturating_add(1),
-                builder.y.max(region_top.saturating_add(1)),
-            ));
-        }
     }
-    builder.region = None;
     builder.close_card();
     if let Some(ai) = input.ai {
         ai_panel(&mut builder, ai);
-    }
-    for (index, rects) in builder.content.regions.iter_mut().enumerate() {
-        if rects.is_empty() {
-            // The header or band region with no line (an empty header): its place at the top.
-            let top = if index == 0 { margin } else { builder.y };
-            rects.push(Rect::new(
-                margin,
-                top,
-                margin.saturating_add(1),
-                top.saturating_add(1),
-            ));
-        }
     }
     builder.content.height = builder.y.saturating_add(margin);
     builder.content
@@ -1291,7 +1254,7 @@ fn status_line(input: &Input<'_>) -> (String, u32) {
 /// The longest status line the window can show while its view stands (2026-11-28 A3-8 review):
 /// the countdown, the most requests that can wait (63: 64 in all, spec/04 §3.6), the status
 /// message whole, and on a High-risk view a hold's seconds. The bar keeps its lines.
-fn widest_status(input: &Input<'_>) -> String {
+fn widest_status(pen: &mut Pen<'_>, input: &Input<'_>) -> String {
     let lang = input.lang;
     let facts = &input.bar;
     let remaining = if facts.countdown {
@@ -1309,7 +1272,13 @@ fn widest_status(input: &Input<'_>) -> String {
     if input.view.high {
         parts.push(text::HELD.fill(lang, ["1", "9"]));
     }
-    parts.join(" · ")
+    // Ask for every digit up front, including on a proportional font.
+    let digit = ('0'..='9')
+        .max_by_key(|c| pen.width(Role::Caption, *c))
+        .unwrap_or('0');
+    parts
+        .join(" · ")
+        .replace(|c: char| c.is_ascii_digit(), &digit.to_string())
 }
 
 /// Every next step the bar can show (yw-engine `approval::flow` `next_step`): the bar keeps room
@@ -1324,18 +1293,107 @@ const STEPS: [Text; 7] = [
     text::HOLD_NOW,
 ];
 
+/// 2026-12-16 (spec/15 §8.5): previously hypothetical status and step lines
+/// crowded out the content. Drop only spare lines, pin the buttons to the bottom,
+/// and never clip a real message or offer a touch target without a usable view.
+fn fitted_bar(pen: &mut Pen<'_>, input: &Input<'_>, top_height: i32) -> Bar {
+    let room = input.height.saturating_sub(top_height);
+    let limit = (input.height.saturating_mul(2) / 5)
+        .min(room.saturating_sub(pen.height(Role::Body).saturating_mul(3)));
+    let margin = pen.px(MARGIN_DIP);
+    let width = input.width.saturating_sub(2 * margin).max(1);
+    let widest = widest_status(pen, input);
+    let status = pen.lines(Role::Caption, &widest, width).len();
+    let ack = input
+        .view
+        .blocks
+        .iter()
+        .any(|block| matches!(block, Block::Ack));
+    let step = STEPS
+        .iter()
+        .filter(|&&step| {
+            !input.view.blocked
+                && (ack || step != text::ACK_FIRST)
+                && (input.view.high || ![text::HOLD_EARLY, text::HOLD_NOW].contains(&step))
+                && (input.bar.label == text::CONNECT || step != text::CONNECT_PICK)
+        })
+        .map(|step| pen.lines(Role::Bold, step.get(input.lang), width).len())
+        .max()
+        .unwrap_or(0);
+    let full = bar(
+        pen,
+        input,
+        BarSpace {
+            status: status.max(2),
+            step: step.max(2),
+            compact_limit: None,
+        },
+    );
+    if full.height <= limit {
+        return full;
+    }
+    let compact = bar(
+        pen,
+        input,
+        BarSpace {
+            status,
+            step,
+            compact_limit: Some(limit),
+        },
+    );
+    if compact.height <= limit {
+        return compact;
+    }
+    unfold_hint(pen, input, margin, width)
+}
+
+fn unfold_hint(pen: &mut Pen<'_>, input: &Input<'_>, margin: i32, width: i32) -> Bar {
+    let mut hint = Bar::default();
+    for (line, _, _) in pen.lines(Role::Bold, text::UNFOLD.get(input.lang), width) {
+        hint.items.push(Item::Text {
+            x: margin,
+            y: hint.height,
+            role: Role::Bold,
+            ink: Ink::WarnText,
+            text: line,
+            marks: Vec::new(),
+        });
+        hint.height = hint.height.saturating_add(pen.height(Role::Bold));
+    }
+    // Only rejection remains touchable, even if the fixed bands consume all
+    // remaining space. Keep the button at the bottom of a very short window.
+    let label = text::REJECT.get(input.lang);
+    let lines = pen.lines(Role::Bold, label, width.saturating_sub(pen.px(16)).max(1));
+    let height = pen.px(52).max(
+        pen.height(Role::Bold)
+            .saturating_mul(i32::try_from(lines.len()).unwrap_or(1))
+            .saturating_add(pen.px(16)),
+    );
+    hint.height = hint
+        .height
+        .saturating_add(pen.px(8))
+        .saturating_add(height)
+        .min(input.height.max(0));
+    let rect = Rect::new(
+        margin,
+        hint.height.saturating_sub(height).max(0),
+        margin.saturating_add(width),
+        hint.height,
+    );
+    button(pen, &mut hint.items, rect, label, Ink::Card, Ink::Text);
+    hint.zones.push((rect, Hit::Reject));
+    hint
+}
+
 /// The bottom bar (spec/04 §3.2 하단, spec/15 §8.1): the retry buttons when offered, the status
 /// line, the next step (bold), and the buttons, `거부` at the bottom left where the thumb lands
-/// first and `승인` opposite. The status and step keep at least two lines each and never fewer
-/// than `input.reserved`, so the buttons stay put while the texts change. 2026-11-28 A3-8 review:
-/// and never fewer than the longest status ([`widest_status`]) and the longest next step
-/// ([`STEPS`]) take — before, the first time a status wrapped to a third line (a High-risk hold's
-/// seconds on a narrow window) the bar grew, the map changed and that hold was cut.
+/// first and `승인` opposite. Both sizes keep room for every step and the widest
+/// status. Only the full size adds spare lines (2026-12-16, §8.5).
 #[expect(
     clippy::too_many_lines,
     reason = "the bar's rows top to bottom in one pass"
 )]
-fn bar(pen: &mut Pen<'_>, input: &Input<'_>) -> Bar {
+fn bar(pen: &mut Pen<'_>, input: &Input<'_>, space: BarSpace) -> Bar {
     let lang = input.lang;
     let mut bar = Bar::default();
     let margin = pen.px(MARGIN_DIP);
@@ -1407,8 +1465,7 @@ fn bar(pen: &mut Pen<'_>, input: &Input<'_>) -> Bar {
         y = y.saturating_add(status_h);
         used_status = used_status.saturating_add(1);
     }
-    let widest = pen.lines(Role::Caption, &widest_status(input), width).len();
-    let keep_status = used_status.max(2).max(input.reserved.0).max(widest);
+    let keep_status = space.status;
     y = y.saturating_add(
         status_h
             .saturating_mul(i32::try_from(keep_status.saturating_sub(used_status)).unwrap_or(0)),
@@ -1431,12 +1488,7 @@ fn bar(pen: &mut Pen<'_>, input: &Input<'_>) -> Bar {
             used_step = used_step.saturating_add(1);
         }
     }
-    let longest_step = STEPS
-        .iter()
-        .map(|step| pen.lines(Role::Bold, step.get(lang), width).len())
-        .max()
-        .unwrap_or(0);
-    let keep_step = used_step.max(2).max(input.reserved.1).max(longest_step);
+    let keep_step = space.step;
     y = y.saturating_add(
         step_h.saturating_mul(i32::try_from(keep_step.saturating_sub(used_step)).unwrap_or(0)),
     );
@@ -1456,6 +1508,9 @@ fn bar(pen: &mut Pen<'_>, input: &Input<'_>) -> Bar {
             .saturating_mul(count)
             .saturating_add(pen.px(16)),
     );
+    if let Some(limit) = space.compact_limit {
+        y = y.max(limit.saturating_sub(button_h).saturating_sub(pen.px(12)));
+    }
     let reject = Rect::new(
         margin,
         y,
@@ -1504,7 +1559,7 @@ fn bar(pen: &mut Pen<'_>, input: &Input<'_>) -> Bar {
     bar.zones.push((reject, Hit::Reject));
     bar.zones.push((approve, Hit::Approve));
     bar.height = approve.bottom.saturating_add(pen.px(12));
-    bar.reserved = (keep_status, keep_step);
+    bar.space = Some(space);
     bar
 }
 

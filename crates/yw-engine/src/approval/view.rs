@@ -179,42 +179,6 @@ pub struct ApprovalView {
     pub has_raw: bool,
 }
 
-/// A critical region of the approval window (spec/15 §8.5 "모두 본 뒤 arm"): what must have
-/// been on screen once before a window whose shell asked for the rule arms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SeenRegion {
-    /// The header: origin, network and signing account, with the badges and banner.
-    Header,
-    /// The simulation band.
-    Band,
-    /// The block at this index of [`ApprovalView::blocks`].
-    Block(usize),
-}
-
-/// The critical regions of `view`, in drawing order (2026-11-28 A3-7, spec/15 §8.5): the header,
-/// the simulation band when there is one, and every block above `자세히` but the section and
-/// sub-headings (the summary with its address and notes, the asset changes and fee, the
-/// warnings and the acknowledgement checkbox, the key fields and the notes; a connect window's
-/// origin, guidance, accounts and chain). The folded details (non-critical fields and raw data,
-/// spec/04 §3.3) are not critical. A position in this list is a region's index in
-/// `interaction::RegionSet`; the session counts how many there are.
-#[must_use]
-pub fn seen_regions(view: &ApprovalView) -> Vec<SeenRegion> {
-    let mut regions = vec![SeenRegion::Header];
-    if view.band.is_some() {
-        regions.push(SeenRegion::Band);
-    }
-    regions.extend(
-        view.blocks
-            .iter()
-            .enumerate()
-            .take_while(|(_, block)| !matches!(block, Block::RawToggle { .. }))
-            .filter(|(_, block)| !matches!(block, Block::Section(_) | Block::Subheading(_)))
-            .map(|(index, _)| SeenRegion::Block(index)),
-    );
-    regions
-}
-
 /// `[U+XXXX]` escape markers to color with `ESCAPE_TEXT` (byte ranges).
 #[must_use]
 pub fn escape_spans(text: &str) -> Vec<(usize, usize)> {

@@ -229,12 +229,20 @@ final class RelayTests {
      * pixelStride after its little-endian size, the bounds, and the scanner inputs Rust decodes (no pixel in any).
      */
     static void qrFrames() {
-        check(QrFrame.pick(new int[] {1920, 1280, 640, 320}, new int[] {1080, 720, 480, 240}) == 1, "1280 x 720");
-        check(QrFrame.pick(new int[] {1920, 800, 320}, new int[] {1080, 600, 240}) == 1, "the largest within 1280 x 720");
-        check(QrFrame.pick(new int[] {1920, 1600, 320}, new int[] {1080, 1200, 240}) == 1,
-                "nothing good within: the smallest above");
-        check(QrFrame.pick(new int[] {320}, new int[] {240}) == 0, "only a small one");
-        check(QrFrame.pick(new int[] {4000, 32}, new int[] {3000, 32}) == -1, "none in bounds");
+        check(QrFrame.continuousFocus(new int[] {4, 3}, 3, 4) == 3, "video wins regardless of order");
+        check(QrFrame.continuousFocus(new int[] {4, 1}, 3, 4) == 4, "continuous picture fallback");
+        check(QrFrame.continuousFocus(new int[] {1}, 3, 4) == -1, "no continuous mode");
+        check(QrFrame.continuousFocus(null, 3, 4) == -1, "no mode list");
+        int[] widths = {1920, 1280, 1280, 640, 4000};
+        int[] heights = {1080, 720, 960, 480, 3000};
+        check(QrFrame.pick(widths, heights, 1080, 2400, 90) == 1, "portrait cover, prefer HD");
+        check(QrFrame.pick(widths, heights, 2400, 1080, 180) == 1, "landscape cover");
+        check(QrFrame.pick(widths, heights, 1800, 2400, 270) == 2, "portrait 4:3");
+        check(QrFrame.pick(widths, heights, 2400, 1800, 0) == 2, "landscape 4:3");
+        check(QrFrame.pick(new int[] {320}, new int[] {240}, 400, 300, 0) == 0, "small fallback");
+        check(QrFrame.pick(new int[] {4000, 32}, new int[] {3000, 32}, 400, 300, 0) == -1, "bounds");
+        check(java.util.Arrays.equals(QrFrame.fit(1280, 720, 1080, 2400, 90), new int[] {1080, 1920}), "letterbox");
+        check(java.util.Arrays.equals(QrFrame.fit(1280, 720, 2400, 1080, 0), new int[] {1920, 1080}), "pillarbox");
         // A 64 x 64 plane with 160-byte rows and a 2-byte pixel stride.
         byte[] plane = new byte[160 * 63 + 2 * 63 + 1];
         for (int row = 0; row < 64; row++) {

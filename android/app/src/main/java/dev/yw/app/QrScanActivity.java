@@ -68,7 +68,10 @@ public final class QrScanActivity extends Activity {
     // Read by the camera thread's frames too (2026-12-11 A7-3 review: volatile).
     private volatile boolean ended;
     private volatile boolean closedByRust;
+    private FrameLayout root;
     private SurfaceView preview;
+    private Size previewSize;
+    private CameraCharacteristics previewCamera;
     private boolean surfaceReady;
     /** The camera open in flight or running, or null (main thread; 2026-12-11 A7-3 review, {@link Open}). */
     private Open open;
@@ -101,7 +104,10 @@ public final class QrScanActivity extends Activity {
         if (getActionBar() != null) {
             getActionBar().hide();
         }
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
+        // Camera2 transforms the surface buffer. The view needs its displayed aspect,
+        // including after a fold or a rotation handled by this Activity.
+        root.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> fitPreview());
         root.setFitsSystemWindows(true);
         root.setBackgroundColor(Color.BLACK);
         preview = new SurfaceView(this);
@@ -266,20 +272,27 @@ public final class QrScanActivity extends Activity {
                 end("no_camera");
                 return;
             }
-            StreamConfigurationMap map = manager.getCameraCharacteristics(id)
-                    .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            CameraCharacteristics camera = manager.getCameraCharacteristics(id);
+            StreamConfigurationMap map = camera.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size[] sizes = map == null ? null : map.getOutputSizes(ImageFormat.YUV_420_888);
-            if (sizes == null || sizes.length == 0) {
+            Size[] previews = map == null ? null : map.getOutputSizes(SurfaceHolder.class);
+            if (sizes == null || sizes.length == 0 || previews == null) {
                 end("no_camera");
                 return;
             }
             int[] widths = new int[sizes.length];
             int[] heights = new int[sizes.length];
+            List<Size> supported = Arrays.asList(previews);
             for (int index = 0; index < sizes.length; index++) {
-                widths[index] = sizes[index].getWidth();
-                heights[index] = sizes[index].getHeight();
+                if (supported.contains(sizes[index])) {
+                    widths[index] = sizes[index].getWidth();
+                    heights[index] = sizes[index].getHeight();
+                }
             }
-            int pick = QrFrame.pick(widths, heights);
+            int rotation = rotation(camera);
+            int viewW = root.getWidth() - root.getPaddingLeft() - root.getPaddingRight();
+            int viewH = root.getHeight() - root.getPaddingTop() - root.getPaddingBottom();
+            int pick = QrFrame.pick(widths, heights, viewW, viewH, rotation);
             if (pick < 0) {
                 end("no_camera");
                 return;
@@ -292,13 +305,16 @@ public final class QrScanActivity extends Activity {
             reader.setOnImageAvailableListener(this::frame, handler);
             made = new Open(thread, handler, reader);
             open = made;
+            previewSize = size;
+            previewCamera = camera;
+            fitPreview();
             preview.getHolder().setFixedSize(size.getWidth(), size.getHeight());
             Open mine = made;
             manager.openCamera(id, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(CameraDevice opened) {
                     if (mine.opened(opened)) {
-                        startSession(mine, opened);
+                        startSession(mine, opened, camera);
                     }
                 }
 
@@ -353,8 +369,26 @@ public final class QrScanActivity extends Activity {
         return ids.length > 0 ? ids[0] : null;
     }
 
+    private void fitPreview() {
+        if (previewSize == null || preview.getDisplay() == null) {
+            return;
+        }
+        int[] fit = QrFrame.fit(previewSize.getWidth(), previewSize.getHeight(),
+                root.getWidth() - root.getPaddingLeft() - root.getPaddingRight(),
+                root.getHeight() - root.getPaddingTop() - root.getPaddingBottom(), rotation(previewCamera));
+        FrameLayout.LayoutParams place = (FrameLayout.LayoutParams) preview.getLayoutParams();
+        if (fit[0] != place.width || fit[1] != place.height) {
+            preview.setLayoutParams(new FrameLayout.LayoutParams(fit[0], fit[1], Gravity.CENTER));
+        }
+    }
+
+    private int rotation(CameraCharacteristics camera) {
+        Integer sensor = camera.get(CameraCharacteristics.SENSOR_ORIENTATION);
+        return ((sensor == null ? 0 : sensor) - preview.getDisplay().getRotation() * 90 + 360) % 360;
+    }
+
     @SuppressWarnings("deprecation")
-    private void startSession(Open mine, CameraDevice opened) {
+    private void startSession(Open mine, CameraDevice opened, CameraCharacteristics camera) {
         try {
             List<android.view.Surface> surfaces = Arrays.asList(preview.getHolder().getSurface(),
                     mine.reader.getSurface());
@@ -369,8 +403,18 @@ public final class QrScanActivity extends Activity {
                         for (android.view.Surface surface : surfaces) {
                             request.addTarget(surface);
                         }
-                        request.set(CaptureRequest.CONTROL_AF_MODE,
+                        int[] modes = camera.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+                        int focus = QrFrame.continuousFocus(modes, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
                                 CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                        if (focus >= 0) {
+                            request.set(CaptureRequest.CONTROL_AF_MODE, focus);
+                        }
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            android.util.Range<Float> zoom = camera.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+                            if (zoom != null && zoom.getUpper() >= 1.5f) {
+                                request.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom.clamp(1.75f));
+                            }
+                        }
                         configured.setRepeatingRequest(request.build(), null, mine.handler);
                     } catch (CameraAccessException | RuntimeException failed) {
                         if (mine.live()) {
@@ -431,6 +475,8 @@ public final class QrScanActivity extends Activity {
 
     /** Ends the camera open, if any (main thread): what it holds is closed now, a device still to open when it opens. */
     private void closeCamera() {
+        previewSize = null;
+        previewCamera = null;
         Open closing = open;
         open = null;
         if (closing != null) {

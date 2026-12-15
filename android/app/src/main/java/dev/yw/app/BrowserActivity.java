@@ -124,6 +124,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
     private Button newTab;
     /** Sends the tab's address to the wallet's bookmarks (2026-12-07 A4-11, spec/15 §7.1). */
     private Button bookmark;
+    private Button wallet;
     private TextView note;
     private FrameLayout page;
     /** What covers the page now (a dialog, the tab list, the download question), or null. */
@@ -396,6 +397,10 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         });
         bookmark = navButton(buttons);
         bookmark.setOnClickListener(view -> bookmark());
+        // 2026-12-16 (§7.1): keep this Activity and its tabs in the same task.
+        wallet = navButton(buttons);
+        wallet.setOnClickListener(view -> startActivity(new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)));
         frame.addView(buttons);
         note = text("", 14, INK);
         note.setPadding(padding, padding / 2, padding, padding / 2);
@@ -427,6 +432,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         reload.setText(texts.get("RELOAD"));
         newTab.setText(texts.get("NEW_TAB"));
         bookmark.setText(texts.get("BOOKMARK"));
+        wallet.setText(texts.get("WALLET"));
     }
 
     /**

@@ -507,13 +507,19 @@ final class CardLaneTests {
         check("card_wait".equals(Json.string(on, "t")) && Boolean.TRUE.equals(Json.bool(on, "on")), "on read");
         check(Boolean.FALSE.equals(Json.bool(off, "on")), "off read");
         // From the tab: W11 still started when the frame comes, then it stops.
+        check(CardRaise.blocksKey(true, true, false), "external keyboard Enter and OTP keys");
+        check(!CardRaise.blocksKey(false, true, false), "phone volume and system keys share SOURCE_KEYBOARD");
+        check(!CardRaise.blocksKey(true, false, false), "external non-keyboard device");
+        check(!CardRaise.blocksKey(true, true, true), "Back still works");
         CardRaise raise = new CardRaise();
         check(raise.wait(true, false, false) == CardRaise.NONE, "W11 still started: not yet");
+        check(raise.waiting(), "hardware keys ignored before raising the main screen");
         check(raise.placed(true) == CardRaise.RAISE, "only :browser in front: the main screen comes up");
         check(raise.placed(true) == CardRaise.NONE, "once per wait");
         check(raise.placed(false) == CardRaise.NONE, "the main screen in front");
         check(raise.wait(true, false, false) == CardRaise.NONE, "a resync's repeat raises nothing");
         check(raise.wait(false, false, false) == CardRaise.RETURN, "the end brings the tab back");
+        check(!raise.waiting(), "accept hardware keys again after the wait");
         check(raise.placed(true) == CardRaise.NONE, "no wait: nothing raised");
         // The tab already in front when the frame comes (W11 stopped first).
         check(raise.wait(true, true, false) == CardRaise.RAISE, "raised at once");

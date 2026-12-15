@@ -15,11 +15,26 @@ final class QrFrame {
     static final int SIDE_MIN = 64;
     static final int SIDE_MAX = 1_920;
     static final int PIXELS_MAX = 1_920 * 1_080;
-    /** The preferred frame: the largest of at most this many pixels (1280 × 720), at least {@link #GOOD_MIN}. */
-    static final int PREFERRED_MAX = 1_280 * 720;
-    static final int GOOD_MIN = 640 * 480;
+    /** Prefer HD to Full HD, then use an in-bounds fallback. */
+    static final int HD = 1_280 * 720;
 
     private QrFrame() {}
+
+    /** 2026-12-16 (§12.2): video first, then picture. Leave the template alone if neither is advertised. */
+    static int continuousFocus(int[] modes, int video, int picture) {
+        int fallback = -1;
+        if (modes != null) {
+            for (int mode : modes) {
+                if (mode == video) {
+                    return video;
+                }
+                if (mode == picture) {
+                    fallback = picture;
+                }
+            }
+        }
+        return fallback;
+    }
 
     /**
      * One camera open's life (2026-12-11 A7-3 review), pure so the JVM tests reach it: {@code CameraManager.openCamera}
@@ -66,36 +81,41 @@ final class QrFrame {
         }
     }
 
-    /**
-     * The index of the size to ask for among {@code widths}/{@code heights} (the camera's {@code YUV_420_888} sizes):
-     * the largest within {@link #PREFERRED_MAX} pixels and both sides in bounds; with none of at least {@link #GOOD_MIN}
-     * pixels there, the smallest in bounds above it; -1 when no size is in bounds.
-     */
-    static int pick(int[] widths, int[] heights) {
+    /** 2026-12-16 (§12.2): the previous pixel-only choice ignored the rotated preview. */
+    static int pick(int[] widths, int[] heights, int viewW, int viewH, int rotation) {
+        if (viewW <= 0 || viewH <= 0) {
+            return -1;
+        }
+        boolean swap = rotation % 180 != 0;
         int best = -1;
-        long bestPixels = -1;
-        int above = -1;
-        long abovePixels = Long.MAX_VALUE;
-        for (int index = 0; index < Math.min(widths.length, heights.length); index++) {
-            int w = widths[index];
-            int h = heights[index];
-            if (w < SIDE_MIN || h < SIDE_MIN || w > SIDE_MAX || h > SIDE_MAX || (long) w * h > PIXELS_MAX) {
+        double bestScore = Double.POSITIVE_INFINITY;
+        for (int i = 0; i < Math.min(widths.length, heights.length); i++) {
+            int w = widths[i];
+            int h = heights[i];
+            long pixels = (long) w * h;
+            if (w < SIDE_MIN || h < SIDE_MIN || w > SIDE_MAX || h > SIDE_MAX || pixels > PIXELS_MAX) {
                 continue;
             }
-            long pixels = (long) w * h;
-            if (pixels <= PREFERRED_MAX && pixels > bestPixels) {
-                best = index;
-                bestPixels = pixels;
-            }
-            if (pixels > PREFERRED_MAX && pixels < abovePixels) {
-                above = index;
-                abovePixels = pixels;
+            double x = (double) (swap ? h : w) * viewH;
+            double y = (double) (swap ? w : h) * viewW;
+            // Fraction of the view left empty. Break ties toward 720p to limit frame cost.
+            double score = 1 - Math.min(x, y) / Math.max(x, y) + (pixels < HD ? 1 : 0);
+            if (score < bestScore || (score == bestScore
+                    && Math.abs(pixels - HD) < Math.abs((long) widths[best] * heights[best] - HD))) {
+                best = i;
+                bestScore = score;
             }
         }
-        if (best >= 0 && (bestPixels >= GOOD_MIN || above < 0)) {
-            return best;
-        }
-        return above >= 0 ? above : best;
+        return best;
+    }
+
+    /** Fit the sensor image inside the available preview, without cropping. */
+    static int[] fit(int w, int h, int viewW, int viewH, int rotation) {
+        int width = rotation % 180 == 0 ? w : h;
+        int height = rotation % 180 == 0 ? h : w;
+        double scale = Math.min((double) viewW / width, (double) viewH / height);
+        return new int[] {Math.max(1, (int) Math.round(width * scale)),
+                Math.max(1, (int) Math.round(height * scale))};
     }
 
     /**

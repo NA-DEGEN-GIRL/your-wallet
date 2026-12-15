@@ -161,7 +161,7 @@ fn wallet_on(store: Box<dyn AppStore>, biometrics: bool) -> Wallet {
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
             ua_platform: "test",
-            seen_all: false,
+            touch_approval: false,
             biometrics,
             session_localhost: false,
             in_app_browser: false,
@@ -913,4 +913,51 @@ fn the_nfc_signing_switch_follows_the_sealed_meta_while_unlocked() {
     press(&mut windows, CorePress::CardNfcOn);
     assert!(opened(&mut windows).is_empty());
     assert_eq!(windows.meta.as_ref().map(|meta| meta.card_nfc), Some(false));
+}
+
+#[test]
+fn a_deferred_save_dropped_mid_session_replaces_the_retry_line_immediately() {
+    let mut app = wallet(true);
+    unlocked(&mut app);
+    answer(&mut app, KeyOutcome::MetaDeferred);
+    assert!(drawn(&app).contains("저장을 미뤘습니다"));
+    answer(&mut app, KeyOutcome::MetaDeferredDropped);
+    let model = drawn(&app);
+    assert!(model.contains("사본을 버렸습니다"));
+    assert!(!model.contains("저장을 미뤘습니다"));
+    assert!(app.info.is_none());
+}
+
+#[test]
+fn deferred_save_notice_survives_unlock_and_the_meta_recovery_choice() {
+    for damaged in [false, true] {
+        let mut app = wallet(true);
+        loaded_locked(&mut app);
+        answer(&mut app, KeyOutcome::MetaDeferred);
+        answer(
+            &mut app,
+            KeyOutcome::Status(Ok(VaultStatus::Unlocked {
+                alt_passphrase: false,
+            })),
+        );
+        answer(&mut app, KeyOutcome::MetaDeferredDropped);
+        assert!(jobs(&app).iter().any(|job| matches!(job, KeyJob::LoadMeta)));
+        if damaged {
+            answer(
+                &mut app,
+                KeyOutcome::Meta(Err(yw_core::vault::VaultError::SidecarCorrupt(
+                    FileKind::Meta,
+                ))),
+            );
+            assert!(matches!(
+                app.screen,
+                Screen::Confirm(yw_engine::wallet::Confirm::SidecarCorrupt)
+            ));
+        } else {
+            meta_loaded(&mut app, Meta::new_in(Lang::Ko));
+        }
+        let model = drawn(&app);
+        assert!(model.contains("사본을 버렸습니다"), "{model}");
+        assert!(!model.contains("저장을 미뤘습니다"));
+    }
 }

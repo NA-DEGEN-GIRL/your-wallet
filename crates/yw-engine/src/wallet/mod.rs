@@ -2065,6 +2065,20 @@ impl Wallet {
             KeyOutcome::YubiKey(outcome) => self.on_yk_outcome(outcome),
             KeyOutcome::Mnemonics(outcome) => self.on_mn_outcome(outcome, now),
             KeyOutcome::Bio(outcome) => self.on_bio_outcome(outcome, now),
+            KeyOutcome::MetaDeferredDropped => {
+                if self.info.as_deref() == Some(text::META_DEFERRED.get(lang)) {
+                    self.info = None;
+                }
+                self.notice(
+                    text::META_DEFERRED_DROPPED.get(lang).to_owned(),
+                    crate::screen::Tone::Warn,
+                );
+                self.refresh();
+            }
+            KeyOutcome::MetaDeferred => {
+                self.info = Some(text::META_DEFERRED.get(lang).to_owned());
+                self.refresh();
+            }
             KeyOutcome::Imported(Err(_))
             | KeyOutcome::LockDone
             | KeyOutcome::Cancelled(..)
@@ -2252,6 +2266,16 @@ impl Wallet {
                 // The dispatcher's grants follow the reloaded accounts (a YubiKey's accounts
                 // the reconcile dropped leave them, spec/05 §4.1, §4.9).
                 let hardware = self.hardware_site_accounts();
+                if self.info.as_deref() == Some(text::META_DEFERRED.get(lang))
+                    && matches!(
+                        self.mode,
+                        AppMode::Unlocked {
+                            alt_passphrase: false
+                        } | AppMode::BackupPending
+                    )
+                {
+                    self.info = None;
+                }
                 self.meta = Some(*meta);
                 self.card_nfc_sync();
                 self.wait.meta_since = None;
@@ -2476,6 +2500,15 @@ impl Wallet {
                         self.unlock_failed = false;
                     }
                     self.password_failure(error, now);
+                    // A failed vault open or deferred save ends the biometric attempt.
+                    // Report the error before requesting a new password window.
+                    if self.bio.prompting && self.mode == AppMode::Locked {
+                        use crate::workers::key::bio::{BioOutcome, BioUnlockEnd};
+                        self.on_bio_outcome(
+                            BioOutcome::UnlockEnded(BioUnlockEnd::Unavailable),
+                            now,
+                        );
+                    }
                 }
             }
         }

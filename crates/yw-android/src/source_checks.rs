@@ -975,10 +975,8 @@ fn the_relay_socket_checks_the_host_name() {
 fn the_scanner_window_keeps_its_words_clear_of_the_bars() {
     let files = java_sources();
     for (file, root) in [
-        (
-            "QrScanActivity.java",
-            "FrameLayout root = new FrameLayout(this);",
-        ),
+        // The preview now fits itself to this field again after each layout.
+        ("QrScanActivity.java", "root = new FrameLayout(this);"),
         ("SecretActivity.java", "Root root = new Root(this);"),
     ] {
         let code = files
@@ -1755,4 +1753,56 @@ fn the_reset_finish_runs_once_after_the_floor_check() {
         ],
         "the reset finish runs once, after the floor check"
     );
+}
+
+/// 2026-12-16 (spec/15 §10, §12.2): JVM tests exercise the choices. Pin the
+/// Activity wiring too, including a local redraw without a second render answer.
+#[test]
+fn configuration_replays_the_attached_screen_and_hid_and_focus_use_the_device_facts() {
+    let files = java_sources();
+    let code = |file| {
+        files
+            .iter()
+            .find(|(name, _)| name == file)
+            .unwrap()
+            .1
+            .join("\n")
+    };
+    let main = code("MainActivity.java");
+    let change = main
+        .split("void onConfigurationChanged(")
+        .nth(1)
+        .unwrap()
+        .split("void showCardWait")
+        .next()
+        .unwrap();
+    for required in [
+        "super.onConfigurationChanged(config);",
+        "screen.relayout(model);",
+        "if (Screen.cardWaiting())",
+        "CardRaise.blocksKey(device != null && device.isExternal() && !device.isVirtual()",
+        "event.isFromSource(InputDevice.SOURCE_KEYBOARD)",
+        "KeyEvent.KEYCODE_BACK",
+    ] {
+        assert!(change.contains(required), "{required}");
+    }
+    assert!(!change.contains("UiWire.rendered"));
+    // S22: end the hold before relayout and forward ResetHold.end's frame to Rust.
+    let (config, _) = change.split_once("\n}").unwrap();
+    let (_, after_end) = config.split_once("screen.endHold();").unwrap();
+    assert!(after_end.contains("Screen.relayout(this);"));
+    let view = code("ScreenView.java");
+    assert!(view.contains(concat!(
+        "void endHold() {\nbyte[] input = hold.end(rev);\nholdPlace = null;\n",
+        "if (input != null) {\nsink.hold(input);\n}\n}"
+    )));
+    assert!(main.contains("public void hold(byte[] input) {\nScreen.send(input);\n}"));
+    assert!(
+        code("Screen.java")
+            .contains("if (shown == activity && model != null) {\nactivity.relayout(model);")
+    );
+    assert!(view.contains("draw(model, new HashMap<>(edits));"));
+    let scanner = code("QrScanActivity.java");
+    assert!(scanner.contains("QrFrame.continuousFocus(modes, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,\nCaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)"));
+    assert!(scanner.contains("request.set(CaptureRequest.CONTROL_AF_MODE, focus);"));
 }

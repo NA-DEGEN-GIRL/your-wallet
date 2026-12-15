@@ -56,7 +56,7 @@ fn host() -> UiHost {
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
             ua_platform: "android",
-            seen_all: true,
+            touch_approval: true,
             biometrics: false,
             session_localhost: false,
             in_app_browser: false,
@@ -513,7 +513,7 @@ fn unlocked_host() -> (UiHost, Arc<ManualClock>) {
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
             ua_platform: "android",
-            seen_all: true,
+            touch_approval: true,
             biometrics: false,
             session_localhost: false,
             in_app_browser: false,
@@ -1142,7 +1142,7 @@ fn browser_host_at() -> (UiHost, Arc<ManualClock>) {
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
             ua_platform: "android",
-            seen_all: true,
+            touch_approval: true,
             biometrics: false,
             session_localhost: true,
             in_app_browser: true,
@@ -1949,6 +1949,18 @@ fn the_android_settings_are_drawn() {
         host.facts().version_text(lang),
         yw_engine::screen::build_version_line(lang, env!("CARGO_PKG_VERSION"), None)
     );
+    let version = host.facts().main_version_text(lang);
+    let prefix = format!("v{} (", env!("CARGO_PKG_VERSION"));
+    assert!(
+        version
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(|code| code.parse::<u32>().is_ok()),
+        "{version}"
+    );
+    host.wallet_mut().screen = Screen::Main;
+    let items = format!("{:?}", host.wallet().screen(host.facts()));
+    assert!(items.contains(&version), "{items}");
     let commit = yw_engine::screen::build_version_line(lang, "0.3.0", Some("75c3136a1b2c3d4e"));
     assert!(commit.ends_with("75c3136a1b2c"), "{commit}");
     assert_eq!(

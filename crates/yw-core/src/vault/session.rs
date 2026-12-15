@@ -212,6 +212,10 @@ pub struct Vault {
 
     /// Last known generation of meta / journal.
     sidecar_generations: Cell<[Known; 2]>,
+    /// 2026-12-16 (§5.3): kept here so *every* landed meta write invalidates it,
+    /// including journal moves, card records and reconciliation outside `SaveMeta`.
+    /// Only ciphertext survives lock. Replacement and drop both wipe it.
+    deferred_meta: Option<Zeroizing<Vec<u8>>>,
     kdf: KdfParams,
     /// `now_unix` of the last `.prev` recovery that moved `vault.ywv` aside
     /// (`vault.ywv.corrupt-<now_unix>`).
@@ -604,6 +608,86 @@ fn remove_key(payload: &mut Payload, id: &[u8; 16]) -> Option<ImportChain> {
 }
 
 impl Vault {
+    /// The worker reloads the files after lock. Carry only the authenticated
+    /// ciphertext across that replacement. The next unlock checks the ID and DEK.
+    pub fn inherit_deferred_meta(&mut self, previous: &mut Self) {
+        self.deferred_meta = previous.deferred_meta.take();
+    }
+
+    /// Whether the worker still owes a retry at the next normal unlock.
+    #[must_use]
+    pub fn has_deferred_meta(&self) -> bool {
+        self.deferred_meta.is_some()
+    }
+
+    /// An explicit E-VLT-006 choice also supersedes a pending save.
+    pub fn discard_deferred_meta(&mut self) {
+        self.deferred_meta = None;
+    }
+
+    /// Seal a snapshot against the same authenticated generation as the failed save.
+    ///
+    /// # Errors
+    /// Refuses unknown or unreadable metadata and every sealing failure.
+    pub fn defer_meta(&mut self, plaintext: &[u8]) -> Result<(), VaultError> {
+        self.require_public()?;
+        let kind = FileKind::Meta;
+        let index = sidecar_index(kind)?;
+        let generation = match self.sidecar_generations.get().get(index) {
+            Some(Known::Generation(last)) => last.checked_add(1).ok_or(INTERNAL)?,
+            Some(Known::Absent) => 1,
+            _ => return Err(VaultError::InvalidState),
+        };
+        let nonce = random_array_with::<24>(&mut OsRandom)?;
+        let sealed = format::seal_sidecar(
+            kind,
+            &self.id.ok_or(VaultError::InvalidState)?,
+            generation,
+            &nonce,
+            slot_dek(self.slot.as_ref())?,
+            plaintext,
+        )?;
+        self.deferred_meta = Some(Zeroizing::new(sealed));
+        Ok(())
+    }
+
+    /// Retry once on a normal unlock. Take before any fallible step so a damaged
+    /// file or snapshot cannot strand this or any future unlock. Use the ordinary
+    /// save path, including rotation, a fresh nonce and the storage generation check.
+    ///
+    /// # Errors
+    /// A different key, wallet, generation or any read or write failure refuses the retry.
+    pub fn retry_deferred_meta(&mut self, readable: SidecarCheck<'_>) -> Result<(), VaultError> {
+        let Some(sealed) = self.deferred_meta.take() else {
+            return Ok(());
+        };
+        self.require_public()?;
+        let kind = FileKind::Meta;
+        let (generation, plaintext) = format::open_sidecar(
+            kind,
+            &sealed,
+            &self.id.ok_or(VaultError::InvalidState)?,
+            slot_dek(self.slot.as_ref())?,
+        )?;
+        let current = self.open_sidecar(kind)?;
+        if let Some((_, body)) = &current
+            && !readable(kind, body.expose())
+        {
+            return Err(VaultError::SidecarUnsupported(kind));
+        }
+        if let Some((found, body)) = &current
+            && *found == generation
+            && bool::from(body.expose().ct_eq(plaintext.as_slice()))
+        {
+            // The storage commit landed but its acknowledgement was lost.
+            return Ok(());
+        }
+        if current.map_or(0, |(found, _)| found).checked_add(1) != Some(generation) {
+            return Err(VaultError::Storage(StorageError::GenerationConflict));
+        }
+        self.save_sidecar(kind, &plaintext).map(|_| ())
+    }
+
     /// Classifies the files on disk (spec/02 §6.3). Orphan `.tmp` files are removed by the
     /// storage implementation when it is created.
     ///
@@ -655,6 +739,7 @@ impl Vault {
             challenge: None,
             retry: None,
             sidecar_generations: Cell::new([Known::Unknown; 2]),
+            deferred_meta: None,
             kdf,
             quarantined_at: None,
             passphrase_target: None,
@@ -1016,8 +1101,7 @@ impl Vault {
             let next = generation.checked_add(1).ok_or(INTERNAL)?;
             let nonce = random_array_with::<24>(&mut OsRandom)?;
             let sealed = format::seal_sidecar(kind, &vault_id, next, &nonce, &dek, &plaintext)?;
-            commit_landed(self.storage.as_mut(), kind, Some(generation), &sealed)
-                .map_err(VaultError::Storage)?;
+            self.commit_sidecar(kind, Some(generation), &sealed)?;
             generation = next;
             self.set_known(index, Known::Generation(generation));
         }
@@ -2136,11 +2220,15 @@ impl Vault {
                     // Neither DEK may seal anything now: under the old one, content would stay
                     // readable with the old password if the change landed; under the new one,
                     // it would be lost if it did not. The next unlock reads the disk again.
+                    self.discard_deferred_meta();
                     self.lock();
                     return Ok(PasswordChange::Unconfirmed);
                 }
             }
         }
+        // 2026-12-16 (§5.3): the snapshot belongs to the old DEK. A confirmed
+        // refusal above keeps it, but no rotation may carry it into the new slot.
+        self.discard_deferred_meta();
         self.ciphertext = Some(bytes);
         // Landed: the held bytes are under the new DEK, so the slot follows at once.
         if let Some(held) = self
@@ -2986,10 +3074,22 @@ impl Vault {
             slot_dek(self.slot.as_ref())?,
             plaintext,
         )?;
-        commit_landed(self.storage.as_mut(), kind, expected, &bytes)
-            .map_err(VaultError::Storage)?;
+        self.commit_sidecar(kind, expected, &bytes)?;
         self.set_known(index, Known::Generation(generation));
         Ok(generation)
+    }
+
+    fn commit_sidecar(
+        &mut self,
+        kind: FileKind,
+        expected: Option<u64>,
+        bytes: &[u8],
+    ) -> Result<(), VaultError> {
+        commit_landed(self.storage.as_mut(), kind, expected, bytes).map_err(VaultError::Storage)?;
+        if kind == FileKind::Meta {
+            self.discard_deferred_meta();
+        }
+        Ok(())
     }
 
     /// Lends a signing key to the chain modules (`Unlocked` only). The key is erased afterwards.

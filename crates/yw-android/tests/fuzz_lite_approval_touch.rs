@@ -122,7 +122,6 @@ fn map(rev: u64, high: bool) -> HitMap {
                 Hit::Account(0),
             ),
         ],
-        regions: vec![vec![Rect::new(0, 0, 1_000, 100)]],
     }
 }
 
@@ -174,7 +173,7 @@ impl World {
                     self.session.set_foreground(now, true);
                 }
                 ApprovalSignal::Metrics { mono_columns } => {
-                    self.session.display_changed(now, mono_columns, false);
+                    self.session.display_changed(now, mono_columns);
                 }
                 ApprovalSignal::ToggleAck if self.high => {
                     let checked = !self.session.gate.ack_checked;
@@ -413,7 +412,6 @@ enum Fact {
     Life(Life),
     Metrics(u16),
     Map(u64),
-    Scrolled(u64, i32),
 }
 
 /// The oracle's clean press under way (module doc).
@@ -616,13 +614,12 @@ fn gen_noise(rng: &mut Rng, state: &mut Gen) -> Fact {
             Life::FocusLost,
         ])),
         2 => Fact::Metrics(u16::from(rng.small(100))),
-        3 => {
+        _ => {
             if rng.chance(50) {
                 state.rev += 1;
             }
             Fact::Map(state.rev)
         }
-        _ => Fact::Scrolled(state.rev, rng.int(-5, 600)),
     }
 }
 
@@ -777,7 +774,7 @@ fn oracle_after(
                 _ => None,
             }
         }
-        Fact::Tick(_) | Fact::Scrolled(..) => candidate,
+        Fact::Tick(_) => candidate,
         Fact::Key(key) if !key.down => candidate,
         Fact::Life(_) => candidate.filter(|_| oracle.foreground()),
         Fact::Map(rev) if *rev == oracle.rev => candidate,
@@ -877,7 +874,6 @@ fn fuzz_run(rng: &mut Rng, high: bool, approvals: &mut u32) {
             }
             Fact::Metrics(columns) => world.touch.metrics(*columns),
             Fact::Map(rev) => world.touch.set_map(map(*rev, high)),
-            Fact::Scrolled(rev, scroll) => world.touch.scrolled(*rev, *scroll),
         };
         let status = world.apply(&inputs, now);
         candidate = oracle_after(&fact, candidate, &mut oracle, armed_since, now);

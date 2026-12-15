@@ -138,7 +138,7 @@ fn wallet(session: bool) -> (Harness, Wallet) {
             llm: Arc::new(|_endpoint| None),
             walletconnect: None,
             ua_platform: "test",
-            seen_all: false,
+            touch_approval: false,
             biometrics: false,
             session_localhost: session,
             in_app_browser: session,

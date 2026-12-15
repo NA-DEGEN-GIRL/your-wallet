@@ -72,13 +72,6 @@ fn map(high: bool) -> HitMap {
             content(Rect::new(0, 600, 1_000, 700), Hit::Account(1)),
             content(Rect::new(0, 800, 1_000, 900), Hit::AiBody),
         ],
-        regions: vec![
-            vec![Rect::new(0, 0, 1_000, 100)],
-            vec![
-                Rect::new(0, 1_000, 1_000, 1_100),
-                Rect::new(0, 2_000, 1_000, 2_100),
-            ],
-        ],
     }
 }
 
@@ -1251,147 +1244,12 @@ fn ticks_and_the_ai_paint() {
     assert!(!paint.foreground);
 }
 
-/// 2026-12-01 (A3-13 review, spec/15 §8.5): a report refused while the window is not in the
-/// foreground, or after an obscured touch, is kept nowhere and counts nothing later by itself;
-/// Java reports the same draw again after the focus, the resume or the unobscured touch was sent
-/// (`DrawnScroll.again`), and that report counts. The A3-12 sequence: the top drawn before the
-/// focus reached Rust, then a drag straight to the end.
-#[test]
-fn a_draw_refused_out_of_the_foreground_counts_when_reported_again() {
-    let seen = |bits| ApprovalSignal::Seen {
-        view_rev: VIEW_REV,
-        regions: RegionSet { base: 0, bits },
-    };
-    let mut touch = ready(false);
-    let _ = touch.life(Life::FocusLost);
-    assert_eq!(signals(&touch.scrolled(1, 0)), []);
-    assert_eq!(touch.scroll_note(), ScrollNote::NotForeground);
-    assert_eq!(
-        signals(&touch.life(Life::FocusGained)),
-        [ApprovalSignal::Activated]
-    );
-    // Java's report of the same draw after the focus was sent.
-    assert_eq!(signals(&touch.scrolled(1, 0)), [seen(0b1)]);
-    assert_eq!(touch.scroll_note(), ScrollNote::Taken);
-    assert_eq!(signals(&touch.scrolled(1, 600)), [seen(0b10)]);
-    // The same after an obscured touch: the unobscured touch clears it, the report again counts.
-    let mut touch = ready(false);
-    let obscured = Touch {
-        flags: FLAG_WINDOW_IS_OBSCURED,
-        ..finger(ACTION_DOWN, CONTENT, T)
-    };
-    assert_eq!(feed(&mut touch, &obscured), [OTHER]);
-    assert_eq!(signals(&touch.scrolled(1, 0)), []);
-    assert_eq!(touch.scroll_note(), ScrollNote::Obscured);
-    for (generic, action, source) in [
-        (false, ACTION_HOVER_MOVE, SOURCE_MOUSE),
-        (true, ACTION_HOVER_MOVE, SOURCE_MOUSE),
-        (true, ACTION_SCROLL, SOURCE_MOUSE),
-        (true, ACTION_BUTTON_RELEASE, SOURCE_MOUSE),
-        (true, ACTION_MOVE, 0x0100_0010), // InputDevice.SOURCE_JOYSTICK
-        (true, ACTION_MOVE, SOURCE_TOUCHSCREEN), // A split generic batch also sends moves.
-    ] {
-        let motion = Touch {
-            generic,
-            source,
-            ..finger(action, CONTENT, T + 20)
-        };
-        feed(&mut touch, &motion);
-        assert!(
-            touch.scrolled(1, 0).is_empty(),
-            "{generic} {action} {source:#x}"
-        );
-        assert_eq!(touch.scroll_note(), ScrollNote::Obscured);
-    }
-    assert_eq!(feed(&mut touch, &up(CONTENT, T, T + 50)), []);
-    assert_eq!(signals(&touch.scrolled(1, 0)), [seen(0b1)]);
-}
-
-#[test]
-fn generic_motion_can_set_the_obscured_state() {
-    let mut touch = ready(false);
-    let hover = Touch {
-        generic: true,
-        flags: FLAG_WINDOW_IS_PARTIALLY_OBSCURED,
-        ..finger(ACTION_HOVER_MOVE, CONTENT, T)
-    };
-    assert_eq!(feed(&mut touch, &hover), [OTHER]);
-    assert!(touch.scrolled(1, 0).is_empty());
-    assert_eq!(touch.scroll_note(), ScrollNote::Obscured);
-}
-
-#[test]
-fn regions_are_seen_line_by_line_in_the_viewport() {
-    let seen = |base, bits| ApprovalSignal::Seen {
-        view_rev: VIEW_REV,
-        regions: RegionSet { base, bits },
-    };
-    let mut touch = ready(false);
-    assert_eq!(signals(&touch.scrolled(1, 0)), [seen(0, 0b1)]);
-    assert_eq!(signals(&touch.scrolled(1, 0)), []);
-    assert_eq!(signals(&touch.scrolled(1, 599)), []);
-    assert_eq!(signals(&touch.scrolled(1, 600)), [seen(0, 0b10)]);
-    assert_eq!(signals(&touch.scrolled(1, 600)), []);
-    // Not of an old revision, out of range, out of the foreground or after an obscured touch.
-    let mut touch = ready(false);
-    assert_eq!(signals(&touch.scrolled(0, 0)), []);
-    assert_eq!(signals(&touch.scrolled(1, 1_501)), []);
-    let _ = touch.life(Life::FocusLost);
-    assert_eq!(signals(&touch.scrolled(1, 0)), []);
-    let _ = touch.life(Life::FocusGained);
-    let obscured = Touch {
-        flags: FLAG_WINDOW_IS_PARTIALLY_OBSCURED,
-        ..finger(ACTION_DOWN, CONTENT, T)
-    };
-    assert_eq!(feed(&mut touch, &obscured), [OTHER]);
-    assert_eq!(signals(&touch.scrolled(1, 0)), []);
-    assert_eq!(feed(&mut touch, &up(CONTENT, T, T + 50)), []);
-    assert_eq!(signals(&touch.scrolled(1, 0)), [seen(0, 0b1)]);
-    // A new layout forgets the lines seen.
-    let mut touch = ready(false);
-    assert_eq!(signals(&touch.scrolled(1, 0)), [seen(0, 0b1)]);
-    let _ = touch.set_map(HitMap {
-        rev: 2,
-        ..map(false)
-    });
-    assert_eq!(signals(&touch.scrolled(2, 0)), [seen(0, 0b1)]);
-    // A line taller than the viewport, or wider, is never seen.
-    let mut touch = ready(false);
-    let _ = touch.set_map(HitMap {
-        rev: 2,
-        regions: vec![
-            vec![Rect::new(0, 0, 1_000, 1_501)],
-            vec![Rect::new(0, 0, 1_001, 10)],
-            vec![Rect::new(-1, 0, 10, 10)],
-        ],
-        ..map(false)
-    });
-    for scroll in [0, 1, 750, 1_500] {
-        assert_eq!(signals(&touch.scrolled(2, scroll)), []);
-    }
-    // More than 64 regions: one report per 64.
-    let mut touch = ready(false);
-    let _ = touch.set_map(HitMap {
-        rev: 2,
-        regions: (0..70).map(|_| vec![Rect::new(0, 0, 10, 10)]).collect(),
-        ..map(false)
-    });
-    assert_eq!(
-        signals(&touch.scrolled(2, 0)),
-        [seen(0, u64::MAX), seen(64, 0b11_1111)]
-    );
-}
-
 /// 2026-11-28 (A3-9 review): a revision names one exact map. A different map under the same
-/// revision (a new `view_rev`, new regions or zones) or under an earlier one is not kept: no
+/// revision (a new `view_rev`, new zones) or under an earlier one is not kept: no
 /// scroll report counts and no tap acts until a map with a greater revision comes, so nothing of
 /// an older drawing counts against a newer view. A refused map's revision counts as given.
 #[test]
 fn a_new_map_needs_a_greater_revision() {
-    let seen = |view_rev| ApprovalSignal::Seen {
-        view_rev,
-        regions: RegionSet { base: 0, bits: 0b1 },
-    };
     // The same revision with a new view: the old drawing's report and tap do nothing.
     let mut touch = ready(false);
     let same_rev = HitMap {
@@ -1399,7 +1257,6 @@ fn a_new_map_needs_a_greater_revision() {
         ..map(false)
     };
     assert_eq!(signals(&touch.set_map(same_rev)), []);
-    assert_eq!(signals(&touch.scrolled(1, 0)), []);
     assert_eq!(feed(&mut touch, &finger(ACTION_DOWN, ACCOUNT0, T)), [OTHER]);
     assert_eq!(feed(&mut touch, &up(ACCOUNT0, T, T + 50)), []);
     assert_eq!(
@@ -1408,7 +1265,6 @@ fn a_new_map_needs_a_greater_revision() {
     );
     // The same map again is no new layout either: still refused.
     assert_eq!(signals(&touch.set_map(map(false))), []);
-    assert_eq!(signals(&touch.scrolled(1, 0)), []);
     // A greater revision is kept, and its own facts count.
     let next = HitMap {
         rev: 3,
@@ -1416,7 +1272,6 @@ fn a_new_map_needs_a_greater_revision() {
         ..map(false)
     };
     assert_eq!(signals(&touch.set_map(next)), []);
-    assert_eq!(signals(&touch.scrolled(3, 0)), [seen(VIEW_REV + 4)]);
     assert_eq!(
         feed(
             &mut touch,
@@ -1455,7 +1310,6 @@ fn a_new_map_needs_a_greater_revision() {
         [PRESSED]
     );
     assert_eq!(signals(&touch.set_map(map(false))), [LOST]);
-    assert_eq!(signals(&touch.scrolled(1, 0)), []);
     assert_eq!(
         feed(&mut touch, &finger(ACTION_DOWN, APPROVE, T + 2_000)),
         [RELEASED, OTHER]
@@ -1473,17 +1327,11 @@ fn a_new_map_needs_a_greater_revision() {
         ..map(false)
     };
     assert_eq!(signals(&touch.set_map(later)), []);
-    assert_eq!(signals(&touch.scrolled(8, 0)), []);
 }
 
 #[test]
 fn a_map_past_its_bounds_is_refused() {
     let bad = [
-        HitMap {
-            rev: 2,
-            regions: vec![Vec::new()],
-            ..map(false)
-        },
         HitMap {
             rev: 2,
             viewport: Rect::new(10, 0, 0, 10),
@@ -1511,7 +1359,6 @@ fn a_map_past_its_bounds_is_refused() {
         let _ = touch.set_map(map);
         assert_eq!(feed(&mut touch, &finger(ACTION_DOWN, APPROVE, T)), [OTHER]);
         assert_eq!(feed(&mut touch, &up(APPROVE, T, T + 50)), []);
-        assert_eq!(signals(&touch.scrolled(2, 0)), []);
     }
     assert!(map(true).check());
     // No map at all.
@@ -1519,7 +1366,6 @@ fn a_map_past_its_bounds_is_refused() {
     let _ = touch.life(Life::Resumed);
     let _ = touch.life(Life::FocusGained);
     assert_eq!(feed(&mut touch, &finger(ACTION_DOWN, APPROVE, T)), [OTHER]);
-    assert_eq!(signals(&touch.scrolled(1, 0)), []);
 }
 
 #[test]

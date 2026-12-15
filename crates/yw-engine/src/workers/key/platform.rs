@@ -266,6 +266,9 @@ pub const DEVICE_KEY_MISSING: u32 = 0x7977_0001;
 /// `yw-android` `device_key::DeviceCode::KEY_FAILED`, 2026-12-12 A7-7).
 pub const DEVICE_KEY_FAILED: u32 = 0x7977_0002;
 
+/// The device is currently locked. This is a transient refusal, never key loss.
+pub const DEVICE_LOCKED: u32 = 0x7977_0004;
+
 /// Android's storage code of a write that found no usable device key while the data folder holds
 /// a sealed file, so no key was made (spec/15 §5.2, A3-1b; `yw-android`
 /// `sealed_files::KEY_KEPT`, 2026-12-12 A7-7 review: before, such a write answered the wrap's
@@ -348,6 +351,7 @@ pub(crate) mod testing {
         prev: BTreeMap<&'static str, Vec<u8>>,
         aside: Vec<String>,
         pending: BTreeMap<&'static str, Vec<u8>>,
+        refuse_meta: Option<u32>,
     }
 
     /// One shared in-memory data folder (every `open_storage` sees the same files).
@@ -362,6 +366,10 @@ pub(crate) mod testing {
     );
 
     impl MemStore {
+        pub(crate) fn refuse_next_meta(&self, code: u32) {
+            let _ = self.with(|files| files.refuse_meta = Some(code));
+        }
+
         fn with<T>(&self, f: impl FnOnce(&mut Files) -> T) -> Result<T, StorageError> {
             let mut files = self.0.lock().map_err(|_| StorageError::Io(0))?;
             Ok(f(&mut files))
@@ -418,6 +426,11 @@ pub(crate) mod testing {
             bytes: &[u8],
         ) -> Result<(), StorageError> {
             self.with(|files| {
+                if kind == FileKind::Meta
+                    && let Some(code) = files.refuse_meta.take()
+                {
+                    return Err(StorageError::Io(code));
+                }
                 let name = file_name(kind);
                 match (expected, files.main.get(name)) {
                     (None, None) => {}

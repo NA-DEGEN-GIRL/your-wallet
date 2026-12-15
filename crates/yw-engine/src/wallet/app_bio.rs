@@ -87,6 +87,8 @@ pub struct BioUi {
     pub(crate) note: Option<BioNote>,
     /// The start opens W02 only after the answer, when no fingerprint is offered.
     pub(crate) unlock_after_peek: bool,
+    /// One automatic attempt for the pending dApp unlock, cleared by lock.
+    pub(crate) dapp_peek: bool,
     /// The W03 job sent (its answer closes W03).
     pub(crate) waiting: Option<BioAction>,
     /// The fingerprint approval waiting for the worker (2026-12-04 A5-5).
@@ -326,7 +328,22 @@ impl Wallet {
                         if let BioPeek::Due(due) = offer {
                             self.bio.note = Some(BioNote::Due(due));
                         }
-                        if core::mem::take(&mut self.bio.unlock_after_peek)
+                        if core::mem::take(&mut self.bio.dapp_peek)
+                            && !self.bio.prompting
+                            && !self.secret_open()
+                            && !self.reset.running
+                            && self
+                                .evm
+                                .queue
+                                .waiting_payloads()
+                                .any(super::app_browser::waits_for_unlock)
+                        {
+                            if offer == BioPeek::Ready {
+                                self.on_bio_press(CorePress::BioUnlock);
+                            } else {
+                                self.open_input(SecretKind::Unlock, Purpose::Unlock, true);
+                            }
+                        } else if core::mem::take(&mut self.bio.unlock_after_peek)
                             && offer != BioPeek::Ready
                             && !self.secret_open()
                         {
@@ -462,8 +479,16 @@ impl Wallet {
                     }
                     BioUnlockEnd::Unavailable => true,
                 };
-                if password && self.mode == AppMode::Locked && !self.secret_open() {
-                    self.open_input(SecretKind::Unlock, Purpose::Unlock, false);
+                let site = self
+                    .browser
+                    .as_ref()
+                    .is_some_and(|browser| browser.dapp_unlock);
+                if (password || site)
+                    && self.mode == AppMode::Locked
+                    && !self.secret_open()
+                    && !self.reset.running
+                {
+                    self.open_input(SecretKind::Unlock, Purpose::Unlock, site);
                 }
                 self.refresh();
             }

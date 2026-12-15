@@ -141,11 +141,6 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         }
         view = new ApprovalView(this, new ApprovalView.Sink() {
             @Override
-            public void scrolled(long rev, int y) {
-                send(ApprovalWire.scroll(win, rev, y));
-            }
-
-            @Override
             public void sized() {
                 metricsChanged();
             }
@@ -291,9 +286,6 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         super.onResume();
         resumed = true;
         send(ApprovalWire.life(win, "resume"));
-        if (view != null) {
-            view.reportAgain(); // 2026-12-01 A3-13 review: a draw refused before the resume reached Rust counts now
-        }
         factsChanged();
     }
 
@@ -308,9 +300,6 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         send(ApprovalWire.life(win, hasFocus ? "focus" : "blur"));
-        if (hasFocus && view != null) {
-            view.reportAgain(); // 2026-12-01 A3-13 review: as onResume
-        }
     }
 
     /** Every key goes to Rust as it is (no key approves, spec/15 §8.1); Back and the volume keys also do their usual. */
@@ -463,10 +452,6 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
                 hasWindowFocus())) {
             send(fact);
         }
-        // 2026-12-15: mirror Rust's block even for an obscured hover. Only touch clears it.
-        if (!generic || (event.getFlags() & DrawnScroll.OBSCURED_FLAGS) != 0) {
-            view.touched(event.getFlags());
-        }
     }
 
     /**
@@ -488,7 +473,7 @@ public final class ApprovalActivity extends Activity implements SecretWindows.Wi
         @Override
         public boolean dispatchGenericMotionEvent(MotionEvent event) {
             if (event.getActionMasked() != MotionEvent.ACTION_HOVER_MOVE
-                    || (event.getFlags() & DrawnScroll.OBSCURED_FLAGS) != 0) {
+                    || (event.getFlags() & (MotionEvent.FLAG_WINDOW_IS_OBSCURED | MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED)) != 0) {
                 touch(event, true);
             }
             return super.dispatchGenericMotionEvent(event);

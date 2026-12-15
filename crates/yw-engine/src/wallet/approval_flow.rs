@@ -28,14 +28,7 @@
 //! the revision its panel layout was drawn from, and a connect account toggle drawn from an
 //! older view changes nothing ([`ApprovalFlow::toggle_account`]).
 //!
-//! 2026-11-28 (A3-7, spec/15 §8.5): a shell that lays the window out from its columns
-//! (Android) reports its display facts ([`ApprovalFlow::metrics`]: the columns decide the raw hex
-//! rows and the narrowest width; its platform flag turns the "모두 본 뒤 arm" rule on) and the
-//! critical regions seen of the view at a revision ([`ApprovalFlow::mark_seen`]); every new view
-//! tells the session how many regions it has. Windows sends neither, so its flows are unchanged.
-//! 2026-11-28 (A3-7 review): such a shell's flows are opened with the rule on and never arm
-//! before its first display facts ([`ApprovalFlow::await_display_facts`], from
-//! `Services::seen_all`); before, the rules came on only with the first report.
+//! Android reports columns on open and each display change (spec/15 §8.5).
 
 use crate::approval::flow::{
     BarFacts, BarSource, ShownId, StatusAction, bar_facts, is_release, session_deadline,
@@ -43,10 +36,10 @@ use crate::approval::flow::{
 };
 use crate::approval::interaction::{
     ApprovalGate, ApprovalSession, ConnectView, InteractionError, InteractionEvent,
-    InteractionStatus, PrepareStage, PrepareState, ReadyContent, RegionSet,
+    InteractionStatus, PrepareStage, PrepareState, ReadyContent,
 };
 use crate::approval::text;
-use crate::approval::view::{ApprovalView, Block, HexRows, seen_regions};
+use crate::approval::view::{ApprovalView, Block, HexRows};
 use crate::errors::ErrorCode;
 use crate::explain::input::RequestKind;
 use crate::explain::panel::{AiPanel, held_for_ack};
@@ -514,14 +507,13 @@ impl ApprovalFlow {
     }
 
     /// The view the window draws: a new revision (2026-11-19, S4 B6, A-13; every caller then
-    /// emits `Rebuilt { changed: true }`, which drops the shell's layout). 2026-11-28 (A3-7,
-    /// spec/15 §8.5): the session learns how many critical regions it has, and forgets the
-    /// regions seen of the views before (a no-op while the "모두 본 뒤 arm" rule is off).
+    /// emits Rebuilt, which drops the layout). Android restarts the delay on a new view.
     pub(crate) fn set_view(&mut self, view: ApprovalView, now: u64) {
-        let regions = seen_regions(&view).len();
         self.view = view;
         self.view_rev = self.view_rev.wrapping_add(1);
-        self.session.seen_view(now, regions);
+        if self.columns.is_some() {
+            self.session.restart_arm_delay(now);
+        }
     }
 
     /// The width class the shell reported (the open's result, an A01 size or DPI change; S4
@@ -532,20 +524,13 @@ impl ApprovalFlow {
 
     /// The shell's display facts (`ApprovalSignal::Metrics`, 2026-11-28 A3-7, spec/15 §8.5):
     /// the window has `mono_columns` monospace columns; a display change of the session (hold
-    /// and checkbox cleared, arm delay restarted, regions seen forgotten). The caller rebuilds
-    /// the view for the columns. 2026-11-28 (A3-7 review): the platform flag is no longer an
-    /// argument (it was `seen_all`, which turned the rule on here): it is
-    /// [`Self::await_display_facts`] at the open.
+    /// and checkbox cleared, arm delay restarted). The caller rebuilds the view.
     pub(crate) fn metrics(&mut self, mono_columns: u16, now: u64) {
         self.columns = Some(mono_columns);
-        self.session.display_changed(now, mono_columns, false);
+        self.session.display_changed(now, mono_columns);
     }
 
-    /// The flow is shown by a shell that reports its display facts and whose platform flag
-    /// `seen_all` is set (2026-11-28 A3-7 review, spec/15 §8.5; `Services::seen_all`, Android):
-    /// the "모두 본 뒤 arm" rule is on from the open and nothing arms before the first
-    /// [`Self::metrics`] ([`ApprovalSession::await_display_facts`]). Called once, right after
-    /// [`Self::open`], before the window is asked for.
+    /// Android waits for its initial width before arming.
     pub(crate) fn await_display_facts(&mut self, now: u64) {
         self.session.await_display_facts(now);
     }
@@ -556,14 +541,6 @@ impl ApprovalFlow {
     /// [`Self::await_display_facts`].
     pub(crate) fn complete_holds_at_release(&mut self) {
         self.session.complete_holds_at_release();
-    }
-
-    /// Critical regions of the view drawn at `view_rev` were on screen
-    /// (`ApprovalSignal::Seen`, 2026-11-28 A3-7, spec/15 §8.5). A report of another view changes
-    /// nothing (as an account toggle, A-13). Returns whether it completed the view's regions
-    /// (the arm delay restarted; the bottom bar changes).
-    pub(crate) fn mark_seen(&mut self, view_rev: u64, regions: RegionSet, now: u64) -> bool {
-        view_rev == self.view_rev && self.session.mark_seen(now, regions)
     }
 
     /// An open EVM connect window shows the origin's chain of now (security review L4(c)).
@@ -807,7 +784,7 @@ mod tests {
     //! because their harness keeps the foreground steady between events.
 
     use crate::approval::flow::{ShownId, StatusAction};
-    use crate::approval::interaction::{APPROVE_ARM_DELAY_MS, InteractionEvent, RegionSet};
+    use crate::approval::interaction::{APPROVE_ARM_DELAY_MS, InteractionEvent};
     use crate::approval::view::ApprovalView;
     use crate::browser::envelope::{Correlation, Id16, Id32};
     use crate::browser::{Reply, SiteKind, SiteRequest};
@@ -969,66 +946,14 @@ mod tests {
         assert_eq!(flow.gate().connect_selected, 0);
     }
 
-    /// Every region of a default view (only the header).
-    const ALL: RegionSet = RegionSet { base: 0, bits: 1 };
-
-    /// spec/15 §8.5 (2026-11-28 A3-7): with the platform flag the rule is on; until the regions
-    /// of the view drawn now are reported seen nothing approves; a report of an older view
-    /// changes nothing; the report that completes the regions restarts the 1 s arm delay.
-    #[test]
-    fn the_seen_rule_needs_a_report_of_the_view_drawn_now() {
-        let (mut flow, armed_at) = armed();
-        let at = armed_at + 10;
-        flow.await_display_facts(at);
-        flow.metrics(60, at);
-        flow.set_view(ApprovalView::default(), at);
-        let old = flow.view_rev();
-        flow.set_view(ApprovalView::default(), at);
-        let later = at + 5 * APPROVE_ARM_DELAY_MS;
-        assert_eq!(
-            flow.on_event(later, true, InteractionEvent::Tick),
-            StatusAction::Repaint
-        );
-        assert!(flow.session().seen_pending());
-        assert!(!flow.mark_seen(old, ALL, later), "an older view's report");
-        assert!(flow.session().seen_pending());
-        assert_eq!(flow.on_event(later + 1, true, ENTER), StatusAction::Repaint);
-        let seen_at = later + 2 * APPROVE_ARM_DELAY_MS;
-        assert!(flow.mark_seen(flow.view_rev(), ALL, seen_at));
-        assert!(!flow.session().seen_pending());
-        assert!(
-            !flow.mark_seen(flow.view_rev(), ALL, seen_at + 1),
-            "once complete"
-        );
-        assert_eq!(flow.gate().ready_at_ms, seen_at, "the arm delay restarted");
-        assert_eq!(
-            flow.on_event(seen_at + APPROVE_ARM_DELAY_MS - 1, true, ENTER),
-            StatusAction::Repaint
-        );
-        let again = seen_at + APPROVE_ARM_DELAY_MS - 1;
-        assert_eq!(
-            flow.on_event(again + APPROVE_ARM_DELAY_MS, true, ENTER),
-            StatusAction::Approve
-        );
-    }
-
-    /// spec/15 §8.5 (2026-11-28 A3-7 review): a flow of a shell with the platform flag waits for
-    /// its first display facts — a view reported and every region of it seen do not arm it
-    /// before them, however long; after them, the view drawn for the columns arms 1 s after its
-    /// regions were seen.
+    /// Android waits for its first width and then the usual delay.
     #[test]
     fn nothing_arms_before_the_first_display_facts() {
         let (mut flow, armed_at) = armed();
         let at = armed_at + 10;
         flow.await_display_facts(at);
         assert!(flow.session().display_facts_pending());
-        assert!(
-            flow.session().seen_pending(),
-            "the rule is on from the open"
-        );
         flow.set_view(ApprovalView::default(), at);
-        assert!(flow.mark_seen(flow.view_rev(), ALL, at));
-        assert!(!flow.session().seen_pending());
         for later in [
             at + 2 * APPROVE_ARM_DELAY_MS,
             at + 60 * APPROVE_ARM_DELAY_MS,
@@ -1043,38 +968,26 @@ mod tests {
         let facts_at = at + 61 * APPROVE_ARM_DELAY_MS;
         flow.metrics(60, facts_at);
         assert!(!flow.session().display_facts_pending());
-        assert!(
-            flow.session().seen_pending(),
-            "the display change forgot them"
-        );
         flow.set_view(ApprovalView::default(), facts_at);
-        assert!(flow.mark_seen(flow.view_rev(), ALL, facts_at));
         assert_eq!(
             flow.on_event(facts_at + 2 * APPROVE_ARM_DELAY_MS, true, ENTER),
             StatusAction::Approve
         );
     }
 
-    /// A new view forgets the regions seen; a display change does too and clears the checkbox
-    /// state of the gate; without the platform flag only the columns rule applies.
+    /// A new Android view and display changes restart the delay.
     #[test]
-    fn a_new_view_or_a_display_change_forgets_the_regions_seen() {
+    fn a_new_android_view_or_display_change_restarts_the_delay() {
         let (mut flow, armed_at) = armed();
         let at = armed_at + 10;
         flow.await_display_facts(at);
         flow.metrics(60, at);
         flow.set_view(ApprovalView::default(), at);
-        assert!(flow.mark_seen(flow.view_rev(), ALL, at));
         flow.set_view(ApprovalView::default(), at + 1);
-        assert!(flow.session().seen_pending(), "a new view");
-        assert!(flow.mark_seen(flow.view_rev(), ALL, at + 2));
+        assert_eq!(flow.gate().ready_at_ms, at + 1);
         flow.metrics(60, at + 3);
-        assert!(flow.session().seen_pending(), "a display change");
         assert_eq!(flow.gate().ready_at_ms, at + 3);
         assert!(!flow.gate().ack_checked);
-        flow.set_view(ApprovalView::default(), at + 4);
-        assert!(flow.mark_seen(flow.view_rev(), ALL, at + 4));
-        assert!(!flow.session().seen_pending());
     }
 
     /// Fewer than 28 columns never arms; the raw hex rows follow the columns once reported,
@@ -1102,10 +1015,6 @@ mod tests {
         );
         flow.metrics(28, late + 4 * APPROVE_ARM_DELAY_MS);
         assert!(!flow.session().too_narrow());
-        assert!(
-            !flow.session().seen_pending(),
-            "no platform flag: no seen rule"
-        );
         assert_eq!(flow.hex_rows(), HexRows::Narrow);
         flow.metrics(80, late + 4 * APPROVE_ARM_DELAY_MS);
         assert_eq!(flow.hex_rows(), HexRows::Wide);
@@ -1115,13 +1024,11 @@ mod tests {
         );
     }
 
-    /// Windows: no display facts are reported, so a seen report changes nothing and the flow
-    /// approves as before.
+    /// Windows never needs measurements.
     #[test]
-    fn without_display_facts_a_seen_report_changes_nothing() {
+    fn windows_arms_without_display_facts() {
         let (mut flow, armed_at) = armed();
-        assert!(!flow.mark_seen(flow.view_rev(), ALL, armed_at));
-        assert!(!flow.session().seen_pending() && !flow.session().too_narrow());
+        assert!(!flow.session().too_narrow());
         assert_eq!(flow.gate().ready_at_ms, START);
         assert_eq!(
             flow.on_event(armed_at + 1, true, ENTER),

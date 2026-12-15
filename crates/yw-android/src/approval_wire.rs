@@ -36,8 +36,6 @@
 //!   `onWindowFocusChanged(true|false)` (Java sends its state right after `a_ready`, never
 //!   before);
 //! - `{"t":"a_tick","win":W,"at":T,"sent":T}`: the window's 50 ms timer ran;
-//! - `{"t":"a_scroll","win":W,"rev":R,"y":Y}`: revision `R` is drawn scrolled to `Y` (after every
-//!   model and every scroll);
 //! - `{"t":"a_back","win":W}`: the system Back;
 //! - `{"t":"a_present","win":W,"e":"on"|"off"|"fail"}` (2026-12-03 A3-13f, spec/15 §8.2, §18 93):
 //!   the window's trusted-presentation listener (API 35+) says it is shown whole, no longer is, or
@@ -153,15 +151,6 @@ pub enum Fact {
         /// Its times.
         stamp: Stamp,
     },
-    /// A revision drawn at a scroll position.
-    Scroll {
-        /// The instance.
-        win: u32,
-        /// The revision.
-        rev: u64,
-        /// The scroll.
-        y: i32,
-    },
     /// The system Back.
     Back {
         /// The instance.
@@ -209,7 +198,6 @@ impl Fact {
             | Self::Key { win, .. }
             | Self::Life { win, .. }
             | Self::Tick { win, .. }
-            | Self::Scroll { win, .. }
             | Self::Back { win }
             | Self::Gone { win, .. }
             | Self::Facts { win, .. }
@@ -305,10 +293,6 @@ fn touch_of(object: &Object) -> Option<Touch> {
 /// One approval window's fact (module doc); `None` for anything else, a member too many or too
 /// few, or a value out of range.
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one strict arm per fact kind (2026-12-04 A5-6: a_capture made it 101)"
-)]
 pub fn decode(bytes: &[u8]) -> Option<Fact> {
     if bytes.len() > FACT_MAX || !is_approval_fact(bytes) {
         return None;
@@ -388,11 +372,6 @@ pub fn decode(bytes: &[u8]) -> Option<Fact> {
                 event_ms: u64_of(object, "at")?,
                 sent_ms: u64_of(object, "sent")?,
             },
-        }),
-        "a_scroll" if members == 4 => Some(Fact::Scroll {
-            win: win_of(object)?,
-            rev: u64_of(object, "rev")?,
-            y: i32_of(object, "y").filter(|y| *y >= 0)?,
         }),
         "a_present" if members == 3 => Some(Fact::Present {
             win: win_of(object)?,

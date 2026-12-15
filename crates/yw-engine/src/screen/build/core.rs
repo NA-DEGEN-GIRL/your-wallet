@@ -246,26 +246,6 @@ fn header(app: &super::Screen<'_>, items: &mut Vec<Item>) {
         items.push(Item::Banner(banner.text.clone(), banner.tone));
     }
     app.yk_pin_needed_items(items);
-    // 2026-12-09 A6-4 (spec/10 §9.2, spec/15 §10): a one-tap card job waiting for the card can be
-    // stopped (Android only: `Services::card_tap`).
-    if let Some(stopping) = app.card_tap_waiting() {
-        use crate::wallet::app_card::text as card;
-        if stopping {
-            items.push(Item::Banner(
-                card::WAIT_STOPPING.get(lang).to_owned(),
-                Tone::Info,
-            ));
-        } else {
-            items.push(Item::Banner(
-                card::WAIT_BAND.get(lang).to_owned(),
-                Tone::Info,
-            ));
-            items.push(Item::Row(vec![Ctl::button(
-                CorePress::CardStop,
-                card::WAIT_STOP.get(lang),
-            )]));
-        }
-    }
     if let Some(info) = &app.info {
         items.push(Item::Banner(info.clone(), Tone::Info));
     }
@@ -585,6 +565,30 @@ impl super::Screen<'_> {
     pub fn screen_model(&self) -> Vec<Item> {
         let lang = self.settings.language;
         let mut items = Vec::new();
+        // 2026-12-16 (§10): the wait used to be a band below the toolbar and notices.
+        // 2026-12-09 A6-4 (spec/10 §9.2, spec/15 §10): a one-tap card job waiting for the card can be
+        // stopped (Android only: `Services::card_tap`).
+        if let Some(stopping) = self.card_tap_waiting() {
+            use crate::wallet::app_card::text as card;
+            items.push(Item::CardStart(None));
+            if stopping {
+                items.push(Item::Banner(
+                    card::WAIT_STOPPING.get(lang).to_owned(),
+                    Tone::Info,
+                ));
+            } else {
+                items.push(Item::Display(card::WAIT_NOW.get(lang).to_owned()));
+                items.push(Item::Banner(
+                    card::WAIT_BAND.get(lang).to_owned(),
+                    Tone::Info,
+                ));
+                items.push(Item::Row(vec![Ctl::button(
+                    CorePress::CardStop,
+                    card::WAIT_STOP.get(lang),
+                )]));
+            }
+            items.push(Item::CardEnd);
+        }
         // 2026-12-07 (A4-11, spec/15 §7.4): an open waiting behind the in-app browser's
         // first-run notice draws the notice alone (Android only: nothing waits without
         // `Services::in_app_browser`).
@@ -605,6 +609,8 @@ impl super::Screen<'_> {
                         .tip(text::LOCK_TIP.get(lang)),
                 ],
             ));
+            // 2026-12-16 (§1): the build was previously visible only in About.
+            items.push(Item::Muted(self.facts().main_version_text(lang)));
         }
         header(self, &mut items);
         match &self.screen {

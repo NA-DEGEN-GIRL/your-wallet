@@ -510,6 +510,7 @@ function manifest({ versionCode = "2026121301", minSdk = "36", application = [],
     ...(components ?? [
       "          E: activity (line=34)",
       `            A: ${NS}:name(0x01010003)="dev.yw.app.MainActivity" (Raw: "dev.yw.app.MainActivity")`,
+      `            A: ${NS}:configChanges(0x0101001f)=0xdb0`,
       `            A: ${NS}:exported(0x01010010)=true`,
       "              E: intent-filter (line=37)",
       "                  E: action (line=38)",
@@ -613,7 +614,10 @@ test("backups, cleartext and the application class are checked (spec/15 §5.1)",
 });
 
 test("a second exported component, or one without exported=\"false\", fails", () => {
-  const launcher = manifest().split("\n").slice(-8);
+  const lines = manifest().split("\n");
+  const launcher = lines.slice(lines.lastIndexOf("          E: activity (line=34)"));
+  assert.deepEqual(checkManifest(manifest().replace("=0xdb0", "=0xd80"), "release"),
+    ["MainActivity must handle keyboard and screen configuration changes"]);
   const base = manifest({ components: [], others: [] }).split("\n");
   const build = (others) => [...base, ...others, ...launcher].join("\n");
   assert.deepEqual(checkManifest(build(OTHERS), "release"), []);
@@ -902,8 +906,9 @@ const androidSource = (name) => readFileSync(join(root, "android/app/src/main/ja
 
 test("Android forwards generic motion and shares Back and edit selection handling", () => {
   const approval = androidSource("ApprovalActivity");
-  assert.match(approval, /dispatchGenericMotionEvent[^]*?!= MotionEvent\.ACTION_HOVER_MOVE\s*\|\| \(event\.getFlags\(\) & DrawnScroll\.OBSCURED_FLAGS\) != 0\) \{\s*touch\(event, true\)/u);
-  assert.match(approval, /if \(!generic \|\| \(event\.getFlags\(\) & DrawnScroll\.OBSCURED_FLAGS\) != 0\) \{\s*view\.touched/u);
+  assert.match(approval, /dispatchGenericMotionEvent[^]*?!= MotionEvent\.ACTION_HOVER_MOVE\s*\|\| \(event\.getFlags\(\) & \(MotionEvent\.FLAG_WINDOW_IS_OBSCURED \| MotionEvent\.FLAG_WINDOW_IS_PARTIALLY_OBSCURED\)\) != 0\) \{\s*touch\(event, true\)/u);
+  const main = androidSource("MainActivity");
+  assert.match(main, /dispatchKeyEvent[^]*?Screen\.cardWaiting\(\)[^]*?SOURCE_KEYBOARD[^]*?return true;/u);
   assert.match(approval, /onFilterTouchEventForSecurity\(MotionEvent event\) \{\s*touch\(event, false\)/u);
   const browser = androidSource("BrowserActivity");
   assert.ok(browser.includes("back.setOnClickListener(view -> back(false))"));

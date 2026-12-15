@@ -636,6 +636,12 @@ export function checkManifest(text, variant) {
       if (expected === undefined) problems.push(`${element.name} ${name} declares a foreground service type`);
       else if (flagsValue(serviceType ?? "") !== expected) problems.push(`${element.name} ${name} foreground service type is ${serviceType ?? "missing"}, expected shortService`);
     }
+    // 2026-12-16 (§10): 접힘과 USB 키보드 연결로 카드 대기 화면이 다시 만들어지지 않는다.
+    if (name === "dev.yw.app.MainActivity") {
+      const changes = flagsValue(element.attributes.get("configChanges") ?? "");
+      const required = 0x10 | 0x20 | 0x80 | 0x100 | 0x400 | 0x800;
+      if ((changes & required) !== required) problems.push("MainActivity must handle keyboard and screen configuration changes");
+    }
     if (element.name === "activity" && WINDOW_ACTIVITIES.includes(name)) {
       windows.push(name);
       if (element.attributes.get("excludeFromRecents") !== "true") problems.push(`${name} is not excluded from the recent apps`);
