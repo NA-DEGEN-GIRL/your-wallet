@@ -27,12 +27,20 @@ pub mod text {
         FORWARD = "앞으로" / "Forward";
         /// Reload the page.
         RELOAD = "새로고침" / "Reload";
+        // 2026-12-16 (§7.1): the bar used to wrap the names at phone widths. Keep
+        // the names above and BOOKMARK for accessibility and tooltips.
+        BACK_ICON = "‹" / "‹";
+        FORWARD_ICON = "›" / "›";
+        RELOAD_ICON = "↻" / "↻";
+        BOOKMARK_ICON = "★" / "★";
+        /// Visible count. TABS names it for accessibility.
+        TAB_COUNT(2) = "{0}/{1}" / "{0}/{1}";
         /// The tab list button: open tabs of the most.
         TABS(2) = "탭 {0}/{1}" / "Tabs {0}/{1}";
         /// Brings the wallet to the front without closing the current tab.
         WALLET = "지갑" / "Wallet";
         /// Opens an empty tab.
-        NEW_TAB = "새 탭" / "New tab";
+        NEW_TAB = "+ 새 탭" / "+ New tab";
         /// Closes a tab in the tab list.
         CLOSE_TAB = "닫기" / "Close";
         /// The tab list's title.

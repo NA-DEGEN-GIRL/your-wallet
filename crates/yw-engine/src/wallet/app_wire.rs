@@ -16,7 +16,7 @@ use crate::effect::Effect;
 use crate::form::{CredSource, CredUnits, NoCreds, PressInput, creds_for};
 use crate::screen::facts::ScreenFacts;
 use crate::screen::model::{Act, CtlKind};
-use crate::wallet::Wallet;
+use crate::wallet::{AppMode, Screen, Wallet};
 use crate::wire::{self, Drawn, EditSync, Input, InputOutcome, SlotInfo};
 
 impl Wallet {
@@ -28,7 +28,13 @@ impl Wallet {
         let items = self.screen(facts);
         self.wire.rev = self.wire.rev.saturating_add(1);
         let drawn = Drawn::new(self.wire.rev, items);
-        let bytes = drawn.encode(self.settings.language);
+        // 2026-12-16 (§7.1): previously the CONFIG label alone put the button on every
+        // screen. Keep visibility with this revision, outside the browser process.
+        let browser = facts.flags().in_app_browser
+            && matches!(self.mode, AppMode::Unlocked { .. })
+            && matches!(self.screen, Screen::Main | Screen::Sites);
+        let bytes =
+            wire::model::encode_screen(drawn.rev(), drawn.items(), self.settings.language, browser);
         if let Some(before) = self.wire.drawn.replace(drawn) {
             self.wire.records.push_back(before);
         }

@@ -121,7 +121,6 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
     private Button forward;
     private Button reload;
     private Button tabList;
-    private Button newTab;
     /** Sends the tab's address to the wallet's bookmarks (2026-12-07 A4-11, spec/15 §7.1). */
     private Button bookmark;
     private Button wallet;
@@ -367,9 +366,11 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         frame.addView(editRow);
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
-        back = navButton(buttons);
+        // 2026-12-16 (§7.1): seven equal text buttons used to wrap on a 360dp screen.
+        // Keep the whole origin above them and the one new-tab action in the tab list.
+        back = navButton(buttons, true);
         back.setOnClickListener(view -> back(false));
-        forward = navButton(buttons);
+        forward = navButton(buttons, true);
         forward.setOnClickListener(view -> {
             BrowserTab tab = tabs.current();
             if (tab != null) {
@@ -377,7 +378,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
                 tab.forward();
             }
         });
-        reload = navButton(buttons);
+        reload = navButton(buttons, true);
         reload.setOnClickListener(view -> {
             BrowserTab tab = tabs.current();
             if (tab != null) {
@@ -385,20 +386,12 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
                 tab.reload();
             }
         });
-        tabList = navButton(buttons);
+        tabList = navButton(buttons, false);
         tabList.setOnClickListener(view -> showTabList());
-        newTab = navButton(buttons);
-        newTab.setOnClickListener(view -> {
-            dismissOverlay();
-            if (addTab() != null) {
-                editAddress();
-            }
-            redraw();
-        });
-        bookmark = navButton(buttons);
+        bookmark = navButton(buttons, true);
         bookmark.setOnClickListener(view -> bookmark());
         // 2026-12-16 (§7.1): keep this Activity and its tabs in the same task.
-        wallet = navButton(buttons);
+        wallet = navButton(buttons, false);
         wallet.setOnClickListener(view -> startActivity(new Intent(this, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)));
         frame.addView(buttons);
@@ -413,25 +406,35 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         root.addView(page, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
-    private Button navButton(LinearLayout row) {
+    private Button navButton(LinearLayout row, boolean icon) {
         Button button = button("");
-        button.setTextSize(13);
+        button.setMaxLines(1);
+        button.setAutoSizeTextTypeUniformWithConfiguration(11, icon ? 24 : 15, 1,
+                android.util.TypedValue.COMPLEX_UNIT_SP);
         button.setMinWidth(0);
         button.setMinimumWidth(0);
+        button.setMinHeight(dp(48));
         button.setPadding(dp(2), 0, dp(2), 0);
-        row.addView(button, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // Four icons take 192dp. At 360dp the count and Wallet each have 76dp after frame padding.
+        row.addView(button, new LinearLayout.LayoutParams(icon ? dp(48) : 0, dp(48), icon ? 0f : 1f));
         return button;
+    }
+
+    private void navIcon(Button button, String key) {
+        button.setText(texts.get(key + "_ICON"));
+        button.setContentDescription(texts.get(key));
+        button.setTooltipText(texts.get(key));
     }
 
     /** The frame's texts in the language of the last CONFIG. */
     private void label() {
         edit.setHint(texts.get("ADDRESS_HINT"));
         go.setText(texts.get("GO"));
-        back.setText(texts.get("BACK"));
-        forward.setText(texts.get("FORWARD"));
-        reload.setText(texts.get("RELOAD"));
-        newTab.setText(texts.get("NEW_TAB"));
-        bookmark.setText(texts.get("BOOKMARK"));
+        navIcon(back, "BACK");
+        navIcon(forward, "FORWARD");
+        navIcon(reload, "RELOAD");
+        tabList.setTooltipText(texts.get("TAB_LIST"));
+        navIcon(bookmark, "BOOKMARK");
         wallet.setText(texts.get("WALLET"));
     }
 
@@ -462,8 +465,10 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         reload.setEnabled(tab != null && tab.url() != null);
         // 2026-12-06 A4-8 review: the count over every browser Activity (the link's), as addTab enforces it; before,
         // this Activity's own, so a second Activity showed "4/8" and an enabled button while 8 were open.
-        tabList.setText(texts.fill("TABS", Integer.toString(openTabs()), Integer.toString(TabList.MAX)));
-        newTab.setEnabled(canAddTab());
+        String count = Integer.toString(openTabs());
+        String limit = Integer.toString(TabList.MAX);
+        tabList.setText(texts.fill("TAB_COUNT", count, limit));
+        tabList.setContentDescription(texts.fill("TABS", count, limit));
         bookmark.setEnabled(tab != null && BrowserUrl.bookmark(tab.url()) != null);
     }
 

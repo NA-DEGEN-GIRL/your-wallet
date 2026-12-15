@@ -491,6 +491,66 @@ fn every_item_kind_round_trips() {
     }
 }
 
+#[test]
+fn only_unlocked_main_and_sites_request_the_browser_button() {
+    let mut wallet = first_run_wallet();
+    let unlocked = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    for (mode, screen, visible) in [
+        (AppMode::NoVault, Screen::FirstRun, false),
+        (unlocked, Screen::Main, true),
+        (unlocked, Screen::Send, false),
+        (unlocked, Screen::Settings(SettingsSection::Security), false),
+        (unlocked, Screen::Sites, true),
+        (unlocked, Screen::Reset, false),
+        (unlocked, Screen::Recovery, false),
+        (AppMode::Locked, Screen::Main, false),
+        (AppMode::Locked, Screen::Sites, false),
+        (AppMode::Locked, Screen::Locked, false),
+    ] {
+        wallet.mode = mode;
+        wallet.screen = screen;
+        let model = yw_json::parse(&wallet.draw(&Facts), &Limits::RESPONSE)
+            .unwrap_or_else(|_| panic!("model"));
+        let requested = model
+            .as_object()
+            .and_then(|object| object.get("browser"))
+            .and_then(Value::as_bool);
+        assert_eq!(requested, visible.then_some(true), "{:?}", wallet.screen);
+    }
+}
+
+#[test]
+fn the_keyboard_hint_is_only_for_tappable_credentials() {
+    let edit = || Ctl::edit(CredField::LlmKey, "never sent", 100, true, 64);
+    let drawn = Drawn::new(
+        1,
+        vec![Item::Row(vec![
+            edit(),
+            edit().enabled(false),
+            edit().readonly(),
+            Ctl::edit(EditField::WcUri, "never sent", 100, false, 64),
+        ])],
+    );
+    for lang in [Lang::Ko, Lang::En] {
+        let model = yw_json::parse(&drawn.encode(lang), &Limits::RESPONSE)
+            .unwrap_or_else(|_| panic!("model"));
+        let items = member(&model, "items").as_array().unwrap_or_default();
+        let controls = member(&items[0], "ctls").as_array().unwrap_or_default();
+        assert_eq!(controls.len(), 4);
+        for (index, control) in controls.iter().enumerate() {
+            assert_eq!(str_of(control, "c"), "cred");
+            assert_eq!(str_of(control, "text"), "");
+            let hint = control.as_object().and_then(|object| object.get("hint"));
+            assert_eq!(
+                hint.and_then(Value::as_str),
+                (index == 0).then_some(yw_engine::screen::model::text::CRED_HINT.get(lang))
+            );
+        }
+    }
+}
+
 /// The exact bytes of a small model: Java's JVM test `JvmTests.modelFrame` reads the same string
 /// (`Ui` parses it and finds the same slots).
 #[test]

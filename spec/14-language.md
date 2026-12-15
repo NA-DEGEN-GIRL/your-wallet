@@ -53,6 +53,8 @@
 
 (2026-12-16: 주인 위임 결정(2026-11-23). 전에는 니모닉·복구 단어와 RPC 엔드포인트·주소가 섞여 있었다. 주 화면·비밀 창에는 복구 단어, BIP39 추가 암호(passphrase), RPC 주소를 쓰며 운영체제·연결 방식에 따른 문구는 `wording`에서 선택한다. 승인 다이제스트에 들어가는 고정 문구는 유지한다.)
 
+(2026-12-16: 주인 위임 결정(2026-11-23). 전에는 브라우저 탐색 줄에 이름을 그대로 썼고 빈 자격 정보 칸에는 안내가 없었다.) [15] §7.1의 기호와 탭 수, 목록의 `+ 새 탭`은 `browser::tab::text`에 두고 기존 이름은 접근성에 쓴다. [15] §9.2의 빈 칸 안내는 `screen::model::text`에 둔다.
+
 (2026-12-16: 전에는 외부 취소의 자손 제거 위험과 지출 내역 조회 실패를 표시하지 않았다.) [08] §9.1의 자손 건수·건수 모름과 취소 이용 불가, 직접 동결 사유, [03] §4.7의 대기 거래 없는 재시도 안내를 두 언어로 반영했다.
 
 셀 표기: 줄바꿈은 `\n`, 세로선은 `\|`, 역슬래시는 `\\`. `{0}`…는 자리표시다. 각 표 앞의 주석이 카탈로그 이름(코드 경로)이다.
@@ -1486,9 +1488,14 @@
 | BACK | 뒤로 | Back |
 | FORWARD | 앞으로 | Forward |
 | RELOAD | 새로고침 | Reload |
+| BACK_ICON | ‹ | ‹ |
+| FORWARD_ICON | › | › |
+| RELOAD_ICON | ↻ | ↻ |
+| BOOKMARK_ICON | ★ | ★ |
+| TAB_COUNT | {0}/{1} | {0}/{1} |
 | TABS | 탭 {0}/{1} | Tabs {0}/{1} |
 | WALLET | 지갑 | Wallet |
-| NEW_TAB | 새 탭 | New tab |
+| NEW_TAB | + 새 탭 | + New tab |
 | CLOSE_TAB | 닫기 | Close |
 | TAB_LIST | 열린 탭 | Open tabs |
 | EMPTY_TAB | 빈 탭 — 주소를 누르세요 | Empty tab — tap the address |
@@ -3472,6 +3479,7 @@
 | T_COPIED | 복사됨 | Copied |
 | T_COPIED_ADDRESS | 복사됨 · 붙여넣은 뒤 전체 주소 확인 | Copied · Check the full address after pasting |
 | T_PASTE_CHECK | 붙여넣은 뒤 전체 주소를 확인하세요. | Check the full address after pasting. |
+| CRED_HINT | 탭하여 보안 키보드로 입력 | Tap to enter with the secure keyboard |
 
 <!-- catalogue: yw_engine::screen::qr::text -->
 
