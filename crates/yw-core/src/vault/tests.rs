@@ -181,7 +181,11 @@ impl VaultStorage for MemStorage {
         if kind == FileKind::Vault && self.with(|inner| inner.fail_vault_load) {
             return Err(StorageError::Io(7));
         }
-        Ok(self.main(kind))
+        let bytes = self.main(kind);
+        if kind == FileKind::Vault && bytes.as_ref().is_some_and(|b| b.len() > 65_536) {
+            return Err(StorageError::TooLarge);
+        }
+        Ok(bytes)
     }
 
     fn load_prev(&self, kind: FileKind) -> Result<Option<Vec<u8>>, StorageError> {
@@ -5002,4 +5006,24 @@ fn argon2_fns_are_every_pub_call_that_derives() {
         "        self.verify_password_twice(x)?;\n",
         "verify_password"
     ));
+}
+
+#[test]
+fn review2_oversized_main_is_quarantined_after_authentication() {
+    let (storage, vault) = imported(None);
+    drop(vault);
+    storage.set_prev(FileKind::Vault, storage.main(FileKind::Vault));
+    let oversized = vec![0; 65_537];
+    storage.set_main(FileKind::Vault, Some(oversized.clone()));
+    let mut vault = reload(&storage);
+    assert_eq!(
+        vault.status(),
+        VaultStatus::Corrupt {
+            prev_available: true
+        }
+    );
+    vault
+        .recover_from_prev(&pw(PASSWORD), new_slot(), 99, &mut || Ok(()))
+        .unwrap();
+    assert_eq!(storage.quarantined(FileKind::Vault), vec![(99, oversized)]);
 }

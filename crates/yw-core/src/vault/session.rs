@@ -618,7 +618,8 @@ impl Vault {
         storage: Box<dyn VaultStorage>,
         kdf: KdfParams,
     ) -> Result<Self, VaultError> {
-        let main = storage.load(FileKind::Vault).map_err(VaultError::Storage)?;
+        // 2026-12-15: a size refusal is structural corruption. Other I/O errors stay fatal.
+        let main = storage.load(FileKind::Vault);
         let prev_available = || {
             storage
                 .load_prev(FileKind::Vault)
@@ -626,7 +627,14 @@ impl Vault {
                 .map_err(VaultError::Storage)
         };
         let (status, vault_id) = match main {
-            Some(bytes) => match format::decode_header(&bytes, &kdf) {
+            Err(StorageError::TooLarge) => (
+                VaultStatus::Corrupt {
+                    prev_available: prev_available()?,
+                },
+                None,
+            ),
+            Err(error) => return Err(VaultError::Storage(error)),
+            Ok(Some(bytes)) => match format::decode_header(&bytes, &kdf) {
                 Ok(header) => (VaultStatus::Locked, Some(header.vault_id)),
                 Err(_) => (
                     VaultStatus::Corrupt {
@@ -635,8 +643,8 @@ impl Vault {
                     None,
                 ),
             },
-            None if prev_available()? => (VaultStatus::MainMissing, None),
-            None => (VaultStatus::NoVault, None),
+            Ok(None) if prev_available()? => (VaultStatus::MainMissing, None),
+            Ok(None) => (VaultStatus::NoVault, None),
         };
         Ok(Self {
             storage,
@@ -1728,7 +1736,7 @@ impl Vault {
                     | VaultError::Malformed
                     | VaultError::UnsupportedVersion
                     | VaultError::UnsupportedParams
-                    | VaultError::Storage(StorageError::NotFound),
+                    | VaultError::Storage(StorageError::NotFound | StorageError::TooLarge),
                 ) => {}
                 Err(error) => {
                     wipe_and_drop(slot);
@@ -1753,12 +1761,12 @@ impl Vault {
             let payload = format::decrypt_payload(&prev, &dek, &self.kdf)?;
             let nonce = random_array_with::<24>(&mut OsRandom)?;
             let bytes = format::seal_payload_rewrite(&prev, &dek, &payload, nonce, &self.kdf)?;
-            if self
-                .storage
-                .load(FileKind::Vault)
-                .map_err(VaultError::Storage)?
-                .is_some()
-            {
+            let present = match self.storage.load(FileKind::Vault) {
+                Ok(main) => main.is_some(),
+                Err(StorageError::TooLarge) => true,
+                Err(error) => return Err(VaultError::Storage(error)),
+            };
+            if present {
                 self.storage
                     .quarantine(FileKind::Vault, now_unix)
                     .map_err(VaultError::Storage)?;

@@ -1932,7 +1932,10 @@ impl KeyWorker {
             );
             SidecarRefusal::Failed(ErrorCode::Vlt003)
         };
-        let mut storage = self.platform.open_storage(&self.dir).map_err(failed)?;
+        let mut storage = self
+            .platform
+            .open_for_choice(&self.dir, kind)
+            .map_err(failed)?;
         let now = now_unix(&*self.clock);
         let moves = if use_prev {
             SidecarMoves {

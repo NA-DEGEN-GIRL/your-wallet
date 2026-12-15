@@ -276,6 +276,16 @@ impl WinKeyPlatform {
 }
 
 impl KeyPlatform for WinKeyPlatform {
+    fn open_for_choice(
+        &self,
+        dir: &Path,
+        kind: yw_core::vault::FileKind,
+    ) -> Result<Box<dyn WalletStore>, StorageError> {
+        Ok(Box::new(
+            yw_engine::file_storage::FileStorage::open_for_choice(WinFiles, dir, kind)?,
+        ))
+    }
+
     fn open_storage(&self, dir: &Path) -> Result<Box<dyn WalletStore>, StorageError> {
         FileStorage::open(dir).map(|storage| Box::new(storage) as Box<dyn WalletStore>)
     }

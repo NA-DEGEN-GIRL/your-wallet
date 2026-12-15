@@ -87,6 +87,18 @@ impl<F: Files> FileStorage<F> {
     ///
     /// [`StorageError`] if the folder cannot be created or a temporary file cannot be removed.
     pub fn open(files: F, dir: &Path) -> Result<Self, StorageError> {
+        Self::open_inner(files, dir, None)
+    }
+
+    /// 2026-12-15: leave the chosen sidecar's staged copy to the explicit recovery operation.
+    ///
+    /// # Errors
+    /// Folder and cleanup failures as for [`Self::open`].
+    pub fn open_for_choice(files: F, dir: &Path, kind: FileKind) -> Result<Self, StorageError> {
+        Self::open_inner(files, dir, Some(kind))
+    }
+
+    fn open_inner(files: F, dir: &Path, choice: Option<FileKind>) -> Result<Self, StorageError> {
         files.ensure_dir(dir).map_err(storage_error)?;
         let storage = Self {
             files,
@@ -96,7 +108,9 @@ impl<F: Files> FileStorage<F> {
             storage.remove_if_present(&with_suffix(dir, kind, ".tmp"))?;
             storage.remove_if_present(&with_suffix(dir, kind, ".prev.tmp"))?;
             storage.remove_if_present(&with_suffix(dir, kind, COPY_TMP))?;
-            storage.finish_restore(kind)?;
+            if kind == FileKind::Vault || choice != Some(kind) {
+                storage.finish_restore(kind)?;
+            }
         }
         Ok(storage)
     }
@@ -1202,6 +1216,8 @@ mod tests {
         );
 
         files.put(&dir().join("meta.ywm.restore.tmp"), Entry::File(meta(1)));
+        let mut storage =
+            FileStorage::open_for_choice(files.clone(), &dir(), FileKind::Meta).unwrap();
         files.take_log();
         assert_eq!(storage.restore_prev(FileKind::Meta, 8), Ok(None));
         assert_eq!(

@@ -165,6 +165,15 @@ where
     F: Files + Clone + 'static,
     D: MakeKey + Send + Clone + 'static,
 {
+    fn open_for_choice(
+        &self,
+        dir: &Path,
+        kind: yw_core::vault::FileKind,
+    ) -> Result<Box<dyn WalletStore>, StorageError> {
+        let sealed = SealedFiles::new(self.files.clone(), self.device.clone());
+        Ok(Box::new(FileStorage::open_for_choice(sealed, dir, kind)?))
+    }
+
     fn open_storage(&self, dir: &Path) -> Result<Box<dyn WalletStore>, StorageError> {
         let sealed = SealedFiles::new(self.files.clone(), self.device.clone());
         Ok(Box::new(FileStorage::open(sealed, dir)?))

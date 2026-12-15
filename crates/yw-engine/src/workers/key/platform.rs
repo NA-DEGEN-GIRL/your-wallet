@@ -179,6 +179,19 @@ pub trait KeyPlatform: Send {
     /// [`StorageError`].
     fn open_storage(&self, dir: &Path) -> Result<Box<dyn WalletStore>, StorageError>;
 
+    /// Opens for an explicit sidecar choice. Stores with staged restores must defer
+    /// automatic recovery of this file to the choice.
+    ///
+    /// # Errors
+    /// Folder or cleanup failures.
+    fn open_for_choice(
+        &self,
+        dir: &Path,
+        _kind: FileKind,
+    ) -> Result<Box<dyn WalletStore>, StorageError> {
+        self.open_storage(dir)
+    }
+
     /// A new resident slot for the DEK (Windows: a `VirtualLock` page, spec/02 §7.3, D10).
     ///
     /// # Errors
