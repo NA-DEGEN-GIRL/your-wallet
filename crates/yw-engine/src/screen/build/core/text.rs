@@ -254,8 +254,8 @@ yw_core::texts! {
     IMPORT_NEED_PASSPHRASE = "· 그 지갑에서 BIP39 passphrase(25번째 단어)를 썼다면 그 passphrase"
         / "· If that wallet used a BIP39 passphrase (25th word), that passphrase";
     /// S05 help.
-    IMPORT_KEY_HINT = "복구 단어 없이 개인키(EVM·Solana·Bitcoin)만 있다면 첫 화면의 '개인키로 시작하기'를 쓰세요. 이미 지갑이 있다면 메인 화면의 '개인키 가져오기'로 더할 수 있습니다."
-        / "If you only have a private key (EVM, Solana, Bitcoin) and no recovery words, use 'Start with a private key' on the first screen. If you already have a wallet, add it with 'Import private key' on the main screen.";
+    IMPORT_KEY_HINT = "복구 단어 없이 개인키(EVM·Solana·Bitcoin)만 있다면 첫 화면의 '개인키로 시작하기'를 쓰세요. 이미 지갑이 있다면 메인 화면에서 체인 탭을 고르고 '키·복구 단어'에서 개인키를 가져오세요."
+        / "If you only have a private key (EVM, Solana, Bitcoin) and no recovery words, use 'Start with a private key' on the first screen. If you already have a wallet, choose the chain tab on the main screen and import the key under 'Keys and recovery words'.";
     /// S06 text.
     IMPORT_ADDRESS_TEXT = "가져온 지갑의 첫 주소입니다. 이전 지갑에서 쓰던 주소와 전체가 같은지 확인하세요."
         / "This is the first address of the imported wallet. Check that it is exactly the address you used in your earlier wallet.";
@@ -449,10 +449,6 @@ yw_core::texts! {
     DELETE = "삭제" / "Delete";
     /// Add account button.
     ADD_ACCOUNT = "계정 추가" / "Add account";
-    /// Import key button.
-    IMPORT_KEY = "개인키 가져오기" / "Import private key";
-    /// Recovery-phrase link.
-    ADD_MANAGE_MNEMONICS = "복구 단어 추가·관리" / "Add or manage recovery words";
     // ----- settings -----
     /// Back to S08.
     BACK_DONE = "← 처음 설정으로" / "← Back to first setup";

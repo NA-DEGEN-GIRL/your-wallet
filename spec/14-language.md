@@ -69,6 +69,8 @@
 
 (2026-11-24, [15] §11.4 S5-9) 셸의 이름 붙은 지갑 단계가 `Cmd`가 되면서 비밀 복사의 클립보드 알림을 지갑이 쓰게 되었고(`Cmd::SecretClip`, [04] §4.8), 그 문구 `T_CLIP_CLEARED_LATE`가 `yw_app::app::text`에서 `yw_engine::wallet::text`로 옮겼다(문구 그대로). 이제 `yw_app::app::text` 표는 셸만 쓰는 네 개(`PASTE_CLEARED`·`PASTE_EDGE_SPACE`·`COPY_OFF`·`COPIED_SECRET`; `T_PASSWORD_OLD_COPIES`는 S5-5에 화면 카탈로그로 옮겼다)다. 아래 표는 그대로 `print_spec14_tables` 출력이다.
 
+(2026-12-16: 주인 위임 결정(2026-11-23), [04] §2.6·§2.18) S10의 `키·복구 단어` 제목, 체인 이름을 넣는 가져오기 버튼과 복구 단어 링크는 `yw_engine::screen::build::keys` 한 곳에서 번역한다. 전에는 계정 카드마다 같은 가져오기 버튼 문구를 따로 두고 복구 단어 링크는 `core`에 두었다. S05·S18과 Bitcoin의 도움말도 새 위치와 이름을 가리킨다.
+
 <!-- 아래 표는 print_spec14_tables 출력이다. -->
 
 <!-- catalogue: yw_core::evm::risk (rules) -->
@@ -1870,7 +1872,7 @@
 | ABANDON | 포기 | Abandon |
 | ESPLORA_SEND | Esplora로 전송 | Send via Esplora |
 | CONTINUE_SEND | 전송 계속 | Continue sending |
-| DISABLED_HELP_MNEMONIC | 설정 → Bitcoin에서 켜면 네이티브 세그윗(bc1q…) 계정 0의 주소를 찾아 잔액을 보여줍니다. 다른 주소 형식(탭루트·호환 세그윗·레거시)은 켠 뒤 [계정 추가]로 더하고, 다른 지갑의 WIF 개인키는 [개인키 가져오기]로 더합니다. 먼저 네트워크(RPC)에 bitcoin 주소가 있어야 합니다. | Turn it on in Settings → Bitcoin to find the addresses of Native SegWit (bc1q…) account 0 and show the balance. After that, add other address formats (Taproot, Nested SegWit, Legacy) with [Add account] and WIF private keys from other wallets with [Import private key]. A bitcoin address must be set in Network (RPC) first. |
+| DISABLED_HELP_MNEMONIC | 설정 → Bitcoin에서 켜면 네이티브 세그윗(bc1q…) 계정 0의 주소를 찾아 잔액을 보여줍니다. 다른 주소 형식(탭루트·호환 세그윗·레거시)은 켠 뒤 [계정 추가]로 더하고, 다른 지갑의 WIF 개인키는 [Bitcoin 개인키 가져오기]로 더합니다. 먼저 네트워크(RPC)에 bitcoin 주소가 있어야 합니다. | Turn it on in Settings → Bitcoin to find the addresses of Native SegWit (bc1q…) account 0 and show the balance. After that, add other address formats (Taproot, Nested SegWit, Legacy) with [Add account] and WIF private keys from other wallets with [Import Bitcoin private key]. A bitcoin address must be set in Network (RPC) first. |
 | DISABLED_HELP_KEYS | 설정 → Bitcoin에서 켜면 가져온 Bitcoin 개인키의 잔액을 보여주고 받기·보내기를 할 수 있습니다. 먼저 네트워크(RPC)에 bitcoin 주소가 있어야 합니다. | Turn it on in Settings → Bitcoin to see the balance of imported Bitcoin private keys and to receive and send. A bitcoin address must be set in Network (RPC) first. |
 | BTC_SETTINGS | Bitcoin 설정 | Bitcoin settings |
 | NETWORK | 네트워크 | Network |
@@ -2057,7 +2059,7 @@
 | IMPORT_NEED_TITLE | 준비할 것 | What you need |
 | IMPORT_NEED_WORDS | · 다른 지갑에서 쓰던 영어 복구 단어(BIP39 니모닉) 12·15·18·21·24개 | · The 12, 15, 18, 21 or 24 English recovery words (BIP39 mnemonic) you used in another wallet |
 | IMPORT_NEED_PASSPHRASE | · 그 지갑에서 BIP39 passphrase(25번째 단어)를 썼다면 그 passphrase | · If that wallet used a BIP39 passphrase (25th word), that passphrase |
-| IMPORT_KEY_HINT | 복구 단어 없이 개인키(EVM·Solana·Bitcoin)만 있다면 첫 화면의 '개인키로 시작하기'를 쓰세요. 이미 지갑이 있다면 메인 화면의 '개인키 가져오기'로 더할 수 있습니다. | If you only have a private key (EVM, Solana, Bitcoin) and no recovery words, use 'Start with a private key' on the first screen. If you already have a wallet, add it with 'Import private key' on the main screen. |
+| IMPORT_KEY_HINT | 복구 단어 없이 개인키(EVM·Solana·Bitcoin)만 있다면 첫 화면의 '개인키로 시작하기'를 쓰세요. 이미 지갑이 있다면 메인 화면에서 체인 탭을 고르고 '키·복구 단어'에서 개인키를 가져오세요. | If you only have a private key (EVM, Solana, Bitcoin) and no recovery words, use 'Start with a private key' on the first screen. If you already have a wallet, choose the chain tab on the main screen and import the key under 'Keys and recovery words'. |
 | IMPORT_ADDRESS_TEXT | 가져온 지갑의 첫 주소입니다. 이전 지갑에서 쓰던 주소와 전체가 같은지 확인하세요. | This is the first address of the imported wallet. Check that it is exactly the address you used in your earlier wallet. |
 | IMPORT_CORRECT | 맞습니다 | It matches |
 | IMPORT_WRONG | 다릅니다 | It differs |
@@ -2141,8 +2143,6 @@
 | HIDE | 숨기기 | Hide |
 | DELETE | 삭제 | Delete |
 | ADD_ACCOUNT | 계정 추가 | Add account |
-| IMPORT_KEY | 개인키 가져오기 | Import private key |
-| ADD_MANAGE_MNEMONICS | 복구 단어 추가·관리 | Add or manage recovery words |
 | BACK_DONE | ← 처음 설정으로 | ← Back to first setup |
 | TAB_SECURITY | 보안 | Security |
 | TAB_MNEMONICS | 복구 단어 | Recovery |
@@ -2622,7 +2622,7 @@
 | KEY_START_OK | 개인키로 지갑을 만들었습니다. 이제 지갑을 쓸 수 있습니다. | The wallet was created from the private key. You can use the wallet now. |
 | BTC_SCRIPT | 이전 지갑에서 이 키로 쓰던 주소와 같은 형식을 고르세요. 다음 화면에서 주소를 보고 확인합니다. 5·9로 시작하는 압축되지 않은 WIF는 P2PKH(레거시)만 쓸 수 있습니다. | Choose the same address type you used with this key in your previous wallet. The next screen shows the address so you can check it. An uncompressed WIF starting with 5 or 9 can only use P2PKH (legacy). |
 | BTC_IMPORTED | 가져온 개인키는 Bitcoin 계정 목록에 "[가져온 키]"로 보입니다. 주소 하나만 쓰고(잔돈도 같은 주소로 돌아옴) 복구 단어로 복구되지 않습니다. 잔액·받기·보내기는 다른 계정과 같습니다. | An imported private key appears in the Bitcoin account list as "[imported key]". It uses a single address (change comes back to the same address) and cannot be restored from recovery words. Balance, receive and send work like other accounts. |
-| BTC_IMPORT_HINT | 다른 지갑에서 쓰던 Bitcoin 개인키(WIF)도 이 목록에 더할 수 있습니다. 누르면 주소 형식을 고릅니다. | You can also add a Bitcoin private key (WIF) from another wallet to this list. Press the button to choose the address type. |
+| BTC_IMPORT_HINT | 다른 지갑에서 쓰던 Bitcoin 개인키(WIF)를 가져올 때 주소 형식을 고릅니다. | Choose the address type when importing a Bitcoin private key (WIF) from another wallet. |
 | REMOVE_IMPORTED | 선택한 가져온 개인키 계정을 이 지갑에서 지웁니다. 가져온 개인키는 복구 단어로 복구되지 않으므로, 지우고 나면 원래 개인키 없이는 이 계정의 자산에 다시 접근할 수 없습니다. 지우기 전에 이 계정의 '개인키 보기'로 개인키를 내보내 안전하게 보관했는지 확인하세요. 계속하려면 비밀번호를 입력하세요. | Deletes the selected imported private-key account from this wallet. Imported private keys cannot be restored from recovery words, so once deleted, this account's assets cannot be reached again without the original private key. Before deleting, make sure you exported the private key with this account's 'Show private key' and stored it safely. Enter your password to continue. |
 | NO_ACCOUNTS | 이 지갑에는 {0} 계정이 없습니다. | This wallet has no {0} account. |
 | HELP_EVM | 16진수 64자리 개인키(0x 선택) — MetaMask·Rabby의 '개인키 내보내기' 값입니다. 모든 EVM 체인(기본 7개와 직접 추가한 체인)에서 같은 주소로 쓰입니다. | A private key of 64 hexadecimal characters (0x optional) — the value of 'Export private key' in MetaMask or Rabby. It has the same address on every EVM chain (the 7 built-in ones and chains you added). |
@@ -2635,7 +2635,7 @@
 | CHAIN | 체인 | Chain |
 | EVM_RADIO | EVM (이더리움 등) | EVM (Ethereum and others) |
 | BACKUP_TITLE | 이 지갑의 백업 | This wallet's backup |
-| NO_ADD_ACCOUNT | 복구 단어가 없어 “계정 추가”는 없습니다 — 나중에 설정 → 복구 단어에서 더하면 생깁니다. 메인 화면의 '개인키 가져오기'로 다른 개인키를 더할 수 있습니다(체인마다 최대 15개). | Without recovery words there is no “Add account” — it appears if you add recovery words later in Settings → Recovery words. You can add other private keys with 'Import private key' on the main screen (up to 15 per chain). |
+| NO_ADD_ACCOUNT | 복구 단어가 없어 “계정 추가”는 없습니다 — 나중에 설정 → 복구 단어에서 더하면 생깁니다. 메인 화면에서 체인 탭을 고르고 '키·복구 단어'에서 다른 개인키를 가져올 수 있습니다(체인마다 최대 15개). | Without recovery words there is no “Add account” — it appears if you add recovery words later in Settings → Recovery words. On the main screen, choose the chain tab and import other private keys under 'Keys and recovery words' (up to 15 per chain). |
 | START | 시작하기 | Start |
 | CANCEL | 취소 | Cancel |
 | ADDRESS_TITLE | 주소 확인 | Check the address |
@@ -2646,7 +2646,9 @@
 | WRONG_HELP | 다르면 '다릅니다'를 눌러 개인키를 다시 입력하세요. Bitcoin은 주소 형식이 다르면 주소도 다릅니다 — 앞 화면에서 형식을 바꿀 수 있습니다. | If it differs, press 'It differs' and enter the private key again. For Bitcoin, a different address type gives a different address — you can change the type on the previous screen. |
 | KEY_ONLY_NOTE | 이 지갑은 개인키로 시작해 복구 단어가 없습니다. 이 체인을 쓰려면 그 체인의 개인키를 가져오세요. | This wallet was started from a private key and has no recovery words. To use this chain, import a private key for it. |
 | YUBIKEY_NOTE | 이 YubiKey 지갑에는 복구 단어가 저장되어 있지 않습니다. 이 체인을 쓰려면 같은 복구 단어로 YubiKey에 이 체인의 키를 등록하거나(설정 → YubiKey), 그 체인의 개인키를 가져오세요. | This YubiKey wallet stores no recovery words. To use this chain, enrol this chain's key on a YubiKey with the same recovery words (Settings → YubiKey), or import a private key for that chain. |
-| IMPORT_KEY | 개인키 가져오기 | Import private key |
+| WALLET_KEYS | 키·복구 단어 | Keys and recovery words |
+| IMPORT_KEY | {0} 개인키 가져오기 | Import {0} private key |
+| ADD_MANAGE_MNEMONICS | 복구 단어 추가·관리 | Add or manage recovery words |
 | ENROL_YUBIKEY | YubiKey 등록 | Enrol YubiKey |
 | CONNECT_YUBIKEY | YubiKey 연결하기 (복구 단어 없이) | Connect YubiKey (no recovery words) |
 | SHOW_KEY | 개인키 보기 | Show private key |
@@ -2942,7 +2944,6 @@
 | HIDE | 숨기기 | Hide |
 | REVEAL_KEY | 개인키 보기 | Show private key |
 | DELETE | 삭제 | Delete |
-| IMPORT_KEY | 개인키 가져오기 | Import private key |
 | ADD_ACCOUNT | 계정 추가 | Add account |
 | SCAN | 다른 경로 스캔 | Scan other paths |
 | SCAN_HINT | 안 보이는 계정은 '다른 경로 스캔'으로 찾습니다. | Find accounts that are not shown with 'Scan other paths'. |
@@ -3338,7 +3339,6 @@
 | REVEAL_KEY | 개인키 보기 | Show private key |
 | DELETE | 삭제 | Delete |
 | IMPORT_HELP | 다른 지갑(zcashd 등)의 Zcash 일반 주소 개인키(압축 WIF 또는 16진수)를 가져와 이 네트워크의 계정으로 쓸 수 있습니다. 가져온 키는 복구 단어로 복구되지 않습니다. | You can import a Zcash transparent address private key (compressed WIF or hex) from another wallet (zcashd etc.) and use it as this network's account. An imported key is not restored by the recovery phrase. |
-| IMPORT_KEY | 개인키 가져오기 | Import private key |
 | DISABLED_TITLE | Zcash (일반 주소 전용) | Zcash (transparent addresses only) |
 | DISABLED_TEXT | Zcash 일반(transparent) 주소로 받고 보냅니다. 비공개(shielded) 전송은 지원하지 않습니다. | Receives and sends with a Zcash transparent address. Shielded transfers are not supported. |
 | DISABLED_HELP | 켜면 복구 단어에서 m/44'/133'/0'/0/0 (testnet m/44'/1'/0'/0/0) 주소 하나를 씁니다. 먼저 설정 → 네트워크(RPC)에서 그 네트워크의 Zcash RPC 주소(zcash:mainnet·zcash:testnet)를 넣으세요. | When on, one address m/44'/133'/0'/0/0 (testnet m/44'/1'/0'/0/0) of the recovery phrase is used. First enter that network's Zcash RPC address (zcash:mainnet·zcash:testnet) in Settings → Networks (RPC). |

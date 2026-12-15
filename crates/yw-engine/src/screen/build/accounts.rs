@@ -23,7 +23,7 @@
 //! paths); it had no control ids.
 
 use super::Screen;
-use crate::cmd::{MnPress, Press};
+use crate::cmd::Press;
 use crate::form::EditField;
 use crate::screen::AccountSource;
 use crate::screen::build::links::PickerEntry;
@@ -87,7 +87,7 @@ pub struct AccountCard {
     pub details: Vec<Item>,
     /// The tab's hidden accounts (`숨긴 계정 n개 보기 ▸`), if it hides accounts.
     pub hidden: Option<Family>,
-    /// The card's actions after the rule (`계정 추가`, `개인키 가져오기`, the recovery-words link).
+    /// Account list actions after the rule (`계정 추가`, Solana's path scan).
     pub actions: Vec<Ctl>,
     /// Items after the actions (pickers the actions open, hints).
     pub footer: Vec<Item>,
@@ -158,7 +158,11 @@ impl Screen<'_> {
         if let Some(family) = card.hidden {
             self.hidden_items(family, items);
         }
-        items.push(Item::Rule);
+        // 2026-12-16: import and recovery moved to the wallet card. Some lists now end
+        // at the selected account, without a second group to separate.
+        if !card.actions.is_empty() || !card.footer.is_empty() {
+            items.push(Item::Rule);
+        }
         if !card.actions.is_empty() {
             items.push(Item::Row(card.actions));
         }
@@ -196,17 +200,5 @@ impl Screen<'_> {
                 )
             })
             .collect()
-    }
-}
-
-impl Screen<'_> {
-    /// The `복구 단어 추가·관리` link of the account cards.
-    #[must_use]
-    pub fn mnemonics_link(&self) -> Ctl {
-        Ctl::link(
-            MnPress::MainLink,
-            crate::screen::build::core::text::ADD_MANAGE_MNEMONICS.get(self.settings.language),
-        )
-        .compact()
     }
 }

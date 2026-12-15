@@ -37,6 +37,8 @@ public final class JvmTests {
         run("a field frame applies only to the edits Rust has seen", JvmTests::fieldFrames);
         run("the focus moves on a redraw only to an edit of the same shape", JvmTests::editShapes);
         run("a redrawn edit keeps Java's text only over a text it showed before", JvmTests::keptTexts);
+        run("only adjacent plain buttons in one control row can pair", JvmTests::plainButtons);
+        run("both measured buttons must fit half the row after spacing", JvmTests::buttonWidths);
         run("QR modules are read from their hex", JvmTests::qrModules);
         run("secret window inputs are the bytes Rust decodes", JvmTests::secretInputs);
         run("the app keyboard types every printable ASCII unit", JvmTests::keyLayout);
@@ -152,6 +154,48 @@ public final class JvmTests {
         if (!condition) {
             throw new AssertionError(what);
         }
+    }
+
+    private static void plainButtons() {
+        var ctl = new java.util.HashMap<String, Object>();
+        ctl.put("c", "button");
+        ctl.put("text", "Rename");
+        ctl.put("style", "secondary");
+        ctl.put("compact", true);
+        check(ButtonRows.plain("row", ctl), "compact button");
+        ctl.put("compact", false);
+        check(ButtonRows.plain("lrow", ctl), "regular button in a labelled row");
+        for (String item : new String[] {"menu", "bar", "copy", "hold", "badged"}) {
+            check(!ButtonRows.plain(item, ctl), item);
+        }
+        for (String key : new String[] {"face", "badge"}) {
+            ctl.put(key, java.util.Map.of());
+            check(!ButtonRows.plain("row", ctl), key);
+            ctl.remove(key);
+        }
+        for (String kind : new String[] {"check", "radio", "edit", "cred"}) {
+            ctl.put("c", kind);
+            check(!ButtonRows.plain("row", ctl), kind);
+        }
+        ctl.put("c", "button");
+        for (String style : new String[] {"primary", "danger", "link", "tab_on", "tab_off", "entry", "entry_on"}) {
+            ctl.put("style", style);
+            check(!ButtonRows.plain("row", ctl), style);
+        }
+        ctl.put("style", "secondary");
+        ctl.put("text", "two\nlines");
+        check(!ButtonRows.plain("row", ctl), "explicit line break");
+    }
+
+    private static void buttonWidths() {
+        int[] wanted = {110, 100, 100, 90};
+        check(ButtonRows.columns(204, 4, wanted, 0) == 1, "first too wide");
+        check(ButtonRows.columns(204, 4, wanted, 1) == 2, "next two exact fit");
+        check(ButtonRows.columns(204, 4, wanted, 3) == 1, "odd last takes full width");
+        check(ButtonRows.columns(203, 4, wanted, 1) == 1, "one pixel short");
+        check(ButtonRows.columns(205, 4, new int[] {80, 101}, 0) == 1, "second cannot borrow the first's space");
+        check(ButtonRows.columns(224, 4, wanted, 0) == 2, "wider window");
+        check(ButtonRows.columns(0, 4, wanted, 0) == 1, "no width");
     }
 
     /** 2026-11-25 A2 device run: W08's held button is relabelled from each model, never rebuilt. */
