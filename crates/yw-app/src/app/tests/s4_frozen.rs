@@ -923,7 +923,16 @@ const ENDED: [&str; 69] = [
 /// and no line of `frozen-tests.txt` or `frozen-helpers.txt` changed (the windowed driver
 /// `cancel_while_shown` hands every event over as before), so [`CLOSED_DIGEST`] stays. No rule
 /// names the word.
-const PLANNED: [&str; 3] = ["A3-0c", "A3-6", "A4-4"];
+/// 2026-12-15 (R2-14; spec/15 §18 137, spec/04 §3.4, 주인 위임 결정(2026-11-23)): 3 → 4, `R2-14`,
+/// the second whole-repo review's approval-input fixes (F-04, F-14): a Space release on the
+/// approval window reaches the flow whatever has the focus, and a release outside `승인` after
+/// pressing it first sends `PointerMoved { inside: false }`. The four golden lines
+/// `a01.up.approve-outside` (fg-down, bg-up) and `a01.keyup.space.reject` (fg-down, bg-up) of
+/// `s4_flow/input.txt` changed (recorded twice with different `TMP`, byte-equal; every other
+/// line of `input.txt`, and `reentry.txt`, byte-equal). No frozen test body and no line of
+/// `frozen-tests.txt` or `frozen-helpers.txt` changed, so [`CLOSED_DIGEST`] stays. No rule
+/// names the word.
+const PLANNED: [&str; 4] = ["A3-0c", "A3-6", "A4-4", "R2-14"];
 
 /// The commit-list rules of `frozen-helpers.txt` at S5's end (the source checks S1–S3,
 /// [`SOURCE_CHECKS`]): the only rules that may name a word of [`ENDED`] (2026-11-24, S5 final
