@@ -3,10 +3,12 @@
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1 [-Offline] [-Install [-Serial <장치>] [-User 0]]
 #        [-Apk <서명 전 APK> [-Sha256 <값>]] [-KeyDir <키 폴더>] [-ToolRoot <폴더>]
 #   (인자 없음)  바뀐 파일 없는 체크아웃에서 build-android.ps1 -Release로 서명 전 APK와 기록을 만들고, sign-android.ps1로 서명한다.
-#                키 폴더(기본 %LOCALAPPDATA%\signing-keys\android)가 없거나 비었으면 sign-android.ps1이 make-android-key.ps1로 키를
-#                먼저 한 번 만든다(암호를 정해 두 번, 확인으로 한 번). 그다음부터는 암호를 한 번 친다.
-#   -Apk         빌드하지 않고 이미 있는 서명 전 APK에 서명한다(예: 넘겨받은 파일). -Sha256이 없으면 그 옆의 기록을 읽는다.
+#                키 폴더(기본 %LOCALAPPDATA%\signing-keys\android)가 없거나 비었으면 sign-android.ps1이 'NEW'를 치라고 물은 뒤
+#                make-android-key.ps1로 키를 먼저 한 번 만든다(암호를 정해 두 번, 확인으로 한 번). 그다음부터는 암호를 한 번 친다.
+#   -Apk         빌드하지 않고 이미 있는 서명 전 APK에 서명한다(예: 넘겨받은 파일). -Sha256이 없으면 그 옆의 기록을 읽고, 이
+#                체크아웃이 만든 파일이 아니면 그 값이 커밋된 android\handover-unsigned.sha256과 같아야 한다(sign-android.ps1).
 #   -Install     서명한 APK를 install-android.ps1로 USB(adb)의 폰에 넣는다(키 옆의 고정 인증서와 대조; 끝에 USB 디버깅 끄기).
+#   -NewKey      키 폴더가 없거나 비었을 때 묻지 않고 새 키를 만든다(없으면 sign-android.ps1이 'NEW'를 치라고 묻는다; 2026-12-15 검토).
 #   -Throwaway   시험 전용(에이전트의 버릴 시험 키): 그대로 sign-android.ps1에 넘긴다.
 # 이 스크립트는 세 스크립트를 차례로 부를 뿐이고, 검사는 모두 그 스크립트의 것 그대로다(서명 전 파일의 SHA-256, 서명 전·정렬,
 # v1 끔·v2·v3, 서명자 하나, 고정 인증서, zip 항목이 그대로, 키 폴더의 자리와 ACL). 암호는 keytool·apksigner가 숨겨 묻는다 —
@@ -23,7 +25,8 @@ param(
     [int]$AdbPort = 5037,
     [string]$KeyDir = "",
     [string]$ToolRoot = "",
-    [switch]$Throwaway
+    [switch]$Throwaway,
+    [switch]$NewKey
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Continue"
@@ -58,6 +61,7 @@ $signArgs = @{ Apk = $Apk; KeyDir = $KeyDir }
 if ($Sha256) { $signArgs.Sha256 = $Sha256 }
 if ($ToolRoot) { $signArgs.ToolRoot = $ToolRoot }
 if ($Throwaway) { $signArgs.Throwaway = $true }
+if ($NewKey) { $signArgs.NewKey = $true }
 & (Join-Path $PSScriptRoot "sign-android.ps1") @signArgs
 if ($LASTEXITCODE -ne 0) { Stop-Yw "sign-android.ps1 failed (exit $LASTEXITCODE)" }
 $base = [IO.Path]::GetFileNameWithoutExtension($Apk)

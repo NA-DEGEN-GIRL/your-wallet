@@ -6,7 +6,11 @@
 #   끝에 찍는 설치 명령은 두 값을 받지 않는다 — install-android.ps1이 키 옆의 고정 인증서를 읽는다. 전에는 키를 따로 만들고,
 #   -Sha256을 손으로 넣고, 두 값을 종이에 적어 설치 명령에 다시 쳤다(같은 PC가 방금 만든 값끼리의 대조라 얻는 것이 적었다).
 #   -Apk     build-android.ps1 -Release가 만든 정렬된 서명 전 APK(android\app\build\outputs\yw\yw-<판>-<번호>-<커밋>-unsigned.apk).
-#   -Sha256  (없어도 된다: 그러면 APK 옆의 기록) 그 기록(같은 이름의 .record.txt, 끝난 앱은 docs/acceptance의 a7-final2-20261215.md — 둘째 전체 저장소 검토의 고침 뒤에 다시 만든 것, spec/15 §18 138; 2026-12-15 전에는 A7-9 기록, 그 뒤 같은 날 다시 만들기 전에는 A7-17 기록 a7-final-20261215.md)에 적힌 서명 전 SHA-256. 다른 파일은 거부한다.
+#   -NewKey  (2026-12-15 검토) 키 폴더가 없거나 비었을 때 묻지 않고 새 키를 만든다(돌린 입력의 -Throwaway 시험은 이것이 있어야 만든다).
+#            없으면 콘솔에서 'NEW'를 쳐야 만든다 — 키가 이미 있는데(USB 사본 등) 폴더를 잘못 주었거나 새 PC라서 비어 있으면, 새 키로는
+#            이미 깔린 앱을 업데이트할 수 없기 때문이다.
+#   -Sha256  (없어도 된다: 그러면 APK 옆의 기록. 이 체크아웃의 android\app\build\outputs\yw\에서 만든 파일이 아니면 그 값이
+#            저장소에 커밋된 android\handover-unsigned.sha256의 값과 같아야 한다 — 2026-12-15 검토) 그 기록(같은 이름의 .record.txt, 끝난 앱은 docs/acceptance의 a7-final2-20261215.md — 둘째 전체 저장소 검토의 고침 뒤에 다시 만든 것, spec/15 §18 138; 2026-12-15 전에는 A7-9 기록, 그 뒤 같은 날 다시 만들기 전에는 A7-17 기록 a7-final-20261215.md)에 적힌 서명 전 SHA-256. 다른 파일은 거부한다.
 #   -KeyDir  make-android-key.ps1이 만든 키 폴더(없으면 %LOCALAPPDATA%\signing-keys\android). 그 옆 release.cert-sha256.txt의
 #            인증서만 받는다.
 #   -Throwaway  시험 전용(에이전트의 버릴 시험 키): 임시 폴더(TEMP) 아래의 키만(2026-12-12 A7-8 검토)과 돌린 표준 입력의 암호를 받는다.
@@ -24,7 +28,8 @@ param(
     [string]$KeyDir = "",
     [string]$Out = "",
     [string]$ToolRoot = "",
-    [switch]$Throwaway
+    [switch]$Throwaway,
+    [switch]$NewKey
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Continue"
@@ -40,7 +45,19 @@ $Apk = [IO.Path]::GetFullPath($Apk)
 if (-not $Sha256) {
     $Sha256 = Get-YwRecordSha256 $Apk
     if (-not $Sha256) { Stop-Yw "no -Sha256 and no build record (<name>.record.txt with one 'sha256:' line) beside the APK" }
-    Write-Host "sign-android: the expected SHA-256 comes from the build record beside the APK"
+    # 2026-12-15 검토([15] §18 139 (5)): 옆의 기록은 이 체크아웃이 방금 만든 파일에만 믿는다. 넘겨받은 파일은 기록도 파일과 함께
+    # 바뀔 수 있으므로, 그 값이 저장소에 커밋된 넘길 파일의 값(android\handover-unsigned.sha256)과 같아야 한다. 전에는(같은 날의 첫
+    # 판) 함께 온 기록만 보았다.
+    $localOut = (Join-Path $RepoRoot "android\app\build\outputs\yw").TrimEnd('\') + "\"
+    if ($Apk.StartsWith($localOut, [StringComparison]::OrdinalIgnoreCase)) {
+        Write-Host "sign-android: the expected SHA-256 comes from this checkout's build record beside the APK"
+    } else {
+        $handover = Get-YwHandoverSha256 $RepoRoot
+        if ($Sha256 -ne $handover) {
+            Stop-Yw "this APK was not built in this checkout, and its record's SHA-256 is not the committed handover value in android\handover-unsigned.sha256 ($(if ($handover) { $handover } else { 'none' })): nothing was signed. Give -Sha256 from a source you trust if you mean another file"
+        }
+        Write-Host "sign-android: the record's SHA-256 equals the committed handover value (android\handover-unsigned.sha256)"
+    }
 }
 $expected = ConvertTo-YwSha256 $Sha256 "-Sha256"
 $KeyDir = Get-YwKeyDir $KeyDir
@@ -50,11 +67,26 @@ $KeyDir = Get-YwKeyDir $KeyDir
 $fed = $Throwaway -and [Console]::IsInputRedirected
 $fedPass = if ($fed) { [Console]::In.ReadLine() } else { $null }
 # 2026-12-15 ([15] §18 139): no key yet -> make it now, once. The input is checked first, so a wrong file makes no key.
-$noKey = -not (Test-Path -LiteralPath $KeyDir) -or ((Test-Path -LiteralPath $KeyDir -PathType Container) -and @(Get-ChildItem -LiteralPath $KeyDir -Force).Count -eq 0)
+# (2026-12-15 review) Only after 'NEW' typed in the console or -NewKey: a wrong -KeyDir or a new PC with the key only on
+# the USB copy would otherwise make a second key, which cannot update the installed app. An unreadable folder stops.
+$noKey = $false
+if (-not (Test-Path -LiteralPath $KeyDir)) {
+    $noKey = $true
+} elseif (Test-Path -LiteralPath $KeyDir -PathType Container) {
+    try { $noKey = @(Get-ChildItem -LiteralPath $KeyDir -Force -ErrorAction Stop).Count -eq 0 } catch { Stop-Yw "the key folder $KeyDir cannot be read" }
+}
 if ($noKey) {
     $first = Get-YwSha256 $Apk
     if ($first -ne $expected) { Stop-Yw "the APK's SHA-256 is $first, not the checked ${expected}: no key was made and nothing was signed" }
-    Write-Host "sign-android: there is no release key yet in $KeyDir - making it now (only this once)."
+    if (-not $NewKey) {
+        $howTo = "If you already have a release key (for example the USB copy), copy release.p12 and release.cert-sha256.txt into $KeyDir (or give -KeyDir): a new key cannot update an app signed with the old one."
+        if ([Console]::IsInputRedirected) { Stop-Yw "there is no release key in $KeyDir. $howTo The first time, run this again with -NewKey" }
+        Write-Host "sign-android: there is no release key in $KeyDir."
+        Write-Host "  $howTo"
+        $answer = Read-Host "Type NEW to make a new release key now (anything else stops)"
+        if ($answer -cne "NEW") { Stop-Yw "no key was made and nothing was signed" }
+    }
+    Write-Host "sign-android: making the release key in $KeyDir (only this once)."
     $makeArgs = @{ KeyDir = $KeyDir }
     if ($ToolRoot) { $makeArgs.ToolRoot = $ToolRoot }
     if ($Throwaway) { $makeArgs.Throwaway = $true }

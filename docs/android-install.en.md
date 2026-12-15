@@ -56,7 +56,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1 
   same name (commit, versions, size, **the unsigned SHA-256**) under `android\app\build\outputs\yw\`. With a changed
   file it stops (the file to hand over must name its commit).
 - **Key (first time only)**: if the key folder `%LOCALAPPDATA%\signing-keys\android` (elsewhere with `-KeyDir <folder>`)
-  is missing or empty, the key is made first. `keytool` asks for a new password **twice** and **once more** to check it
+  is missing or empty, the script asks first: if you already have a key (the USB copy, a new PC), copy its two files
+  into the key folder and run again (a new key cannot update the installed app); the first time, type `NEW` and the key
+  is made. `keytool` asks for a new password **twice** and **once more** to check it
   (what you type is not shown). Use a long password and **write it on paper**; never keep it in a file, a notes app or a
   chat. The script makes the folder readable by this Windows user only and refuses the repository, the wallet's data,
   synced folders such as OneDrive, Dropbox, Google Drive or iCloud, network drives and the build cache (it recognises
@@ -84,7 +86,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1 
   ```
 
   If there is no key yet this makes it first (as in step 2). The script compares the file's SHA-256 with the record beside
-  it; to compare with a value written elsewhere (for example the record in the repository) give `-Sha256 <value>`. The
+  it, and that value with the handover value committed in the repository (`android/handover-unsigned.sha256`); if either
+  differs it signs nothing, so a file and record swapped together on the way are caught. To sign another file, give the
+  value from a source you trust with `-Sha256 <value>`. The
   file to hand over now is the one rebuilt after the second whole-repo review's fixes (2026-12-15; before 2026-12-13 A7-10:
   "by A7-9", before 2026-12-15: "by A7-17"): record `docs/acceptance/a7-final2-20261215.md` (commit `589df950`, versionCode
   2026121501, unsigned SHA-256 `88cd1d96edba7217339364f6cd6db7ee30ca263a1875c438623f5ee6bac6a231`). A7-17's old file (commit

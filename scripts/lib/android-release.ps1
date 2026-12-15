@@ -32,6 +32,16 @@ function Get-YwRecordSha256([string]$Apk) {
     return $values[0]
 }
 
+# 저장소에 커밋된 넘길 서명 전 파일의 SHA-256(android\handover-unsigned.sha256의 첫 낱말; 2026-12-15 검토, [15] §18 139 (5)).
+# 넘길 파일을 기록하는 커밋이 이 파일도 바꾼다. 없거나 읽을 수 없으면 빈 문자열.
+function Get-YwHandoverSha256([string]$RepoRoot) {
+    $file = Join-Path $RepoRoot "android\handover-unsigned.sha256"
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return "" }
+    $values = @([IO.File]::ReadAllLines($file) | ForEach-Object { if ($_ -match '^([0-9a-f]{64})\s') { $Matches[1] } })
+    if ($values.Count -ne 1) { return "" }
+    return $values[0]
+}
+
 function Stop-Yw([string]$Message) {
     [Console]::Error.WriteLine("$($script:YwTag): FAIL $Message")
     exit 1
