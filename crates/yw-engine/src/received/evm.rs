@@ -241,6 +241,7 @@ pub fn derive(logs: &[TransferLog], tokens: &[TokenRef]) -> Found {
             block: Some(log.block),
             amount: format_units(&log.value, token.decimals),
             symbol: token.symbol.clone(),
+            token: Some(log.token.to_lower_hex()),
             from: Some(log.from.to_lower_hex()),
             from_note: None,
             pending: false,
@@ -304,6 +305,70 @@ pub fn scan(
     Ok((logs, next, span))
 }
 
+fn older_scan(
+    get: &mut dyn FnMut(u64, u64) -> Result<Vec<TransferLog>, LogsError>,
+    latest: u64,
+) -> Result<(Vec<TransferLog>, u64, u64), LogsError> {
+    let mut span = FIRST_WINDOW.min(latest.saturating_add(1));
+    for _ in 0..MAX_LOG_CALLS {
+        let low = latest.saturating_sub(span.saturating_sub(1));
+        match get(low, latest) {
+            Ok(logs) => return Ok((logs, low, span)),
+            Err(LogsError::TooLarge) if span > 1 => span /= 2,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(LogsError::TooLarge)
+}
+
+#[test]
+fn older_range_shrinks_without_skipping_the_upper_end() {
+    let mut ranges = Vec::new();
+    let (_, before, _) = older_scan(
+        &mut |lo, hi| {
+            ranges.push((lo, hi));
+            if ranges.len() == 1 {
+                Err(LogsError::TooLarge)
+            } else {
+                Ok(Vec::new())
+            }
+        },
+        9999,
+    )
+    .unwrap();
+    assert_eq!(ranges, [(5000, 9999), (7500, 9999)]);
+    assert_eq!(before, 7500);
+}
+
+// 2026-12-16: confirmation policy for the display cache only. Always
+// re-read the shallow suffix before sealing it, even after a long pause.
+fn depth(chain_id: u64) -> u64 {
+    use yw_core::evm::chain::{
+        ARBITRUM_ONE, BASE_MAINNET, BSC_MAINNET, ETHEREUM_MAINNET, HYPEREVM_MAINNET,
+        ROBINHOOD_MAINNET, SEPOLIA,
+    };
+    match chain_id {
+        ETHEREUM_MAINNET | SEPOLIA => 64,
+        ARBITRUM_ONE | ROBINHOOD_MAINNET => 256,
+        BASE_MAINNET | HYPEREVM_MAINNET => 120,
+        BSC_MAINNET => 32,
+        _ => 128,
+    }
+}
+
+fn safe_block(head: u64, block: u64, chain_id: u64) -> bool {
+    head.checked_sub(depth(chain_id))
+        .is_some_and(|last| block <= last)
+}
+
+#[test]
+fn depth_is_checked_against_the_head_without_underflow() {
+    assert!(!safe_block(10, 0, 1));
+    assert!(!safe_block(100, 37, 1));
+    assert!(safe_block(100, 36, 1));
+    assert!(!safe_block(100, 36, 42161));
+}
+
 /// One read (after the worker's chain check).
 ///
 /// # Errors
@@ -315,6 +380,7 @@ pub fn fetch(
     owner: &Address,
     tokens: &[TokenRef],
     cursor: &Cursor,
+    chain_id: u64,
     lang: Lang,
 ) -> Result<Fetched, String> {
     if tokens.is_empty() {
@@ -324,8 +390,16 @@ pub fn fetch(
         });
     }
     let client = RpcClient::new(transport);
-    let latest =
+    // 2026-12-16: page down from the exclusive boundary. On provider caps,
+    // shrink from the low end so even a partial read never skips a gap.
+    let backward = matches!(cursor, Cursor::Older(super::Back::Block(_)));
+    let head =
         crate::rpc::evm::block_number(&client, url).map_err(|f| classify(f).text_in(lang))?;
+    let latest = if let Cursor::Older(super::Back::Block(end)) = cursor {
+        end.saturating_sub(1)
+    } else {
+        head
+    };
     let (from, span) = start(cursor, latest);
     if from > latest {
         return Ok(Fetched {
@@ -334,7 +408,12 @@ pub fn fetch(
         });
     }
     let mut get = |from, to| get_logs(&client, url, tokens, owner, from, to);
-    let (logs, next, span) = match scan(&mut get, from, latest, span) {
+    let result = if backward {
+        older_scan(&mut get, latest)
+    } else {
+        scan(&mut get, from, latest, span)
+    };
+    let (logs, next, span) = match result {
         Ok(done) => done,
         Err(LogsError::Unsupported) => {
             return Ok(Fetched {
@@ -350,7 +429,14 @@ pub fn fetch(
     let mut found = derive(&logs, tokens);
     // Times of the listed rows without `blockTimestamp` (a few headers per read).
     let mut times: Vec<(u64, u64)> = Vec::new();
+    let mut resume = next;
     for entry in &mut found.entries {
+        if let Some(block) = entry.block {
+            entry.verified = safe_block(head, block, chain_id);
+            if !entry.verified && block >= from {
+                resume = resume.min(block);
+            }
+        }
         let Some(block) = entry.block.filter(|_| entry.time_ms.is_none()) else {
             continue;
         };
@@ -370,7 +456,15 @@ pub fn fetch(
     }
     Ok(Fetched {
         found,
-        cursor: Cursor::Block { next, span },
+        older: Some(if backward { next } else { from })
+            .filter(|n| *n > 0)
+            .map(super::Back::Block),
+        range: Some(if backward {
+            (next, latest)
+        } else {
+            (from, next.saturating_sub(1))
+        }),
+        cursor: Cursor::Block { next: resume, span },
         ..Fetched::default()
     })
 }

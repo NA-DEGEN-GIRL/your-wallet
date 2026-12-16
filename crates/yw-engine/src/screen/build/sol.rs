@@ -508,11 +508,6 @@ impl Screen<'_> {
             self.sol_token_card(items, &address, unlocked && !no_endpoint);
         }
         items.push(Item::CardStart(None));
-        items.push(Item::Badged(
-            Badge::solana(cluster),
-            Box::new(Item::Subtitle(text::SENT_TXS.get(lang).to_owned())),
-        ));
-        let mut history = super::evm::History::default();
         let mut prompt_drawn = false;
         let counterparties = self.sol_activity_counterparties();
         // 2026-12-15: apply the current preference without changing a saved title.
@@ -524,6 +519,19 @@ impl Screen<'_> {
             .enumerate()
             .collect();
         let mut shown = indexed.len();
+        let saved = self
+            .meta
+            .as_ref()
+            .map_or(0, |m| m.activity_of(cluster.network_id()).len())
+            .min(crate::wallet::app_sol::SOL_MAX_ACTIVITY_ROWS.saturating_sub(shown));
+        let mut history = super::evm::History::new(
+            self.activity_pages[usize::from(crate::received::RecvChain::Sol.slot())],
+            saved
+                + indexed
+                    .iter()
+                    .filter(|(_, r)| r.state.is_terminal())
+                    .count(),
+        );
         indexed.sort_by_key(|(_, record)| {
             (
                 record.state.is_terminal(),
@@ -531,7 +539,7 @@ impl Screen<'_> {
             )
         });
         for (index, record) in indexed {
-            if !history.shows(!record.state.is_terminal(), self.activity_all) {
+            if !history.shows(!record.state.is_terminal(), items.len()) {
                 continue;
             }
             let core = record.core();
@@ -573,7 +581,7 @@ impl Screen<'_> {
                 if shown >= crate::wallet::app_sol::SOL_MAX_ACTIVITY_ROWS {
                     break;
                 }
-                if !history.shows(false, self.activity_all) {
+                if !history.shows(false, items.len()) {
                     shown = shown.saturating_add(1);
                     continue;
                 }
@@ -610,10 +618,12 @@ impl Screen<'_> {
                 shown = shown.saturating_add(1);
             }
         }
-        if shown == 0 {
+        if shown == 0
+            && self.activity_pages[usize::from(crate::received::RecvChain::Sol.slot())].is_some()
+        {
             items.push(Item::Help(text::NO_SENT.get(lang).to_owned()));
         }
-        history.finish(lang, self.activity_all, items);
+        history.finish(lang, text::SENT_TXS.get(lang), items);
         self.received_items(crate::received::RecvChain::Sol, items);
         items.push(Item::CardEnd);
         // The shared account card (2026-11-15, `screen::build::accounts`, as EVM's): items
@@ -1143,15 +1153,14 @@ impl Screen<'_> {
                 .take(usize::from(rows::SOL_SEND_ASSETS))
                 .enumerate()
                 .map(|(index, choice)| {
-                    Ctl::radio(
+                    Ctl::entry(
                         SolPress::SendAsset(Row(u16::try_from(index).unwrap_or(0))),
                         choice.symbol(),
                         choice == asset,
-                        index == 0,
                     )
                 })
                 .collect();
-            items.push(Item::Row(radios));
+            items.push(Item::Menu(radios));
         }
         // The mint and its pinned facts remain visible with the picker folded.
         if let Some((entry, note)) = token_note {

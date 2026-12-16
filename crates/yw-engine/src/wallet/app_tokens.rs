@@ -153,6 +153,10 @@ impl Wallet {
             .token_view
             .set_hidden(&evm_network(chain_id), &address.to_lower_hex(), hide)
         {
+            // Invalidate live rows and any outstanding answer for the old card.
+            self.received
+                .lists
+                .retain(|key, _| key.network != evm_network(chain_id));
             if meta.token_view.hidden_of(&evm_network(chain_id)).is_empty() {
                 self.evm.show_hidden_tokens = false;
             }
@@ -205,6 +209,10 @@ impl Wallet {
         if self.token_delete_target_of(chain_id, &address)
             && let Some(meta) = self.meta.as_mut()
         {
+            // Invalidate live rows and any outstanding answer for the old card.
+            self.received
+                .lists
+                .retain(|key, _| key.network != evm_network(chain_id));
             meta.remove_token(&evm_network(chain_id), &address.to_lower_hex());
             self.save_meta();
             if self.evm.send.asset == SendAsset::Token(address) {
@@ -253,6 +261,8 @@ impl Wallet {
             .token_view
             .set_hidden(&network, &entry.mint.to_base58(), hide)
         {
+            // Invalidate live rows and any outstanding answer for the old card.
+            self.received.lists.retain(|key, _| key.network != network);
             if meta.token_view.hidden_of(&network).is_empty() {
                 self.sol.show_hidden_tokens = false;
             }

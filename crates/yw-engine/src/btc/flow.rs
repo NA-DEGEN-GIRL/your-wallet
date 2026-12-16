@@ -965,7 +965,7 @@ fn collect_spends(
     address: &BtcAddress,
     out: &mut Vec<Txid>,
 ) -> Result<(), BtcError> {
-    let BtcIndexerResp::AddressTxs(txs) =
+    let BtcIndexerResp::AddressTxs(txs, _) =
         address_request(client, session, &BtcIndexerReq::AddressTxs(address.clone()))?
     else {
         return Err(BtcError::Indexer(IndexerError::Malformed));

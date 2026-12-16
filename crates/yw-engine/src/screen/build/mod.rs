@@ -84,6 +84,13 @@ impl<'a> Screen<'a> {
     #[must_use]
     pub(crate) fn worded_model(&self) -> Vec<crate::screen::model::Item> {
         let mut items = self.screen_model();
+        // 2026-12-16: bounded floating menus. Keep original row presses and
+        // the same slice for rendering and the wire's stale-press comparison.
+        for item in &mut items {
+            if let crate::screen::model::Item::Menu(choices) = item {
+                evm::menu_page(choices, self.panels.menu_page, self.settings.language);
+            }
+        }
         crate::wording::items(self.facts.flags().wording, &mut items);
         items
     }

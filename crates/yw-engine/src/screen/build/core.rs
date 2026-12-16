@@ -1455,6 +1455,8 @@ impl super::Screen<'_> {
         // badge, and the network tag on the same line; open, the list hangs under it (each
         // entry is the chip of before: same ids, same handler).
         let selected = self.settings.evm_chain_id;
+        let hc = self.hc_visible() && self.hypercore.selected;
+        let hc_name = yw_core::hypercore::text::network_label(lang, self.hc_network());
         let open = self.evm.network_picker;
         let chains = self.settings.registered_evm();
         let labels: Vec<String> = chains
@@ -1467,43 +1469,67 @@ impl super::Screen<'_> {
             vec![
                 Ctl::picker(
                     EvmPress::NetworkPicker,
-                    &self.network_choice_label(selected),
+                    &if hc {
+                        hc_name.to_owned()
+                    } else {
+                        self.network_choice_label(selected)
+                    },
                     open,
                 )
-                .badge(self.evm_badge(selected))
+                .badge(if hc {
+                    crate::badge::Badge::hyperliquid()
+                } else {
+                    self.evm_badge(selected)
+                })
                 .fit(labels.iter().map(String::as_str)),
             ],
         ));
-        if selected == SEPOLIA {
+        if !hc && selected == SEPOLIA {
             items.push(Item::Pill(
                 text::TESTNET_PILL.get(lang).to_owned(),
                 Tone::Testnet,
             ));
-        } else if yw_core::evm::chain::is_builtin_mainnet(selected) {
+        } else if !hc && yw_core::evm::chain::is_builtin_mainnet(selected) {
             // The built-in mainnets (user chains carry no testnet flag, so no tag).
             items.push(Item::Pill(T_MAINNET.get(lang).to_owned(), Tone::BtcMainnet));
         }
         if open {
-            items.push(Item::Menu(
-                chains
+            let mut choices: Vec<_> = chains
+                .iter()
+                .take(usize::from(rows::NETWORKS))
+                .enumerate()
+                .map(|(index, chain_id)| {
+                    Ctl::entry(
+                        CorePress::Network(Row(u16::try_from(index).unwrap_or(0))),
+                        &self.network_choice_label(*chain_id),
+                        !hc && *chain_id == selected,
+                    )
+                    .badge(self.evm_badge(*chain_id))
+                })
+                .collect();
+            // 2026-12-16: the separate HyperCore card is now a network choice.
+            // Keep all EVM row indices (and the dApp chain) unchanged.
+            if self.hc_visible() {
+                let at = chains
                     .iter()
-                    .take(usize::from(rows::NETWORKS))
-                    .enumerate()
-                    .map(|(index, chain_id)| {
-                        Ctl::entry(
-                            CorePress::Network(Row(u16::try_from(index).unwrap_or(0))),
-                            &self.network_choice_label(*chain_id),
-                            *chain_id == selected,
-                        )
-                        .badge(self.evm_badge(*chain_id))
-                    })
-                    .collect(),
-            ));
+                    .position(|id| *id == 999)
+                    .map_or(choices.len(), |i| i + 1)
+                    .min(choices.len());
+                choices.insert(
+                    at,
+                    Ctl::entry(crate::cmd::HcPress::Select, hc_name, hc)
+                        .badge(crate::badge::Badge::hyperliquid()),
+                );
+            }
+            items.push(Item::Menu(choices));
         }
+        // The journal and account warnings remain visible on both selections.
         self.evm_banners(items);
-        self.evm_balance_failure(items);
-        if let Some(line) = self.evm_status_line() {
-            items.push(Item::Help(line));
+        if !hc {
+            self.evm_balance_failure(items);
+            if let Some(line) = self.evm_status_line() {
+                items.push(Item::Help(line));
+            }
         }
         items.push(Item::CardEnd);
         if self.account_rows().is_empty() && self.meta.is_some() {
@@ -1511,8 +1537,12 @@ impl super::Screen<'_> {
             return;
         }
         let hero = items.len() + usize::from(self.selected_account().is_some());
-        self.evm_hero(items);
-        self.evm_main_sections(items);
+        if hc {
+            self.hc_card(items);
+        } else {
+            self.evm_hero(items);
+            self.evm_main_sections(items);
+        }
         // The shared account card (2026-11-15, `screen::build::accounts`): a drop-down like the
         // network's (2026-11-11) whose items read `label · source`; the selected account's
         // actions follow (2026-11-12: its path, balance and address are the hero card's).

@@ -73,6 +73,8 @@ pub enum EvmPress {
     CapsDefault,
     /// Activity `이전 활동 n건 더 보기` / `접기`.
     ActivityMore,
+    ActivityPrevious,
+    ActivityNext,
     /// The T-CHAIN-REPIN-ACK check: the box's state when it was pressed.
     RepinCheck(Option<bool>),
     /// A send-form asset radio (the native asset, then the chain's tokens).

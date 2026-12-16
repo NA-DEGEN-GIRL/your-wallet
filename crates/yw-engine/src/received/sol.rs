@@ -39,6 +39,8 @@ pub struct SigInfo {
     pub block_time: Option<u64>,
     /// `confirmationStatus` was `processed`.
     pub processed: bool,
+    /// Only a finalized signature can enter sealed history.
+    pub finalized: bool,
 }
 
 fn u64_of(value: Option<&Value>) -> Option<u64> {
@@ -68,6 +70,8 @@ pub fn parse_signatures(result: &Value) -> Result<Vec<SigInfo>, ErrorCode> {
                 slot: u64_of(object.get("slot"))?,
                 failed: object.get("err").is_some_and(|error| !error.is_null()),
                 block_time: u64_of(object.get("blockTime")),
+                finalized: object.get("confirmationStatus").and_then(Value::as_str)
+                    == Some("finalized"),
                 processed: object.get("confirmationStatus").and_then(Value::as_str)
                     == Some("processed"),
             })
@@ -237,6 +241,10 @@ pub fn incoming_of(
             found.dust.push(key);
         } else {
             found.entries.push(Incoming {
+                token: key
+                    .split_once(':')
+                    .and_then(|(_, mint)| (mint != "SOL").then(|| mint.to_owned())),
+                verified: info.finalized,
                 key,
                 hash: info.signature.clone(),
                 time_ms,
@@ -289,11 +297,16 @@ fn signatures(
     client: &RpcClient<'_>,
     endpoint: &SolEndpoint,
     address: &SolAddress,
+    before: &str,
 ) -> Result<Vec<SigInfo>, ErrorCode> {
-    let config = json_object(vec![
+    let mut options = vec![
         ("limit", json_u64(SIG_LIMIT)),
         ("commitment", json_str("confirmed")),
-    ]);
+    ];
+    if !before.is_empty() {
+        options.push(("before", json_str(before)));
+    }
+    let config = json_object(options);
     let result = client
         .call(
             &endpoint.url,
@@ -308,11 +321,15 @@ fn transaction(
     client: &RpcClient<'_>,
     endpoint: &SolEndpoint,
     signature: &str,
+    finalized: bool,
 ) -> Result<Value, ErrorCode> {
     let config = json_object(vec![
         ("encoding", json_str("jsonParsed")),
         ("maxSupportedTransactionVersion", json_u64(0)),
-        ("commitment", json_str("confirmed")),
+        (
+            "commitment",
+            json_str(if finalized { "finalized" } else { "confirmed" }),
+        ),
     ]);
     client
         .call(
@@ -335,11 +352,29 @@ pub fn addresses(owner: &SolAddress, cluster: SolCluster) -> Vec<SolAddress> {
     out
 }
 
+// Keep a failed historical lookup out of the retry path. A temporary
+// failure at the head is retried by the next poll (2026-12-16).
+fn older_unavailable(historical: bool, result: &Result<Value, ErrorCode>) -> bool {
+    historical && matches!(result, Err(_) | Ok(Value::Null))
+}
+
+#[test]
+fn historical_errors_and_pruned_transactions_advance() {
+    for answer in [Err(ErrorCode::Rpc005), Ok(Value::Null)] {
+        assert!(older_unavailable(true, &answer));
+        assert!(!older_unavailable(false, &answer));
+    }
+}
+
 /// One read.
 ///
 /// # Errors
 ///
 /// A fixed error text.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one bounded shared lookup budget across all token accounts"
+)]
 pub fn fetch(
     transport: &dyn Transport,
     endpoint: &SolEndpoint,
@@ -356,8 +391,28 @@ pub fn fetch(
         _ => Vec::new(),
     };
     let mut infos: Vec<SigInfo> = Vec::new();
+    let mut batches = Vec::new();
     for address in addresses(owner, endpoint.cluster) {
-        for info in signatures(&client, endpoint, &address).map_err(|code| code.text_in(lang))? {
+        let name = address.to_base58();
+        let before = if let Cursor::Older(super::Back::Signatures(pages)) = cursor {
+            let Some((_, sig)) = pages.iter().find(|(a, _)| *a == name) else {
+                continue;
+            };
+            sig.as_str()
+        } else {
+            ""
+        };
+        let batch =
+            signatures(&client, endpoint, &address, before).map_err(|code| code.text_in(lang))?;
+        batches.push((
+            name,
+            before.to_owned(),
+            batch
+                .iter()
+                .map(|i| i.signature.clone())
+                .collect::<Vec<_>>(),
+        ));
+        for info in batch {
             if !infos.iter().any(|known| known.signature == info.signature) {
                 infos.push(info);
             }
@@ -367,6 +422,9 @@ pub fn fetch(
     let mut found = Found::default();
     let mut looked = Vec::new();
     let mut lookups = 0_usize;
+    let historical = matches!(cursor, Cursor::Older(_));
+    let mut skipped = 0;
+    let mut retry = Vec::new();
     let mut failure = None;
     for info in infos {
         if seen.contains(&info.signature) {
@@ -380,15 +438,21 @@ pub fn fetch(
             break;
         }
         lookups = lookups.saturating_add(1);
-        match transaction(&client, endpoint, &info.signature) {
-            // Not served yet: asked again on the next read.
+        let answer = transaction(&client, endpoint, &info.signature, info.finalized);
+        if older_unavailable(historical, &answer) {
+            skipped += 1;
+            looked.push(info.signature);
+            continue;
+        }
+        match answer {
             Ok(Value::Null) => {}
             Ok(result) => {
                 let more = incoming_of(&result, owner, endpoint.cluster, &info);
-                // A processed (unconfirmed) one is looked at again later.
-                if !info.processed {
-                    looked.push(info.signature.clone());
+                // Page past a live row but ask again until it is finalized.
+                if !info.finalized {
+                    retry.push(info.signature.clone());
                 }
+                looked.push(info.signature.clone());
                 found.entries.extend(more.entries);
                 found.dust.extend(more.dust);
             }
@@ -404,13 +468,76 @@ pub fn fetch(
     {
         return Err(code.text_in(lang));
     }
+    let gap = !historical
+        && batches.iter().any(|(_, _, batch)| {
+            u64::try_from(batch.len()).ok() == Some(SIG_LIMIT)
+                && !batch.iter().any(|s| seen.contains(s))
+        });
+    let pages = before_pages(batches, &looked, &seen);
+    looked.retain(|s| !retry.contains(s));
     looked.append(&mut seen);
     looked.truncate(MAX_SEEN);
     Ok(Fetched {
         found,
+        skipped,
+        gap,
+        older: (!pages.is_empty()).then_some(super::Back::Signatures(pages)),
         cursor: Cursor::Seen(looked),
         ..Fetched::default()
     })
+}
+
+fn before_pages(
+    batches: Vec<(String, String, Vec<String>)>,
+    looked: &[String],
+    seen: &[String],
+) -> Vec<(String, String)> {
+    // One shared transaction budget. Advance each address only over its own
+    // contiguous prefix of completed signatures, even on a partial RPC answer.
+    let mut pages = Vec::new();
+    for (address, before, batch) in batches {
+        let done = batch
+            .iter()
+            .take_while(|sig| looked.contains(sig) || seen.contains(sig))
+            .count();
+        if done < batch.len() || u64::try_from(done).ok() == Some(SIG_LIMIT) {
+            let last = batch
+                .iter()
+                .take(done)
+                .next_back()
+                .cloned()
+                .unwrap_or(before);
+            pages.push((address, last));
+        }
+    }
+    pages
+}
+
+#[test]
+fn each_address_advances_only_over_the_completed_prefix() {
+    let batch = |name: &str| {
+        (
+            name.to_owned(),
+            "old".into(),
+            vec!["a".into(), "b".into(), "c".into()],
+        )
+    };
+    assert_eq!(
+        before_pages(vec![batch("owner")], &["c".into()], &["a".into()]),
+        [("owner".to_owned(), "a".to_owned())]
+    );
+    assert_eq!(
+        before_pages(vec![batch("ata")], &[], &[]),
+        [("ata".to_owned(), "old".to_owned())]
+    );
+    assert!(
+        before_pages(
+            vec![batch("owner")],
+            &["a".into(), "b".into()],
+            &["c".into()]
+        )
+        .is_empty()
+    );
 }
 
 #[cfg(test)]
@@ -445,6 +572,7 @@ mod tests {
             failed: false,
             block_time: Some(1_700_000_000),
             processed: false,
+            finalized: true,
         }
     }
 
@@ -482,6 +610,7 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert!(!list[0].failed && list[0].block_time == Some(7) && !list[0].processed);
         assert!(list[1].failed && list[1].processed);
+        assert!(list[0].finalized && !list[1].finalized);
         assert!(parse_signatures(&json("{}")).is_err());
     }
 
@@ -574,6 +703,7 @@ mod tests {
         assert_eq!(usdc.entries.len(), 1);
         assert_eq!(usdc.entries[0].amount, "12.500000");
         assert_eq!(usdc.entries[0].symbol, "USDC");
+        assert!(usdc.entries[0].verified && usdc.entries[0].token.is_some());
         assert_eq!(usdc.entries[0].from, Some(sender().to_base58()));
         // A dust USDC amount (0.00005) and another mint: never listed.
         let other = format!(

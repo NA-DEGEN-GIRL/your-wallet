@@ -3133,41 +3133,31 @@ fn token_balances_of_another_owner_are_unknown() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// 2-8 (2026-11-10): next to a chain the card does not work with, the `HyperCore` card is one
-/// line without its band or actions; on `HyperEVM` (or unfolded) it is whole, band included.
+/// 2026-12-16: `HyperCore` replaces EVM only on explicit selection.
 #[test]
-fn the_hypercore_card_folds_next_to_other_chains() {
+fn hypercore_is_a_network_choice_without_changing_the_evm_chain() {
+    use crate::ui::screens_evm::ids as evm;
     use crate::ui::screens_hypercore::ids as hc;
     use crate::ui::screens_received::ids as received;
     use yw_engine::received::RecvChain;
     use yw_engine::testkit::screen::hypercore::text::HC_MAINNET;
-    use yw_engine::testkit::screen::received::text::{RECEIVED_TOGGLE, RECEIVED_TOGGLE_HC};
-    // The tab's one `받은 내역도 보기` (2026-11-12): the EVM activity card's.
-    let switch = |items: &[Item]| {
-        assert!(ctl(items, received::toggle(RecvChain::Hc)).is_none());
-        ctl(items, received::toggle(RecvChain::Evm)).map(|check| check.text)
-    };
-    let (mut app, dir) = unlocked_app("hc-fold", false);
+    let (mut app, dir) = unlocked_app("hc-network", false);
     app.settings.hypercore.enabled = true;
     app.settings.hypercore.network = yw_core::hypercore::HcNetwork::Mainnet;
-    app.settings.evm_chain_id = 11_155_111;
-    let items = app.items();
-    assert!(!has_text(&items, HC_MAINNET.ko));
-    assert!(ctl(&items, hc::OPEN_SEND).is_none());
-    assert!(ctl(&items, hc::EXPAND).is_some());
-    assert_eq!(switch(&items).as_deref(), Some(RECEIVED_TOGGLE.ko));
     app.settings.evm_chain_id = 999;
+    assert!(ctl(&app.items(), hc::OPEN_SEND).is_none());
+    app.on_command(evm::NETWORK_PICKER);
+    assert!(ctl(&app.items(), hc::SELECT).is_some());
+    app.on_command(hc::SELECT);
     let items = app.items();
     assert!(has_text(&items, HC_MAINNET.ko));
     assert!(ctl(&items, hc::OPEN_SEND).is_some());
-    assert!(ctl(&items, hc::COLLAPSE).is_none(), "always whole here");
-    assert_eq!(switch(&items).as_deref(), Some(RECEIVED_TOGGLE_HC.ko));
-    app.settings.evm_chain_id = 11_155_111;
-    app.on_command(hc::EXPAND);
-    let items = app.items();
-    assert!(has_text(&items, HC_MAINNET.ko));
-    assert!(ctl(&items, hc::OPEN_SEND).is_some());
-    assert!(ctl(&items, hc::COLLAPSE).is_some());
+    assert!(ctl(&items, evm::REFRESH).is_none());
+    assert!(ctl(&items, received::toggle(RecvChain::Hc)).is_some());
+    assert_eq!(app.settings.evm_chain_id, 999);
+    app.on_command(evm::NETWORK_PICKER);
+    app.on_command(ids::NETWORK_BASE);
+    assert!(ctl(&app.items(), hc::OPEN_SEND).is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -4644,10 +4634,10 @@ fn send_picker_tucks_hidden_tokens_away() {
     app.on_command(SEND_HIDDEN_TOGGLE);
     let items = app.items();
     let radio = ctl(&items, scam_radio).unwrap();
-    assert_eq!(radio.text, "SCAM (사용자 추가) · 잔액 모름");
+    assert_eq!(radio.text, "숨긴 토큰 · SCAM (사용자 추가) · 잔액 모름");
     assert!(items.iter().any(|item| matches!(
         item,
-        Item::LabeledRow(label, ctls) if label == "숨긴 토큰" && ctls.iter().any(|c| c.id == scam_radio)
+        Item::Menu(ctls) if ctls.iter().any(|c| c.id == scam_radio)
     )));
     assert_eq!(
         ctl(&items, SEND_HIDDEN_TOGGLE).unwrap().text,

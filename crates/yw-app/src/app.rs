@@ -525,7 +525,8 @@ pub(crate) mod logic_presses {
         zec::ids::TAB_ZEC,
     ];
     /// F5 on S10 ([`super::App::shortcut`]): the visible chain tab's `새로고침`.
-    pub(crate) const REFRESH: [u16; 4] = [
+    pub(crate) const REFRESH: [u16; 5] = [
+        crate::ui::screens_hypercore::ids::REFRESH,
         evm::ids::REFRESH,
         sol::ids::REFRESH,
         btc::ids::REFRESH,
@@ -934,7 +935,24 @@ impl App {
                 &label,
             );
         }
+        placed.fit_menu(client.h);
+        let return_to = self.placed.menu_picker();
         self.controls.sync(main, &placed, fonts, client);
+        let focus = if placed.menu_open() {
+            placed.menu_focus(self.controls.focused_id(), None)
+        } else {
+            return_to.and_then(|id| {
+                placed
+                    .controls
+                    .iter()
+                    .position(|(ctl, _)| ctl.id == id && ctl.enabled)
+            })
+        };
+        if let Some(index) = focus
+            && self.controls.focused() != Some(index)
+        {
+            self.controls.focus_at(index);
+        }
         main.set_vscroll_content(self.scroll, client.h, placed.content_height);
         self.placed = placed;
         main.invalidate();
@@ -1334,7 +1352,7 @@ impl App {
                 .shown_of(&logic_presses::ESC_CONFIRM)
                 .map_or(EscTarget::Nothing, EscTarget::Press);
         }
-        if self.pickers_open() {
+        if self.placed.menu_open() || self.pickers_open() {
             return EscTarget::ClosePickers;
         }
         if let Some(id) = cmd_table::escape_picker(&self.items()) {
@@ -2536,7 +2554,13 @@ impl App {
         // shell's `pickers_open` reads, as Esc's resolution does).
         let closed = !matches!(id, IDOK | IDCANCEL)
             && !crate::ui::cmd_table::is_menu_button(id)
-            && self.pickers_open();
+            && !matches!(
+                id,
+                crate::ui::screens::ids::ASSET_PICKER
+                    | crate::ui::screens::ids::EXPLORER_TOGGLE
+                    | crate::ui::screens_evm::ids::SEND_HIDDEN_TOGGLE
+            )
+            && (self.pickers_open() || self.placed.menu_open());
         if closed {
             self.wallet.on_cmd(Cmd::Main(MainStep::ClosePickers));
         }

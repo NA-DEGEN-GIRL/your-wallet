@@ -1522,10 +1522,21 @@ fn a_filtered_contact_keeps_its_original_row() {
         &wallet,
         Act::Press(Press::Core(CorePress::BookMore))
     ));
-    let search = slot_of(&wallet, Act::Field(EditField::BookSearch));
+    let more = slot_of(&wallet, Act::Press(Press::Core(CorePress::BookMore)));
     rendered(&mut wallet, 1, None);
+    assert_eq!(wallet.on_input(press(1, more), &Facts), InputOutcome::Done);
+    assert!(take_all(&mut wallet).contains(&Effect::Render));
+    let _ = wallet.draw(&Facts);
+    assert!(!has_slot(&wallet, row(0)));
+    assert!(has_slot(&wallet, row(5)));
+    assert!(has_slot(
+        &wallet,
+        Act::Press(Press::Core(CorePress::BookPrevious))
+    ));
+    let search = slot_of(&wallet, Act::Field(EditField::BookSearch));
+    rendered(&mut wallet, 2, None);
     assert_eq!(
-        wallet.on_input(edit(1, search, "CONTACT 5"), &Facts),
+        wallet.on_input(edit(2, search, "CONTACT 5"), &Facts),
         InputOutcome::Done
     );
     assert!(take_all(&mut wallet).contains(&Effect::Render));
@@ -1567,4 +1578,103 @@ fn new_pairing_expands_the_project_form() {
     assert!(take_all(&mut wallet).contains(&Effect::Render));
     let _ = wallet.draw(&Facts);
     assert!(has_slot(&wallet, field));
+}
+
+#[test]
+fn received_changes_share_one_save_until_tick_lock_or_shutdown() {
+    use yw_engine::received::{Fetched, Found, Incoming, ListKey, ReceivedEvent, RecvChain};
+    use yw_engine::wallet::lock::LockReason;
+    for shutdown in [false, true] {
+        let mut wallet = first_run_wallet();
+        wallet.mode = AppMode::Unlocked {
+            alt_passphrase: false,
+        };
+        wallet.meta = Some(yw_engine::meta::Meta::default());
+        wallet.settings.received_history = true;
+        let key = ListKey {
+            chain: RecvChain::Btc,
+            network: "bitcoin:mainnet".into(),
+            account: "test".into(),
+        };
+        let answer = |wallet: &mut Wallet, n: u64| {
+            wallet.received.lists.entry(key.clone()).or_default().busy = Some(n);
+            wallet.received_event(ReceivedEvent {
+                job: n,
+                key: key.clone(),
+                result: Ok(Fetched {
+                    found: Found {
+                        entries: vec![Incoming {
+                            key: n.to_string(),
+                            hash: n.to_string(),
+                            amount: "1".into(),
+                            symbol: "BTC".into(),
+                            ..Incoming::default()
+                        }],
+                        ..Found::default()
+                    },
+                    ..Fetched::default()
+                }),
+            });
+        };
+        let saves = |wallet: &Wallet| wallet.key_queue.take_saves_before(u64::MAX).len();
+        answer(&mut wallet, 1);
+        assert_eq!(saves(&wallet), 1);
+        answer(&mut wallet, 2);
+        answer(&mut wallet, 3);
+        wallet.received_tick(1_059_999);
+        assert_eq!(saves(&wallet), 0);
+        wallet.received_tick(1_060_000);
+        assert_eq!(saves(&wallet), 1);
+        answer(&mut wallet, 4);
+        assert_eq!(saves(&wallet), 0);
+        if shutdown {
+            assert!(wallet.shutdown_begin());
+        } else {
+            let _ = wallet.lock_steps(LockReason::Manual);
+        }
+        assert_eq!(saves(&wallet), 1);
+    }
+}
+
+#[test]
+fn cache_notice_tracks_only_the_visible_page_and_pending_stays_above_the_fold() {
+    use yw_engine::received::{Incoming, RecvChain};
+    let mut wallet = first_run_wallet();
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.screen = Screen::Main;
+    wallet.settings.language = Lang::En;
+    wallet.settings.received_history = true;
+    let mut meta = yw_engine::meta::Meta::default();
+    meta.evm_accounts[0].address = format!("0x{}", "ab".repeat(20));
+    wallet.meta = Some(meta);
+    let key = wallet.received_key(RecvChain::Evm).unwrap();
+    wallet
+        .received
+        .lists
+        .entry(key.clone())
+        .or_default()
+        .entries = (0..12)
+        .map(|i| Incoming {
+            key: i.to_string(),
+            pending: i == 0,
+            cached: i == 11,
+            amount: format!("{i}.123"),
+            symbol: "TEST".into(),
+            ..Incoming::default()
+        })
+        .collect();
+    let draw = |wallet: &mut Wallet| String::from_utf8(wallet.draw(&Facts)).unwrap();
+    let first = draw(&mut wallet);
+    let notice = "Includes previously seen deposits";
+    assert!(!first.contains(notice));
+    assert!(first.contains("Received 0.123 TEST") && first.contains("Received 10.123 TEST"));
+    wallet.received.lists.get_mut(&key).unwrap().page = 1;
+    let second = draw(&mut wallet);
+    assert!(second.contains(notice) && second.contains("Received 11.123 TEST"));
+    wallet.received.lists.get_mut(&key).unwrap().collapsed = true;
+    let folded = draw(&mut wallet);
+    assert!(!folded.contains(notice) && !folded.contains("Received 11.123 TEST"));
+    assert!(folded.contains("Received 0.123 TEST"));
 }

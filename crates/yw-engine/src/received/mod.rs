@@ -25,10 +25,11 @@
 //!
 //! Address-poisoning defences (the reason the history was left out before): zero and dust
 //! transfers are never listed, only counted ([`DUST`]); tokens that are not on the token card or
-//! the allowlist never appear; senders are shown for reading only. Entries live in memory for
-//! this run (no meta or vault change). Logs carry the chain, network and counts only.
+//! the allowlist never appear; senders are shown for reading only. 2026-12-16: confirmed display rows survive in sealed meta
+//! (formerly in memory only). Logs carry the chain, network and counts only.
 
 pub mod btc;
+pub(crate) mod cache;
 pub mod evm;
 pub mod hc;
 pub mod sol;
@@ -42,7 +43,7 @@ use crate::hypercore::HcEndpoint;
 use crate::sol::flow::SolEndpoint;
 
 /// Most entries kept per list (chain, network and account), newest first.
-pub const MAX_ENTRIES: usize = 50;
+pub const MAX_ENTRIES: usize = 500;
 /// Automatic re-read interval of a shown list (tab entry and `새로고침` read at once).
 pub const REFRESH_MS: u64 = 60_000;
 /// Most dust keys remembered per list (only for counting each hidden transfer once).
@@ -89,6 +90,28 @@ pub fn token_dust_units(decimals: u8) -> U256 {
 }
 
 // ----- shared types ------------------------------------------------------------------------
+
+// Requests already sent may finish, but a queued read or another page of
+// a running read must not start after opt-out (2026-12-16).
+use yw_platform::http::{HttpError, HttpReply, HttpsUrl, Response, Transport};
+pub(crate) struct WhileEnabled {
+    pub inner: crate::flow::evm::SharedTransport,
+    pub cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl Transport for WhileEnabled {
+    fn post_json(&self, url: &HttpsUrl, body: &[u8], limit: usize) -> Result<HttpReply, HttpError> {
+        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(HttpError::Timeout);
+        }
+        self.inner.post_json(url, body, limit)
+    }
+    fn http_get(&self, url: &HttpsUrl, limit: usize) -> Result<Response, HttpError> {
+        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(HttpError::Timeout);
+        }
+        self.inner.http_get(url, limit)
+    }
+}
 
 /// The chain of a received list (one per activity card; `HyperCore` is its own card on the EVM
 /// tab).
@@ -169,6 +192,12 @@ pub struct Incoming {
     pub amount: String,
     /// The asset symbol.
     pub symbol: String,
+    /// Contract or SPL mint, never inferred from the ticker.
+    pub token: Option<String>,
+    /// EVM depth or Solana finality verified in this answer.
+    pub verified: bool,
+    /// Restored from sealed meta and not replaced by a fresh observation.
+    pub cached: bool,
     /// The sender (canonical address text), for reading only.
     pub from: Option<String>,
     /// A fixed line instead of a sender (a bridge deposit, a source without senders).
@@ -185,13 +214,15 @@ pub struct Incoming {
 }
 
 impl Incoming {
-    /// Newest first: pending ones, then by time, then by block.
+    /// Newest first: pending, then height/slot (time for `HyperCore`),
+    /// then time. 2026-12-16: a missing header time used to put a new
+    /// block behind every older block with a timestamp.
     #[must_use]
     pub fn order(&self) -> (bool, u64, u64) {
         (
             self.pending,
+            self.block.or(self.time_ms).unwrap_or(0),
             self.time_ms.unwrap_or(0),
-            self.block.unwrap_or(0),
         )
     }
 }
@@ -211,6 +242,8 @@ pub enum Cursor {
     /// Nothing read yet.
     #[default]
     Start,
+    /// Explicit backward read, independent of the automatic refresh cursor.
+    Older(Back),
     /// EVM: the next block to scan and the `eth_getLogs` span that last worked.
     Block {
         /// Next block.
@@ -225,6 +258,8 @@ pub enum Cursor {
     /// Bitcoin: the last read had every asked address refuse `details=txs` (one more such read
     /// makes the list unsupported; a transient provider error is not taken as permanent).
     BtcRejected,
+    /// Last head transaction per Bitcoin receive address, for gap detection.
+    BtcHeads(Vec<(u32, String)>),
     /// Zcash: the next delta height, whether the endpoint has `getaddressdeltas`, and the
     /// mempool txids already looked at that were not deposits (bounded, oldest first).
     Zec {
@@ -237,9 +272,32 @@ pub enum Cursor {
     },
 }
 
+/// Exclusive upper bounds for the next older window (session only).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Back {
+    /// First EVM block not in the older range.
+    Block(u64),
+    /// First Zcash height not in the older range.
+    Height(u32),
+    /// `HyperCore` time in ms.
+    Time(u64),
+    /// Before signature per Solana address (empty string means start at the head).
+    Signatures(Vec<(String, String)>),
+    /// Receive index, last confirmed txid and next Blockbook page.
+    Addresses(Vec<btc::Page>),
+}
+
 /// A finished read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fetched {
+    /// Continuation of an initial or older read.
+    pub older: Option<Back>,
+    /// Inclusive range actually read by a block or time query.
+    pub range: Option<(u64, u64)>,
+    /// Unavailable Solana transactions skipped in a backward read.
+    pub skipped: usize,
+    /// A head page did not overlap the previous one.
+    pub gap: bool,
     /// What it found.
     pub found: Found,
     /// Where the next read continues.
@@ -333,6 +391,8 @@ impl core::fmt::Debug for JobKind {
 
 /// A received-history job of the RPC worker.
 pub struct ReceivedJob {
+    /// Revoked on lock or opt-out, including jobs already in the queue.
+    pub cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// UI job id (a stale answer is dropped).
     pub job: u64,
     /// The list.

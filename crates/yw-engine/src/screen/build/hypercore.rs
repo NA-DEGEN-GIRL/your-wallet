@@ -15,7 +15,7 @@ use crate::form::EditField;
 use crate::screen::Tone;
 use crate::screen::model::{Ctl, Item};
 use crate::screen::rows;
-use crate::wallet::app_hypercore::{HcAsset, HcFormKind};
+use crate::wallet::app_hypercore::{HcAsset, HcFormKind, HcStatus};
 
 fn local_time(facts: &dyn crate::screen::facts::ScreenFacts, unix_ms: u64) -> String {
     let wall = facts.local_wall_ms(unix_ms);
@@ -57,13 +57,8 @@ pub mod text {
         /// The `HyperCore` mainnet band (named, since the EVM tab above may show a testnet).
         HC_MAINNET = "HyperCore 메인넷: 실제 자산" / "HyperCore mainnet: real assets";
         TESTNET_BAND = "테스트넷 — 실제 자산이 아닙니다" / "Testnet — not real assets";
-        FOLDED_STATE(2) = "계정 가치 {0} USDC · 현물 {1}종" / "Account value {0} USDC · {1} spot tokens";
         LOADING = "불러오는 중…" / "Loading…";
-        LOAD_FAILED = "잔액을 불러오지 못했습니다" / "Could not load the balances";
-        NOT_LOADED = "잔액을 아직 불러오지 않았습니다" / "The balances are not loaded yet";
         NOT_LOADED_DOT = "잔액을 아직 불러오지 않았습니다." / "The balances are not loaded yet.";
-        EXPAND = "펼치기 ▸" / "Expand ▸";
-        COLLAPSE = "접기 ▴" / "Collapse ▴";
         CARD_HELP = "같은 EVM 주소의 HyperCore(Hyperliquid L1) 잔액입니다. 이 지갑은 전송만 하고 거래(주문)는 하지 않습니다."
             / "HyperCore (Hyperliquid L1) balances of the same EVM address. This wallet only transfers; it does not trade (place orders).";
         PERP_USDC = "선물(perp) USDC" / "Perp USDC";
@@ -116,8 +111,8 @@ pub mod text {
         REVIEW = "검토" / "Review";
         CANCEL = "취소" / "Cancel";
         ACK = "주소 전체를 직접 확인했습니다" / "I checked the whole address myself";
-        SETTINGS_SHOW = "EVM 탭에 HyperCore 카드 보이기 (잔액·전송, 거래 없음)"
-            / "Show the HyperCore card on the EVM tab (balances and transfers, no trading)";
+        SETTINGS_SHOW = "EVM 네트워크 목록에 HyperCore 보이기 (잔액·전송, 거래 없음)"
+            / "Show HyperCore in the EVM network list (balances and transfers, no trading)";
         MAINNET_API = "메인넷 API" / "Mainnet API";
         FIXED(1) = "{0} (고정)" / "{0} (fixed)";
         TESTNET_API = "테스트넷 API" / "Testnet API";
@@ -138,40 +133,7 @@ fn network_band(lang: Lang, network: HcNetwork, items: &mut Vec<Item>) {
 }
 
 impl Screen<'_> {
-    /// The folded card: the badge and one line (network, account value and spot count, or the
-    /// load state), and `펼치기 ▸`. No action button and so no band (every place that draws
-    /// the actions draws the network band too). The balances are still read every 60 s.
-    fn hc_folded_card(&self, network: HcNetwork, items: &mut Vec<Item>) {
-        let lang = self.settings.language;
-        let state = match self.hc_balances() {
-            Some(balances) => text::FOLDED_STATE.fill(
-                lang,
-                [
-                    &balances.perp.account_value,
-                    &self.hc_spot_rows().len().to_string(),
-                ],
-            ),
-            None if self.hypercore.loading => text::LOADING.get(lang).to_owned(),
-            None if self.hypercore.error.is_some() => text::LOAD_FAILED.get(lang).to_owned(),
-            None => text::NOT_LOADED.get(lang).to_owned(),
-        };
-        items.push(Item::CardStart(None));
-        items.push(Item::Badged(
-            crate::badge::Badge::hyperliquid(),
-            Box::new(Item::Text(format!(
-                "Hyperliquid {} · {state}",
-                yw_core::hypercore::text::network_label(lang, network)
-            ))),
-        ));
-        items.push(Item::Row(vec![Ctl::link(
-            HcPress::Expand,
-            text::EXPAND.get(lang),
-        )]));
-        items.push(Item::CardEnd);
-    }
-
-    /// The S10 `HyperCore` card (balances, actions, session activity), folded to one line next
-    /// to a chain it does not work with ([`Wallet::hc_foldable`]) until `펼치기 ▸` (this run only).
+    /// S10 selected network (2026-12-16, previously a standalone card).
     #[expect(clippy::too_many_lines, reason = "the card's sections in order")]
     pub fn hc_card(&self, items: &mut Vec<Item>) {
         if !self.hc_visible() {
@@ -179,12 +141,13 @@ impl Screen<'_> {
         }
         let lang = self.settings.language;
         let network = self.hc_network();
-        let foldable = self.hc_foldable();
-        if foldable && !self.hypercore.unfolded {
-            self.hc_folded_card(network, items);
-            return;
-        }
         items.push(Item::CardStart(None));
+        if let Some((address, source, _)) = self.selected_account() {
+            items.push(Item::Help(self.evm_path_text(source)));
+            self.mn_signing_banner(self.evm_backup_gate(source), items);
+            self.card_pin_banner(self.evm_card_gate(source), items);
+            items.push(Item::Mono(address.to_checksum()));
+        }
         items.push(Item::Badged(
             crate::badge::Badge::hyperliquid(),
             Box::new(Item::Subtitle(format!(
@@ -192,12 +155,6 @@ impl Screen<'_> {
                 yw_core::hypercore::text::network_label(lang, network)
             ))),
         ));
-        if foldable {
-            items.push(Item::Row(vec![Ctl::link(
-                HcPress::Collapse,
-                text::COLLAPSE.get(lang),
-            )]));
-        }
         // The network tag always goes with the action buttons below (2026-11-11: a small tag
         // after the radios, as on the network cards; S-HC keeps the full band).
         items.push(network_row(lang, network));
@@ -292,7 +249,7 @@ impl Screen<'_> {
         if let Some(link) = explorer {
             items.push(Item::Row(vec![link]));
         }
-        let rows: Vec<_> = self
+        let mut rows: Vec<_> = self
             .hypercore
             .activity
             .iter()
@@ -300,9 +257,22 @@ impl Screen<'_> {
             .collect();
         if !rows.is_empty() {
             items.push(Item::Rule);
-            items.push(Item::Subtitle(text::ACTIVITY.get(lang).to_owned()));
+            let pinned = |status: &HcStatus| {
+                matches!(
+                    status,
+                    HcStatus::Signing | HcStatus::Submitting | HcStatus::Unknown(_)
+                )
+            };
+            rows.sort_by_key(|row| !pinned(&row.status));
+            let mut history = super::evm::History::new(
+                self.activity_pages[usize::from(crate::received::RecvChain::Hc.slot())],
+                rows.iter().filter(|r| !pinned(&r.status)).count(),
+            );
             items.push(Item::Help(text::ACTIVITY_HELP.get(lang).to_owned()));
             for row in rows {
+                if !history.shows(pinned(&row.status), items.len()) {
+                    continue;
+                }
                 let to = row
                     .to
                     .map(|to| format!(" → {}", to.to_checksum()))
@@ -317,6 +287,7 @@ impl Screen<'_> {
                     text::STATUS_LINE.fill(lang, [&row.status.text(lang), &row.nonce.to_string()]),
                 ));
             }
+            history.finish(lang, text::ACTIVITY.get(lang), items);
         }
         self.received_items(crate::received::RecvChain::Hc, items);
         items.push(Item::CardEnd);

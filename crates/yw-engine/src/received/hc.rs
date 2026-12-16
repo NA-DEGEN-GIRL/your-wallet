@@ -141,6 +141,20 @@ pub fn parse_ledger(value: &Value, account: &Address, lang: Lang) -> Option<(Fou
     Some((found, newest))
 }
 
+// The ledger can truncate at 500 events. Narrow from below so each
+// completed read abuts the previous page, regardless of response order.
+const LEDGER_CAP: usize = 500;
+fn narrower(low: u64, end: u64, count: usize) -> Option<u64> {
+    (count >= LEDGER_CAP).then(|| low.saturating_add(end.saturating_sub(low) / 2))
+}
+
+#[test]
+fn capped_window_retains_the_upper_boundary() {
+    assert_eq!(narrower(10, 30, 500), Some(20));
+    assert_eq!(narrower(20, 30, 499), None);
+    assert_eq!(narrower(29, 30, 500), Some(29));
+}
+
 /// One read.
 ///
 /// # Errors
@@ -157,13 +171,39 @@ pub fn fetch(
         Cursor::Time(newest) => (newest.saturating_add(1), Some(*newest)),
         _ => (start_ms, None),
     };
-    let value = post(
-        transport,
-        endpoint,
-        "/info",
-        &body(account, start),
-        MAX_INFO_RESPONSE,
-    )?;
+    let mut floor = start;
+    let mut range = None;
+    let value = if let Cursor::Older(super::Back::Time(end)) = cursor {
+        floor = end.saturating_sub(FIRST_WINDOW_MS);
+        let last = end.saturating_sub(1);
+        loop {
+            let request = yw_json::to_vec(&json_object(vec![
+                ("type", json_str("userNonFundingLedgerUpdates")),
+                ("user", json_str(&account.to_lower_hex())),
+                ("startTime", json_u64(floor)),
+                ("endTime", json_u64(last)),
+            ]));
+            let answer = post(transport, endpoint, "/info", &request, MAX_INFO_RESPONSE)?;
+            let count = answer.as_array().map_or(0, <[Value]>::len);
+            let Some(next) = narrower(floor, *end, count) else {
+                range = Some((floor, last));
+                break answer;
+            };
+            // Even one millisecond is full. Do not silently skip it.
+            if next == floor {
+                return Err(crate::hypercore::shape(endpoint.lang));
+            }
+            floor = next;
+        }
+    } else {
+        post(
+            transport,
+            endpoint,
+            "/info",
+            &body(account, start),
+            MAX_INFO_RESPONSE,
+        )?
+    };
     let (found, newest) = parse_ledger(&value, account, endpoint.lang)
         .ok_or_else(|| crate::hypercore::shape(endpoint.lang))?;
     let cursor = match newest.max(previous) {
@@ -172,6 +212,8 @@ pub fn fetch(
     };
     Ok(Fetched {
         found,
+        range,
+        older: (floor > 0).then_some(super::Back::Time(floor)),
         cursor,
         ..Fetched::default()
     })

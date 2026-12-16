@@ -4887,7 +4887,7 @@ fn wallet_chains_on_made_up_code() {
 /// §11.4 S5-10): `timer_tail`, the window timer's tail after its `Tick` (`ApprovalSignal::TimerTail`;
 /// was the shell's `Step::TimerTail` arm); `toggle_ai_panel` and `hold_shown_ai_for_ack` above
 /// are reached through `ApprovalSignal::AiExpand`/`AiPaint` since, no longer from the shell.
-static WALLET_FNS: [(&str, &str); 1085] = [
+static WALLET_FNS: [(&str, &str); 1092] = [
     ("UX", "visible_sites"),
     ("W3", "key"),
     ("W3", "set_mode"),
@@ -5062,6 +5062,14 @@ static WALLET_FNS: [(&str, &str); 1085] = [
     ("W6", "received_pending"),
     ("W6", "received_list"),
     ("W6", "received_pending_sum"),
+    ("W6", "received_assets"),
+    ("W6", "received_flush"),
+    ("W6", "matching_contacts"),
+    ("W6", "contacts_last"),
+    ("W6", "activity_last"),
+    ("W6", "coins_last"),
+    ("W6", "clamp_pages"),
+    ("W6", "received_prepare"),
     ("W6", "received_start"),
     ("W6", "received_tick"),
     ("W6", "received_now"),
@@ -5854,7 +5862,6 @@ static WALLET_FNS: [(&str, &str); 1085] = [
     ("W14c", "zec_hw_slots"),
     ("W14c", "zec_last_balance"),
     ("W14c", "zec_removed"),
-    ("W14c", "hc_foldable"),
     ("W15", "on_cmd"),
     ("W15", "on_press"),
     ("W15", "on_family"),
@@ -8383,7 +8390,9 @@ fn the_shutdown_composition_runs_from_the_shell(files: &[Src]) {
         "shutdown_begin",
         &[
             "ifself.mode==AppMode::ShuttingDown{returnfalse;}",
-            "self.flush_grant_writes();self.set_mode(AppMode::ShuttingDown);",
+            // 2026-12-16: both saves precede the mode change. A grant save
+            // already includes the latest received history.
+            "self.flush_grant_writes();self.received_flush(self.clock.now_ms(),true);self.set_mode(AppMode::ShuttingDown);",
             "self.evm.queue.shutdown()",
             "self.approval_finished(",
             "true}",

@@ -919,15 +919,18 @@ impl Screen<'_> {
                 ));
             }
         }
-        items.push(Item::CardStart(Some(text::ACTIVITY.fill(
+        items.push(Item::CardStart(None));
+        let title = text::ACTIVITY.fill(
             lang,
             [&account.map_or_else(
                 || text::ACCOUNT_LOADING.get(lang).to_owned(),
                 |a| self.zec_source_name(a.source),
             )],
-        ))));
+        );
         let records = self.zec_records();
-        if records.is_empty() {
+        if records.is_empty()
+            && self.activity_pages[usize::from(crate::received::RecvChain::Zec.slot())].is_some()
+        {
             items.push(Item::Help(text::NO_ACTIVITY.fill(
                 lang,
                 [crate::screen::build::core::T_ACTIVITY_RECEIVED.get(lang)],
@@ -939,11 +942,14 @@ impl Screen<'_> {
         let own = self
             .zec_account()
             .map(|account| (account.address(), self.zec_source_label(account.source)));
-        let mut history = super::evm::History::default();
+        let mut history = super::evm::History::new(
+            self.activity_pages[usize::from(crate::received::RecvChain::Zec.slot())],
+            records.iter().filter(|r| r.state.is_terminal()).count(),
+        );
         let mut indexed: Vec<_> = records.iter().rev().enumerate().collect();
         indexed.sort_by_key(|(_, record)| record.state.is_terminal());
         for (row, record) in indexed {
-            if !history.shows(!record.state.is_terminal(), self.activity_all) {
+            if !history.shows(!record.state.is_terminal(), items.len()) {
                 continue;
             }
             let state = match record.state {
@@ -1010,7 +1016,7 @@ impl Screen<'_> {
                 ),
             );
         }
-        history.finish(lang, self.activity_all, items);
+        history.finish(lang, &title, items);
         self.received_items(crate::received::RecvChain::Zec, items);
         items.push(Item::CardEnd);
         self.zec_account_card(hero, items);

@@ -25,8 +25,10 @@ pub mod ids {
     /// `받은 내역 n건 더 보기 ▸` / `접기 ▾` of each chain's card.
     pub const MORE_BASE: u16 = 17_805;
     /// Fixed ids.
-    pub const FIXED: [u16; 10] = [
-        17_800, 17_801, 17_802, 17_803, 17_804, 17_805, 17_806, 17_807, 17_808, 17_809,
+    pub const FIXED: [u16; 25] = [
+        17_800, 17_801, 17_802, 17_803, 17_804, 17_805, 17_806, 17_807, 17_808, 17_809, 17810,
+        17811, 17812, 17813, 17814, 17815, 17816, 17817, 17818, 17819, 17820, 17821, 17822, 17823,
+        17824,
     ];
     /// Row buttons: `ROW_BASE + slot × CHAIN_SPAN + row × ROW_STRIDE`.
     pub const ROW_BASE: u16 = 17_900;
@@ -83,6 +85,18 @@ pub mod ids {
         {
             return Some(ReceivedPress::More(chain));
         }
+        for (base, make) in [
+            (17_810, ReceivedPress::Previous as fn(_) -> _),
+            (17_815, ReceivedPress::Next),
+            (17_820, ReceivedPress::Older),
+        ] {
+            if let Some(chain) = id
+                .checked_sub(base)
+                .and_then(yw_engine::received::RecvChain::of_slot)
+            {
+                return Some(make(chain));
+            }
+        }
         let offset = id
             .checked_sub(ROW_BASE)
             .filter(|offset| *offset < ROW_SPAN)?;
@@ -107,6 +121,9 @@ pub mod ids {
         match press {
             ReceivedPress::Toggle { chain, .. } => toggle(chain),
             ReceivedPress::More(chain) => more(chain),
+            ReceivedPress::Previous(c) => 17_810 + c.slot(),
+            ReceivedPress::Next(c) => 17_815 + c.slot(),
+            ReceivedPress::Older(c) => 17_820 + c.slot(),
             ReceivedPress::CopyHash(chain, row) => row_id(chain, row),
             ReceivedPress::OpenExplorer(chain, row) => row_id(chain, row).wrapping_add(1),
         }

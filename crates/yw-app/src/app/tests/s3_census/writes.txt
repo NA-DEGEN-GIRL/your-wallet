@@ -36,7 +36,7 @@ done-connect 3 press 16701 | Unlocked{alt_passphrase:false} | Done | items#93ee0
 done-connect-enter 0 setup | Unlocked{alt_passphrase:false} | Done | items#39cbb405381e963f | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 done-connect-enter 1 type 16700 len=62 | Unlocked{alt_passphrase:false} | Done | items#39cbb405381e963f | banners - | info - | copied - | key - | rpc - | launch 0 | -
 done-connect-enter 2 enter 16700 | Unlocked{alt_passphrase:false} | Done | items#93ee0a7c24eb7059 | banners - | info - | copied - | key - | rpc ResetChain,ResetChain,ResetChain,ResetChain,ResetChain,ResetChain,ResetChain,BtcReset,BtcReset,Test | launch 0 | clear_text 16700; refresh*3
-chain-save 0 setup | Unlocked{alt_passphrase:false} | Settings(Chains) | items#4f05f0c6c2eb1d15 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+chain-save 0 setup | Unlocked{alt_passphrase:false} | Settings(Chains) | items#29a6e1ab149bc21d | banners - | info - | copied - | key - | rpc - | launch 0 | -
 chain-save 1 press 2201 | Unlocked{alt_passphrase:false} | ChainEdit | items#ba963924f82de32e | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 chain-save 2 type 2350 len=5 | Unlocked{alt_passphrase:false} | ChainEdit | items#910f42b1f801ab4a | banners - | info - | copied - | key - | rpc - | launch 0 | -
 chain-save 3 type 2351 len=10 | Unlocked{alt_passphrase:false} | ChainEdit | items#6cfa708856229c9f | banners - | info - | copied - | key - | rpc - | launch 0 | -
@@ -45,7 +45,7 @@ chain-save 5 type 2353 len=2 | Unlocked{alt_passphrase:false} | ChainEdit | item
 chain-save 6 type 2354 len=27 | Unlocked{alt_passphrase:false} | ChainEdit | items#ec0c1cdb7dabe756 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 chain-save 7 type 2355 len=30 | Unlocked{alt_passphrase:false} | ChainEdit | items#a8185dfeecfaa1b5 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 chain-save 8 press 2358 | Unlocked{alt_passphrase:false} | ChainEdit | items#727f5807e83fbc36 | banners - | info - | copied - | key - | rpc Probe | launch 0 | refresh; clear_text 2354
-book-evm 0 setup | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+book-evm 0 setup | Unlocked{alt_passphrase:false} | Main | items#b50f5b01530012c0 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 book-evm 1 press 903 | Unlocked{alt_passphrase:false} | AddressBook | items#114116ff7813b917 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 book-evm 2 press 14017 | Unlocked{alt_passphrase:false} | AddressBook | items#61d2c35e0bd35569 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 book-evm 3 type 14003 len=42 | Unlocked{alt_passphrase:false} | AddressBook | items#5b0704c0aedb3a40 | banners - | info - | copied - | key - | rpc - | launch 0 | -
@@ -60,7 +60,7 @@ book-evm 11 press 960 | Unlocked{alt_passphrase:false} | Send | items#f64e7140b6
 book-evm 12 type 911 len=5 | Unlocked{alt_passphrase:false} | Send | items#c0e06f06d96002b3 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh; timer.start send 40
 book-evm 13 enter 911 | Unlocked{alt_passphrase:false} | Send | items#c0e06f06d96002b3 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 book-evm 14 enter 910 | Unlocked{alt_passphrase:false} | Send | items#c0e06f06d96002b3 | banners - | info - | copied - | key - | rpc - | launch 0 | -
-book-cancel 0 setup | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+book-cancel 0 setup | Unlocked{alt_passphrase:false} | Main | items#b50f5b01530012c0 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 book-cancel 1 press 903 | Unlocked{alt_passphrase:false} | AddressBook | items#114116ff7813b917 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 book-cancel 2 press 14017 | Unlocked{alt_passphrase:false} | AddressBook | items#61d2c35e0bd35569 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 book-cancel 3 type 14003 len=42 | Unlocked{alt_passphrase:false} | AddressBook | items#5b0704c0aedb3a40 | banners - | info - | copied - | key - | rpc - | launch 0 | -
@@ -69,7 +69,7 @@ book-cancel 5 enter 14004 | Unlocked{alt_passphrase:false} | AddressBook | items
 book-cancel 6 press 14017 | Unlocked{alt_passphrase:false} | AddressBook | items#7702971d7e556ed1 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 book-cancel 7 type 14003 len=4 | Unlocked{alt_passphrase:false} | AddressBook | items#b42e7645be7122cd | banners - | info - | copied - | key - | rpc - | launch 0 | -
 book-cancel 8 press 14008 | Unlocked{alt_passphrase:false} | AddressBook | items#e25b88eb5f9c39c0 | banners - | info - | copied - | key - | rpc - | launch 0 | clear_text 14003; clear_text 14004; refresh
-book-sol 0 setup | Unlocked{alt_passphrase:false} | Main | items#39d0a93377018d67 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+book-sol 0 setup | Unlocked{alt_passphrase:false} | Main | items#a88463d98486cd1e | banners - | info - | copied - | key - | rpc - | launch 0 | -
 book-sol 1 press 903 | Unlocked{alt_passphrase:false} | AddressBook | items#114116ff7813b917 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 book-sol 2 press 14001 | Unlocked{alt_passphrase:false} | AddressBook | items#007a9e0449630535 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 book-sol 3 press 14017 | Unlocked{alt_passphrase:false} | AddressBook | items#956ea2f8ed827497 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
@@ -84,7 +84,7 @@ book-sol 11 press 7025 | Unlocked{alt_passphrase:false} | SolSend | items#25579c
 book-sol 12 press 7030 | Unlocked{alt_passphrase:false} | SolSend | items#819344d399c9a028 | banners - | info - | copied - | key - | rpc - | launch 0 | set_text 7020 len=43; refresh
 book-sol 13 press 7022 | Unlocked{alt_passphrase:false} | SolSend | items#c3110164e9d84d69 | banners - | info - | copied - | key - | rpc - | launch 0 | set_text 7021 len=0; refresh
 book-sol 14 enter 7020 | Unlocked{alt_passphrase:false} | SolSend | items#c3110164e9d84d69 | banners - | info - | copied - | key - | rpc - | launch 0 | -
-book-btc 0 setup | Unlocked{alt_passphrase:false} | Main | items#a3e7488ae4379881 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+book-btc 0 setup | Unlocked{alt_passphrase:false} | Main | items#22662d5c259666b3 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 book-btc 1 press 903 | Unlocked{alt_passphrase:false} | AddressBook | items#114116ff7813b917 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 book-btc 2 press 14002 | Unlocked{alt_passphrase:false} | AddressBook | items#0d91535feb7d053f | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 book-btc 3 press 14017 | Unlocked{alt_passphrase:false} | AddressBook | items#06aef96f84bfcbc5 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
@@ -107,7 +107,7 @@ btc-esplora 3 press 9112 | Unlocked{alt_passphrase:false} | Settings(Bitcoin) | 
 btc-esplora 4 type 9120 len=1 | Unlocked{alt_passphrase:false} | Settings(Bitcoin) | items#ef1262d85716d184 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 btc-esplora 5 press 9121 | Unlocked{alt_passphrase:false} | Settings(Bitcoin) | items#eb7d90f0fec70024 | banners - | info - | copied - | key - | rpc - | launch 0 | refresh
 btc-esplora 6 press 9122 | Unlocked{alt_passphrase:false} | Settings(Bitcoin) | items#ef1262d85716d184 | banners - | info - | copied - | key - | rpc BtcReset | launch 0 | refresh*2; set_text 9120 len=34; refresh
-evm-send-max 0 setup | Unlocked{alt_passphrase:false} | Main | items#31f697e4fef64cd4 | banners - | info - | copied - | key - | rpc - | launch 0 | -
+evm-send-max 0 setup | Unlocked{alt_passphrase:false} | Main | items#b50f5b01530012c0 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 evm-send-max 1 press 900 | Unlocked{alt_passphrase:false} | Send | items#c58ca4555246e4c7 | banners - | info - | copied - | key - | rpc HyperCore | launch 0 | refresh
 evm-send-max 2 call quote | Unlocked{alt_passphrase:false} | Send | items#27a8b2cd92ded9b4 | banners - | info - | copied - | key - | rpc - | launch 0 | -
 evm-send-max 3 press 912 | Unlocked{alt_passphrase:false} | Send | items#e1bb5bd541b94f90 | banners - | info - | copied - | key - | rpc - | launch 0 | set_text 911 len=8; refresh

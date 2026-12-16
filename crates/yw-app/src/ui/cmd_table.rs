@@ -131,7 +131,13 @@ pub const fn id_of(press: Press) -> u16 {
 /// made it `pub`.)
 #[must_use]
 pub(crate) fn is_menu_button(id: u16) -> bool {
-    screens_links::ids::FIXED.contains(&id) || id == screens_evm::ids::NETWORK_PICKER
+    screens_links::ids::FIXED.contains(&id)
+        || matches!(
+            id,
+            screens_evm::ids::NETWORK_PICKER
+                | screens::ids::MENU_PREVIOUS
+                | screens::ids::MENU_NEXT
+        )
 }
 
 /// (2026-12-16: Esc used to miss the new drop-downs.) Panels can contain edits
@@ -740,7 +746,7 @@ mod tests {
             assert_eq!(family(id), id < 16_604, "{id}");
         }
         for id in 17_800..18_400 {
-            assert_eq!(family(id), !(17_810..17_900).contains(&id), "{id}");
+            assert_eq!(family(id), !(17_832..17_900).contains(&id), "{id}");
         }
         for id in 18_400..18_660 {
             let links = !(18_404..18_410).contains(&id) && !(18_524..18_530).contains(&id);
@@ -1055,7 +1061,7 @@ mod tests {
         let controls = ControlSet::default();
         for id in 13_450..13_500 {
             let hc = matches!(id, 13_450..=13_457 | 13_462..=13_468 | 13_470..=13_490)
-                || (13_492..=13_495).contains(&id);
+                || (13_492..=13_494).contains(&id);
             assert_eq!(
                 matches!(press_of(id, &controls), Some(Press::Hc(_))),
                 hc,

@@ -73,15 +73,27 @@ pub enum BtcIndexerReq {
     /// Recent transactions of one of our addresses, mempool included (the opt-in received
     /// history, spec/04 §2.6; every indexer since 2026-11-13).
     AddressTxs(BtcAddress),
+    /// 2026-12-16: same history lookup, confirmed continuation (Esplora
+    /// txid or Blockbook page number). Never used by pending spend checks.
+    OlderTxs(BtcAddress, Txid, u32),
 }
 
 impl BtcIndexerReq {
+    fn page(&self) -> u64 {
+        if let Self::OlderTxs(_, _, page) = self {
+            u64::from(*page)
+        } else {
+            1
+        }
+    }
+
     const fn txid(&self) -> Option<Txid> {
         match self {
             Self::TxStatus(txid) | Self::TxRaw(txid) => Some(*txid),
             Self::Utxo(_)
             | Self::Address(_)
             | Self::AddressTxs(_)
+            | Self::OlderTxs(..)
             | Self::GenesisHash
             | Self::TipHeight => None,
         }
@@ -89,9 +101,10 @@ impl BtcIndexerReq {
 
     const fn address(&self) -> Option<&BtcAddress> {
         match self {
-            Self::Utxo(address) | Self::Address(address) | Self::AddressTxs(address) => {
-                Some(address)
-            }
+            Self::Utxo(address)
+            | Self::Address(address)
+            | Self::AddressTxs(address)
+            | Self::OlderTxs(address, ..) => Some(address),
             Self::TxStatus(_) | Self::TxRaw(_) | Self::GenesisHash | Self::TipHeight => None,
         }
     }
@@ -140,7 +153,7 @@ pub enum BtcIndexerResp {
     /// Indexer tip height.
     TipHeight(u32),
     /// Recent transactions of an address (the received history derives from them).
-    AddressTxs(Vec<crate::received::btc::AddrTx>),
+    AddressTxs(Vec<crate::received::btc::AddrTx>, Option<bool>),
 }
 
 /// Why an indexer request failed (spec/08 §4.3, spec/04 §7).
@@ -237,6 +250,16 @@ fn esplora_path(request: &BtcIndexerReq) -> (String, &'static str, usize, &'stat
             TEXT,
         ),
         BtcIndexerReq::TipHeight => ("/blocks/tip/height".to_owned(), "tip-height", CAP_TIP, TEXT),
+        BtcIndexerReq::OlderTxs(address, after, _) => (
+            format!(
+                "/address/{}/txs/chain/{}",
+                address.as_str(),
+                after.to_display_hex()
+            ),
+            "address-txs",
+            CAP_ADDRESS_TXS,
+            JSON,
+        ),
         BtcIndexerReq::AddressTxs(address) => (
             format!("/address/{}/txs", address.as_str()),
             "address-txs",
@@ -263,10 +286,11 @@ fn bb_rest_path(request: &BtcIndexerReq) -> Option<(String, &'static str, usize)
             (format!("tx/{}", txid.to_display_hex()), "tx", CAP_BB_TX)
         }
         BtcIndexerReq::GenesisHash => ("block-index/0".to_owned(), "block-index", CAP_GENESIS),
-        BtcIndexerReq::AddressTxs(address) => (
+        BtcIndexerReq::AddressTxs(address) | BtcIndexerReq::OlderTxs(address, ..) => (
             format!(
-                "address/{}?details=txs&page=1&pageSize={}",
+                "address/{}?details=txs&page={}&pageSize={}",
                 address.as_str(),
+                request.page(),
                 crate::received::btc::BB_PAGE_SIZE
             ),
             "address-txs",
@@ -306,13 +330,13 @@ fn bb_rpc_call(request: &BtcIndexerReq) -> Option<(&'static str, Value, usize)> 
             CAP_GENESIS,
         ),
         // `size` in bb-rpc, `pageSize` in bb-rest (spec/08 §4.3).
-        BtcIndexerReq::AddressTxs(address) => (
+        BtcIndexerReq::AddressTxs(address) | BtcIndexerReq::OlderTxs(address, ..) => (
             "bb_getAddress",
             Value::Array(vec![
                 json_str(address.as_str()),
                 json_object(vec![
                     ("details", json_str("txs")),
-                    ("page", json_u64(1)),
+                    ("page", json_u64(request.page())),
                     (
                         "size",
                         json_u64(u64::from(crate::received::btc::BB_PAGE_SIZE)),
@@ -434,11 +458,10 @@ pub fn fetch(
                     // A Blockbook that refuses `details=txs` for this address (2026-11-13):
                     // that address is skipped; `-32601` (the add-on is off) and rate limits
                     // keep their meaning.
-                    (BtcIndexerReq::AddressTxs(_), RpcFailure::Rpc(code))
-                        if !matches!(code, -32_601 | 429 | -32_005) =>
-                    {
-                        IndexerError::Rejected
-                    }
+                    (
+                        BtcIndexerReq::AddressTxs(_) | BtcIndexerReq::OlderTxs(..),
+                        RpcFailure::Rpc(code),
+                    ) if !matches!(code, -32_601 | 429 | -32_005) => IndexerError::Rejected,
                     (_, other) => bb_rpc_error(other),
                 })
                 .and_then(|value| parse_bb(request, &value));
@@ -704,7 +727,10 @@ pub fn parse_esplora(
         (200, _) => {}
         (
             400,
-            BtcIndexerReq::Utxo(_) | BtcIndexerReq::Address(_) | BtcIndexerReq::AddressTxs(_),
+            BtcIndexerReq::Utxo(_)
+            | BtcIndexerReq::Address(_)
+            | BtcIndexerReq::AddressTxs(_)
+            | BtcIndexerReq::OlderTxs(..),
         ) => {
             return Err(IndexerError::Rejected);
         }
@@ -733,8 +759,9 @@ pub fn parse_esplora(
         BtcIndexerReq::TxRaw(_) => raw_tx_hex(body_text(body)?).map(BtcIndexerResp::TxRaw),
         BtcIndexerReq::GenesisHash => genesis_body(body).map(BtcIndexerResp::GenesisHash),
         BtcIndexerReq::TipHeight => tip_body(body).map(BtcIndexerResp::TipHeight),
-        BtcIndexerReq::AddressTxs(_) => {
-            crate::received::btc::parse_txs(&parse_json(body, cap)?).map(BtcIndexerResp::AddressTxs)
+        BtcIndexerReq::AddressTxs(_) | BtcIndexerReq::OlderTxs(..) => {
+            crate::received::btc::parse_txs(&parse_json(body, cap)?)
+                .map(|txs| BtcIndexerResp::AddressTxs(txs, None))
         }
     }
 }
@@ -873,9 +900,13 @@ pub fn parse_bb(request: &BtcIndexerReq, value: &Value) -> Result<BtcIndexerResp
             let object = value.as_object().ok_or(IndexerError::Malformed)?;
             hash_text(object.get("blockHash")).map(BtcIndexerResp::GenesisHash)
         }
-        BtcIndexerReq::AddressTxs(address) => {
-            crate::received::btc::parse_bb_txs(value, address.as_str())
-                .map(BtcIndexerResp::AddressTxs)
+        BtcIndexerReq::AddressTxs(address) | BtcIndexerReq::OlderTxs(address, ..) => {
+            crate::received::btc::parse_bb_txs(value, address.as_str()).map(|txs| {
+                BtcIndexerResp::AddressTxs(
+                    txs,
+                    crate::received::btc::bb_more(value, request.page()),
+                )
+            })
         }
         BtcIndexerReq::TipHeight => Err(IndexerError::Refused),
     }
@@ -896,7 +927,9 @@ pub fn parse_bb_rest(
         (200, _) => {}
         (404, BtcIndexerReq::TxStatus(_)) => return Ok(BtcIndexerResp::TxStatus(TxSeen::NotFound)),
         (404, BtcIndexerReq::TxRaw(_)) => return Err(IndexerError::NotFound),
-        (400 | 404, BtcIndexerReq::AddressTxs(_)) => return Err(IndexerError::Rejected),
+        (400 | 404, BtcIndexerReq::AddressTxs(_) | BtcIndexerReq::OlderTxs(..)) => {
+            return Err(IndexerError::Rejected);
+        }
         (404, _) => return malformed(),
         (429, _) => return Err(IndexerError::RateLimited),
         (401 | 403, _) => return Err(IndexerError::Auth),

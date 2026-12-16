@@ -28,9 +28,6 @@ use crate::screen::Tone;
 use crate::screen::model::{Ctl, Item};
 use crate::screen::rows;
 
-/// Rows shown before `더 보기`.
-pub const FIRST_ROWS: usize = 5;
-
 /// The received-history texts (spec/04 §2.6; English spec/14).
 pub mod text {
     yw_core::texts! {
@@ -83,8 +80,11 @@ pub mod text {
         LOAD_FAILED(1) = "받은 내역을 불러오지 못했습니다: {0}" / "Could not load the received history: {0}";
         LOADING = "받은 내역을 불러오는 중…" / "Loading the received history…";
         EMPTY = "최근 받은 입금이 없습니다." / "No recent deposits.";
-        FOLD = "받은 내역 접기 ▾" / "Hide received ▾";
-        MORE(1) = "받은 내역 {0}건 더 보기 ▸" / "Show {0} more received ▸";
+        OLDER = "이전 내역 더 불러오기" / "Load older history";
+        BLOCK_RANGE(3) = "블록 {0}–{1}에서 입금 {2}건을 찾았습니다." / "Found {2} deposits in blocks {0}–{1}.";
+        TIME_RANGE(3) = "{0}부터 {1}까지 입금 {2}건을 찾았습니다." / "Found {2} deposits from {0} to {1}.";
+        SKIPPED(1) = "거래 정보를 가져오지 못해 서명 {0}건을 건너뛰었습니다." / "Skipped {0} signatures because transaction details were unavailable.";
+        CACHED = "이전에 본 입금도 표시합니다. 최신 상태는 탐색기에서 확인하세요." / "Includes previously seen deposits. Check the explorer for their current status.";
     }
 }
 
@@ -319,38 +319,25 @@ impl Screen<'_> {
     }
 
     /// The switch and, when on, the received section of `chain`'s activity card (spec/04 §2.6).
-    /// The `HyperCore` card has the section only (2026-11-12): it sits right above the EVM
-    /// activity card, whose switch is the same setting and names it — two check boxes for one
-    /// setting on one tab before.
     #[expect(clippy::too_many_lines, reason = "the section top to bottom")]
     pub fn received_items(&self, chain: RecvChain, items: &mut Vec<Item>) {
         let lang = self.settings.language;
         let on = self.settings.received_history;
-        if chain == RecvChain::Hc {
-            if !on {
-                return;
-            }
-            items.push(Item::Rule);
-        } else {
-            let whole_hc = chain == RecvChain::Evm
-                && self.hc_visible()
-                && (!self.hc_foldable() || self.hypercore.unfolded);
-            items.push(Item::Rule);
-            items.push(Item::Row(vec![Ctl::check(
-                ReceivedPress::Toggle {
-                    chain,
-                    checked: None,
-                },
-                if whole_hc {
-                    text::RECEIVED_TOGGLE_HC.get(lang)
-                } else {
-                    text::RECEIVED_TOGGLE.get(lang)
-                },
-                on,
-            )]));
-            if !on {
-                return;
-            }
+        items.push(Item::Rule);
+        items.push(Item::Row(vec![Ctl::check(
+            ReceivedPress::Toggle {
+                chain,
+                checked: None,
+            },
+            if chain == RecvChain::Hc {
+                text::RECEIVED_TOGGLE_HC.get(lang)
+            } else {
+                text::RECEIVED_TOGGLE.get(lang)
+            },
+            on,
+        )]));
+        if !on {
+            return;
         }
         let label = match chain {
             RecvChain::Evm | RecvChain::Hc => self
@@ -362,9 +349,9 @@ impl Screen<'_> {
             RecvChain::Btc => Some(self.btc_active_label(&self.btc_ctx())),
             RecvChain::Zec => self.zec_account().map(|a| self.zec_source_name(a.source)),
         };
-        items.push(Item::Subtitle(
-            text::TITLE.fill(lang, [label.as_deref().unwrap_or("—")]),
-        ));
+        let title = text::TITLE.fill(lang, [label.as_deref().unwrap_or("—")]);
+        let list = self.received_list(chain);
+        let open = list.is_none_or(|list| !list.collapsed);
         items.push(Item::Help(text::RECEIVED_HELP.get(lang).to_owned()));
         if chain == RecvChain::Evm {
             items.push(Item::Muted(text::EVM_NATIVE.get(lang).to_owned()));
@@ -372,25 +359,67 @@ impl Screen<'_> {
         if matches!(chain, RecvChain::Btc | RecvChain::Zec) {
             items.push(Item::Muted(text::PENDING_HELP.get(lang).to_owned()));
         }
-        let list = self
-            .received_key(chain)
-            .and_then(|key| self.received.lists.get(&key));
+        // 2026-12-16: keep the safety guidance and load warnings outside
+        // the fold, even when no transfers are displayed.
+        if let Some(list) = list {
+            if let Some(error) = &list.error {
+                items.push(Item::Banner(
+                    text::LOAD_FAILED.fill(lang, [error]),
+                    Tone::Warn,
+                ));
+            }
+            if let Some((lo, hi, count)) = list.progress {
+                let n = count.to_string();
+                items.push(Item::Muted(if chain == RecvChain::Hc {
+                    text::TIME_RANGE.fill(
+                        lang,
+                        [
+                            &local_time(&self.facts(), lo),
+                            &local_time(&self.facts(), hi),
+                            &n,
+                        ],
+                    )
+                } else {
+                    text::BLOCK_RANGE.fill(lang, [&lo.to_string(), &hi.to_string(), &n])
+                }));
+            }
+            if list.skipped > 0 {
+                items.push(Item::Muted(
+                    text::SKIPPED.fill(lang, [&list.skipped.to_string()]),
+                ));
+            }
+            for (row, entry) in list.entries.iter().take(list.pending_count()).enumerate() {
+                self.received_row(chain, row, entry, items);
+                items.push(Item::Rule);
+            }
+            if list.gone > 0 {
+                items.push(Item::Muted(gone_line(lang, list.gone)));
+            }
+            if list.dropped > 0 {
+                items.push(Item::Muted(dropped_line(lang, list.dropped)));
+            }
+        }
+        items.push(Item::Row(vec![Ctl::link(
+            ReceivedPress::More(chain),
+            &super::evm::heading(
+                lang,
+                &title,
+                open,
+                list.map_or(0, crate::wallet::app_received::RecvList::confirmed_count),
+            ),
+        )]));
+        if !open {
+            return;
+        }
         let Some(list) = list else {
             items.push(Item::Muted(text::NOT_LOADED.get(lang).to_owned()));
             return;
         };
         if let Some(text) = list.unsupported {
             items.push(Item::Muted(text.to_owned()));
-            return;
         }
         if let Some(text) = list.limited {
             items.push(Item::Muted(text.to_owned()));
-        }
-        if let Some(error) = &list.error {
-            items.push(Item::Banner(
-                text::LOAD_FAILED.fill(lang, [error]),
-                Tone::Warn,
-            ));
         }
         if !list.loaded {
             items.push(Item::Muted(
@@ -405,49 +434,38 @@ impl Screen<'_> {
         } else if list.entries.is_empty() {
             items.push(Item::Help(text::EMPTY.get(lang).to_owned()));
         }
-        let open = self
-            .received
-            .expanded
-            .get(usize::from(chain.slot()))
-            .copied()
-            .unwrap_or(false);
-        let mut completed = 0_usize;
-        let mut indexed: Vec<_> = list.entries.iter().enumerate().collect();
-        indexed.sort_by_key(|(_, entry)| !entry.pending);
-        for (position, (row, entry)) in indexed.into_iter().enumerate() {
-            if !entry.pending {
-                completed += 1;
-                if !open && completed > FIRST_ROWS {
-                    continue;
-                }
-            }
-            if position > 0 {
-                items.push(Item::Rule);
-            }
-            self.received_row(chain, row, entry, items);
-        }
-        let folded = completed.saturating_sub(FIRST_ROWS);
-        if folded > 0 {
-            items.push(Item::Row(vec![Ctl::link(
-                ReceivedPress::More(chain),
-                &if open {
-                    text::FOLD.get(lang).to_owned()
-                } else {
-                    text::MORE.fill(lang, [&folded.to_string()])
-                },
-            )]));
-        }
         if let Some(note) = list.note {
             items.push(Item::Muted(note.to_owned()));
         }
         if list.dust > 0 {
             items.push(Item::Muted(dust_line(lang, list.dust)));
         }
-        if list.gone > 0 {
-            items.push(Item::Muted(gone_line(lang, list.gone)));
+        if list.page_rows().iter().any(|r| r.cached) {
+            items.push(Item::Muted(text::CACHED.get(lang).to_owned()));
         }
-        if list.dropped > 0 {
-            items.push(Item::Muted(dropped_line(lang, list.dropped)));
+        if list.confirmed_count() > 0 {
+            items.push(super::evm::navigation(
+                lang,
+                list.page,
+                list.confirmed_count(),
+                ReceivedPress::Previous(chain).into(),
+                ReceivedPress::Next(chain).into(),
+            ));
+        }
+        for (row, entry) in list.page_rows().iter().enumerate() {
+            if row > 0 {
+                items.push(Item::Rule);
+            }
+            self.received_row(chain, list.pending_count() + row, entry, items);
+        }
+        if list.older.is_some()
+            && list.entries.len() < crate::received::MAX_ENTRIES
+            && list.unsupported.is_none()
+        {
+            items.push(Item::Row(vec![
+                Ctl::button(ReceivedPress::Older(chain), text::OLDER.get(lang))
+                    .enabled(list.busy.is_none()),
+            ]));
         }
     }
 }

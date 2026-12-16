@@ -109,6 +109,42 @@ impl Probe {
         }
     }
 
+    // 2026-12-16: exercise the real native controls and the optimised
+    // scrolling path together, including the focus returned on Esc.
+    fn picker_scroll(&mut self) {
+        super::unlocked_state(&mut entry(&self.app));
+        super::set_screen(&self.app, UNLOCKED, Screen::Main);
+        for esc in [true, false] {
+            {
+                let mut state = entry(&self.app);
+                state.evm.network_picker = true;
+                state.refresh();
+                state.drain();
+                let focused = state.controls.focused().unwrap();
+                assert!(state.placed.menu_open());
+                assert_eq!(
+                    Some(focused),
+                    state.placed.menu_focus(state.controls.focused_id(), None)
+                );
+                if esc {
+                    state.escape_key();
+                }
+            }
+            if !esc {
+                self.wheel(-24, 1);
+            }
+            pump(200);
+            let state = self.app.borrow();
+            assert!(!state.placed.menu_open());
+            assert_eq!(
+                state.controls.focused_id(),
+                Some(crate::ui::screens_evm::ids::NETWORK_PICKER)
+            );
+            drop(state);
+            self.check(if esc { "menu Esc" } else { "menu wheel" });
+        }
+    }
+
     fn wheel(&self, delta: i16, times: usize) {
         for _ in 0..times {
             dev_tour_post_wheel(self.hwnd, delta);
@@ -120,6 +156,15 @@ impl Probe {
             dev_tour_post_vscroll(self.hwnd, code);
         }
     }
+}
+
+fn position_window(app: &Rc<RefCell<App>>) -> (Hwnd, bool) {
+    let hwnd = main_hwnd(app).unwrap();
+    let moved = dev_tour_clear_of_pointer(hwnd);
+    if moved {
+        pump(300);
+    }
+    (hwnd, moved)
 }
 
 /// Runs every scene in a new main window on this thread; returns the failed scenes.
@@ -156,11 +201,7 @@ fn scenes(env: &'static str) -> Vec<String> {
     }
     super::set_screen(&app, UNLOCKED, Screen::Settings(SettingsSection::Network));
     pump(300);
-    let hwnd = main_hwnd(&app).unwrap();
-    let moved = dev_tour_clear_of_pointer(hwnd);
-    if moved {
-        pump(300);
-    }
+    let (hwnd, moved) = position_window(&app);
     println!(
         "scroll-check: {env:<5} dpi {} content {} px, moved off the pointer: {moved}",
         app.borrow().main.as_ref().unwrap().dpi(),
@@ -225,6 +266,8 @@ fn scenes(env: &'static str) -> Vec<String> {
         pump(200);
         probe.check(&format!("re-layout mid-glide {round}"));
     }
+
+    probe.picker_scroll();
 
     let Probe { failures, .. } = probe;
     // Destroyed here, while the environment it was made in is still active.

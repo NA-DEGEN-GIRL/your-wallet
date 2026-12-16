@@ -30,8 +30,9 @@ yw_core::texts! {
     CANCEL_TX = "취소" / "Cancel";
     RESEND = "재전송" / "Rebroadcast";
     DISCARD = "폐기" / "Discard";
-    ACTIVITY_FOLD = "이전 활동 접기 ▾" / "Hide earlier activity ▾";
-    ACTIVITY_MORE(1) = "이전 활동 {0}건 더 보기 ▸" / "Show {0} earlier ▸";
+    PREVIOUS = "‹ 이전" / "‹ Previous";
+    NEXT = "다음 ›" / "Next ›";
+    HISTORY(3) = "{0} {1} · {2}건" / "{0} {1} · {2}";
 
     // ----- status line, network card --------------------------------------------------------------
     RPC_NO_ADDRESS = "RPC 주소 없음 (E-KEY-005)" / "No RPC address (E-KEY-005)";

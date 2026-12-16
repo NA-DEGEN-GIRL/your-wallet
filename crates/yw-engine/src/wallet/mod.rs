@@ -532,13 +532,15 @@ struct ImportFlow {
 pub(crate) struct Panels {
     pub(crate) keys: bool,
     pub(crate) utxos: bool,
+    pub(crate) coins_page: usize,
+    pub(crate) menu_page: usize,
     pub(crate) zec_settings: bool,
     pub(crate) explorers: bool,
     pub(crate) pairing: bool,
     pub(crate) bookmarks: bool,
     pub(crate) fee: bool,
     pub(crate) assets: bool,
-    pub(crate) contacts: bool,
+    pub(crate) contacts_page: usize,
     pub(crate) device_help: bool,
     pub(crate) book_filter: Option<CorePress>,
 }
@@ -658,8 +660,9 @@ pub struct Wallet {
     /// the screen maps to the button's id with `ui::cmd_table::id_of`; before, that id,
     /// `ui::screens_links::ids::PICKER_*`).
     pub account_menu: Option<Press>,
-    /// The EVM activity card shows every row, not only the latest ten (this run only).
-    pub(crate) activity_all: bool,
+    /// 2026-12-16: sent history page, None while folded. Formerly expand-all.
+    pub(crate) activity_pages: [Option<usize>; 5],
+    activity_keys: [Option<crate::received::ListKey>; 5],
     /// S08 follows a new `YubiKey` wallet (spec/04 §2.19): what its completion banner says.
     pub done_yubikey: Option<crate::wallet::app_yubikey::YkDone>,
     /// Settings → 네트워크(RPC) or S13 was opened from S08's '처음 설정' card: their back link is
@@ -880,7 +883,8 @@ impl Wallet {
             yk_words: crate::wallet::app_yubikey::YkWords::None,
             hidden_open: false,
             account_menu: None,
-            activity_all: false,
+            activity_pages: [Some(0); 5],
+            activity_keys: Default::default(),
             recover_return: None,
             settings_last: SettingsSection::Security,
             install_commit: None,
@@ -1178,7 +1182,125 @@ impl Wallet {
     }
 }
 
+// Clamp the stored page before stepping, especially after a list shrinks.
+fn page_step(at: usize, last: usize, next: bool) -> usize {
+    let at = at.min(last);
+    if next {
+        at.saturating_add(1).min(last)
+    } else {
+        at.saturating_sub(1)
+    }
+}
+
+#[test]
+fn stale_page_never_needs_extra_previous_presses() {
+    assert_eq!(page_step(99, 2, false), 1);
+    assert_eq!(page_step(2, 2, true), 2);
+    assert_eq!(page_step(0, 0, true), 0);
+}
+
 impl Wallet {
+    fn contacts_last(&self) -> usize {
+        self.matching_contacts(&self.book_rows())
+            .len()
+            .saturating_sub(1)
+            / app_book::CONTACT_PAGE
+    }
+
+    fn coins_last(&self) -> usize {
+        self.btc
+            .utxos(&self.btc_ctx())
+            .iter()
+            .take(usize::from(crate::screen::rows::BTC_UTXOS))
+            .filter(|u| u.frozen.is_none() && !u.in_flight && !u.hint_mismatch && !u.indexer_only)
+            .count()
+            .saturating_sub(1)
+            / app_received::PAGE
+    }
+
+    fn activity_last(&self, chain: crate::received::RecvChain) -> usize {
+        use crate::received::RecvChain;
+        use app_hypercore::HcStatus;
+        let count = match chain {
+            RecvChain::Evm => self
+                .activity_rows()
+                .iter()
+                .filter(|r| r.open.is_none())
+                .count(),
+            RecvChain::Btc => self
+                .btc
+                .activity_rows(&self.btc_ctx())
+                .iter()
+                .filter(|r| !r.pending && r.note.is_none() && !r.can_esplora)
+                .count(),
+            RecvChain::Zec => self
+                .zec_records()
+                .iter()
+                .filter(|r| r.state.is_terminal())
+                .count(),
+            RecvChain::Hc => {
+                let account = self.selected_account().map(|(a, ..)| a);
+                self.hypercore
+                    .activity
+                    .iter()
+                    .filter(|r| {
+                        r.network == self.hc_network()
+                            && Some(r.account) == account
+                            && !matches!(
+                                r.status,
+                                HcStatus::Signing | HcStatus::Submitting | HcStatus::Unknown(_)
+                            )
+                    })
+                    .count()
+            }
+            RecvChain::Sol => {
+                let cluster = self.sol_cluster();
+                let records = self.sol_records();
+                let rows = records.iter().filter(|r| r.cluster == cluster);
+                let saved = self
+                    .meta
+                    .as_ref()
+                    .map_or(0, |m| m.activity_of(cluster.network_id()).len())
+                    .min(app_sol::SOL_MAX_ACTIVITY_ROWS.saturating_sub(rows.clone().count()));
+                saved + rows.filter(|r| r.state.is_terminal()).count()
+            }
+        };
+        count.saturating_sub(1) / app_received::PAGE
+    }
+
+    // 2026-12-16: retain a page per family and reset on an account or network change.
+    fn clamp_pages(&mut self) {
+        if self.screen == Screen::AddressBook && self.panels.contacts_page > 0 {
+            self.panels.contacts_page = self.panels.contacts_page.min(self.contacts_last());
+        }
+        if self.screen != Screen::Main {
+            return;
+        }
+        let Some(chain) = self.received_shown().first().copied() else {
+            return;
+        };
+        let slot = usize::from(chain.slot());
+        let btc = chain == crate::received::RecvChain::Btc;
+        if self.activity_pages[slot] == Some(0) && (!btc || self.panels.coins_page == 0) {
+            self.activity_keys[slot] = None;
+            return;
+        }
+        let key = self.received_key(chain);
+        if self.activity_keys[slot].is_some() && self.activity_keys[slot] != key {
+            self.activity_pages[slot] = Some(0);
+            if btc {
+                self.panels.coins_page = 0;
+            }
+        }
+        self.activity_keys[slot] = key;
+        if let Some(page) = self.activity_pages[slot].filter(|p| *p > 0) {
+            self.activity_pages[slot] = Some(page.min(self.activity_last(chain)));
+        }
+        if btc && self.panels.coins_page > 0 {
+            self.panels.coins_page = self.panels.coins_page.min(self.coins_last());
+        }
+    }
+
     /// Queues a key job in the current epoch.
     pub fn key(&self, job: KeyJob) {
         self.key_queue.push(self.lock_epoch, job);
@@ -1337,6 +1459,7 @@ impl Wallet {
     /// and repaints through `Effect::Render`, applied at once (2026-11-18, S3 B3: the layout
     /// body moved to `render_main` unchanged).
     pub fn refresh(&mut self) {
+        self.clamp_pages();
         self.sync_browser();
         // 2026-12-09 A6-4 (spec/15 §10): the shell's NFC signing switch follows the wallet.
         self.card_nfc_sync();
@@ -1582,7 +1705,8 @@ impl Wallet {
     /// (read before the lock changes anything), for [`Self::lock_after_wait`].
     pub fn lock_steps(&mut self, reason: LockReason) -> bool {
         self.panels = Panels::default();
-        self.activity_all = false;
+        self.activity_pages = [Some(0); 5];
+        self.activity_keys = Default::default();
         // 2026-12-13 (A7-11 review, spec/03 §4.4, spec/05 §5): the dApp broadcasts whose "not
         // sent" waits for the journal are answered with the hash first, while the grants still
         // stand: no journal answer is read after the lock. Before, `evm_lock` answered them,
@@ -1590,6 +1714,7 @@ impl Wallet {
         self.settle_held_broadcasts(false);
         // The dispatcher stops answering with accounts now, not after the suspend wait.
         self.browser_lock_begin();
+        self.received_flush(self.clock.now_ms(), true);
         let vault_present = !matches!(
             self.mode,
             AppMode::NoVault
@@ -1783,6 +1908,7 @@ impl Wallet {
         // the worker kept it only if it had taken it before the `Lock`, which cancelled what was
         // still queued.
         self.flush_grant_writes();
+        self.received_flush(self.clock.now_ms(), true);
         self.set_mode(AppMode::ShuttingDown);
         for (item, outcome) in self.evm.queue.shutdown() {
             self.approval_finished(&item.payload, outcome);
@@ -3339,6 +3465,13 @@ impl Wallet {
             }
         }
         if let Some(meta) = self.meta.clone() {
+            if self.received.dirty {
+                self.received.dirty = false;
+                self.received.save_after = self
+                    .clock
+                    .now_ms()
+                    .saturating_add(crate::received::REFRESH_MS);
+            }
             self.key(KeyJob::SaveMeta {
                 meta: Box::new(meta),
             });
@@ -3829,6 +3962,13 @@ impl Wallet {
                 if let Some(chain) = family.refresh_chain() {
                     self.received_now(chain);
                 }
+                // 2026-12-16: pages belong to one open selector only.
+                if !matches!(
+                    family,
+                    Press::Core(CorePress::MenuPrevious | CorePress::MenuNext)
+                ) {
+                    self.panels.menu_page = 0;
+                }
                 self.on_family(family);
             }
         }
@@ -4148,7 +4288,24 @@ impl Wallet {
                 self.panels.keys = !self.panels.keys;
                 self.refresh();
             }
+            CorePress::MenuPrevious | CorePress::MenuNext => {
+                self.panels.menu_page = if press == CorePress::MenuNext {
+                    self.panels.menu_page.saturating_add(1)
+                } else {
+                    self.panels.menu_page.saturating_sub(1)
+                };
+                self.refresh();
+            }
+            CorePress::CoinsPrevious | CorePress::CoinsNext => {
+                self.panels.coins_page = page_step(
+                    self.panels.coins_page,
+                    self.coins_last(),
+                    press == CorePress::CoinsNext,
+                );
+                self.refresh();
+            }
             CorePress::UtxosToggle => {
+                self.panels.coins_page = 0;
                 self.panels.utxos = !self.panels.utxos;
                 self.refresh();
             }
@@ -4176,8 +4333,12 @@ impl Wallet {
                 self.panels.assets = !self.panels.assets;
                 self.refresh();
             }
-            CorePress::BookMore => {
-                self.panels.contacts = !self.panels.contacts;
+            CorePress::BookMore | CorePress::BookPrevious => {
+                self.panels.contacts_page = page_step(
+                    self.panels.contacts_page,
+                    self.contacts_last(),
+                    press == CorePress::BookMore,
+                );
                 self.refresh();
             }
             CorePress::DeviceHelp => {
@@ -4190,7 +4351,7 @@ impl Wallet {
             | CorePress::BookSol
             | CorePress::BookBtc => {
                 self.panels.book_filter = (press != CorePress::BookAll).then_some(press);
-                self.panels.contacts = false;
+                self.panels.contacts_page = 0;
                 self.refresh();
             }
             CorePress::NetworksGroup => self.set_screen(Screen::Settings(SettingsSection::Network)),
@@ -4403,6 +4564,7 @@ impl Wallet {
                 // A choice closes the S10 network drop-down (2026-11-11).
                 self.evm.network_picker = false;
                 if let Some(chain_id) = chains.get(usize::from(index)).copied() {
+                    self.hypercore.selected = false;
                     let mut settings = self.settings.clone();
                     settings.evm_chain_id = chain_id;
                     self.save_settings(settings, "evmChainId");

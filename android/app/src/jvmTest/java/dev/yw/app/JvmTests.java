@@ -185,6 +185,25 @@ public final class JvmTests {
     }
 
     private static void plainButtons() {
+        ButtonRows.PopupState popup = new ButtonRows.PopupState();
+        popup.request(3);
+        check(!popup.wants(3), "no menu behind the gate");
+        popup.front(true);
+        check(popup.wants(3), "resume");
+        popup.front(false);
+        check(!popup.wants(3), "pause");
+        popup.request(4);
+        popup.front(true);
+        check(!popup.wants(3) && popup.wants(4), "resume only the latest menu");
+        popup.clear();
+        popup.front(false);
+        popup.front(true);
+        check(!popup.wants(4), "dismissal survives resume");
+        check(Arrays.equals(ButtonRows.popup(800, 100, 148, 300), new int[] {148, 300}), "below");
+        check(Arrays.equals(ButtonRows.popup(800, 700, 748, 300), new int[] {400, 300}), "above");
+        check(Arrays.equals(ButtonRows.popup(320, 120, 168, 600), new int[] {168, 152}), "scroll on fold");
+        check(Arrays.equals(ButtonRows.popup(400, -60, -12, 300), new int[] {0, 300}), "offscreen");
+
         var ctl = new java.util.HashMap<String, Object>();
         ctl.put("c", "button");
         ctl.put("text", "Rename");

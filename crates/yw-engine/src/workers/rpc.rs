@@ -534,10 +534,15 @@ impl RpcWorker {
         use crate::received::JobKind;
         let crate::received::ReceivedJob {
             job: id,
+            cancelled,
             key,
             cursor,
             kind,
         } = job;
+        let transport: &SharedTransport = &(std::sync::Arc::new(crate::received::WhileEnabled {
+            inner: transport.clone(),
+            cancelled,
+        }) as SharedTransport);
         let (net, result) = match kind {
             JobKind::Evm {
                 chain,
@@ -553,6 +558,7 @@ impl RpcWorker {
                         &owner,
                         &tokens,
                         &cursor,
+                        chain.info.chain_id,
                         lang,
                     ),
                     other => Err(other.code().unwrap_or(ErrorCode::App009).text_in(lang)),
@@ -570,7 +576,7 @@ impl RpcWorker {
             JobKind::Btc { target, work } => (
                 Field::Net(crate::btc::network_id(target.endpoint.net)),
                 self.btc
-                    .received(&**transport, &*self.clock, &target, &work),
+                    .received(&**transport, &*self.clock, &target, &work, &cursor),
             ),
             JobKind::Hc {
                 endpoint,

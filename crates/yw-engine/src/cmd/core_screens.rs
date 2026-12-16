@@ -139,8 +139,14 @@ pub enum CorePress {
     FeeDetails,
     /// Asset picker.
     AssetPicker,
+    MenuPrevious,
+    MenuNext,
+    CoinsPrevious,
+    CoinsNext,
+
     /// Book more.
     BookMore,
+    BookPrevious,
     /// Device help.
     DeviceHelp,
     /// Book all.

@@ -170,6 +170,7 @@ fn row(lang: Lang, txid: &str, zats: u64, mined: Option<u32>) -> Incoming {
         pending: mined.is_none(),
         amount_units: zats,
         via: Vec::new(),
+        ..Incoming::default()
     }
 }
 
@@ -673,21 +674,24 @@ pub fn fetch(
         partial: false,
         halted: false,
     };
+    // Older windows never run the mempool sweep or resolve pending rows.
+    let upper = if let Cursor::Older(super::Back::Height(end)) = cursor {
+        end.saturating_sub(1)
+    } else {
+        work.tip
+    };
+    let floor = upper.saturating_sub(FIRST_WINDOW.saturating_sub(1)).max(1);
     let mut note = None;
     let mut calls = 0_usize;
     // 1. Confirmed deposits (the node source only; after a `-32601` only on `새로고침`).
     if work.indexer == ZecIndexer::Node && (deltas || work.user) {
-        let floor = work
-            .tip
-            .saturating_sub(FIRST_WINDOW.saturating_sub(1))
-            .max(1);
         let start = next.map_or(floor, |next| next.max(floor));
         if start <= work.tip {
             calls = calls.saturating_add(1);
             match read.client.call_detailed(
                 &work.url,
                 "getaddressdeltas",
-                deltas_params(&work.address, start, work.tip),
+                deltas_params(&work.address, start, upper),
                 MAX_RESPONSE,
             ) {
                 Ok(result) => {
@@ -712,6 +716,16 @@ pub fn fetch(
     }
     let limited = (work.indexer != ZecIndexer::Node || !deltas)
         .then_some(text::NO_DELTAS_PENDING.get(work.lang));
+    let older = (limited.is_none() && floor > 1).then_some(super::Back::Height(floor));
+    if matches!(cursor, Cursor::Older(_)) {
+        return Ok(Fetched {
+            found: read.found,
+            range: Some((u64::from(floor), u64::from(upper))),
+            older,
+            note: limited.or(note),
+            ..Fetched::default()
+        });
+    }
     // 2. Unconfirmed deposits.
     let pending_keys: HashSet<&str> = work
         .pending
@@ -852,6 +866,7 @@ pub fn fetch(
         }
     }
     Ok(Fetched {
+        older,
         found: read.found,
         cursor: Cursor::Zec { next, deltas, seen },
         limited,
@@ -1112,6 +1127,32 @@ mod tests {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned()
+        }
+
+        #[test]
+        fn older_window_reads_only_the_previous_confirmed_range() {
+            let clock = clock();
+            let rpc = Fake::new(&clock, 1, |method, params| {
+                assert_eq!(method, "getaddressdeltas");
+                let range = params[0].as_object().unwrap();
+                let number = |name| range.get(name).unwrap().as_number().unwrap().as_u64();
+                assert_eq!(number("start"), Some(60_001));
+                assert_eq!(number("end"), Some(80_000));
+                Answer::Result(format!(
+                    r#"[{{"satoshis":150000,"txid":"{}","index":0,"blockindex":3,"height":70000,"address":"{ADDRESS}"}}]"#,
+                    id(7)
+                ))
+            });
+            let page = fetch(
+                &rpc,
+                &clock,
+                &work(ZecIndexer::Node),
+                &Cursor::Older(crate::received::Back::Height(80_001)),
+            )
+            .unwrap();
+            assert_eq!(page.older, Some(crate::received::Back::Height(60_001)));
+            assert_eq!(page.found.entries[0].block, Some(70_000));
+            assert_eq!(rpc.methods(), ["getaddressdeltas"]);
         }
 
         fn work(indexer: ZecIndexer) -> ZecReceivedWork {

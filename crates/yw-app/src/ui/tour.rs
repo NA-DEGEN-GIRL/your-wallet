@@ -1868,7 +1868,7 @@ fn screenshot_tour() {
         // has no RPC worker, so its "worker unavailable" note is cleared), unfolded with
         // `펼치기 ▸` (next to Sepolia it is one line, 2026-11-10).
         state.hypercore.error = None;
-        state.hypercore.unfolded = true;
+        state.hypercore.selected = true;
         state.scroll = 1_000;
         state.refresh();
         state.drain();
@@ -1879,7 +1879,7 @@ fn screenshot_tour() {
         // its ends emphasized and the hash on lines of their own (a click copies either), the
         // explorer icons ↗ 🔗 and, for a recipient not in the address book, ☆ at the right end.
         let mut state = entry(&app);
-        state.hypercore.unfolded = false;
+        state.hypercore.selected = false;
         let network = NetworkId::Eip155(SEPOLIA).to_string();
         let account = evm_address(0).to_lower_hex();
         if let Some(meta) = state.meta.as_mut() {
@@ -1917,14 +1917,14 @@ fn screenshot_tour() {
         if let Some(meta) = state.meta.as_mut() {
             meta.activity.retain(|(key, _)| *key != network);
         }
-        state.hypercore.unfolded = true;
+        state.hypercore.selected = true;
         state.scroll = 0;
         state.refresh();
         state.drain();
     }
     {
         let mut state = entry(&app);
-        state.hypercore.unfolded = false;
+        state.hypercore.selected = false;
         state.scroll = 0;
     }
     {

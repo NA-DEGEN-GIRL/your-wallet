@@ -285,8 +285,19 @@ pub mod ids {
     pub const FEE_DETAILS: u16 = 17_006;
     /// Asset picker.
     pub const ASSET_PICKER: u16 = 17_007;
+    /// Page navigation (2026-12-16).
+    pub const MENU_PREVIOUS: u16 = 17_827;
+    /// Page navigation (2026-12-16).
+    pub const MENU_NEXT: u16 = 17_828;
+    /// Page navigation (2026-12-16).
+    pub const COINS_PREVIOUS: u16 = 17_829;
+    /// Page navigation (2026-12-16).
+    pub const COINS_NEXT: u16 = 17_830;
+
     /// Book more.
     pub const BOOK_MORE: u16 = 17_008;
+    /// Previous address book page (2026-12-16).
+    pub const BOOK_PREVIOUS: u16 = 17_831;
     /// Android-only placeholder for `id_of`, outside `FIXED` (2026-12-16: was routable).
     pub const DEVICE_HELP: u16 = 17_009;
     /// Book all.
@@ -354,7 +365,12 @@ pub mod ids {
         PAIRING_TOGGLE,
         FEE_DETAILS,
         ASSET_PICKER,
+        MENU_PREVIOUS,
+        MENU_NEXT,
+        COINS_PREVIOUS,
+        COINS_NEXT,
         BOOK_MORE,
+        BOOK_PREVIOUS,
         BOOK_ALL,
         BOOK_FAVORITES,
         BOOK_EVM,
@@ -484,7 +500,12 @@ pub mod ids {
             EXPLORER_TOGGLE => CorePress::ExplorerToggle,
             PAIRING_TOGGLE => CorePress::PairingToggle,
             FEE_DETAILS => CorePress::FeeDetails,
+            MENU_PREVIOUS => CorePress::MenuPrevious,
+            MENU_NEXT => CorePress::MenuNext,
+            COINS_PREVIOUS => CorePress::CoinsPrevious,
+            COINS_NEXT => CorePress::CoinsNext,
             ASSET_PICKER => CorePress::AssetPicker,
+            BOOK_PREVIOUS => CorePress::BookPrevious,
             BOOK_MORE => CorePress::BookMore,
             BOOK_ALL => CorePress::BookAll,
             BOOK_FAVORITES => CorePress::BookFavorites,
@@ -619,7 +640,12 @@ pub mod ids {
             CorePress::PairingToggle => PAIRING_TOGGLE,
             CorePress::BookmarksToggle => BOOKMARKS_TOGGLE,
             CorePress::FeeDetails => FEE_DETAILS,
+            CorePress::MenuPrevious => MENU_PREVIOUS,
+            CorePress::MenuNext => MENU_NEXT,
+            CorePress::CoinsPrevious => COINS_PREVIOUS,
+            CorePress::CoinsNext => COINS_NEXT,
             CorePress::AssetPicker => ASSET_PICKER,
+            CorePress::BookPrevious => BOOK_PREVIOUS,
             CorePress::BookMore => BOOK_MORE,
             CorePress::DeviceHelp => DEVICE_HELP,
             CorePress::BookAll => BOOK_ALL,

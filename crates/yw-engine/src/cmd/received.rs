@@ -17,6 +17,9 @@ pub enum ReceivedPress {
     },
     /// `받은 내역 n건 더 보기 ▸` / `접기 ▾` of `chain`'s card.
     More(RecvChain),
+    Previous(RecvChain),
+    Next(RecvChain),
+    Older(RecvChain),
     /// A click on a row's hash: copies it.
     CopyHash(RecvChain, Row),
     /// The row's ↗ `탐색기에서 열기`.

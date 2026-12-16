@@ -309,6 +309,7 @@ impl Wallet {
 
     fn explorer_start_edit(&mut self, net: ExplorerNet) {
         let used = self.explorer_templates(net);
+        self.panels.explorers = false;
         self.explorer_ui.editing = Some(net);
         self.explorer_ui.tx_text = used.tx.unwrap_or_default();
         self.explorer_ui.address_text = used.address.unwrap_or_default();

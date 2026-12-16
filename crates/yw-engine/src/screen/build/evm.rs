@@ -348,31 +348,27 @@ impl Screen<'_> {
         let lang = self.settings.language;
         self.external_button(items);
         self.evm_token_card(items, chain_id);
-        self.hc_card(items);
         items.push(Item::CardStart(None));
-        items.push(Item::Badged(
-            self.evm_badge(chain_id),
-            Box::new(Item::Subtitle(text::SENT_TITLE.get(lang).to_owned())),
-        ));
         let rows = self.activity_rows();
-        if rows.is_empty() {
+        if rows.is_empty()
+            && self.activity_pages[usize::from(crate::received::RecvChain::Evm.slot())].is_some()
+        {
             // One line (2026-11-12): the title says these are sent ones, and the switch for
             // received ones is right below.
             items.push(Item::Help(text::SENT_NONE.get(lang).to_owned()));
         }
-        // The latest rows first; the rest behind a link (this run only). A row still in flight
-        // (speed-up, cancel, a broadcast that needs a resend) is never folded away; its buttons
-        // keep their row number.
-        let mut history = History::default();
-        let mut shown: Vec<(usize, ActivityRowView)> = rows
-            .into_iter()
-            .enumerate()
-            .filter(|(_, row)| history.shows(row.open.is_some(), self.activity_all))
-            .collect();
+        let mut history = History::new(
+            self.activity_pages[usize::from(crate::received::RecvChain::Evm.slot())],
+            rows.iter().filter(|r| r.open.is_none()).count(),
+        );
+        let mut shown: Vec<(usize, ActivityRowView)> = rows.into_iter().enumerate().collect();
         shown.sort_by_key(|(_, row)| row.open.is_none());
         let count = shown.len();
         let mut prompt_drawn = false;
         for (position, (index, row)) in shown.into_iter().enumerate() {
+            if !history.shows(row.open.is_some(), items.len()) {
+                continue;
+            }
             let act = |action| EvmPress::Activity(Row(u16::try_from(index).unwrap_or(0)), action);
             // The status at the end of the first line (2026-11-12: a line of its own before).
             // 2026-11-22 (S4d E0c): the local time is formatted here, not in `activity_rows`.
@@ -464,7 +460,7 @@ impl Screen<'_> {
                 items.push(Item::Rule);
             }
         }
-        history.finish(lang, self.activity_all, items);
+        history.finish(lang, text::SENT_TITLE.get(lang), items);
         self.received_items(crate::received::RecvChain::Evm, items);
         items.push(Item::CardEnd);
     }
@@ -669,7 +665,7 @@ impl Screen<'_> {
                 || text::NAME_BALANCE_UNKNOWN.fill(lang, [&name]),
                 |value| format!("{name} · {}", format_units(&value, row.decimals)),
             );
-            let radio = Ctl::radio(press, &text, asset == SendAsset::Token(row.address), false);
+            let radio = Ctl::entry(press, &text, asset == SendAsset::Token(row.address));
             if row.place == RowPlace::Hidden {
                 hidden.push(radio);
             } else {
@@ -832,7 +828,7 @@ impl Screen<'_> {
         let native_held = self
             .selected_account()
             .and_then(|(account, ..)| self.native_balance(chain_id, &account));
-        assets.push(Ctl::radio(
+        assets.push(Ctl::entry(
             EvmPress::SendAsset(Row(0)),
             &native_held.map_or_else(
                 || text::NAME_BALANCE_UNKNOWN.fill(lang, [&native_symbol]),
@@ -844,53 +840,41 @@ impl Screen<'_> {
                 },
             ),
             form.asset == SendAsset::Native,
-            true,
         ));
         let (visible, hidden) = self.send_asset_rows(chain_id);
         assets.extend(visible);
-        if let Some(selected) = assets
+        // 2026-12-16: the entire chooser, including the hidden-token
+        // disclosure, floats. Keep the original asset indices.
+        let selected = assets
             .iter()
             .chain(&hidden)
-            .find(|ctl| ctl.checked == Some(true))
-        {
-            items.push(Item::LabeledRow(
-                text::ASSET.get(lang).to_owned(),
-                vec![Ctl::picker(
-                    CorePress::AssetPicker,
-                    &selected.text,
-                    self.panels.assets,
-                )],
-            ));
-        }
-        if self.panels.assets
-            || !assets
-                .iter()
-                .chain(&hidden)
-                .any(|ctl| ctl.checked == Some(true))
-        {
-            items.push(Item::Row(assets));
+            .find(|ctl| ctl.checked == Some(true));
+        items.push(Item::LabeledRow(
+            text::ASSET.get(lang).to_owned(),
+            vec![Ctl::picker(
+                CorePress::AssetPicker,
+                selected.map_or("—", |ctl| ctl.text.as_str()),
+                self.panels.assets,
+            )],
+        ));
+        if self.panels.assets {
             if !hidden.is_empty() {
-                // The selected asset is never tucked away.
                 let selected = hidden.iter().any(|ctl| ctl.checked == Some(true));
                 let open = self.evm.send_show_hidden || selected;
-                items.push(Item::Row(vec![
-                    Ctl::link(
-                        EvmPress::SendHiddenToggle,
-                        &if open {
-                            text::HIDDEN_FOLD.get(lang).to_owned()
-                        } else {
-                            text::HIDDEN_SHOW_COUNT.fill(lang, [&hidden.len().to_string()])
-                        },
-                    )
-                    .enabled(!selected),
-                ]));
+                let label = if open {
+                    text::HIDDEN_FOLD.get(lang).to_owned()
+                } else {
+                    text::HIDDEN_SHOW_COUNT.fill(lang, [&hidden.len().to_string()])
+                };
+                assets.push(Ctl::link(EvmPress::SendHiddenToggle, &label).enabled(!selected));
                 if open {
-                    items.push(Item::LabeledRow(
-                        text::HIDDEN_TOKENS.get(lang).to_owned(),
-                        hidden,
-                    ));
+                    assets.extend(hidden.into_iter().map(|mut ctl| {
+                        ctl.text = format!("{} · {}", text::HIDDEN_TOKENS.get(lang), ctl.text);
+                        ctl
+                    }));
                 }
             }
+            items.push(Item::Menu(assets));
         }
         if let SendAsset::Token(token) = form.asset {
             if let Some(row) = self
@@ -1686,29 +1670,112 @@ impl Screen<'_> {
     }
 }
 
-// 2026-12-16: count completed rows only. The caller enumerates *before*
-// filtering, so the same row still addresses the same transaction.
-#[derive(Default)]
-pub(super) struct History(usize);
+// 2026-12-16: the terminal list is now fully collapsible and paged. Enumerate
+// before filtering so buttons always address their original journal rows.
+pub(super) fn menu_page(choices: &mut Vec<Ctl>, page: usize, lang: Lang) {
+    const SIZE: usize = 8;
+    let pages = choices.len().div_ceil(SIZE);
+    if pages <= 1 {
+        return;
+    }
+    let at = page.min(pages - 1);
+    choices.drain(..at * SIZE);
+    choices.truncate(SIZE);
+    choices.insert(
+        0,
+        Ctl::link(
+            CorePress::MenuPrevious,
+            &format!("{}     {} / {}", text::PREVIOUS.get(lang), at + 1, pages),
+        )
+        .enabled(at > 0),
+    );
+    choices.push(Ctl::link(CorePress::MenuNext, text::NEXT.get(lang)).enabled(at + 1 < pages));
+}
+
+pub(super) struct History {
+    page: Option<usize>,
+    total: usize,
+    at: usize,
+    header: Option<usize>,
+}
+
+pub(super) fn heading(lang: Lang, title: &str, open: bool, count: usize) -> String {
+    text::HISTORY.fill(
+        lang,
+        [if open { "▾" } else { "▸" }, title, &count.to_string()],
+    )
+}
+
+pub(super) fn navigation(
+    lang: Lang,
+    at: usize,
+    total: usize,
+    prev: crate::cmd::Press,
+    next: crate::cmd::Press,
+) -> Item {
+    let pages = total.div_ceil(rows::EVM_ACTIVITY_FIRST).max(1);
+    page_buttons(lang, at, pages, prev, next)
+}
+
+pub(super) fn page_buttons(
+    lang: Lang,
+    at: usize,
+    pages: usize,
+    prev: crate::cmd::Press,
+    next: crate::cmd::Press,
+) -> Item {
+    Item::Row(vec![
+        Ctl::link(
+            prev,
+            &format!("{}     {} / {}", text::PREVIOUS.get(lang), at + 1, pages),
+        )
+        .enabled(at > 0),
+        Ctl::link(next, text::NEXT.get(lang)).enabled(at + 1 < pages),
+    ])
+}
 
 impl History {
-    pub(super) fn shows(&mut self, pending: bool, expanded: bool) -> bool {
-        if pending {
+    pub(super) fn new(page: Option<usize>, total: usize) -> Self {
+        let last = total.saturating_sub(1) / rows::EVM_ACTIVITY_FIRST;
+        Self {
+            page: page.map(|p| p.min(last)),
+            total,
+            at: 0,
+            header: None,
+        }
+    }
+    pub(super) fn shows(&mut self, pinned: bool, position: usize) -> bool {
+        if pinned {
             return true;
         }
-        self.0 += 1;
-        expanded || self.0 <= rows::EVM_ACTIVITY_FIRST
+        self.header.get_or_insert(position);
+        let row = self.at;
+        self.at += 1;
+        self.page == Some(row / rows::EVM_ACTIVITY_FIRST)
     }
 
-    pub(super) fn finish(self, lang: Lang, expanded: bool, items: &mut Vec<Item>) {
-        let more = self.0.saturating_sub(rows::EVM_ACTIVITY_FIRST);
-        if more > 0 {
-            let label = if expanded {
-                text::ACTIVITY_FOLD.get(lang).to_owned()
-            } else {
-                text::ACTIVITY_MORE.fill(lang, [&more.to_string()])
-            };
-            items.push(Item::Row(vec![Ctl::link(EvmPress::ActivityMore, &label)]));
+    pub(super) fn finish(self, lang: Lang, title: &str, items: &mut Vec<Item>) {
+        let pos = self.header.unwrap_or(items.len());
+        items.insert(
+            pos,
+            Item::Row(vec![Ctl::link(
+                EvmPress::ActivityMore,
+                &heading(lang, title, self.page.is_some(), self.total),
+            )]),
+        );
+        if let Some(page) = self.page
+            && self.total > 0
+        {
+            items.insert(
+                pos + 1,
+                navigation(
+                    lang,
+                    page,
+                    self.total,
+                    EvmPress::ActivityPrevious.into(),
+                    EvmPress::ActivityNext.into(),
+                ),
+            );
         }
     }
 }
@@ -1716,14 +1783,27 @@ impl History {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn second_menu_page_keeps_row_presses() {
+        use super::{CorePress, Ctl, Lang, Row};
+        let mut items: Vec<_> = (0..11)
+            .map(|i| Ctl::entry(CorePress::Network(Row(i)), "test", i == 9))
+            .collect();
+        let selected = items[9].clone();
+        super::menu_page(&mut items, 1, Lang::En);
+        assert_eq!(items.len(), 5);
+        assert_eq!(items[2], selected);
+        assert!(items[0].enabled);
+        assert!(!items[4].enabled);
+    }
+
+    #[test]
     fn pending_entries_never_cost_a_history_slot() {
-        let mut history = super::History::default();
-        for _ in 0..5 {
-            assert!(history.shows(true, false));
-            assert!(history.shows(false, false));
+        for page in [None, Some(0), Some(1)] {
+            let mut history = super::History::new(page, 15);
+            for i in 0..15 {
+                assert!(history.shows(true, 0));
+                assert_eq!(history.shows(false, 0), page == Some(i / 10));
+            }
         }
-        assert!(!history.shows(false, false));
-        assert!(history.shows(true, false));
-        assert!(history.shows(false, true));
     }
 }

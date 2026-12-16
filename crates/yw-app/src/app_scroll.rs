@@ -357,7 +357,13 @@ impl App {
         }
         self.scroll = target;
         self.placed.shift(dy);
+        self.placed.fit_menu(client.h);
+        // A programmatic reveal can also move or flip the panel. Invalidate
+        // all of it, not only the exposed band of ScrollWindowEx.
         main.scroll_content(dy);
+        if self.placed.menu_open() {
+            main.invalidate();
+        }
         self.controls.scrolled(&self.placed, client);
         main.set_vscroll_content(self.scroll, client.h, self.placed.content_height);
         main.update_now();
@@ -368,8 +374,15 @@ impl App {
         self.scroll_state = MainScroll::default();
     }
 
+    fn close_scroll_menu(&mut self) {
+        if self.placed.menu_open() {
+            self.dispatch(yw_engine::cmd::Cmd::Main(yw_engine::cmd::MainStep::Clicked));
+        }
+    }
+
     /// `WM_MOUSEWHEEL` on the main window.
     pub(crate) fn main_wheel(&mut self, window: &Window, delta: i16) {
+        self.close_scroll_menu();
         let delta = i32::from(delta);
         let notch = match wheel_scroll_lines() {
             None => page_px(window),
@@ -426,6 +439,7 @@ impl App {
             window.kill_timer(SCROLL_TIMER_ID);
             return;
         };
+        self.close_scroll_menu();
         let next = if left <= 1 {
             self.scroll_state.glide = None;
             window.kill_timer(SCROLL_TIMER_ID);
@@ -454,6 +468,22 @@ impl App {
         let Some(key) = NavKey::from_code(code) else {
             return;
         };
+        if self.placed.menu_open() {
+            let direction = match key {
+                NavKey::Tab { back } => Some(back),
+                NavKey::Arrow { up } => up,
+                _ => None,
+            };
+            if matches!(key, NavKey::Tab { .. } | NavKey::Arrow { .. }) {
+                if let Some(i) = self
+                    .placed
+                    .menu_focus(self.scroll_state.tab_from.take(), direction)
+                {
+                    self.controls.focus_at(i);
+                }
+                return;
+            }
+        }
         match key {
             NavKey::Page { up } => {
                 self.main_vscroll(window, if up { SB_PAGEUP } else { SB_PAGEDOWN });
@@ -571,6 +601,7 @@ impl App {
 
     /// `WM_VSCROLL` from the main window's bar; the thumb tracks live (`SB_THUMBTRACK`).
     pub(crate) fn main_vscroll(&mut self, window: &Window, code: u16) {
+        self.close_scroll_menu();
         let page = page_px(window);
         let line = window.px(LINE_DIP);
         let current = self.scroll;

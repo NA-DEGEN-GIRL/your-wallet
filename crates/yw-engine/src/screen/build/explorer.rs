@@ -161,7 +161,7 @@ impl Screen<'_> {
             .iter()
             .filter(|net| self.explorer_override(**net).is_some())
             .count();
-        let open = self.panels.explorers || self.explorer_ui.editing.is_some();
+        let open = self.panels.explorers && self.explorer_ui.editing.is_none();
         items.push(Item::Row(vec![
             Ctl::picker(
                 crate::cmd::CorePress::ExplorerToggle,
@@ -170,9 +170,33 @@ impl Screen<'_> {
             )
             .enabled(self.explorer_ui.editing.is_none()),
         ]));
-        if !open {
-            return;
+        // 2026-12-16: choose one network in a popup. Only editing that
+        // network inserts a form, never all the unrelated templates.
+        if open {
+            items.push(Item::Menu(
+                networks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, net)| {
+                        let label = format!("{}  ({net})", self.explorer_net_name(*net));
+                        Ctl::entry(
+                            ExplorerPress::Row(
+                                Row(u16::try_from(i).unwrap_or(0)),
+                                ExplorerRowAction::Edit,
+                            ),
+                            &label,
+                            self.explorer_override(*net).is_some(),
+                        )
+                    })
+                    .collect(),
+            ));
         }
+        let Some(net) = self.explorer_ui.editing else {
+            return;
+        };
+        let Some(row) = networks.iter().position(|n| *n == net) else {
+            return;
+        };
         items.push(Item::CardStart(Some(text::CARD_TITLE.get(lang).to_owned())));
         // 2026-12-07 (A4-11 review): where the links open in the in-app browser (Android), the
         // card says so; Windows keeps its text.
@@ -182,37 +206,24 @@ impl Screen<'_> {
             text::EXPLORER_CARD
         };
         items.push(Item::Help(help.get(lang).to_owned()));
-        let last = networks.len().saturating_sub(1);
-        for (row, net) in networks.into_iter().enumerate() {
-            items.push(Item::Text(format!(
-                "{}  ({net})",
-                self.explorer_net_name(net)
-            )));
-            items.push(Item::Help(self.explorer_line(net, LinkKind::Tx)));
-            items.push(Item::Help(self.explorer_line(net, LinkKind::Address)));
-            let row_press = Row(u16::try_from(row).unwrap_or(0));
-            let editing = self.explorer_ui.editing == Some(net);
-            items.push(Item::Row(vec![
-                Ctl::button(
-                    ExplorerPress::Row(row_press, ExplorerRowAction::Edit),
-                    text::CHANGE.get(lang),
-                )
-                .compact()
-                .enabled(!editing),
-                Ctl::button(
-                    ExplorerPress::Row(row_press, ExplorerRowAction::Reset),
-                    text::RESET.get(lang),
-                )
-                .compact()
-                .enabled(self.explorer_override(net).is_some()),
-            ]));
-            if editing {
-                self.explorer_form(items);
-            }
-            if row != last {
-                items.push(Item::Rule);
-            }
-        }
+        items.push(Item::Text(format!(
+            "{}  ({net})",
+            self.explorer_net_name(net)
+        )));
+        items.push(Item::Help(self.explorer_line(net, LinkKind::Tx)));
+        items.push(Item::Help(self.explorer_line(net, LinkKind::Address)));
+        items.push(Item::Row(vec![
+            Ctl::button(
+                ExplorerPress::Row(
+                    Row(u16::try_from(row).unwrap_or(0)),
+                    ExplorerRowAction::Reset,
+                ),
+                text::RESET.get(lang),
+            )
+            .compact()
+            .enabled(self.explorer_override(net).is_some()),
+        ]));
+        self.explorer_form(items);
         items.push(Item::CardEnd);
     }
 

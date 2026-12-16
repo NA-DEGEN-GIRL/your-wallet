@@ -741,6 +741,7 @@ impl BtcWorker {
         clock: &dyn Clock,
         target: &BtcTarget,
         work: &crate::received::btc::BtcReceivedWork,
+        cursor: &crate::received::Cursor,
     ) -> Result<crate::received::Fetched, String> {
         let log = self.log;
         let Session { chain, pace, .. } = self.session(target);
@@ -753,7 +754,7 @@ impl BtcWorker {
             },
             &target.endpoint,
         );
-        crate::received::btc::fetch(&client, chain, work)
+        crate::received::btc::fetch_page(&client, chain, work, cursor)
     }
 
     /// Runs one job and emits its events.

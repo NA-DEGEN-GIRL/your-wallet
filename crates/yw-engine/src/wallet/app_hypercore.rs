@@ -257,8 +257,8 @@ pub struct HcUi {
     pub api_text: Option<String>,
     /// Settings message.
     pub settings_message: Option<String>,
-    /// The S10 card was unfolded with `펼치기 ▸` (this run only, 2026-11-10).
-    pub unfolded: bool,
+    /// 2026-12-16: session selection in the EVM tab, formerly a separate fold.
+    pub selected: bool,
     /// The last action nonce this run issued (2026-12-13 A7-12, spec/11 §4, review F-05), with
     /// the meta's [`crate::meta::Meta::hc_last_nonce`] the floor of the next: kept by the lock,
     /// so a session without a written meta (the alternate passphrase's) never repeats one either.
@@ -272,6 +272,7 @@ impl HcUi {
         self.error = None;
         self.loading = false;
         self.loaded_ms = None;
+        self.selected = false;
         self.form = HcForm::default();
         for action in std::mem::take(&mut self.pending).into_values() {
             if let Some(row) = self
@@ -403,7 +404,8 @@ impl Wallet {
             .loaded_ms
             .is_none_or(|at| now.saturating_sub(at) >= HC_REFRESH_MS);
         if due
-            && matches!(self.screen, Screen::Main | Screen::HyperCore)
+            && (self.screen == Screen::HyperCore
+                || (self.screen == Screen::Main && self.hypercore.selected))
             && !self.hypercore.loading
             && !self.main_hidden()
         {
@@ -1164,36 +1166,6 @@ impl Wallet {
     }
 }
 
-/// The EVM chains next to which the `HyperCore` card is always unfolded: `HyperEVM` mainnet and
-/// testnet (`HyperEVM으로 이동`·`HyperEVM에서 Core로 이동`) and Arbitrum One and Sepolia (withdrawals
-/// arrive there, spec/11 §8). 2026-11-23 (S4d E0b): moved here unchanged from
-/// `ui::screens_hypercore` with `hc_foldable`.
-pub const HC_UNFOLDED_CHAINS: [u64; 4] = [999, 998, 42_161, 421_614];
-
-// 2026-11-23 (spec/15 §11.4 S4d E0b): moved here unchanged from `ui::screens_hypercore` (wallet code in a
-// render file): the panel's handlers and the folding rule.
-
-impl Wallet {
-    /// Whether the `HyperCore` card may be folded to one line (2026-11-10): the selected EVM
-    /// chain is not one the card works with ([`HC_UNFOLDED_CHAINS`]) and no `HyperCore` action of
-    /// the selected account is being signed or sent.
-    #[must_use]
-    pub(crate) fn hc_foldable(&self) -> bool {
-        let account = self.selected_account().map(|(account, ..)| account);
-        let network = self.hc_network();
-        !HC_UNFOLDED_CHAINS.contains(&self.settings.evm_chain_id)
-            && !self.hypercore.activity.iter().any(|row| {
-                row.network == network
-                    && Some(row.account) == account
-                    && matches!(
-                        row.status,
-                        crate::wallet::app_hypercore::HcStatus::Signing
-                            | crate::wallet::app_hypercore::HcStatus::Submitting
-                    )
-            })
-    }
-}
-
 impl Wallet {
     /// `HyperCore` presses (2026-11-18, S3 C7: an `HcPress`; before, the control id, and
     /// `false` for an id that was not one of them).
@@ -1230,8 +1202,12 @@ impl Wallet {
             HcPress::Ack => self.hc_toggle_ack(),
             HcPress::Review => self.hc_review(),
             HcPress::Cancel => self.return_to(crate::wallet::Screen::Main),
-            HcPress::Expand | HcPress::Collapse => {
-                self.hypercore.unfolded = press == HcPress::Expand;
+            HcPress::Select => {
+                self.evm.network_picker = false;
+                if self.hc_visible() {
+                    self.hypercore.selected = true;
+                    self.hc_refresh();
+                }
                 self.refresh();
             }
             HcPress::DirToPerp | HcPress::DirToSpot => {

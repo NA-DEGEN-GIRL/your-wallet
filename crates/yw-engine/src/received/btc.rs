@@ -49,7 +49,7 @@ pub const MAX_READ_ADDRESSES: usize = 12;
 pub const MAX_TXS: usize = 200;
 /// Esplora's mempool page: an answer with this many unconfirmed entries may hide more.
 pub const ESPLORA_MEMPOOL_PAGE: usize = 50;
-/// Blockbook confirmed transactions per page (mempool ones come on top, all on page 1).
+/// Requested page size. Some Blockbook providers count the mempool in this limit.
 pub const BB_PAGE_SIZE: u32 = 25;
 /// Most status requests (`TxStatus`, and Esplora's `TxRaw` probe) for vanished pending rows
 /// per read.
@@ -354,6 +354,7 @@ pub fn derive<S: BuildHasher>(txs: &[AddrTx], own: &HashSet<String, S>) -> Found
             pending: tx.confirmed.is_none(),
             amount_units: paid,
             via: Vec::new(),
+            ..Incoming::default()
         });
     }
     found
@@ -500,6 +501,57 @@ fn resolve_vanished(
     out
 }
 
+/// Session-only continuation. Keep even non-deposits for detecting a
+/// repeated last page, independent of the visible transaction filter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    /// Receive address index.
+    pub index: u32,
+    after: Txid,
+    number: u32,
+    previous: Vec<String>,
+}
+
+pub(crate) fn bb_more(value: &Value, requested: u64) -> Option<bool> {
+    let obj = value.as_object()?;
+    let num = |key| obj.get(key)?.as_number()?.as_u64();
+    let page = num("page")?;
+    Some(page == requested && page < num("totalPages")?)
+}
+
+fn next_page(
+    index: u32,
+    prev: Option<&Page>,
+    list: &[AddrTx],
+    more: Option<bool>,
+    esplora: bool,
+) -> Option<Page> {
+    let mut rows = list.iter().filter(|tx| !esplora || tx.confirmed.is_some());
+    let tail = rows.next_back()?;
+    if !more.unwrap_or_else(|| rows.count() + 1 >= BB_PAGE_SIZE as usize)
+        || prev.is_some_and(|p| list.iter().all(|tx| p.previous.contains(&tx.txid)))
+    {
+        return None;
+    }
+    Some(Page {
+        index,
+        after: Txid::from_display_hex(&tail.txid).ok()?,
+        number: prev.map_or(1, |p| p.number).checked_add(1)?,
+        previous: list.iter().map(|tx| tx.txid.clone()).collect(),
+    })
+}
+
+fn indices(current: &[u32], cursor: &Cursor) -> Vec<u32> {
+    match cursor {
+        Cursor::Older(super::Back::Addresses(pages)) => pages
+            .iter()
+            .take(MAX_READ_ADDRESSES)
+            .map(|p| p.index)
+            .collect(),
+        _ => current.iter().copied().take(MAX_READ_ADDRESSES).collect(),
+    }
+}
+
 /// One read on the session's request line.
 ///
 /// # Errors
@@ -510,9 +562,23 @@ pub fn fetch(
     session: &mut ChainSession,
     work: &BtcReceivedWork,
 ) -> Result<Fetched, String> {
+    fetch_page(client, session, work, &Cursor::Start)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one bounded address read, including per-index coverage and pending checks"
+)]
+pub(crate) fn fetch_page(
+    client: &BtcClient<'_>,
+    session: &mut ChainSession,
+    work: &BtcReceivedWork,
+    cursor: &Cursor,
+) -> Result<Fetched, String> {
     let indexer = client.endpoint().indexer;
     let lang = work.lang;
-    if work.fetch.is_empty() {
+    let asked = indices(&work.fetch, cursor);
+    if asked.is_empty() {
         return Ok(Fetched::default());
     }
     match cooldown_gate(client, work.trigger) {
@@ -542,21 +608,49 @@ pub fn fetch(
     let mut answered = 0_usize;
     let mut rejected = 0_usize;
     let mut skipped = None;
-    // The UI bounds and orders the list ([`read_indices`]); before 2026-11-13 this loop cut it
-    // to the first `MAX_ADDRESSES`.
-    let asked: Vec<u32> = work
-        .fetch
-        .iter()
-        .copied()
-        .take(MAX_READ_ADDRESSES)
-        .collect();
+    let mut heads = Vec::new();
+    let mut pages = Vec::new();
+    let historical = matches!(cursor, Cursor::Older(_));
     for index in &asked {
         let address = work
             .account
             .address(net, BtcChain::Receive, *index)
             .map_err(|_| error_text(lang, BtcError::Derivation, indexer))?;
-        match address_request(client, session, &BtcIndexerReq::AddressTxs(address)) {
-            Ok(BtcIndexerResp::AddressTxs(list)) => {
+        let previous = match cursor {
+            Cursor::Older(super::Back::Addresses(pages)) => {
+                pages.iter().find(|p| p.index == *index)
+            }
+            _ => None,
+        };
+        let req = if let Some(p) = previous {
+            BtcIndexerReq::OlderTxs(address, p.after, p.number)
+        } else {
+            BtcIndexerReq::AddressTxs(address)
+        };
+        match address_request(client, session, &req) {
+            Ok(BtcIndexerResp::AddressTxs(mut list, more)) => {
+                let overlap = matches!(cursor,Cursor::BtcHeads(old) if old.iter().any(|(i,id)| i==index && list.iter().any(|tx|tx.txid==*id)));
+                if let Some(tx) = list
+                    .iter()
+                    .find(|tx| tx.confirmed.is_some())
+                    .or_else(|| list.first())
+                {
+                    heads.push((*index, tx.txid.clone()));
+                }
+                if !overlap
+                    && let Some(page) = next_page(
+                        *index,
+                        previous,
+                        &list,
+                        more,
+                        indexer == BtcIndexer::Esplora,
+                    )
+                {
+                    pages.push(page);
+                }
+                if historical {
+                    list.retain(|tx| tx.confirmed.is_some());
+                }
                 answered = answered.saturating_add(1);
                 if answer_complete(indexer, &list) {
                     covered.push(*index);
@@ -580,6 +674,9 @@ pub fn fetch(
             Err(error) => return Err(error_text(lang, error, indexer)),
         }
     }
+    if historical && let Some(error) = skipped {
+        return Err(error_text(lang, error, indexer));
+    }
     if answered == 0 {
         if indexer != BtcIndexer::Esplora && rejected == asked.len() {
             // A Blockbook without `details=txs`, on two reads in a row: no more automatic reads
@@ -602,7 +699,21 @@ pub fn fetch(
             return Err(error_text(lang, error, indexer));
         }
     }
+    // Carry queued indices beyond this read's request budget.
+    if let Cursor::Older(super::Back::Addresses(before)) = cursor {
+        let mut queued: Vec<_> = before.iter().skip(MAX_READ_ADDRESSES).cloned().collect();
+        queued.append(&mut pages);
+        pages = queued;
+    }
+    let older = (!pages.is_empty()).then_some(super::Back::Addresses(pages));
     let mut found = derive(&txs, &own);
+    if historical {
+        return Ok(Fetched {
+            older,
+            found,
+            ..Fetched::default()
+        });
+    }
     for entry in &mut found.entries {
         entry.via = paid_at.get(&entry.key).cloned().unwrap_or_default();
     }
@@ -611,7 +722,8 @@ pub fn fetch(
     found.entries.extend(resolved.confirmed);
     Ok(Fetched {
         found,
-        cursor: Cursor::Start,
+        older,
+        cursor: Cursor::BtcHeads(heads),
         gone: resolved.gone,
         missed: resolved.missed,
         covered,
@@ -860,6 +972,32 @@ mod tests {
         )
         .unwrap();
         assert!(parse_bb_txs(&empty, OURS).unwrap().is_empty());
+    }
+
+    #[test]
+    fn blockbook_mixed_pages_stop_on_repeats_and_keep_their_indices() {
+        use super::{Cursor, bb_more, indices, next_page};
+        let answer = yw_json::parse(br#"{"page":1,"totalPages":2}"#, &Limits::RESPONSE).unwrap();
+        assert_eq!(bb_more(&answer, 2), Some(false));
+        let list = parse_txs(
+            &yw_json::parse(
+                format!(
+                    "[{},{}]",
+                    tx('a', "", "", MEMPOOL),
+                    tx('b', "", "", CONFIRMED)
+                )
+                .as_bytes(),
+                &Limits::RESPONSE,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let page = next_page(7, None, &list, bb_more(&answer, 1), false).unwrap();
+        assert_eq!(page.number, 2);
+        assert!(next_page(7, Some(&page), &list, Some(true), false).is_none());
+        let cursor = Cursor::Older(crate::received::Back::Addresses(vec![page]));
+        assert_eq!(indices(&[2, 3], &cursor), [7]);
+        assert_eq!(indices(&[], &cursor), [7]);
     }
 
     /// Tampered Blockbook answers are refused as a whole (spec/09 BTC-N9).

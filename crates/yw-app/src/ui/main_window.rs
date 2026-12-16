@@ -528,6 +528,8 @@ pub mod theme_color {
 /// Layout result.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Placed {
+    // 2026-12-16: a floating layer, not part of the card's measured height.
+    menu: Option<MenuLayer>,
     /// Texts and banners.
     pub texts: Vec<PaintText>,
     /// Rounded shapes, painted before the texts in order.
@@ -546,11 +548,109 @@ pub struct Placed {
     pub content_height: i32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MenuLayer {
+    anchor: Rect,
+    panel: Rect,
+    rows: std::ops::Range<usize>,
+}
+
 impl Placed {
+    pub(crate) const fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    pub(crate) fn menu_picker(&self) -> Option<u16> {
+        let first = self.menu.as_ref()?.rows.start;
+        self.controls
+            .get(..first)?
+            .iter()
+            .rev()
+            .find(|(c, _)| c.face == Some(Face::Entry(Some(GLYPH_UP))))
+            .map(|(c, _)| c.id)
+    }
+
+    /// 2026-12-16: opening a menu takes focus away from covered edits.
+    /// Preserve a focused choice on redraw and wrap navigation in the live list.
+    pub(crate) fn menu_focus(&self, from: Option<u16>, back: Option<bool>) -> Option<usize> {
+        let choices: Vec<_> = self
+            .menu
+            .as_ref()?
+            .rows
+            .clone()
+            .filter(|i| self.controls.get(*i).is_some_and(|(c, _)| c.enabled))
+            .collect();
+        let pos = choices.iter().position(|i| {
+            self.controls
+                .get(*i)
+                .is_some_and(|(c, _)| Some(c.id) == from)
+        });
+        let Some(at) = pos else {
+            return choices
+                .iter()
+                .copied()
+                .find(|i| {
+                    self.controls
+                        .get(*i)
+                        .is_some_and(|(c, _)| c.checked == Some(true))
+                })
+                .or_else(|| choices.first().copied());
+        };
+        let index = match back {
+            None => at,
+            Some(true) => at
+                .checked_sub(1)
+                .unwrap_or_else(|| choices.len().saturating_sub(1)),
+            Some(false) => {
+                if at + 1 == choices.len() {
+                    0
+                } else {
+                    at + 1
+                }
+            }
+        };
+        choices.get(index).copied()
+    }
+
+    /// Hang below the selector, or above near the bottom edge. The engine
+    /// bounds each menu to eight choices and two navigation buttons.
+    pub(crate) fn fit_menu(&mut self, height: i32) {
+        let Some(menu) = &mut self.menu else { return };
+        let below = menu.anchor.bottom();
+        let above = menu.anchor.y.saturating_sub(menu.panel.h);
+        let last = height.saturating_sub(menu.panel.h).max(0);
+        let y = if below <= last { below } else { above }.clamp(0, last);
+        let dy = y.saturating_sub(menu.panel.y);
+        menu.panel.y = y;
+        if let Some(rows) = self.controls.get_mut(menu.rows.clone()) {
+            for (_, r) in rows {
+                r.y = r.y.saturating_add(dy);
+            }
+        }
+    }
+
+    // Native child windows paint over the parent. Hide covered children
+    // during the popup instead of moving or rebuilding the underlying form.
+    fn visible(&self, index: usize, rect: Rect, client: Rect) -> bool {
+        rect.bottom() > 0
+            && rect.y < client.h
+            && self.menu.as_ref().is_none_or(|menu| {
+                menu.rows.contains(&index)
+                    || rect.bottom() <= menu.panel.y
+                    || rect.y >= menu.panel.bottom()
+                    || rect.right() <= menu.panel.x
+                    || rect.x >= menu.panel.right()
+            })
+    }
+
     /// Moves everything by `dy` pixels: `layout(.., scroll - dy, ..)` without laying out again
     /// (every placed `y` is `content_y - scroll`).
     pub fn shift(&mut self, dy: i32) {
         let move_rect = |rect: &mut Rect| rect.y = rect.y.saturating_add(dy);
+        if let Some(menu) = &mut self.menu {
+            move_rect(&mut menu.panel);
+            move_rect(&mut menu.anchor);
+        }
         self.texts
             .iter_mut()
             .for_each(|text| move_rect(&mut text.rect));
@@ -999,7 +1099,7 @@ impl Layouter<'_> {
                 .copied()
                 .unwrap_or_else(|| self.ctl_width(ctl))
                 .min(right.saturating_sub(line_start).max(self.px(40)));
-            if index == 0 && label.is_some() {
+            if index == 0 {
                 self.anchor = Some((line_start, w));
             }
             if x.saturating_add(w) > right && x > line_start {
@@ -1327,23 +1427,18 @@ impl Layouter<'_> {
             .max(selector_w)
             .max(self.px(160))
             .min(available);
-        // The list hangs under the row above (its 10 DIP gap shrinks to 2).
-        self.y = self
-            .y
-            .saturating_sub(self.last_gap)
-            .saturating_add(self.px(2));
+        let first = self.placed.controls.len();
+        let anchor = self.placed.controls.last().map_or_else(
+            || Rect::new(x, self.y.saturating_sub(self.scroll), width, 0),
+            |(_, r)| *r,
+        );
         let entry_h = self.px(ENTRY_DIP);
         let count = i32::try_from(ctls.len()).unwrap_or(0);
         let height = entry_h
             .saturating_mul(count)
             .saturating_add(pad.saturating_mul(2));
-        self.shape(
-            Rect::new(x, self.y.saturating_sub(self.scroll), width, height),
-            self.px(theme::RADIUS_CONTROL),
-            theme::CARD,
-            theme::BUTTON_SECONDARY.border,
-        );
-        let mut y = self.y.saturating_add(pad);
+        let panel = Rect::new(x, anchor.bottom(), width, height);
+        let mut y = panel.y.saturating_add(pad);
         for ctl in ctls {
             // On the panel, whatever is under it.
             let mut placed = ctl.clone();
@@ -1352,14 +1447,18 @@ impl Layouter<'_> {
                 placed,
                 Rect::new(
                     x.saturating_add(pad),
-                    y.saturating_sub(self.scroll),
+                    y,
                     width.saturating_sub(pad.saturating_mul(2)),
                     entry_h,
                 ),
             ));
             y = y.saturating_add(entry_h);
         }
-        self.advance(height, self.px(10));
+        self.placed.menu = Some(MenuLayer {
+            anchor,
+            panel,
+            rows: first..self.placed.controls.len(),
+        });
     }
 
     fn hold(&mut self, id: u16, label: &str, progress: u16, enabled: bool) {
@@ -1862,6 +1961,9 @@ pub fn paint(dc: &mut PaintDc<'_>, client: Rect, placed: &Placed, fonts: &Fonts)
         };
         dc.draw_text(&wide(&text.text), text.rect, flags);
     }
+    if let Some(menu) = &placed.menu {
+        dc.round_rect(menu.panel, 0, theme::CARD, theme::BUTTON_SECONDARY.border);
+    }
 }
 
 /// Whether Tab stops at this control (`WS_TABSTOP` of yw-win's controls: buttons, check boxes,
@@ -2232,9 +2334,11 @@ impl ControlSet {
     /// A control is placed at its rectangle before it is shown (whether or not the system moved
     /// it while hidden).
     pub fn scrolled(&self, placed: &Placed, client: Rect) {
-        for ((_, control), (_, rect)) in self.controls.iter().zip(&placed.controls) {
-            let visible = rect.bottom() > 0 && rect.y < client.h;
-            if visible == control.is_shown() {
+        for (index, ((_, control), (_, rect))) in
+            self.controls.iter().zip(&placed.controls).enumerate()
+        {
+            let visible = placed.visible(index, *rect, client);
+            if placed.menu.is_none() && visible == control.is_shown() {
                 continue;
             }
             if visible {
@@ -2387,7 +2491,7 @@ impl ControlSet {
             if fresh || ctl.tip != wanted_ctl.tip {
                 control.set_tooltip(wanted_ctl.tip.as_deref());
             }
-            let visible = rect.bottom() > 0 && rect.y < client.h;
+            let visible = placed.visible(index, *rect, client);
             control.show(visible);
             if control.is_enabled() != wanted_ctl.enabled {
                 control.enable(wanted_ctl.enabled);
@@ -2601,6 +2705,38 @@ mod tests {
         assert!(rect(4).y > rect(3).y);
         assert_eq!(rect(3).x, rect(5).x);
         assert_eq!(wide.controls[2].1.y, wide.controls[5].1.y);
+    }
+
+    #[test]
+    fn floating_menu_leaves_the_following_control_and_scroll_extent_in_place() {
+        let mut items = vec![
+            Item::Row(vec![Ctl::picker(1, "one", true)]),
+            Item::Row(vec![Ctl::button(2, "below")]),
+        ];
+        let draw = |items: &[Item]| layout(items, Lang::En, 720, 96, 0, &|_, _, _| 20, &|_| 80);
+        let before = draw(&items);
+        items.insert(
+            1,
+            Item::Menu(vec![
+                Ctl::entry(3, "one", true),
+                Ctl::entry(4, "two", false),
+            ]),
+        );
+        let mut after = draw(&items);
+        after.fit_menu(520);
+        assert_eq!(after.menu_picker(), Some(1));
+        assert_eq!(after.menu_focus(Some(2), None), Some(1));
+        assert_eq!(after.menu_focus(Some(3), Some(true)), Some(2));
+        assert_eq!(after.menu_focus(Some(4), Some(false)), Some(1));
+        assert_eq!(before.menu_focus(Some(3), None), None);
+        assert_eq!(before.content_height, after.content_height);
+        assert_eq!(before.controls[1], after.controls[3]);
+        let client = Rect::new(0, 0, 720, 520);
+        assert!(!after.visible(3, after.controls[3].1, client));
+        assert!(after.visible(1, after.controls[1].1, client));
+        after.shift(400);
+        after.fit_menu(520);
+        assert!(after.controls[2].1.bottom() <= after.controls[0].1.y);
     }
 
     #[test]

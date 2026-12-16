@@ -44,10 +44,8 @@ pub enum HcPress {
     ApiSave,
     /// Settings: the official testnet API.
     ApiDefault,
-    /// The folded card's `펼치기 ▸`.
-    Expand,
-    /// The unfolded card's `접기 ▴`.
-    Collapse,
+    /// S10 network choice (2026-12-16).
+    Select,
     /// An asset radio of a spot token (position in the list as drawn; past the list it does
     /// nothing).
     Asset(Row),

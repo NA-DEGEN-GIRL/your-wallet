@@ -1763,8 +1763,6 @@
 | SEARCH | 이름 또는 주소로 찾기 | Find by name or address |
 | FILTER_ALL | 전체 | All |
 | FAVORITES | 즐겨찾기 ★ | Favorites ★ |
-| MORE | 더 보기 ({0}개) ▸ | Show {0} more ▸ |
-| LESS | 접기 ▾ | Show less ▾ |
 | NO_MATCH | 조건에 맞는 주소가 없습니다. | No matching addresses. |
 | BOOK_SHARED | EVM 주소 하나는 모든 EVM 체인(Ethereum·Arbitrum·Base·BNB·Robinhood·HyperEVM·직접 추가한 체인)에서 함께 씁니다. Solana 주소는 mainnet·devnet에서 같습니다. Bitcoin 주소는 mainnet(bc1…)과 testnet4(tb1…)가 달라 그 주소의 네트워크 보내기 화면에만 나옵니다. | One EVM address is shared by every EVM chain (Ethereum·Arbitrum·Base·BNB·Robinhood·HyperEVM·chains you added). A Solana address is the same on mainnet·devnet. Bitcoin addresses differ between mainnet (bc1…) and testnet4 (tb1…) and appear only on the send screen of their network. |
 | DELETE_SELECTED | 선택한 주소록 항목을 지웁니다. | Deletes the selected address-book entry. |
@@ -2457,8 +2455,9 @@
 | CANCEL_TX | 취소 | Cancel |
 | RESEND | 재전송 | Rebroadcast |
 | DISCARD | 폐기 | Discard |
-| ACTIVITY_FOLD | 이전 활동 접기 ▾ | Hide earlier activity ▾ |
-| ACTIVITY_MORE | 이전 활동 {0}건 더 보기 ▸ | Show {0} earlier ▸ |
+| PREVIOUS | ‹ 이전 | ‹ Previous |
+| NEXT | 다음 › | Next › |
+| HISTORY | {0} {1} · {2}건 | {0} {1} · {2} |
 | RPC_NO_ADDRESS | RPC 주소 없음 (E-KEY-005) | No RPC address (E-KEY-005) |
 | RPC_BLOCKED | RPC: 차단 {0}   ·   {1} | RPC: blocked {0}   ·   {1} |
 | RPC_BLOCKED_ALONE | RPC: 차단 {0} | RPC: blocked {0} |
@@ -2615,13 +2614,8 @@
 | TESTNET | 테스트넷 | Testnet |
 | HC_MAINNET | HyperCore 메인넷: 실제 자산 | HyperCore mainnet: real assets |
 | TESTNET_BAND | 테스트넷 — 실제 자산이 아닙니다 | Testnet — not real assets |
-| FOLDED_STATE | 계정 가치 {0} USDC · 현물 {1}종 | Account value {0} USDC · {1} spot tokens |
 | LOADING | 불러오는 중… | Loading… |
-| LOAD_FAILED | 잔액을 불러오지 못했습니다 | Could not load the balances |
-| NOT_LOADED | 잔액을 아직 불러오지 않았습니다 | The balances are not loaded yet |
 | NOT_LOADED_DOT | 잔액을 아직 불러오지 않았습니다. | The balances are not loaded yet. |
-| EXPAND | 펼치기 ▸ | Expand ▸ |
-| COLLAPSE | 접기 ▴ | Collapse ▴ |
 | CARD_HELP | 같은 EVM 주소의 HyperCore(Hyperliquid L1) 잔액입니다. 이 지갑은 전송만 하고 거래(주문)는 하지 않습니다. | HyperCore (Hyperliquid L1) balances of the same EVM address. This wallet only transfers; it does not trade (place orders). |
 | PERP_USDC | 선물(perp) USDC | Perp USDC |
 | PERP_STATE | 계정 가치 {0} · 출금 가능 {1} | Account value {0} · withdrawable {1} |
@@ -2665,7 +2659,7 @@
 | REVIEW | 검토 | Review |
 | CANCEL | 취소 | Cancel |
 | ACK | 주소 전체를 직접 확인했습니다 | I checked the whole address myself |
-| SETTINGS_SHOW | EVM 탭에 HyperCore 카드 보이기 (잔액·전송, 거래 없음) | Show the HyperCore card on the EVM tab (balances and transfers, no trading) |
+| SETTINGS_SHOW | EVM 네트워크 목록에 HyperCore 보이기 (잔액·전송, 거래 없음) | Show HyperCore in the EVM network list (balances and transfers, no trading) |
 | MAINNET_API | 메인넷 API | Mainnet API |
 | FIXED | {0} (고정) | {0} (fixed) |
 | TESTNET_API | 테스트넷 API | Testnet API |
@@ -2846,8 +2840,11 @@
 | LOAD_FAILED | 받은 내역을 불러오지 못했습니다: {0} | Could not load the received history: {0} |
 | LOADING | 받은 내역을 불러오는 중… | Loading the received history… |
 | EMPTY | 최근 받은 입금이 없습니다. | No recent deposits. |
-| FOLD | 받은 내역 접기 ▾ | Hide received ▾ |
-| MORE | 받은 내역 {0}건 더 보기 ▸ | Show {0} more received ▸ |
+| OLDER | 이전 내역 더 불러오기 | Load older history |
+| BLOCK_RANGE | 블록 {0}–{1}에서 입금 {2}건을 찾았습니다. | Found {2} deposits in blocks {0}–{1}. |
+| TIME_RANGE | {0}부터 {1}까지 입금 {2}건을 찾았습니다. | Found {2} deposits from {0} to {1}. |
+| SKIPPED | 거래 정보를 가져오지 못해 서명 {0}건을 건너뛰었습니다. | Skipped {0} signatures because transaction details were unavailable. |
+| CACHED | 이전에 본 입금도 표시합니다. 최신 상태는 탐색기에서 확인하세요. | Includes previously seen deposits. Check the explorer for their current status. |
 
 <!-- catalogue: yw_engine::screen::build::removed::text -->
 

@@ -1,6 +1,6 @@
 //! The opt-in received history on the UI thread (spec/04 §2.6, 2026-11-11): the switch
 //! (`settings.json` `receivedHistory`, off by default), when each shown list is read, and what
-//! the answers leave in memory (this run only; a lock forgets them).
+//! the answers leave in memory (2026-12-16: confirmed rows also survive in sealed meta).
 //!
 //! A list is read only while the switch is on, the wallet is unlocked, the main screen shows
 //! that chain's card (its tab; `HyperCore` only while its card is open) and the main window is
@@ -21,9 +21,29 @@ use crate::received::{
 use crate::wallet::{AppMode, Screen, Wallet};
 use crate::workers::rpc::RpcJob;
 
+pub(crate) const PAGE: usize = crate::screen::rows::EVM_ACTIVITY_FIRST;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Backfill {
+    #[default]
+    Ready,
+    Reading,
+    End,
+}
+
 /// One list (chain, network and account) in memory.
 #[derive(Debug, Default)]
 pub struct RecvList {
+    /// Backward continuation independent of the refresh cursor.
+    pub older: Option<crate::received::Back>,
+    backfill: Backfill,
+    /// Last completed older query, independent of head polls.
+    pub progress: Option<(u64, u64, usize)>,
+    pub skipped: usize,
+    empty_windows: u8,
+    /// Session-only fold and page of this account and network.
+    pub collapsed: bool,
+    pub page: usize,
     /// Listed transfers, newest first (at most [`MAX_ENTRIES`]).
     pub entries: Vec<Incoming>,
     /// Zero and dust transfers hidden so far (each counted once).
@@ -71,25 +91,68 @@ impl RecvList {
     /// takes the pending rows and the coverage away with the section (they fed the balance
     /// card's "미확정 입금" line and hid the refresh banner before).
     pub fn apply(&mut self, fetched: Fetched) {
+        // Backfill cannot change head coverage, pending checks or the automatic cursor.
+        let historical = self.backfill == Backfill::Reading;
+        // 2026-12-16: discard vanished shallow logs only inside a successful
+        // re-read. A failed or partial scan says nothing about other blocks.
+        if matches!(fetched.cursor, Cursor::Block { .. })
+            && let Some((low, high)) = fetched.range
+        {
+            self.entries.retain(|r| {
+                r.cached
+                    || r.verified
+                    || r.pending
+                    || !r.block.is_some_and(|b| (low..=high).contains(&b))
+                    || fetched.found.entries.iter().any(|new| new.key == r.key)
+            });
+        }
+        // 2026-12-16: preserve backward progress unless a poll skipped
+        // a range. Reopen even an exhausted cursor at that gap.
+        if historical {
+            self.progress = fetched
+                .range
+                .map(|(lo, hi)| (lo, hi, fetched.found.entries.len()));
+            self.skipped = fetched.skipped;
+            self.older = fetched.older;
+            if matches!(self.older, Some(crate::received::Back::Time(_))) {
+                self.empty_windows = if fetched.found.entries.is_empty() {
+                    self.empty_windows.saturating_add(1)
+                } else {
+                    0
+                };
+                if self.empty_windows >= 3 {
+                    self.older = None;
+                }
+            }
+            self.backfill = if self.older.is_some() {
+                Backfill::Ready
+            } else {
+                Backfill::End
+            };
+        } else {
+            self.forward_boundary(fetched.older, fetched.gap);
+        }
         self.loaded = true;
         self.error = None;
-        self.note = fetched.note;
+        self.note = fetched.note.or(fetched.unsupported.filter(|_| historical));
+        if historical {
+            self.merge(fetched.found);
+            return;
+        }
         if let Some(text) = fetched.unsupported {
             self.unsupported = Some(text);
             self.entries.retain(|entry| !entry.pending);
             self.covered.clear();
             self.misses.clear();
+            self.page = self
+                .page
+                .min(self.confirmed_count().saturating_sub(1) / PAGE);
             return;
         }
         self.unsupported = None;
         self.limited = fetched.limited;
         self.cursor = fetched.cursor;
         self.covered = fetched.covered;
-        for key in fetched.found.dust {
-            if self.dust_keys.len() < MAX_DUST_KEYS && self.dust_keys.insert(key) {
-                self.dust = self.dust.saturating_add(1);
-            }
-        }
         let mut dropped = fetched.dropped;
         for key in fetched.missed {
             if !self
@@ -127,7 +190,50 @@ impl RecvList {
                 }
             }
         }
-        for mut entry in fetched.found.entries {
+        self.merge(fetched.found);
+    }
+
+    fn forward_boundary(&mut self, older: Option<crate::received::Back>, gap: bool) {
+        use crate::received::Back;
+        let Some(mut boundary) = older else {
+            return;
+        };
+        let skipped = match (&self.cursor, &mut boundary) {
+            (Cursor::Block { next, .. }, Back::Block(first)) => *next < *first,
+            (
+                Cursor::Zec {
+                    next: Some(next), ..
+                },
+                Back::Height(first),
+            ) => *next < *first,
+            (_, Back::Addresses(pages)) => {
+                // Only new or disjoint heads supplied a continuation. Preserve
+                // the other indices even when no longer in the current poll.
+                if let Some(Back::Addresses(old)) = self.older.take() {
+                    for page in old {
+                        if !pages.iter().any(|p| p.index == page.index) {
+                            pages.push(page);
+                        }
+                    }
+                }
+                pages.truncate(crate::received::btc::MAX_READ_ADDRESSES * 2);
+                true
+            }
+            _ => gap,
+        };
+        if skipped || (self.backfill == Backfill::Ready && self.older.is_none()) {
+            self.older = Some(boundary);
+            self.backfill = Backfill::Ready;
+        }
+    }
+
+    fn merge(&mut self, found: crate::received::Found) {
+        for key in found.dust {
+            if self.dust_keys.len() < MAX_DUST_KEYS && self.dust_keys.insert(key) {
+                self.dust = self.dust.saturating_add(1);
+            }
+        }
+        for mut entry in found.entries {
             // Listed again: its misses start over.
             self.misses.remove(&entry.key);
             // Back after all (another backend's mempool, or confirmed): off the count.
@@ -147,6 +253,9 @@ impl RecvList {
                             }
                         }
                     }
+                    if entry.block == known.block && entry.time_ms.is_none() {
+                        entry.time_ms = known.time_ms;
+                    }
                     *known = entry;
                 }
                 None => self.entries.push(entry),
@@ -155,6 +264,37 @@ impl RecvList {
         self.entries
             .sort_by_key(|entry| core::cmp::Reverse(entry.order()));
         self.entries.truncate(MAX_ENTRIES);
+        self.page = self
+            .page
+            .min(self.confirmed_count().saturating_sub(1) / PAGE);
+    }
+
+    pub(crate) fn pending_count(&self) -> usize {
+        self.entries.partition_point(|r| r.pending)
+    }
+
+    pub(crate) fn confirmed_count(&self) -> usize {
+        self.entries.len().saturating_sub(self.pending_count())
+    }
+
+    fn shown_row(&self, row: usize) -> Option<&Incoming> {
+        let pending = self.pending_count();
+        if row < pending {
+            self.entries.get(row)
+        } else if self.collapsed {
+            None
+        } else {
+            self.page_rows().get(row - pending)
+        }
+    }
+
+    pub(crate) fn page_rows(&self) -> &[Incoming] {
+        let start = self
+            .pending_count()
+            .saturating_add(self.page.saturating_mul(PAGE));
+        self.entries
+            .get(start..self.entries.len().min(start.saturating_add(PAGE)))
+            .unwrap_or_default()
     }
 
     /// The sum of the pending rows' amounts (sats, zats) for the "미확정 입금" line next to the
@@ -196,8 +336,9 @@ pub struct ReceivedUi {
     pub(crate) job: u64,
     /// The tab of the last tick (a change reads the new tab's lists at once).
     pub(crate) last_tab: Option<Tab>,
-    /// `받은 내역 n건 더 보기` per chain slot (this run).
-    pub expanded: [bool; 5],
+    pub(super) dirty: bool,
+    pub(super) save_after: u64,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A Zcash snapshot's unconfirmed outputs (`height: None`) summed per txid: those of others
@@ -231,13 +372,8 @@ impl Wallet {
     #[must_use]
     pub fn received_shown(&self) -> Vec<RecvChain> {
         match self.meta.as_ref().map(|meta| meta.prefs.tab) {
-            Some(Tab::Evm) => {
-                let mut shown = vec![RecvChain::Evm];
-                if self.hc_visible() && (!self.hc_foldable() || self.hypercore.unfolded) {
-                    shown.push(RecvChain::Hc);
-                }
-                shown
-            }
+            Some(Tab::Evm) if self.hc_visible() && self.hypercore.selected => vec![RecvChain::Hc],
+            Some(Tab::Evm) => vec![RecvChain::Evm],
             Some(Tab::Sol) => vec![RecvChain::Sol],
             Some(Tab::Btc) => vec![RecvChain::Btc],
             Some(Tab::Zec) => vec![RecvChain::Zec],
@@ -502,12 +638,73 @@ impl Wallet {
         self.received_list(chain).and_then(RecvList::pending_sum)
     }
 
+    fn received_assets(&self, key: &ListKey) -> Vec<String> {
+        match NetworkId::parse(&key.network) {
+            Some(NetworkId::Eip155(id)) => self
+                .received_tokens(id)
+                .iter()
+                .map(|t| t.address.to_lower_hex())
+                .collect(),
+            Some(NetworkId::Solana(cluster)) => yw_core::sol::template::spl_entries(cluster.core())
+                .map(|t| t.mint.to_base58())
+                .filter(|mint| {
+                    !self
+                        .meta
+                        .as_ref()
+                        .is_some_and(|m| m.token_view.is_hidden(&key.network, mint))
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn received_prepare(&mut self, key: &ListKey) -> &mut RecvList {
+        let tokens = if self.received.lists.contains_key(key) {
+            Vec::new()
+        } else {
+            self.received_assets(key)
+        };
+        self.received
+            .lists
+            .entry(key.clone())
+            .or_insert_with(|| RecvList {
+                entries: self
+                    .meta
+                    .as_ref()
+                    .map(|meta| {
+                        meta.received_history
+                            .rows(key, self.settings.language, &tokens)
+                    })
+                    .unwrap_or_default(),
+                ..RecvList::default()
+            })
+    }
+
     /// Queues a read of `key` (its next automatic read is [`REFRESH_MS`] later either way).
-    fn received_start(&mut self, chain: RecvChain, key: &ListKey, user: bool, now: u64) {
+    fn received_start(
+        &mut self,
+        chain: RecvChain,
+        key: &ListKey,
+        user: bool,
+        now: u64,
+        older: bool,
+    ) {
+        if !self.received.lists.contains_key(key) && !self.received_prepare(key).entries.is_empty()
+        {
+            // Show the sealed list even when offline or before the RPC answers.
+            self.refresh();
+        }
         let kind = self.received_kind(chain, user);
-        let list = self.received.lists.entry(key.clone()).or_default();
-        list.next_ms = now.saturating_add(REFRESH_MS);
-        let cursor = list.cursor.clone();
+        let list = self.received_prepare(key);
+        let cursor = if older {
+            let Some(back) = list.older.clone() else {
+                return;
+            };
+            Cursor::Older(back)
+        } else {
+            list.next_ms = now.saturating_add(REFRESH_MS);
+            list.cursor.clone()
+        };
         let Some(kind) = kind else {
             // Nothing to ask yet (no endpoint, Zcash before its first refresh): look again soon;
             // no request is made meanwhile.
@@ -518,17 +715,38 @@ impl Wallet {
         let job = self.received.job;
         let sent = self.rpc(RpcJob::Received(Box::new(ReceivedJob {
             job,
+            cancelled: self.received.cancelled.clone(),
             key: key.clone(),
             cursor,
             kind,
         })));
         if sent && let Some(list) = self.received.lists.get_mut(key) {
             list.busy = Some(job);
+            if older {
+                list.backfill = Backfill::Reading;
+            }
+        }
+    }
+
+    // 2026-12-16: coalesce record-only writes. Other meta saves include
+    // the same pending changes. Lock/shutdown flush before the epoch changes.
+    pub(super) fn received_flush(&mut self, now: u64, force: bool) {
+        if self.received.dirty
+            && (force || now >= self.received.save_after)
+            && matches!(
+                self.mode,
+                AppMode::Unlocked {
+                    alt_passphrase: false
+                }
+            )
+        {
+            self.save_meta();
         }
     }
 
     /// Main-timer part: the shown lists that are due (nothing at all while the switch is off).
     pub fn received_tick(&mut self, now: u64) {
+        self.received_flush(now, false);
         if !self.settings.received_history
             || !matches!(self.mode, AppMode::Unlocked { .. })
             || self.screen != Screen::Main
@@ -543,17 +761,17 @@ impl Wallet {
             let Some(key) = self.received_key(chain) else {
                 continue;
             };
-            let list = self.received.lists.entry(key.clone()).or_default();
-            if list.busy.is_some() {
+            let list = self.received.lists.get(&key);
+            if list.is_some_and(|l| l.busy.is_some()) {
                 continue;
             }
-            if entered {
-                list.next_ms = 0;
-            }
-            if list.unsupported.is_some() || now < list.next_ms {
+            if !entered && list.is_some_and(|l| now < l.next_ms) {
                 continue;
             }
-            self.received_start(chain, &key, false, now);
+            if list.is_some_and(|l| l.unsupported.is_some()) {
+                continue;
+            }
+            self.received_start(chain, &key, false, now, false);
         }
     }
 
@@ -571,15 +789,18 @@ impl Wallet {
         let Some(key) = self.received_key(chain) else {
             return;
         };
-        let list = self.received.lists.entry(key.clone()).or_default();
-        list.unsupported = None;
-        if list.busy.is_none() {
-            self.received_start(chain, &key, true, self.clock.now_ms());
+        if let Some(list) = self.received.lists.get_mut(&key) {
+            list.unsupported = None;
+            if list.busy.is_some() {
+                return;
+            }
         }
+        self.received_start(chain, &key, true, self.clock.now_ms(), false);
     }
 
     /// A read's answer (a stale job's is dropped).
     pub fn received_event(&mut self, event: ReceivedEvent) {
+        let tokens = self.received_assets(&event.key);
         let Some(list) = self.received.lists.get_mut(&event.key) else {
             return;
         };
@@ -588,9 +809,24 @@ impl Wallet {
         }
         list.busy = None;
         match event.result {
-            Ok(fetched) => {
+            Ok(mut fetched) => {
+                fetched
+                    .found
+                    .entries
+                    .retain(|r| r.token.as_ref().is_none_or(|id| tokens.contains(id)));
                 let removed = fetched.gone.len().saturating_add(fetched.dropped.len());
                 list.apply(fetched);
+                if matches!(
+                    self.mode,
+                    AppMode::Unlocked {
+                        alt_passphrase: false
+                    }
+                ) && let Some(meta) = self.meta.as_mut()
+                    && meta.received_history.update(&event.key, &list.entries)
+                {
+                    self.received.dirty = true;
+                    self.received_flush(self.clock.now_ms(), false);
+                }
                 if removed > 0 {
                     crate::logging::info(
                         "app",
@@ -607,13 +843,21 @@ impl Wallet {
                     );
                 }
             }
-            Err(text) => list.error = Some(text),
+            Err(text) => {
+                if list.backfill == Backfill::Reading {
+                    list.backfill = Backfill::Ready;
+                }
+                list.error = Some(text);
+            }
         }
         self.refresh();
     }
 
     /// Lock: the lists go (the job counter stays, so a late answer matches nothing).
     pub fn received_lock(&mut self) {
+        self.received
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
         self.received = crate::wallet::app_received::ReceivedUi {
             job: self.received.job,
             ..crate::wallet::app_received::ReceivedUi::default()
@@ -633,14 +877,44 @@ impl Wallet {
                     if self.settings.received_history {
                         self.received_now(chain);
                     } else {
+                        self.received_flush(self.clock.now_ms(), true);
                         self.received_lock();
                     }
                     self.refresh();
                 }
             }
-            ReceivedPress::More(chain) => {
-                if let Some(open) = self.received.expanded.get_mut(usize::from(chain.slot())) {
-                    *open = !*open;
+            ReceivedPress::More(chain)
+            | ReceivedPress::Previous(chain)
+            | ReceivedPress::Next(chain)
+            | ReceivedPress::Older(chain) => {
+                if !self.settings.received_history
+                    || !matches!(self.mode, AppMode::Unlocked { .. })
+                    || self.screen != Screen::Main
+                    || !self.received_shown().contains(&chain)
+                {
+                    return;
+                }
+                let Some(key) = self.received_key(chain) else {
+                    return;
+                };
+                let list = self.received_prepare(&key);
+                match press {
+                    ReceivedPress::More(_) => list.collapsed = !list.collapsed,
+                    ReceivedPress::Previous(_) => list.page = list.page.saturating_sub(1),
+                    ReceivedPress::Next(_)
+                        if list.page + 1 < list.confirmed_count().div_ceil(PAGE) =>
+                    {
+                        list.page += 1;
+                    }
+                    ReceivedPress::Older(_)
+                        if !list.collapsed
+                            && list.busy.is_none()
+                            && list.older.is_some()
+                            && list.entries.len() < MAX_ENTRIES =>
+                    {
+                        self.received_start(chain, &key, true, self.clock.now_ms(), true);
+                    }
+                    _ => return,
                 }
                 self.refresh();
             }
@@ -649,7 +923,7 @@ impl Wallet {
                 let hash = self
                     .received_key(chain)
                     .and_then(|key| self.received.lists.get(&key))
-                    .and_then(|list| list.entries.get(usize::from(row)))
+                    .and_then(|list| list.shown_row(usize::from(row)))
                     .map(|entry| entry.hash.clone())
                     .filter(|hash| !hash.is_empty());
                 // `해시 복사` (a click on the hash) or `탐색기에서 열기`.
@@ -662,5 +936,159 @@ impl Wallet {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use crate::received::{Back, Found};
+    #[test]
+    fn restore_then_refresh_and_page_past_a_gap() {
+        let key = ListKey {
+            chain: RecvChain::Evm,
+            network: "eip155:1".into(),
+            account: format!("0x{}", "ab".repeat(20)),
+        };
+        let row = |block: u64| Incoming {
+            block: Some(block),
+            verified: true,
+            token: Some("contract".into()),
+            key: format!("tx{block}:0"),
+            hash: format!("tx{block}"),
+            amount: "1".into(),
+            symbol: "USDC".into(),
+            ..Incoming::default()
+        };
+        let mut meta = crate::meta::Meta::default();
+        meta.evm_accounts[0].address.clone_from(&key.account);
+        meta.received_history.update(&key, &[row(1)]);
+        let restored = crate::meta::parse(&meta.to_json()).unwrap().meta;
+        let mut list = RecvList {
+            entries: restored.received_history.rows(
+                &key,
+                yw_core::lang::Lang::En,
+                &["contract".into()],
+            ),
+            ..RecvList::default()
+        };
+        let read = |first: u64| Fetched {
+            older: Some(Back::Block(first)),
+            cursor: Cursor::Block {
+                next: first + 10,
+                span: 10,
+            },
+            found: Found {
+                entries: (first..first + 10).map(row).collect(),
+                dust: Vec::new(),
+            },
+            ..Fetched::default()
+        };
+        list.apply(read(30));
+        list.apply(read(40));
+        assert_eq!(list.older, Some(Back::Block(30)));
+        list.backfill = Backfill::Reading;
+        list.apply(read(20));
+        list.apply(read(40));
+        assert_eq!(list.cursor, read(40).cursor);
+        assert_eq!(list.older, Some(Back::Block(20)));
+        assert_eq!(list.entries.len(), 31);
+        list.page = 2;
+        assert_eq!(list.page_rows().len(), 10);
+        assert_eq!(list.page_rows()[0].block, Some(29));
+        list.page = 3;
+        assert_eq!(list.page_rows()[0].block, Some(1));
+        assert!(list.page_rows()[0].cached);
+    }
+
+    #[test]
+    fn empty_ranges_stop_after_three_ledger_windows_but_a_block_gap_reopens() {
+        let mut list = RecvList::default();
+        for end in [40, 30, 20] {
+            list.backfill = Backfill::Reading;
+            list.apply(Fetched {
+                range: Some((end - 10, end - 1)),
+                older: Some(Back::Time(end - 10)),
+                ..Fetched::default()
+            });
+            assert_eq!(list.progress, Some((end - 10, end - 1, 0)));
+            assert_eq!(list.older.is_none(), end == 20);
+        }
+        list.apply(Fetched {
+            older: Some(Back::Time(100)),
+            ..Fetched::default()
+        });
+        assert!(list.older.is_none());
+        list.cursor = Cursor::Zec {
+            next: Some(21),
+            deltas: true,
+            seen: vec![],
+        };
+        list.apply(Fetched {
+            older: Some(Back::Height(100)),
+            ..Fetched::default()
+        });
+        assert_eq!(list.older, Some(Back::Height(100)));
+    }
+
+    #[test]
+    fn a_successful_rescan_removes_only_vanished_shallow_logs() {
+        let mut list = RecvList {
+            entries: (1..=3)
+                .map(|n| Incoming {
+                    key: n.to_string(),
+                    block: Some(n),
+                    verified: n == 2,
+                    ..Incoming::default()
+                })
+                .collect(),
+            ..RecvList::default()
+        };
+        list.apply(Fetched {
+            range: Some((2, 3)),
+            cursor: Cursor::Block { next: 4, span: 2 },
+            ..Fetched::default()
+        });
+        assert_eq!(
+            list.entries.iter().map(|r| r.block).collect::<Vec<_>>(),
+            [Some(2), Some(1)]
+        );
+    }
+
+    #[test]
+    fn pending_is_outside_the_confirmed_page_and_gap_reopens_history() {
+        let mut list = RecvList::default();
+        list.apply(Fetched {
+            cursor: Cursor::Block { next: 11, span: 10 },
+            found: Found {
+                entries: (0..13)
+                    .map(|i| Incoming {
+                        key: i.to_string(),
+                        pending: i < 2,
+                        ..Incoming::default()
+                    })
+                    .collect(),
+                ..Found::default()
+            },
+            ..Fetched::default()
+        });
+        assert_eq!(list.page_rows().len(), PAGE);
+        assert!(list.page_rows().iter().all(|r| !r.pending));
+        list.page = 1;
+        assert_eq!(list.page_rows().len(), 1);
+        assert_eq!(list.shown_row(2), list.page_rows().first());
+        list.collapsed = true;
+        assert!(list.shown_row(1).unwrap().pending);
+        assert!(list.shown_row(2).is_none());
+        list.backfill = Backfill::End;
+        list.apply(Fetched {
+            cursor: Cursor::Block {
+                next: 10001,
+                span: 10,
+            },
+            older: Some(Back::Block(5001)),
+            ..Fetched::default()
+        });
+        assert_eq!(list.older, Some(Back::Block(5001)));
     }
 }

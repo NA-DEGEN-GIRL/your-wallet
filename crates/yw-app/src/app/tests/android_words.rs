@@ -254,7 +254,12 @@ fn visit_english(app: &mut App, what: &str, held: &BTreeSet<String>, found: &mut
 /// census made in Korean (spec/14 §1: an app-made name is stored in the language of the moment
 /// it is made, and is data from then on).
 // Enabling received history adds an English heading with this same stored name.
-const HELD_KOREAN: [&str; 4] = ["언어 · Language", "한국어", "계정 1", "Received · 계정 1"];
+const HELD_KOREAN: [&str; 4] = [
+    "언어 · Language",
+    "한국어",
+    "계정 1",
+    "▾ Received · 계정 1 · 0",
+];
 
 /// Every census state and every state one census press away, drawn for Android: the census's
 /// Korean presses (both drawings) and, since 2026-12-12 (A7-6), the same presses made in English.

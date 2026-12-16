@@ -549,7 +549,8 @@ pub fn ranges() -> Vec<IdRange> {
             screens_received::ids::ROW_BASE,
             screens_received::ids::ROW_SPAN,
             screens_received::ids::ROW_STRIDE,
-            yw_engine::received::MAX_ENTRIES * usize::from(screens_received::ids::CHAINS),
+            yw_engine::screen::rows::EVM_ACTIVITY_FIRST
+                * usize::from(screens_received::ids::CHAINS),
         ),
     ]
 }

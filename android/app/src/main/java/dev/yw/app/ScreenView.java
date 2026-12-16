@@ -23,7 +23,9 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
 import android.widget.RadioButton;
+import android.widget.ScrollView;
 import android.widget.Space;
 import android.widget.TextView;
 import java.util.ArrayDeque;
@@ -121,6 +123,86 @@ final class ScreenView {
      */
     private int[] holdPlace;
     private boolean writing;
+    private PopupWindow popup;
+    private long picker = -1;
+
+    // A replaced revision or a hidden screen must not leave a second window
+    // behind. Only user dismissal (Back or outside) presses the selector.
+    private final ButtonRows.PopupState menuState = new ButtonRows.PopupState();
+    private Runnable showMenu;
+
+    void menuFront(boolean front) {
+        menuState.front(front);
+        if (!front) {
+            hideMenu();
+        } else if (menuState.wants(rev) && showMenu != null) {
+            showMenu.run();
+        }
+    }
+
+    private void hideMenu() {
+        if (popup != null) {
+            popup.setOnDismissListener(null);
+            popup.dismiss();
+            // Keep the same revision and already-built controls for resume.
+        }
+    }
+
+    private void menu(Object item) {
+        long slot = picker;
+        View anchor = controls.get(slot);
+        if (anchor == null) {
+            return;
+        }
+        long drawn = rev;
+        ScrollView list = new ScrollView(context);
+        list.setBackgroundColor(CARD);
+        list.setPadding(dp(6), dp(4), dp(6), dp(4));
+        list.addView(stack(item));
+        PopupWindow window = new PopupWindow(list, 1, 1, true);
+        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(CARD));
+        window.setOutsideTouchable(true);
+        window.setElevation(dp(8));
+        popup = window;
+        menuState.request(drawn);
+        showMenu = () -> anchor.post(() -> {
+            if (popup != window || !menuState.wants(drawn) || window.isShowing()
+                    || drawn != rev || !anchor.isShown() || !anchor.isAttachedToWindow()) {
+                return;
+            }
+            View viewport = (View) root.getParent();
+            int[] offset = new int[2];
+            int[] at = new int[2];
+            viewport.getLocationInWindow(offset);
+            anchor.getLocationInWindow(at);
+            int width = Math.min(dp(480), viewport.getWidth() - dp(16));
+            if (width <= 0) {
+                return;
+            }
+            list.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(viewport.getHeight(), View.MeasureSpec.AT_MOST));
+            int top = at[1] - offset[1];
+            int[] box = ButtonRows.popup(viewport.getHeight(), top, top + anchor.getHeight(), list.getMeasuredHeight());
+            if (box[1] <= 0) {
+                return;
+            }
+            window.setWidth(width);
+            window.setHeight(box[1]);
+            window.setOnDismissListener(() -> {
+                if (popup == window && drawn == rev) {
+                    popup = null;
+                    menuState.clear();
+                    showMenu = null;
+                    sink.press(drawn, slot);
+                }
+            });
+            int x = Math.max(offset[0], Math.min(at[0], offset[0] + viewport.getWidth() - width));
+            window.showAtLocation(root, Gravity.TOP | Gravity.LEFT, x, offset[1] + box[0]);
+        });
+        if (menuState.wants(drawn)) {
+            showMenu.run();
+        }
+    }
 
     ScreenView(Context context, LinearLayout root, Sink sink) {
         this.context = context;
@@ -163,6 +245,11 @@ final class ScreenView {
         int start = focused == null ? -1 : focused.getSelectionStart();
         int end = focused == null ? -1 : focused.getSelectionEnd();
         List<String> history = shownTexts.get(focus);
+        hideMenu();
+        popup = null;
+        showMenu = null;
+        menuState.clear();
+        picker = -1;
         rev = Json.number(model, "rev", -1);
         edits.clear();
         shapes.clear();
@@ -449,7 +536,8 @@ final class ScreenView {
                 return wrap;
             }
             case "menu":
-                return stack(item);
+                menu(item);
+                return null;
             case "field": {
                 LinearLayout field = column();
                 field.addView(text(Json.string(item, "label"), 13, false, MUTED));
@@ -575,6 +663,14 @@ final class ScreenView {
         ButtonRun run = null;
         for (Object ctl : Json.list(item, "ctls")) {
             View view = control(ctl);
+            if ("menu".equals(kind)) {
+                View target = controls.get(Json.number(ctl, "s", -1));
+                if (target != null) {
+                    target.setMinimumHeight(dp(48));
+                    target.setMinimumWidth(dp(48));
+                    target.setSelected("entry_on".equals(Json.string(ctl, "style")));
+                }
+            }
             boolean tab = ButtonRows.tab(kind, ctl);
             if (view instanceof Button && (tab || ButtonRows.plain(kind, ctl))) {
                 if (run == null || run.tabs != tab) {
@@ -832,6 +928,9 @@ final class ScreenView {
                     button.setTextSize(13);
                 }
                 String faceKind = Json.string(Json.get(ctl, "face"), "f");
+                if ("entry".equals(faceKind) && "secondary".equals(style)) {
+                    picker = slot;
+                }
                 if ("value".equals(faceKind) || "copied".equals(faceKind)) {
                     // 2026-12-16 (§11.3): retain Rust's bold edges and the copy mark
                     // on a monospace face. Never insert hyphens into a wrapped value.

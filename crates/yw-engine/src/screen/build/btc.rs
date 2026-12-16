@@ -699,16 +699,38 @@ impl Screen<'_> {
         if utxos.is_empty() {
             items.push(Item::Help(text::NO_UTXOS.get(lang).to_owned()));
         }
+        // 2026-12-16: page the ordinary coins only. Frozen coins and all
+        // warnings stay visible, with the same freeze/unfreeze row as before.
+        let ordinary = utxos
+            .iter()
+            .take(usize::from(rows::BTC_UTXOS))
+            .filter(|u| u.frozen.is_none() && !u.in_flight && !u.hint_mismatch && !u.indexer_only)
+            .count();
+        let size = rows::EVM_ACTIVITY_FIRST;
+        let page = self
+            .panels
+            .coins_page
+            .min(ordinary.saturating_sub(1) / size);
+        if self.panels.utxos && ordinary > size {
+            items.push(super::evm::navigation(
+                lang,
+                page,
+                ordinary,
+                crate::cmd::CorePress::CoinsPrevious.into(),
+                crate::cmd::CorePress::CoinsNext.into(),
+            ));
+        }
+        let mut index = 0;
         let can_freeze = self.btc_unlocked() && ctx.mismatch().is_none();
         for (row, utxo) in utxos.iter().take(usize::from(rows::BTC_UTXOS)).enumerate() {
             // A fold must not conceal a warning or change a freeze button's row.
-            if !self.panels.utxos
-                && utxo.frozen.is_none()
-                && !utxo.in_flight
-                && !utxo.hint_mismatch
-                && !utxo.indexer_only
+            if utxo.frozen.is_none() && !utxo.in_flight && !utxo.hint_mismatch && !utxo.indexer_only
             {
-                continue;
+                let shown = self.panels.utxos && index / size == page;
+                index += 1;
+                if !shown {
+                    continue;
+                }
             }
             let mut line = format!(
                 "{} · {}",
@@ -760,15 +782,11 @@ impl Screen<'_> {
     #[expect(clippy::too_many_lines, reason = "one block per activity button")]
     fn btc_activity_items(&self, ctx: &BtcCtx<'_>, items: &mut Vec<Item>) {
         let lang = ctx.lang;
-        items.push(Item::Badged(
-            Badge::bitcoin(ctx.net()),
-            Box::new(Item::Subtitle(
-                text::ACTIVITY_TITLE.fill(lang, [&self.btc_active_label(ctx)]),
-            )),
-        ));
         let mut prompt_drawn = false;
         let rows = self.btc.activity_rows(ctx);
-        if rows.is_empty() {
+        if rows.is_empty()
+            && self.activity_pages[usize::from(crate::received::RecvChain::Btc.slot())].is_some()
+        {
             items.push(Item::Help(text::NO_ACTIVITY.get(lang).to_owned()));
         }
         let usable = ctx.gate().is_ok();
@@ -780,13 +798,19 @@ impl Screen<'_> {
         } else {
             Vec::new()
         };
-        let mut history = super::evm::History::default();
+        let pinned = |row: &crate::wallet::app_btc::BtcActivityView| {
+            row.pending || row.note.is_some() || row.can_esplora
+        };
+        let mut history = super::evm::History::new(
+            self.activity_pages[usize::from(crate::received::RecvChain::Btc.slot())],
+            rows.iter().filter(|r| !pinned(r)).count(),
+        );
         let mut indexed: Vec<_> = rows.iter().enumerate().collect();
-        indexed.sort_by_key(|(_, row)| !row.pending);
+        indexed.sort_by_key(|(_, row)| !pinned(row));
         for (index, row) in indexed {
             if !history.shows(
                 row.pending || row.note.is_some() || row.can_esplora,
-                self.activity_all,
+                items.len(),
             ) {
                 continue;
             }
@@ -931,7 +955,11 @@ impl Screen<'_> {
             }
             items.push(Item::Gap(4));
         }
-        history.finish(lang, self.activity_all, items);
+        history.finish(
+            lang,
+            &text::ACTIVITY_TITLE.fill(lang, [&self.btc_active_label(ctx)]),
+            items,
+        );
     }
 
     /// The tab while Bitcoin is off (`설정 → Bitcoin`; a key-only wallet without a Bitcoin key

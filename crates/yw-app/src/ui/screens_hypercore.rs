@@ -49,10 +49,8 @@ pub mod ids {
     pub const API_SAVE: u16 = 13_492;
     /// Settings: official testnet API.
     pub const API_DEFAULT: u16 = 13_493;
-    /// The folded card's `펼치기 ▸` (2026-11-10).
-    pub const EXPAND: u16 = 13_494;
-    /// The unfolded card's `접기 ▴`.
-    pub const COLLAPSE: u16 = 13_495;
+    /// S10 network choice (2026-12-16).
+    pub const SELECT: u16 = 13_494;
     /// Asset radios of spot tokens (row = position in the list).
     pub const ASSET_BASE: u16 = 13_470;
     /// Asset radio span.
@@ -81,8 +79,7 @@ pub mod ids {
         API_EDIT,
         API_SAVE,
         API_DEFAULT,
-        EXPAND,
-        COLLAPSE,
+        SELECT,
     ];
 
     /// The press control `id` stands for (2026-11-18, S3 C7: `ui::cmd_table`). `None` when `id`
@@ -110,8 +107,7 @@ pub mod ids {
             ENABLED => HcPress::Enabled,
             API_SAVE => HcPress::ApiSave,
             API_DEFAULT => HcPress::ApiDefault,
-            EXPAND => HcPress::Expand,
-            COLLAPSE => HcPress::Collapse,
+            SELECT => HcPress::Select,
             _ => HcPress::Asset(Row(id
                 .checked_sub(ASSET_BASE)
                 .filter(|row| *row < ASSET_SPAN)?)),
@@ -141,8 +137,7 @@ pub mod ids {
             HcPress::Enabled => ENABLED,
             HcPress::ApiSave => API_SAVE,
             HcPress::ApiDefault => API_DEFAULT,
-            HcPress::Expand => EXPAND,
-            HcPress::Collapse => COLLAPSE,
+            HcPress::Select => SELECT,
             HcPress::Asset(Row(row)) => ASSET_BASE.wrapping_add(row),
         }
     }

@@ -101,8 +101,22 @@ impl Wallet {
                 self.schedule_tracking(true);
             }
             EvmPress::BookOpen => self.set_screen(Screen::AddressBook),
-            EvmPress::ActivityMore => {
-                self.activity_all = !self.activity_all;
+            EvmPress::ActivityMore | EvmPress::ActivityPrevious | EvmPress::ActivityNext => {
+                if let Some(chain) = self.received_shown().first().copied() {
+                    let slot = usize::from(chain.slot());
+                    let current = self.activity_pages[slot];
+                    self.activity_pages[slot] = if press == EvmPress::ActivityMore {
+                        current.is_none().then_some(0)
+                    } else {
+                        current.map(|at| {
+                            super::page_step(
+                                at,
+                                self.activity_last(chain),
+                                press == EvmPress::ActivityNext,
+                            )
+                        })
+                    };
+                }
                 self.refresh();
             }
             EvmPress::TokenOpen => {

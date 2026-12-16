@@ -1084,6 +1084,8 @@ pub struct Meta {
     /// `hw_card_nonces` (optional key, 2026-12-13 A7-13, spec/10 §6.6): the card signature nonce
     /// record ([`HW_CARD_NONCES_KEY`]; written by the key worker only, `Debug` counts only).
     pub card_nonces: yw_core::yubikey::nonce::NonceRecord,
+    /// Optional sealed display rows (spec/02 §5.3, 2026-12-16).
+    pub received_history: crate::received::cache::Cache,
     /// Top-level keys this version does not know (a newer minor version's), in file order; written
     /// back after the known keys while the plaintext stays within 8 MiB (spec/04 §6.6).
     pub unknown: Vec<(String, Value)>,
@@ -1144,6 +1146,7 @@ impl Default for Meta {
             other_device: OtherDevice::default(),
             hc_last_nonce: 0,
             card_nonces: yw_core::yubikey::nonce::NonceRecord::default(),
+            received_history: crate::received::cache::Cache::default(),
             unknown: Vec::new(),
         }
     }
@@ -1733,6 +1736,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
                 && *key != OTHER_DEVICE_KEY
                 && *key != HC_LAST_NONCE_KEY
                 && *key != HW_CARD_NONCES_KEY
+                && *key != crate::received::cache::KEY
                 && *key != EVM_DROP_REASONS
         })
         .map(|(key, value)| (key.to_owned(), value.clone()))
@@ -1974,8 +1978,12 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         other_device,
         hc_last_nonce,
         card_nonces,
+        received_history: crate::received::cache::Cache::default(),
         unknown,
     };
+    if let Some(value) = object.get(crate::received::cache::KEY) {
+        meta.received_history = crate::received::cache::Cache::read(value, &meta);
+    }
     // Names of accounts the document no longer has go (an earlier build removed the account).
     let held = meta.btc_view_held();
     meta.btc_view
@@ -2009,11 +2017,13 @@ impl Meta {
     /// the file (spec/04 §6.6) while the plaintext stays within 8 MiB.
     #[must_use]
     pub fn to_json(&self) -> Vec<u8> {
-        crate::settings::serialize_with_unknown(
-            &|| self.known_members(),
-            &self.unknown,
-            META_MAX_BYTES,
-        )
+        // The disposable cache comes last, so it cannot displace even an unknown key
+        // at the 8 MiB limit (2026-12-16).
+        let mut tail = self.unknown.clone();
+        if let Some(cache) = self.received_history.json() {
+            tail.push((crate::received::cache::KEY.to_owned(), cache));
+        }
+        crate::settings::serialize_with_unknown(&|| self.known_members(), &tail, META_MAX_BYTES)
     }
 
     #[expect(

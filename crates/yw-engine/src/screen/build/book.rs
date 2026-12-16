@@ -27,8 +27,6 @@ pub mod text {
         SEARCH = "이름 또는 주소로 찾기" / "Find by name or address";
         FILTER_ALL = "전체" / "All";
         FAVORITES = "즐겨찾기 ★" / "Favorites ★";
-        MORE(1) = "더 보기 ({0}개) ▸" / "Show {0} more ▸";
-        LESS = "접기 ▾" / "Show less ▾";
         NO_MATCH = "조건에 맞는 주소가 없습니다." / "No matching addresses.";
 
         /// The S14 help line of the family sharing rules.
@@ -175,7 +173,6 @@ impl Screen<'_> {
                 .collect(),
             ));
         }
-        let query = query.trim().to_lowercase();
         // The saved addresses first (2026-11-12): the form only while it is in use, or while
         // the book is empty.
         let form = &self.book.form;
@@ -195,35 +192,29 @@ impl Screen<'_> {
         let meta = self.meta.as_ref();
         // 2026-12-16: resolve the original row before filtering or folding.
         // A filtered edit, delete, favorite or copy must still target that row.
-        let matching: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| {
-                let family = match entry.chain {
-                    BookChain::Evm => CorePress::BookEvm,
-                    BookChain::Sol => CorePress::BookSol,
-                    BookChain::Btc => CorePress::BookBtc,
-                };
-                (filter == CorePress::BookAll
-                    || filter == family
-                    || (filter == CorePress::BookFavorites
-                        && meta.is_some_and(|m| m.is_favorite(entry.chain, &entry.address))))
-                    && (entry.label.to_lowercase().contains(&query)
-                        || entry.address.to_lowercase().contains(&query))
-            })
-            .collect();
+        let matching = self.matching_contacts(&rows);
         if matching.is_empty() && !rows.is_empty() {
             items.push(Item::Help(text::NO_MATCH.get(lang).to_owned()));
         }
-        let limit = if self.panels.contacts {
-            matching.len()
-        } else {
-            5
-        };
+        // 2026-12-16: previously "more" inserted up to 495 extra
+        // contacts. Page only after filtering, retaining original indices.
+        let size = crate::wallet::app_book::CONTACT_PAGE;
+        let pages = matching.len().div_ceil(size);
+        let page = self.panels.contacts_page.min(pages.saturating_sub(1));
+        if pages > 1 {
+            items.push(super::evm::page_buttons(
+                lang,
+                page,
+                pages,
+                CorePress::BookPrevious.into(),
+                CorePress::BookMore.into(),
+            ));
+        }
         for chain in BookChain::ALL {
             let entries: Vec<_> = matching
                 .iter()
-                .take(limit)
+                .skip(page * size)
+                .take(size)
                 .copied()
                 .filter(|(_, entry)| entry.chain == chain)
                 .collect();
@@ -308,14 +299,6 @@ impl Screen<'_> {
                 }
             }
             items.push(Item::CardEnd);
-        }
-        if matching.len() > 5 {
-            let label = if self.panels.contacts {
-                text::LESS.get(lang).to_owned()
-            } else {
-                text::MORE.fill(lang, [&matching.len().saturating_sub(5).to_string()])
-            };
-            items.push(Item::Row(vec![Ctl::link(CorePress::BookMore, &label)]));
         }
     }
 

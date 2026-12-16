@@ -50,6 +50,7 @@ public final class MainActivity extends Activity {
     private boolean browserRequested;
     private String label;
     private boolean shownNow = true;
+    private boolean resumed;
     /** The offset the scroll memory asked for, applied again after the next model's draw (2026-12-11 A7-4), or -1. */
     private int pendingScroll = -1;
     /** The request code of the log export's picker (2026-12-11 A7-4). */
@@ -145,12 +146,16 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         CardFront.resumed(this);
+        resumed = true;
+        screen.menuFront(shownNow);
     }
 
     @Override
     protected void onPause() {
         // 2026-12-11 A7-4b: a running S22 hold ends (ResetHold).
         screen.endHold();
+        resumed = false;
+        screen.menuFront(false);
         CardFront.paused(this);
         super.onPause();
     }
@@ -210,6 +215,7 @@ public final class MainActivity extends Activity {
     void setScreenShown(boolean on) {
         scroll.setVisibility(on ? android.view.View.VISIBLE : android.view.View.INVISIBLE);
         shownNow = on;
+        screen.menuFront(on && resumed);
         browserLabel(label);
     }
 

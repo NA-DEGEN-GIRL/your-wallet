@@ -138,8 +138,10 @@ pub mod ids {
     pub const TOKEN_SEND_SPAN: u16 = 120;
     /// Activity `이전 활동 n건 더 보기 ▸` / `접기 ▾`.
     pub const ACTIVITY_MORE: u16 = 3_560;
+    pub const ACTIVITY_PREVIOUS: u16 = 17_825;
+    pub const ACTIVITY_NEXT: u16 = 17_826;
     /// Activity rows drawn before `이전 활동 n건 더 보기`.
-    pub const ACTIVITY_FIRST: usize = 5;
+    pub const ACTIVITY_FIRST: usize = 10;
     /// T-CHAIN-REPIN-ACK check.
     pub const REPIN_CHECK: u16 = 6_600;
 
@@ -227,6 +229,8 @@ pub mod ids {
         CAPS_DEFAULT,
         REPIN_CHECK,
         ACTIVITY_MORE,
+        ACTIVITY_PREVIOUS,
+        ACTIVITY_NEXT,
     ];
 
     /// The press control `id` stands for (2026-11-18, S3 C10: `ui::cmd_table`). `None` when `id`
@@ -272,6 +276,8 @@ pub mod ids {
             CAPS_SAVE => EvmPress::CapsSave,
             CAPS_DEFAULT => EvmPress::CapsDefault,
             ACTIVITY_MORE => EvmPress::ActivityMore,
+            ACTIVITY_PREVIOUS => EvmPress::ActivityPrevious,
+            ACTIVITY_NEXT => EvmPress::ActivityNext,
             REPIN_CHECK => EvmPress::RepinCheck(controls.checked(id)),
             _ => {
                 if let Some(row) = within(SEND_ASSET_BASE, SEND_ASSET_SPAN) {
@@ -356,6 +362,8 @@ pub mod ids {
             EvmPress::CapsSave => CAPS_SAVE,
             EvmPress::CapsDefault => CAPS_DEFAULT,
             EvmPress::ActivityMore => ACTIVITY_MORE,
+            EvmPress::ActivityPrevious => ACTIVITY_PREVIOUS,
+            EvmPress::ActivityNext => ACTIVITY_NEXT,
             EvmPress::RepinCheck(_) => REPIN_CHECK,
             EvmPress::SendAsset(Row(row)) => SEND_ASSET_BASE.wrapping_add(row),
             EvmPress::TokenSend(Row(row)) => TOKEN_SEND_BASE.wrapping_add(row),

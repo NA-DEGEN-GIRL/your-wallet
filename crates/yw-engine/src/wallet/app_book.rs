@@ -20,7 +20,9 @@ use yw_core::evm::address::{Address, AddressError, parse_address};
 use yw_core::lang::Lang;
 use yw_core::sol::SolAddress;
 
-use crate::cmd::LinksPress;
+use crate::cmd::{CorePress, LinksPress};
+
+pub(crate) const CONTACT_PAGE: usize = 5;
 use crate::cmd::Press;
 use crate::cmd::{BookPress, BookRowAction, Row};
 use crate::effect::Effect;
@@ -247,6 +249,32 @@ pub fn look_alike_note(lang: Lang, known: &Resembles) -> String {
 }
 
 impl Wallet {
+    pub(crate) fn matching_contacts<'a>(&self, rows: &'a [Contact]) -> Vec<(usize, &'a Contact)> {
+        let meta = self.meta.as_ref();
+        let filter = self.panels.book_filter.unwrap_or(CorePress::BookAll);
+        let query = self
+            .form_text(EditField::BookSearch)
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        rows.iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                let family = match entry.chain {
+                    BookChain::Evm => CorePress::BookEvm,
+                    BookChain::Sol => CorePress::BookSol,
+                    BookChain::Btc => CorePress::BookBtc,
+                };
+                (filter == CorePress::BookAll
+                    || filter == family
+                    || (filter == CorePress::BookFavorites
+                        && meta.is_some_and(|m| m.is_favorite(entry.chain, &entry.address))))
+                    && (entry.label.to_lowercase().contains(&query)
+                        || entry.address.to_lowercase().contains(&query))
+            })
+            .collect()
+    }
+
     /// The note of a new book entry `address` (canonical, of `chain`) that looks like an
     /// address the user knows — the family's whole known set, as the send forms compare it:
     /// book entries, own accounts and sent history (EVM [`Wallet::known_addresses`], Solana
@@ -712,7 +740,7 @@ impl Wallet {
             // the first page of matches shown after each change.
             EditField::BookSearch | EditField::SiteSearch => {
                 if field == EditField::BookSearch {
-                    self.panels.contacts = false;
+                    self.panels.contacts_page = 0;
                 } else if let Some(browser) = self.browser.as_mut() {
                     browser.site_rows.page = 0;
                 }
@@ -934,7 +962,9 @@ impl Wallet {
     pub fn close_pickers(&mut self) -> bool {
         let account = self.account_menu.take().is_some();
         let network = core::mem::take(&mut self.evm.network_picker);
-        account || network
+        let assets = core::mem::take(&mut self.panels.assets);
+        let explorers = core::mem::take(&mut self.panels.explorers);
+        account || network || assets || explorers
     }
 }
 

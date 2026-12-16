@@ -4,6 +4,30 @@ package dev.yw.app;
 final class ButtonRows {
     private ButtonRows() {}
 
+    // 2026-12-16: a paused or gated screen keeps only the current
+    // model's request. User dismissal and replacement retire it.
+    static final class PopupState {
+        private long revision = -1;
+        private boolean front;
+
+        void request(long drawn) { revision = drawn; }
+        void clear() { revision = -1; }
+        void front(boolean visible) { front = visible; }
+        boolean wants(long drawn) { return front && drawn >= 0 && drawn == revision; }
+    }
+
+    // 2026-12-16: a menu follows its picker (a network pill can intervene).
+    // Geometry in viewport pixels. Use the larger side for a scrolling menu.
+    static int[] popup(int height, int top, int bottom, int wanted) {
+        int above = Math.max(0, Math.min(top, height));
+        int below = Math.max(0, height - Math.max(0, bottom));
+        if (below >= wanted || below >= above) {
+            return new int[] {height - below, Math.min(below, wanted)};
+        }
+        int size = Math.min(above, wanted);
+        return new int[] {above - size, size};
+    }
+
     private static boolean button(String item, Object ctl) {
         return ("row".equals(item) || "lrow".equals(item)) && "button".equals(Json.string(ctl, "c"));
     }

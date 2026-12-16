@@ -1403,7 +1403,7 @@ fn no_check_box_is_pressed_by_the_logic() {
         .iter()
         .flat_map(|ids| ids.iter().copied())
         .collect();
-    assert_eq!(inner.len(), 27);
+    assert_eq!(inner.len(), 28); // 2026-12-16: F5 on the selected HyperCore network.
     for id in inner {
         assert!(!CHECK_IDS.contains(&id), "{id}");
     }
