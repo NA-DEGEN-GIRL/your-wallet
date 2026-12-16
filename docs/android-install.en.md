@@ -89,9 +89,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1 
   it, and that value with the handover value committed in the repository (`android/handover-unsigned.sha256`); if either
   differs it signs nothing, so a file and record swapped together on the way are caught. To sign another file, give the
   value from a source you trust with `-Sha256 <value>`. The
-  file to hand over now is the one rebuilt after the second whole-repo review's fixes (2026-12-15; before 2026-12-13 A7-10:
-  "by A7-9", before 2026-12-15: "by A7-17"): record `docs/acceptance/a7-final2-20261215.md` (commit `589df950`, versionCode
-  2026121501, unsigned SHA-256 `88cd1d96edba7217339364f6cd6db7ee30ca263a1875c438623f5ee6bac6a231`). A7-17's old file (commit
+  file to hand over now is the one rebuilt after the Fold8 field fixes and the UX rework (2026-12-16; before 2026-12-13 A7-10:
+  "by A7-9", before 2026-12-15: "by A7-17", before 2026-12-16: "rebuilt after the second whole-repo review's fixes"): record
+  `docs/acceptance/a7-field-20261216.md` (commit `8ecadf24`, versionCode 2026121601, unsigned SHA-256
+  `fef4557a144f371a6a29c741b6742bcaadaa44279e56877b6dc06d8afb49a72b`). Signed with the same key it updates the owner's installed
+  2026121501 in place (commit `589df950`, `88cd1d96…a231`, record `docs/acceptance/a7-final2-20261215.md`; spec/15 §18 142).
+  A7-17's old file (commit
   `18d9b4b4`, SHA-256 `dc5a72e3…e4b4`) is superseded: do not sign it (spec/15 §18 138). A file you build yourself has never
   been shown to be byte-equal to that record (two builds on the same PC were equal; builds on another PC were not measured,
   §13) — if you built it yourself, sign it with your own record.
