@@ -50,7 +50,10 @@ use yw_engine::cmd::{
 use yw_engine::effect::TimerId;
 use yw_engine::workers::rpc::RpcJob;
 // `CredField`: debug builds only until S3 C3 (the shadow reads of plan §3.2a; 2026-11-18 B4–B5
-// review); since C3 `Wallet::take_cred` uses it in every build.
+// review); since C3 `Wallet::take_cred` uses it in every build. (2026-12-16: this file names both
+// only in its debug-build shadow checks, so a release build warned about the import; before, it
+// was unconditional.)
+#[cfg(debug_assertions)]
 use yw_engine::form::{CredField, EditField};
 // Settings sections (S15) and the remembered scroll places: 2026-11-20 (S4 P10a) moved unchanged
 // to `yw_engine::screen` (the scroll effects carry them). P10a re-exported them as
@@ -103,9 +106,13 @@ pub(crate) mod secret_seam;
 #[cfg(test)]
 use yw_engine::wallet::Purpose;
 use yw_engine::wallet::Screen;
+use yw_engine::wallet::Wallet;
 #[cfg(debug_assertions)]
 use yw_engine::wallet::cred_fingerprint;
-use yw_engine::wallet::{AppMode, Wallet};
+// 2026-12-16: `AppMode` is named only by the debug-build shadow checks and the tests (a release
+// build warned).
+#[cfg(any(test, debug_assertions))]
+use yw_engine::wallet::AppMode;
 
 use text::PASTE_CLEARED;
 pub use text::PASTE_EDGE_SPACE;
