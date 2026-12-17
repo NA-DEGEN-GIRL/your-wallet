@@ -512,28 +512,37 @@ final class CardLaneTests {
         check(!CardRaise.blocksKey(true, false, false), "external non-keyboard device");
         check(!CardRaise.blocksKey(true, true, true), "Back still works");
         CardRaise raise = new CardRaise();
-        check(raise.wait(true, false, false) == CardRaise.NONE, "W11 still started: not yet");
+        check(raise.wait(true, false, false, false) == CardRaise.NONE, "W11 still started: not yet");
         check(raise.waiting(), "hardware keys ignored before raising the main screen");
-        check(raise.placed(true) == CardRaise.RAISE, "only :browser in front: the main screen comes up");
-        check(raise.placed(true) == CardRaise.NONE, "once per wait");
-        check(raise.placed(false) == CardRaise.NONE, "the main screen in front");
-        check(raise.wait(true, false, false) == CardRaise.NONE, "a resync's repeat raises nothing");
-        check(raise.wait(false, false, false) == CardRaise.RETURN, "the end brings the tab back");
+        check(raise.placed(true, false) == CardRaise.RAISE, "only :browser in front: the main screen comes up");
+        check(raise.placed(true, false) == CardRaise.NONE, "once per wait");
+        check(raise.placed(false, false) == CardRaise.NONE, "the main screen in front");
+        check(raise.wait(true, false, false, false) == CardRaise.NONE, "a resync's repeat raises nothing");
+        check(raise.wait(false, false, false, false) == CardRaise.RETURN, "the end brings the tab back");
         check(!raise.waiting(), "accept hardware keys again after the wait");
-        check(raise.placed(true) == CardRaise.NONE, "no wait: nothing raised");
+        check(raise.placed(true, false) == CardRaise.NONE, "no wait: nothing raised");
         // The tab already in front when the frame comes (W11 stopped first).
-        check(raise.wait(true, true, false) == CardRaise.RAISE, "raised at once");
-        check(raise.wait(false, false, true) == CardRaise.NONE, "a reopened W11: the tab does not cover it");
-        check(raise.wait(true, false, false) == CardRaise.NONE, "W11 over the main screen: nothing to raise");
-        check(raise.wait(false, false, false) == CardRaise.NONE, "not raised by this wait: no return");
+        check(raise.wait(true, true, false, false) == CardRaise.RAISE, "raised at once");
+        check(raise.wait(false, false, true, false) == CardRaise.NONE, "a reopened W11: the tab does not cover it");
+        check(raise.wait(true, false, false, false) == CardRaise.NONE, "W11 over the main screen: nothing to raise");
+        check(raise.wait(false, false, false, false) == CardRaise.NONE, "not raised by this wait: no return");
         // From the main screen (an app send, WalletConnect): never raised, never returned.
         CardRaise main = new CardRaise();
-        check(main.wait(true, false, false) == CardRaise.NONE, "main screen started");
-        check(main.placed(false) == CardRaise.NONE, "still the main screen");
-        check(main.wait(false, false, false) == CardRaise.NONE, "no tab to bring back");
+        check(main.wait(true, false, false, false) == CardRaise.NONE, "main screen started");
+        check(main.placed(false, false) == CardRaise.NONE, "still the main screen");
+        check(main.wait(false, false, false, false) == CardRaise.NONE, "no tab to bring back");
         // A wait in the background (nothing started) raises nothing.
+        // 2026-12-17 (Fold field report): never over the system's USB permission window.
+        CardRaise asked = new CardRaise();
+        check(asked.wait(true, false, false, false) == CardRaise.NONE, "W11 still started");
+        check(asked.placed(true, true) == CardRaise.NONE, "the permission window is open: nothing raised over it");
+        check(asked.placed(true, false) == CardRaise.RAISE, "a raise held back is not spent");
+        check(asked.wait(false, false, false, false) == CardRaise.RETURN, "and its end brings the tab back");
+        CardRaise first = new CardRaise();
+        check(first.wait(true, true, false, true) == CardRaise.NONE, "the first frame while it is open: nothing");
+
         CardRaise away = new CardRaise();
-        check(away.wait(true, false, false) == CardRaise.NONE && away.placed(false) == CardRaise.NONE, "background");
+        check(away.wait(true, false, false, false) == CardRaise.NONE && away.placed(false, false) == CardRaise.NONE, "background");
         // SecretWindows.busy: live, starting or pending.
         SecretWindows<FakeWin> windows = new SecretWindows<>();
         check(!windows.busy(), "none");

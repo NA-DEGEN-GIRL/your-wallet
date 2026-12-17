@@ -31,8 +31,13 @@ final class CardFront {
         }
     }
 
-    /** Whether a wallet Activity is in front (any thread). */
+    /**
+     * Whether a wallet Activity is in front (any thread). One that is finishing is not (2026-12-17, Fold field report: a
+     * W11 Rust closed after its PIN stays resumed for a moment, and the USB permission window asked from it then lay
+     * under the main screen {@link CardRaise} brought up; before, any resumed one counted).
+     */
     static boolean inFront() {
-        return resumed != null;
+        Activity activity = resumed;
+        return activity != null && !activity.isFinishing();
     }
 }

@@ -15,6 +15,13 @@ package dev.yw.app;
  * ({@link #RETURN}) only if this wait raised the main screen and no secret or approval window is live or starting (a
  * refused PIN reopens W11 over the main screen in the same batch; the tab must not cover it). Nothing here is a
  * secret, and the decision never starts a window of its own. Free of android.* so that the JVM runner tests it.
+ *
+ * <p>(2026-12-17: Fold field report, 주인 위임 결정(2026-11-23), spec/15 §10) Nothing is raised while the system's USB
+ * permission window the wallet asked for is open ({@code asking}, {@link UsbCcid#asking}): the card thread can ask it
+ * while the closing W11 is still resumed, and the main screen raised when the tab came back then covered the system
+ * window, which the person could only hit by timing. A raise held back for it is not spent: a later change of the
+ * started Activities may still raise; a permitted device is read with the tab in front too ({@link UsbCcid}). Before,
+ * the raise came over it.
  */
 final class CardRaise {
     /** Nothing to do. */
@@ -38,16 +45,16 @@ final class CardRaise {
     }
 
     /**
-     * Rust's {@code card_wait} frame: {@code on}, with whether only {@code :browser} is in front now and whether a
-     * secret or approval window is live, starting or pending.
+     * Rust's {@code card_wait} frame: {@code on}, with whether only {@code :browser} is in front now, whether a
+     * secret or approval window is live, starting or pending, and whether the USB permission window is open.
      */
-    int wait(boolean on, boolean browserOnly, boolean windowsBusy) {
+    int wait(boolean on, boolean browserOnly, boolean windowsBusy, boolean asking) {
         if (on) {
             if (!waiting) {
                 waiting = true;
                 raised = false;
             }
-            return placed(browserOnly);
+            return placed(browserOnly, asking);
         }
         boolean back = waiting && raised && !windowsBusy;
         waiting = false;
@@ -55,9 +62,12 @@ final class CardRaise {
         return back ? RETURN : NONE;
     }
 
-    /** The app's started Activities changed (a main-process Activity stopped, or {@code :browser}'s count). */
-    int placed(boolean browserOnly) {
-        if (waiting && !raised && browserOnly) {
+    /**
+     * The app's started Activities changed (a main-process Activity stopped, or {@code :browser}'s count); {@code asking}:
+     * the system's USB permission window is open (class doc).
+     */
+    int placed(boolean browserOnly, boolean asking) {
+        if (waiting && !raised && browserOnly && !asking) {
             raised = true;
             return RAISE;
         }

@@ -83,6 +83,16 @@ final class UsbCcid {
                 && context.getSystemService(UsbManager.class) != null;
     }
 
+    /**
+     * Whether the system's USB permission window this wait asked for is still unanswered (2026-12-17, {@link CardRaise}:
+     * nothing is raised over it). Any thread.
+     */
+    static boolean asking() {
+        synchronized (LOCK) {
+            return askedName != null && !answered;
+        }
+    }
+
     /** A wait ends: the next one asks again. */
     static void endWait() {
         synchronized (LOCK) {

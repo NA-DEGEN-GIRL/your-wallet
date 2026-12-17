@@ -197,7 +197,7 @@ final class Screen {
         place(COUNT.mainStopped());
         browserTick();
         // 2026-12-09 android-a6 phase review: the closing W11 stopped and only :browser is in front.
-        card(CARD.placed(COUNT.browserOnly()));
+        card(CARD.placed(COUNT.browserOnly(), UsbCcid.asking()));
     }
 
     /**
@@ -220,7 +220,7 @@ final class Screen {
         }
         browserTick();
         // 2026-12-09 android-a6 phase review: the tab came back in front of a closing W11.
-        card(CARD.placed(COUNT.browserOnly()));
+        card(CARD.placed(COUNT.browserOnly(), UsbCcid.asking()));
     }
 
     /**
@@ -653,7 +653,7 @@ final class Screen {
                 // 2026-12-09 android-a6 phase review (class doc): a one-tap YubiKey job waits for the card, or ended.
                 Boolean on = Json.bool(frame, "on");
                 if (on != null) {
-                    card(CARD.wait(on, COUNT.browserOnly(), windowsBusy()));
+                    card(CARD.wait(on, COUNT.browserOnly(), windowsBusy(), UsbCcid.asking()));
                     if (on && shown != null) {
                         shown.showCardWait();
                     }
