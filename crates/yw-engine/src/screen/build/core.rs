@@ -2470,8 +2470,37 @@ impl super::Screen<'_> {
             text::BROWSER_WIPE.get(lang),
         )]));
         items.push(Item::Help(text::BROWSER_WIPE_HELP.get(lang).to_owned()));
+        self.history_part(items);
         self.bookmarks_part(items);
         items.push(Item::CardEnd);
+    }
+
+    /// The visited sites of `앱 내 브라우저` (2026-12-17, spec/15 §7.1, §18 144): how many the
+    /// sealed meta keeps and `방문 기록 지우기`, only while they are recorded (unlocked with the
+    /// wallet's own passphrase); never an origin here (the address bar's suggestions show them,
+    /// each with its `✕`).
+    fn history_part(&self, items: &mut Vec<Item>) {
+        let lang = self.settings.language;
+        items.push(Item::Subtitle(text::HISTORY_TITLE.get(lang).to_owned()));
+        items.push(Item::Help(text::HISTORY_HELP.get(lang).to_owned()));
+        let Some((count, unread)) = self.browser_history_count() else {
+            items.push(Item::Muted(text::HISTORY_LOCKED.get(lang).to_owned()));
+            return;
+        };
+        if unread {
+            items.push(Item::Muted(text::HISTORY_UNREADABLE.get(lang).to_owned()));
+        } else {
+            items.push(Item::Text(
+                text::HISTORY_COUNT.fill(lang, [&count.to_string()]),
+            ));
+        }
+        items.push(Item::Row(vec![
+            Ctl::button(
+                CorePress::BrowserHistoryClear,
+                text::HISTORY_CLEAR.get(lang),
+            )
+            .enabled(unread || count > 0),
+        ]));
     }
 
     /// The bookmarks of `앱 내 브라우저` (2026-12-07 A4-11, spec/15 §7.1): each URL as kept

@@ -19,12 +19,16 @@
 //!
 //! (2026-12-05 A4-8, spec/15 §7.1–§7.4) [`tab`] holds the in-app browser's own texts, which the
 //! Android shell sends to `:browser` (no text lives there).
+//!
+//! (2026-12-17, spec/15 §7.1, §18 144) [`history`] holds the in-app browser's visited origins,
+//! which its address bar suggests.
 
 pub mod bookmark;
 pub mod chain_params;
 pub mod dispatch;
 pub mod envelope;
 pub mod grants;
+pub mod history;
 pub mod params;
 pub mod read;
 pub mod router;

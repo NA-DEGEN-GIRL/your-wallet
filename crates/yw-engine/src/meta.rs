@@ -151,6 +151,15 @@ pub const BROWSER_BOOKMARKS_KEY: &str = "android_browser_bookmarks";
 /// versions.
 pub const BROWSER_NOTICE_KEY: &str = "android_browser_notice";
 
+/// The optional top-level key of the in-app browser's visited sites (2026-12-17, spec/02 §5.3,
+/// spec/15 §7.1, §18 144): an array of at most 100 `https` origins, newest first
+/// (`crate::browser::history`), which the address bar suggests. Android only (Windows never
+/// draws, changes or writes it); written only when not empty. A value this build cannot read
+/// suggests nothing and is kept as read, written back unchanged, as the bookmarks' (the document
+/// is kept); `방문 기록 지우기` and the site-data wipe drop it. Kept unread (as an unknown key) by
+/// earlier versions.
+pub const BROWSER_HISTORY_KEY: &str = "android_browser_history";
+
 /// The optional top-level key of `다른 기기에서도 씀` (2026-12-12 A7-7, spec/02 §5.3, spec/15 §1.2,
 /// §18 127): the accounts the person also uses on another device, each an account identity of
 /// [`OtherDevice`] (`evm:`, `sol:`, `btc:` or `zec:` and the chain's own account words). Android
@@ -1075,6 +1084,9 @@ pub struct Meta {
     /// A value of `android_browser_notice` this build does not read as acknowledged, kept as
     /// read and written back while [`Self::browser_notice`] is false (2026-12-07 A4-11 review).
     pub browser_notice_unread: Option<Value>,
+    /// `android_browser_history` (optional key, 2026-12-17, spec/15 §7.1, §18 144): the in-app
+    /// browser's visited origins ([`BROWSER_HISTORY_KEY`]; `Debug` prints the count only).
+    pub browser_history: crate::browser::history::History,
     /// `android_other_device` (optional key, 2026-12-12 A7-7, spec/15 §1.2): the accounts also
     /// used on another device ([`OTHER_DEVICE_KEY`]).
     pub other_device: OtherDevice,
@@ -1143,6 +1155,7 @@ impl Default for Meta {
             bookmarks: crate::browser::bookmark::Bookmarks::default(),
             browser_notice: false,
             browser_notice_unread: None,
+            browser_history: crate::browser::history::History::default(),
             other_device: OtherDevice::default(),
             hc_last_nonce: 0,
             card_nonces: yw_core::yubikey::nonce::NonceRecord::default(),
@@ -1733,6 +1746,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
                 && *key != BACKGROUND_LOCK_KEY
                 && *key != BROWSER_BOOKMARKS_KEY
                 && *key != BROWSER_NOTICE_KEY
+                && *key != BROWSER_HISTORY_KEY
                 && *key != OTHER_DEVICE_KEY
                 && *key != HC_LAST_NONCE_KEY
                 && *key != HW_CARD_NONCES_KEY
@@ -1900,6 +1914,12 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         Some(Value::Bool(true)) => (true, None),
         Some(other) => (false, Some(other.clone())),
     };
+    // 2026-12-17 (spec/15 §7.1, §18 144): the visited sites; a value this build cannot read is
+    // kept as read and written back unchanged, as the bookmarks' (the document is kept).
+    let browser_history = object
+        .get(BROWSER_HISTORY_KEY)
+        .map(crate::browser::history::History::from_meta)
+        .unwrap_or_default();
     // 2026-12-12 A7-7 (spec/15 §1.2): a value this build cannot read is kept and shows the band
     // on every send screen (the document is kept).
     let other_device = object
@@ -1975,6 +1995,7 @@ pub fn parse(bytes: &[u8]) -> Result<MetaParse, MetaError> {
         bookmarks,
         browser_notice,
         browser_notice_unread,
+        browser_history,
         other_device,
         hc_last_nonce,
         card_nonces,
@@ -2194,6 +2215,9 @@ impl Meta {
             members.push((BROWSER_NOTICE_KEY, Value::Bool(true)));
         } else if let Some(unread) = &self.browser_notice_unread {
             members.push((BROWSER_NOTICE_KEY, unread.clone()));
+        }
+        if let Some(history) = self.browser_history.meta_value() {
+            members.push((BROWSER_HISTORY_KEY, history));
         }
         if let Some(other_device) = self.other_device.meta_value() {
             members.push((OTHER_DEVICE_KEY, other_device));
@@ -4750,6 +4774,83 @@ mod tests {
         assert!(!read.browser_notice);
         read.browser_notice = true;
         assert_eq!(read.to_json(), bytes);
+    }
+
+    /// 2026-12-17 (spec/02 §5.3, spec/15 §7.1, §18 144): `android_browser_history`. A meta
+    /// without it (every Windows meta) writes none; one that has it reads back and writes again
+    /// byte for byte on any build of this version, also after a change elsewhere (Windows never
+    /// draws or changes it); a value this build cannot read is kept as read and written back
+    /// unchanged, the rest of the document is kept; `Debug` names no origin.
+    #[test]
+    fn browser_history_key_is_optional_and_round_trips_byte_for_byte() {
+        use crate::browser::history::{History, MAX_VISITS, check_origin};
+        let plain_text = String::from_utf8(Meta::default().to_json()).unwrap();
+        assert!(!plain_text.contains(super::BROWSER_HISTORY_KEY));
+        assert!(
+            parse(plain_text.as_bytes())
+                .unwrap()
+                .meta
+                .browser_history
+                .is_empty()
+        );
+        let mut browser_history = History::default();
+        for origin in ["https://10.0.2.2:8443", "https://app.example"] {
+            let _ = browser_history.record(check_origin(origin).unwrap());
+        }
+        let android = Meta {
+            browser_history,
+            ..Meta::default()
+        };
+        let bytes = android.to_json();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        let pair =
+            "\"android_browser_history\":[\"https://app.example\",\"https://10.0.2.2:8443\"]";
+        assert!(text.contains(pair), "{text}");
+        let read = parse(&bytes).unwrap();
+        assert!(read.meta.unknown.is_empty());
+        assert_eq!(read.meta, android);
+        assert_eq!(read.meta.to_json(), bytes);
+        let mut changed = read.meta.clone();
+        changed.prefs.sol_account = 3;
+        assert!(String::from_utf8(changed.to_json()).unwrap().contains(pair));
+        let debug = format!("{android:?}");
+        assert!(!debug.contains("app.example"), "{debug}");
+        // Values this build cannot read: none suggested, the document and the value kept.
+        let over = (0..=MAX_VISITS)
+            .map(|index| format!("\"https://site{index}.example\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let over = format!("\"android_browser_history\":[{over}]");
+        for bad in [
+            over.as_str(),
+            "\"android_browser_history\":[\"https://app.example/path\"]",
+            "\"android_browser_history\":[\"http://localhost:5173\"]",
+            "\"android_browser_history\":[{\"origin\":\"https://app.example\",\"at\":1}]",
+            "\"android_browser_history\":\"https://app.example\"",
+        ] {
+            let bad_text = text.replacen(pair, bad, 1);
+            assert_ne!(bad_text, text);
+            let read = parse(bad_text.as_bytes()).unwrap().meta;
+            assert!(read.unknown.is_empty(), "{bad}");
+            assert!(read.browser_history.is_empty() && read.browser_history.is_unread());
+            assert_eq!(read.to_json(), bad_text.as_bytes(), "{bad}");
+            let mut changed = read.clone();
+            changed.prefs.sol_account = 3;
+            assert!(String::from_utf8(changed.to_json()).unwrap().contains(bad));
+            let debug = format!("{read:?}");
+            assert!(
+                !debug.contains("site0") && !debug.contains("app.example"),
+                "{debug}"
+            );
+            // `방문 기록 지우기` drops it: no key at all.
+            let mut cleared = read.clone();
+            assert!(cleared.browser_history.clear());
+            assert!(
+                !String::from_utf8(cleared.to_json())
+                    .unwrap()
+                    .contains(super::BROWSER_HISTORY_KEY)
+            );
+        }
     }
 
     /// 2026-12-04 A5-5 (spec/02 §5.3, spec/15 §6.4): `android_bio_confirm` is `"on"`, `"off"` or

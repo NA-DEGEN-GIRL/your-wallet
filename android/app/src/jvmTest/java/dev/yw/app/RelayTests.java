@@ -170,6 +170,55 @@ final class RelayTests {
     }
 
     /**
+     * 2026-12-17 (spec/15 §7.1, §18 144): VISIT and FORGET carry an https origin's printable ASCII, go to main only and
+     * are dropped whole outside their bounds; a CONFIG's suggestions round-trip inline and shared, and a CONFIG whose
+     * suggestions do not read is dropped whole.
+     */
+    static void siteFrames() {
+        RelayFrame visit = roundTrip(RelayFrame.visit(ascii("https://app.example:8443")));
+        check(visit != null && visit.kind == RelayFrame.VISIT
+                && "https://app.example:8443".equals(new String(visit.text, StandardCharsets.US_ASCII)), "visit");
+        RelayFrame forget = roundTrip(RelayFrame.forget(ascii("https://app.example")));
+        check(forget != null && forget.kind == RelayFrame.FORGET, "forget");
+        check(RelayFrame.toMain(RelayFrame.VISIT) && RelayFrame.toMain(RelayFrame.FORGET)
+                && !RelayFrame.toBrowser(RelayFrame.VISIT) && !RelayFrame.toMain(12), "to main only");
+        for (String bad : new String[] {"https://", "http://localhost:5173", "https://a.example/", "https://a.example?x",
+                "https://A.example", "https://a.example:443"}) {
+            byte[] bytes = ascii(bad);
+            check(RelayFrame.read(RelayFrame.VISIT, tape(bytes.length, bytes)) == null, "refused: " + bad);
+        }
+        byte[] good = ascii("https://a.example");
+        check(RelayFrame.read(RelayFrame.VISIT, tape(good.length + 1, good)) == null, "a length that is not the bytes'");
+        check(RelayFrame.read(RelayFrame.FORGET, tape(good.length, good, 1)) == null, "data after the origin");
+        byte[] long1 = text(RelayFrame.ORIGIN_MAX + 1, 'a');
+        check(RelayFrame.read(RelayFrame.VISIT, tape(long1.length, long1)) == null, "longer than ORIGIN_MAX");
+        // A CONFIG's suggestions: inline, and shared above INLINE_MAX.
+        byte[] small = ascii("hhttps://a.example\nbhttps://b.example/x");
+        RelayFrame config = roundTrip(RelayFrame.config(0, ascii("off,off,off"), ascii("{}"), small));
+        check(config != null && Arrays.equals(config.sites, small), "inline suggestions");
+        check(Arrays.equals(config.withFlags(RelayFrame.FLAG_WIPE).sites, small), "withFlags keeps them");
+        StringBuilder big = new StringBuilder();
+        for (int index = 0; index < BrowserSuggest.MARKS_MAX; index++) {
+            big.append(index == 0 ? "" : "\n").append("bhttps://m").append(index).append(".example/");
+            while (big.length() % 2000 != 0) {
+                big.append('a');
+            }
+        }
+        byte[] large = ascii(big.toString());
+        check(large.length > RelayFrame.INLINE_MAX && large.length <= BrowserSuggest.SITES_MAX, "a large list");
+        Tape tape = new Tape();
+        check(RelayFrame.config(0, ascii("off,off,off"), ascii("{}"), large).write(tape), "written");
+        check(tape.forms().endsWith("iis"), "shared above INLINE_MAX");
+        RelayFrame shared = RelayFrame.read(RelayFrame.CONFIG, tape);
+        check(shared != null && Arrays.equals(shared.sites, large), "shared suggestions");
+        byte[] bad = ascii("xhttps://a.example");
+        check(RelayFrame.read(RelayFrame.CONFIG, tape(0, 3, ascii("off"), 2, ascii("{}"), RelayFrame.INLINE,
+                bad.length, bad)) == null, "suggestions that do not read");
+        check(RelayFrame.read(RelayFrame.CONFIG, tape(0, 3, ascii("off"), 2, ascii("{}"))) == null,
+                "a CONFIG without its suggestions");
+    }
+
+    /**
      * 2026-12-11 A7-3 (spec/15 §12.2): a pairing link's shape, the held link (once, wiped, newest only, gone after
      * HOLD_MS), the browser's rate, the inputs Rust decodes (no link in any) and the WC_LINK frame.
      */

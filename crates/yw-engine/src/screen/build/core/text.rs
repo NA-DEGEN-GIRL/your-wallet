@@ -801,8 +801,25 @@ yw_core::texts! {
     /// Button.
     BROWSER_WIPE = "사이트 데이터 지우기" / "Clear site data";
     /// Help.
-    BROWSER_WIPE_HELP = "이 브라우저의 쿠키·사이트 저장소·캐시·입력 기록을 모두 지웁니다(사이트의 로그인이 풀립니다). 지갑과 연결된 사이트 목록은 그대로입니다."
-        / "Clears all cookies, site storage, cache and form data of this browser (sites log you out). The wallet and the connected-site list stay as they are.";
+    /// Help. 2026-12-17 (spec/15 §18 144): the visited sites go too; before, "지갑과 연결된 사이트
+    /// 목록은 그대로입니다" / "The wallet and the connected-site list stay as they are."
+    BROWSER_WIPE_HELP = "이 브라우저의 쿠키·사이트 저장소·캐시·입력 기록과 주소창이 제안하는 방문 기록을 모두 지웁니다(사이트의 로그인이 풀립니다). 북마크와 지갑에 연결된 사이트 목록은 그대로입니다."
+        / "Clears all cookies, site storage, cache and form data of this browser and the visited sites the address bar suggests (sites log you out). Bookmarks and the connected-site list stay as they are.";
+    /// The visited sites of the in-app browser (2026-12-17, spec/15 §7.1, §18 144; Android only).
+    HISTORY_TITLE = "방문 기록" / "Visited sites";
+    /// Help.
+    HISTORY_HELP = "앱 내 브라우저에서 연 https 사이트의 출처(주소의 경로 없이 사이트까지만)를 최근 것부터 100개까지 지갑의 잠긴 데이터에 저장하고, 주소창에 입력할 때 제안합니다. 잘못 들어간 사이트는 주소창 제안의 ✕로 하나씩 지울 수 있습니다."
+        / "The https sites you open in the in-app browser (the site only, without the path) are kept in the wallet's locked data, newest first, up to 100, and suggested while you type in the address bar. Remove a wrong one with ✕ in the address bar's suggestions.";
+    /// How many are kept.
+    HISTORY_COUNT(1) = "저장된 방문 기록: {0}개" / "Visited sites kept: {0}";
+    /// Locked, or a session of another passphrase.
+    HISTORY_LOCKED = "잠금을 해제하면 방문 기록이 보입니다. 다른 passphrase로 연 세션에서는 기록하지도 보이지도 않습니다."
+        / "Unlock the wallet to see the visited sites. A session opened with another passphrase neither records nor shows them.";
+    /// The meta's list is one this version cannot read.
+    HISTORY_UNREADABLE = "저장된 방문 기록을 이 버전이 읽을 수 없습니다. '방문 기록 지우기'를 누르기 전까지 그대로 두고, 새 방문은 기록하지 않습니다."
+        / "This version cannot read the saved visited sites. They are kept as they are until you press 'Clear visited sites', and new visits are not recorded.";
+    /// Button.
+    HISTORY_CLEAR = "방문 기록 지우기" / "Clear visited sites";
     /// Card.
     DIAGNOSTICS_TITLE = "진단" / "Diagnostics";
     /// Card help.

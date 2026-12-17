@@ -174,6 +174,23 @@ final class LinkCore {
         return false;
     }
 
+    /**
+     * Sends a visited site (2026-12-17, spec/15 §7.1, §18 144: {@link RelayFrame#VISIT}) or a suggestion's {@code ✕}
+     * ({@link RelayFrame#FORGET}): an https origin; false when the link is down, the origin does not fit or the send
+     * failed (nothing is sent again).
+     */
+    boolean site(int kind, byte[] origin) {
+        if (!linked || (kind != RelayFrame.VISIT && kind != RelayFrame.FORGET) || !RelayFrame.originShape(origin)) {
+            return false;
+        }
+        if (wire.send(kind == RelayFrame.VISIT ? RelayFrame.visit(origin) : RelayFrame.forget(origin))) {
+            sent++;
+            return true;
+        }
+        failed++;
+        return false;
+    }
+
     /** Sends a WalletConnect pairing link (2026-12-11 A7-3, spec/15 §12.2 ③); false when it did not go. */
     boolean pairing(byte[] link) {
         if (!linked || !RelayFrame.wcLinkShape(link)) {

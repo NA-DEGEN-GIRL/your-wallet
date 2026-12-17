@@ -80,6 +80,11 @@ final class BrowserLink implements LinkCore.Wire {
     /** Wipes after which {@link WipeMarker}'s file could not be removed (2026-12-06 A4-8b review; the dump). */
     private int wipeMarksKept;
     private BrowserTexts texts = BrowserTexts.NONE;
+    /**
+     * The address bar's suggestions of the last CONFIG (2026-12-17, spec/15 §18 144): in memory only, none after a lost
+     * link.
+     */
+    private BrowserSuggest suggestions = BrowserSuggest.NONE;
     /** Told on every CONFIG taken (the browser Activities, 2026-12-05 A4-8). */
     private final List<Runnable> listeners = new ArrayList<>();
     // Counters for a debuggable build's dump (never an origin or a text).
@@ -201,6 +206,29 @@ final class BrowserLink implements LinkCore.Wire {
         return core.bookmark(url);
     }
 
+    /** The address bar's suggestions of the last CONFIG (2026-12-17). */
+    BrowserSuggest suggestions() {
+        return suggestions;
+    }
+
+    /**
+     * The address bar's {@code ✕} was sent for {@code origin} (2026-12-17): its row goes at once; the wallet's next
+     * CONFIG says what it kept.
+     */
+    void forgotten(String origin) {
+        suggestions = suggestions.without(origin);
+    }
+
+    /** Sends a visited site's origin to the wallet (2026-12-17, spec/15 §7.1); false when it did not go. */
+    boolean visit(byte[] origin) {
+        return core.site(RelayFrame.VISIT, origin);
+    }
+
+    /** Sends a suggestion's {@code ✕} to the wallet (2026-12-17); false when it did not go. */
+    boolean forget(byte[] origin) {
+        return core.site(RelayFrame.FORGET, origin);
+    }
+
     /** Sends a WalletConnect pairing link to the wallet (2026-12-11 A7-3); false when it did not go. */
     boolean pairing(byte[] link) {
         return core.pairing(link);
@@ -274,6 +302,8 @@ final class BrowserLink implements LinkCore.Wire {
         // a browser Activity made from now on waits for the next link's CONFIG (a new main process that is still locked
         // says no). The open tabs stay: they were opened after the acknowledgement. Before, the stale yes was kept.
         noticed = false;
+        // 2026-12-17 (spec/15 §18 144): the lost main process's suggestions go too; the next link's CONFIG says.
+        suggestions = BrowserSuggest.NONE;
     }
 
     @Override
@@ -308,6 +338,9 @@ final class BrowserLink implements LinkCore.Wire {
             safeBrowsing = (frame.flags & RelayFrame.FLAG_SAFE_BROWSING) != 0;
             modes = new String(frame.modes, StandardCharsets.US_ASCII);
             texts = read;
+            // 2026-12-17 (spec/15 §7.1, §18 144): RelayFrame read them already; none when they do not read.
+            BrowserSuggest sites = BrowserSuggest.parse(frame.sites);
+            suggestions = sites == null ? BrowserSuggest.NONE : sites;
             for (Runnable listener : new ArrayList<>(listeners)) {
                 listener.run();
             }

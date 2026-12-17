@@ -106,6 +106,9 @@ public final class JvmTests {
         run("site-data wipe: kept until delivered, marked until :browser wiped", BrowserTests::wipe);
         // 2026-12-07 A4-11 (spec/15 §7.1, §7.4): the bookmark frame and input, and the notice's CONFIG flag.
         run("bookmarks: https only, printable ASCII, at most 2048 bytes; the notice flag", BrowserTests::bookmarks);
+        // 2026-12-17 (spec/15 §7.1, §18 144): the address bar's suggestions and the visited-site frames.
+        run("suggestions: history and marks to CONFIG and back, matched locally, bounded", BrowserTests::suggestions);
+        run("visit and forget frames: an https origin, bounded, to main only", RelayTests::siteFrames);
         // 2026-12-11 A7-3 (spec/15 §12.2): the WalletConnect pairing inputs' Java half.
         run("pairing links: wc: only, held once, wiped, no link in any input", RelayTests::pairing);
         run("QR frames: the camera size, the Y plane by its strides, the scanner inputs", RelayTests::qrFrames);

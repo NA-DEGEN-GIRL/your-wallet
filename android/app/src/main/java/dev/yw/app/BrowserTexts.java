@@ -85,7 +85,10 @@ final class BrowserTexts {
         int flags = (localhost ? RelayFrame.FLAG_LOCALHOST : 0)
                 | (safeBrowsing == null || safeBrowsing ? RelayFrame.FLAG_SAFE_BROWSING : 0)
                 | (notice != null && notice ? RelayFrame.FLAG_NOTICE : 0);
-        return RelayFrame.config(flags, modeBytes, texts);
+        // 2026-12-17 (spec/15 §7.1, §18 144): the address bar's suggestions; ones that do not read are none (the
+        // browser works without them).
+        byte[] sites = BrowserSuggest.encode(Json.get(frame, "history"), Json.get(frame, "marks"));
+        return RelayFrame.config(flags, modeBytes, texts, sites == null ? new byte[0] : sites);
     }
 
     /**

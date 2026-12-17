@@ -268,6 +268,9 @@ pub mod ids {
     /// A chain tab's account card `다른 기기에서도 씀` (2026-12-12 A7-7, spec/15 §1.2; Android only,
     /// as above).
     pub const OTHER_DEVICE: u16 = 16_946;
+    /// Settings → 기타 `앱 내 브라우저` `방문 기록 지우기` (2026-12-17, spec/15 §7.1, §18 144;
+    /// Android only, as above).
+    pub const BROWSER_HISTORY_CLEAR: u16 = 16_947;
 
     /// Keys toggle.
     pub const KEYS_TOGGLE: u16 = 17_000;
@@ -729,6 +732,7 @@ pub mod ids {
             }
             CorePress::ExportLog => EXPORT_LOG,
             CorePress::OtherDevice(..) => OTHER_DEVICE,
+            CorePress::BrowserHistoryClear => BROWSER_HISTORY_CLEAR,
             CorePress::Network(Row(row)) => NETWORK_BASE.wrapping_add(row),
             CorePress::Account(Row(row)) => ACCOUNT_BASE.wrapping_add(row),
             CorePress::RpcRowOpen(Row(row)) => RPC_ROW_OPEN_BASE.wrapping_add(row),

@@ -147,6 +147,11 @@ public final class WalletService extends Service {
             if (code == RelayFrame.WC_LINK && !RELAY.takePairing()) {
                 return true;
             }
+            // 2026-12-17 (spec/15 §7.1, §18 144): a visited site and a suggestion's ✕, each at most one a quarter
+            // second, the same way.
+            if ((code == RelayFrame.VISIT || code == RelayFrame.FORGET) && !RELAY.takeSite(code)) {
+                return true;
+            }
             if (code != RelayFrame.MESSAGE) {
                 // 2026-12-13 A7-14 (spec/15 §7.4, §18 133): every kind within the budget too, read only after its
                 // place was taken and given back when the main thread handled it; before, these were posted unbounded.
@@ -203,7 +208,7 @@ public final class WalletService extends Service {
         private IBinder browser;
         private IBinder.DeathRecipient death;
         private final Map<Integer, Integer> tabs = new HashMap<>();
-        private final int[] frames = new int[RelayFrame.WC_LINK + 1];
+        private final int[] frames = new int[RelayFrame.FORGET + 1];
         private final AtomicIntegerArray refused = new AtomicIntegerArray(3);
         private int dropped;
         private int links;
@@ -281,6 +286,24 @@ public final class WalletService extends Service {
             return PairLink.linkDue(last, now) && lastPairing.compareAndSet(last, now);
         }
 
+        /** When the last visit and forget frames were taken (uptime ms, -1: none; 2026-12-17). Binder threads. */
+        private final AtomicLong lastVisit = new AtomicLong(-1);
+        private final AtomicLong lastForget = new AtomicLong(-1);
+        /** Visit and forget frames dropped for coming within {@link RelayFrame#VISIT_GAP_MS} of the last. */
+        private final AtomicInteger sitesDropped = new AtomicInteger();
+
+        /** Whether a visit or forget frame arriving now is taken ({@link RelayFrame#visitDue}); a Binder thread's call. */
+        boolean takeSite(int code) {
+            AtomicLong last = code == RelayFrame.VISIT ? lastVisit : lastForget;
+            long now = SystemClock.uptimeMillis();
+            long before = last.get();
+            if (RelayFrame.visitDue(before, now) && last.compareAndSet(before, now)) {
+                return true;
+            }
+            sitesDropped.incrementAndGet();
+            return false;
+        }
+
         /** Whether a bookmark frame arriving now is taken ({@link RelayFrame#bookmarkDue}); a Binder thread's call. */
         boolean takeBookmark() {
             long now = SystemClock.uptimeMillis();
@@ -350,6 +373,14 @@ public final class WalletService extends Service {
                 case RelayFrame.BOOKMARK:
                     Screen.send(UiWire.bookmark(frame.text));
                     break;
+                // 2026-12-17 (spec/15 §7.1, §18 144): a visited site's origin and a suggestion's ✕ go to Rust, which
+                // checks the origin again and changes its sealed record only while unlocked; Java keeps nothing.
+                case RelayFrame.VISIT:
+                    Screen.send(UiWire.visit(frame.text));
+                    break;
+                case RelayFrame.FORGET:
+                    Screen.send(UiWire.forget(frame.text));
+                    break;
                 // 2026-12-11 A7-3 (spec/15 §12.2 ③): a pairing link a page followed after a tap. Held for Rust's read
                 // (PairLink), never sent through call; the frame's copy is wiped. Rust only prefills.
                 case RelayFrame.WC_LINK: {
@@ -410,6 +441,8 @@ public final class WalletService extends Service {
                     + " tab_close=" + frames[RelayFrame.TAB_CLOSE] + " gen_up=" + frames[RelayFrame.GEN_UP]
                     + " cancel=" + frames[RelayFrame.CANCEL] + " message=" + frames[RelayFrame.MESSAGE]
                     + " bookmark=" + frames[RelayFrame.BOOKMARK] + " bookmark_dropped=" + bookmarksDropped.get()
+                    + " visit=" + frames[RelayFrame.VISIT] + " forget=" + frames[RelayFrame.FORGET]
+                    + " site_dropped=" + sitesDropped.get()
                     + " dropped=" + dropped + " refused_call=" + refused.get(REFUSED_CALL) + " refused_hello="
                     + refused.get(REFUSED_HELLO) + " refused_frame=" + refused.get(REFUSED_FRAME) + " over_budget="
                     + budget.refused() + " waiting=" + budget.frames() + " bad_regions=" + RelayParcel.badRegions());

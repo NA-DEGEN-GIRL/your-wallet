@@ -4887,7 +4887,7 @@ fn wallet_chains_on_made_up_code() {
 /// §11.4 S5-10): `timer_tail`, the window timer's tail after its `Tick` (`ApprovalSignal::TimerTail`;
 /// was the shell's `Step::TimerTail` arm); `toggle_ai_panel` and `hold_shown_ai_for_ack` above
 /// are reached through `ApprovalSignal::AiExpand`/`AiPaint` since, no longer from the shell.
-static WALLET_FNS: [(&str, &str); 1092] = [
+static WALLET_FNS: [(&str, &str); 1101] = [
     ("UX", "visible_sites"),
     ("W3", "key"),
     ("W3", "set_mode"),
@@ -5971,6 +5971,18 @@ static WALLET_FNS: [(&str, &str); 1092] = [
     ("A4-11", "bookmark_from_browser"),
     ("A4-11", "bookmark_open"),
     ("A4-11", "bookmark_remove"),
+    // 2026-12-17 (spec/15 §7.1, §18 144): the in-app browser's visited sites — recorded from
+    // `:browser`'s committed pages while unlocked, suggested by its address bar, taken off one by
+    // one or all, sealed in coalesced meta saves.
+    ("A4-11", "browser_history_on"),
+    ("A4-11", "browser_suggestions"),
+    ("A4-11", "visit_from_browser"),
+    ("A4-11", "visit_forget"),
+    ("A4-11", "browser_history_clear"),
+    ("A4-11", "browser_history_clear_now"),
+    ("A4-11", "browser_history_flush"),
+    ("A4-11", "browser_history_meta_loaded"),
+    ("A4-11", "browser_history_count"),
     // 2026-12-08 A6-2 (spec/15 §10, §18 114): the one-tap card step.
     ("A6-2", "card_prompt"),
     ("A6-2", "card_site_stop"),
@@ -8391,8 +8403,9 @@ fn the_shutdown_composition_runs_from_the_shell(files: &[Src]) {
         &[
             "ifself.mode==AppMode::ShuttingDown{returnfalse;}",
             // 2026-12-16: both saves precede the mode change. A grant save
-            // already includes the latest received history.
-            "self.flush_grant_writes();self.received_flush(self.clock.now_ms(),true);self.set_mode(AppMode::ShuttingDown);",
+            // already includes the latest received history. 2026-12-17 (spec/15 §18 144): and the
+            // in-app browser's visited sites not yet sealed.
+            "self.flush_grant_writes();self.received_flush(self.clock.now_ms(),true);self.browser_history_flush(self.clock.now_ms(),true);self.set_mode(AppMode::ShuttingDown);",
             "self.evm.queue.shutdown()",
             "self.approval_finished(",
             "true}",

@@ -1321,6 +1321,141 @@ fn bookmarks_are_kept_only_in_the_unlocked_meta() {
     assert!(host.wallet().meta.as_ref().unwrap().bookmarks.is_empty());
 }
 
+/// 2026-12-17 (spec/15 §7.1, §18 144): `:browser`'s visit and forget inputs are exactly two
+/// members and an origin of 1–256 bytes of graphic ASCII.
+#[test]
+fn visit_and_forget_inputs_are_two_members_and_an_origin() {
+    use super::decode_origin_input;
+    assert_eq!(
+        decode_origin_input(
+            br#"{"t":"b_visit","origin":"https://a.example"}"#,
+            "b_visit"
+        )
+        .as_deref(),
+        Some("https://a.example")
+    );
+    assert_eq!(
+        decode_origin_input(
+            br#"{"t":"b_forget","origin":"https://a.example"}"#,
+            "b_forget"
+        )
+        .as_deref(),
+        Some("https://a.example")
+    );
+    for bad in [
+        &br#"{"t":"b_visit","origin":"https://a.example","x":1}"#[..],
+        br#"{"t":"b_visit","origin":""}"#,
+        br#"{"t":"b_visit","origin":"https://a .example"}"#,
+        br#"{"t":"b_visit","origin":"https://\u00e4.example"}"#,
+        br#"{"t":"b_visit","origin":1}"#,
+        br#"{"t":"b_visit"}"#,
+        br#"{"t":"b_forget","origin":"https://a.example"}"#,
+    ] {
+        assert_eq!(
+            decode_origin_input(bad, "b_visit"),
+            None,
+            "{}",
+            String::from_utf8_lossy(bad)
+        );
+    }
+    let long = format!(
+        r#"{{"t":"b_visit","origin":"https://{}.example"}}"#,
+        "a".repeat(yw_core::policy::MAX_ORIGIN_BYTES)
+    );
+    assert_eq!(decode_origin_input(long.as_bytes(), "b_visit"), None);
+}
+
+/// 2026-12-17 (spec/15 §7.1, §18 144): `:browser`'s visit and forget inputs are two members and
+/// an origin of graphic ASCII; the wallet keeps an https origin of another host in the unlocked
+/// meta only, newest first and once; `b_config` carries the visited origins and the bookmarks
+/// while unlocked with the wallet's own passphrase and none after a lock; a suggestion's `✕`
+/// takes one off and the site-data wipe all of them (not the bookmarks).
+#[test]
+fn visited_sites_are_recorded_suggested_and_forgotten() {
+    let visit = |host: &mut UiHost, origin: &str| {
+        let input = format!(r#"{{"t":"b_visit","origin":"{origin}"}}"#);
+        assert!(host.on_wire_input(input.as_bytes()).is_ok(), "{origin}");
+    };
+    let history = |host: &UiHost| -> Vec<String> {
+        host.wallet()
+            .meta
+            .as_ref()
+            .map(|meta| {
+                meta.browser_history
+                    .iter()
+                    .map(|visit| visit.origin().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let config =
+        |host: &mut UiHost| String::from_utf8(host.take_browser_config().unwrap()).unwrap();
+    let mut host = browser_host();
+    assert!(config(&mut host).ends_with(r#","history":[],"marks":[]}"#));
+    for origin in [
+        "http://a.example",
+        "http://localhost:5173",
+        "https://a.example/path",
+        "https://localhost",
+        "https://127.0.0.1:8443",
+        "https://A.example",
+        "https://a.example",
+        "https://b.example",
+        "https://a.example",
+    ] {
+        visit(&mut host, origin);
+    }
+    assert!(
+        host.on_wire_input(br#"{"t":"b_visit","origin":"x","y":1}"#)
+            .is_err()
+    );
+    assert_eq!(history(&host), ["https://a.example", "https://b.example"]);
+    assert!(
+        config(&mut host)
+            .ends_with(r#","history":["https://a.example","https://b.example"],"marks":[]}"#)
+    );
+    assert!(host.take_browser_config().is_none(), "nothing changed");
+    let _ = host
+        .on_wire_input(br#"{"t":"b_mark","url":"https://c.example/x?y=1"}"#)
+        .unwrap();
+    assert!(config(&mut host).ends_with(
+        r#","history":["https://a.example","https://b.example"],"marks":["https://c.example/x?y=1"]}"#
+    ));
+    // The address bar's `✕`.
+    let _ = host
+        .on_wire_input(br#"{"t":"b_forget","origin":"https://b.example"}"#)
+        .unwrap();
+    assert_eq!(history(&host), ["https://a.example"]);
+    assert!(config(&mut host).contains(r#""history":["https://a.example"],"#));
+    // The site-data wipe: the visited sites go, the bookmarks stay.
+    let _ = core_press(&mut host, CorePress::BrowserWipe);
+    assert!(history(&host).is_empty());
+    assert!(config(&mut host).ends_with(r#","history":[],"marks":["https://c.example/x?y=1"]}"#));
+    // `방문 기록 지우기`.
+    visit(&mut host, "https://d.example");
+    assert_eq!(history(&host), ["https://d.example"]);
+    let _ = core_press(&mut host, CorePress::BrowserHistoryClear);
+    assert!(history(&host).is_empty());
+    // A lock: no suggestion is left in `:browser`, and nothing is recorded.
+    visit(&mut host, "https://d.example");
+    let _ = host.take_browser_config();
+    let _ = host
+        .on_wire_input(br#"{"t":"life","e":"screen_off"}"#)
+        .unwrap();
+    assert_eq!(host.wallet().mode, AppMode::Locked);
+    assert!(config(&mut host).ends_with(r#","history":[],"marks":[]}"#));
+    host.wallet_mut().meta = Some(yw_engine::meta::Meta::default());
+    visit(&mut host, "https://e.example");
+    assert!(history(&host).is_empty());
+    // A session of another passphrase neither records nor suggests.
+    host.wallet_mut().mode = AppMode::Unlocked {
+        alt_passphrase: true,
+    };
+    visit(&mut host, "https://e.example");
+    assert!(history(&host).is_empty());
+    assert!(host.take_browser_config().is_none());
+}
+
 /// The key worker loaded `meta` (2026-12-07 A4-11 review).
 fn meta_loaded(host: &mut UiHost, meta: yw_engine::meta::Meta) {
     use yw_engine::events::{KeyOutcome, KeyResult, MetaLoaded, UiEvent};

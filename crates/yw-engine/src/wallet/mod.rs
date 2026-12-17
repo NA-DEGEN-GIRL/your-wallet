@@ -590,6 +590,9 @@ pub struct Wallet {
     /// notice instead of the screen): the browser button, a bookmark or an explorer link. Dropped
     /// by a lock and by `닫기`.
     pub(crate) browser_pending: Option<crate::wallet::app_browser::BrowserOpen>,
+    /// The in-app browser's visited sites' save state (2026-12-17, spec/15 §7.1, §18 144;
+    /// Android only): the list itself is the meta's.
+    pub(crate) browser_history: crate::wallet::app_browser::HistoryUi,
     pub events: Option<Arc<crate::events::EventQueue>>,
     /// The time source of every `impl App` time read (2026-11-19, S4 B1a, spec/15 §11.4 S4;
     /// before, per-file `now_ms`/`now_unix_ms` wrappers over yw-win `time::monotonic_ms` and
@@ -841,6 +844,7 @@ impl Wallet {
             browser_wipes: 0,
             browser_notice_seen: false,
             browser_pending: None,
+            browser_history: crate::wallet::app_browser::HistoryUi::default(),
             events: None,
             clock,
             key_queue: Arc::new(KeyQueue::default()),
@@ -1715,6 +1719,9 @@ impl Wallet {
         // The dispatcher stops answering with accounts now, not after the suspend wait.
         self.browser_lock_begin();
         self.received_flush(self.clock.now_ms(), true);
+        // 2026-12-17 (spec/15 §7.1, §18 144): the visited sites not yet sealed, before the meta
+        // goes.
+        self.browser_history_flush(self.clock.now_ms(), true);
         let vault_present = !matches!(
             self.mode,
             AppMode::NoVault
@@ -1909,6 +1916,7 @@ impl Wallet {
         // still queued.
         self.flush_grant_writes();
         self.received_flush(self.clock.now_ms(), true);
+        self.browser_history_flush(self.clock.now_ms(), true);
         self.set_mode(AppMode::ShuttingDown);
         for (item, outcome) in self.evm.queue.shutdown() {
             self.approval_finished(&item.payload, outcome);
@@ -2442,6 +2450,9 @@ impl Wallet {
                 // 2026-12-07 (A4-11, spec/15 §7.4): the browser notice's flag follows the
                 // session's acknowledgement, and the session the meta's.
                 self.browser_notice_meta_loaded();
+                // 2026-12-17 (spec/15 §7.1, §18 144): a site-data wipe asked while no meta could
+                // be changed empties this one's visited sites.
+                self.browser_history_meta_loaded();
                 // 2026-12-04 (A5-4, spec/15 §6.2): the fingerprint file follows the meta's switch
                 // and the switch a file that is gone (`on_bio_outcome`); nothing on Windows.
                 self.bio_ask();
@@ -3465,6 +3476,9 @@ impl Wallet {
             }
         }
         if let Some(meta) = self.meta.clone() {
+            // 2026-12-17 (spec/15 §7.1, §18 144): every save carries the visited sites too.
+            self.browser_history.dirty = false;
+            self.browser_history.saved_at = Some(self.clock.now_ms());
             if self.received.dirty {
                 self.received.dirty = false;
                 self.received.save_after = self
@@ -4461,6 +4475,7 @@ impl Wallet {
             CorePress::BrowserNoticeCancel => self.browser_notice_cancel(),
             CorePress::BookmarkOpen(Row(row)) => self.bookmark_open(usize::from(row)),
             CorePress::BookmarkRemove(Row(row)) => self.bookmark_remove(usize::from(row)),
+            CorePress::BrowserHistoryClear => self.browser_history_clear(),
             // 2026-12-11 A7-4 (spec/15 §5.4, §5.1): Android only.
             CorePress::BackgroundLock(minutes) => self.background_lock_set(minutes),
             CorePress::ExportLog => self.log_export_start(),

@@ -44,8 +44,12 @@ yw_core::texts! {
     IDLE_WIPED = "오래 입력이 없어 입력하던 비밀번호·복구 단어·개인키를 지웠습니다. 처음부터 다시 진행하세요."
         / "Nothing was typed for a long time, so the password, recovery words and private key being entered were erased. Start again from the beginning.";
     /// The notice after Settings `사이트 데이터 지우기` (2026-12-06 A4-8b, spec/15 §7.3; Android only).
-    BROWSER_WIPED = "앱 내 브라우저의 사이트 데이터(쿠키, 사이트 저장소, 캐시, 입력 기록)를 지웁니다. 브라우저가 열려 있으면 지금, 아니면 다음에 열 때 지웁니다. 지갑의 파일과 연결된 사이트 목록은 그대로입니다."
-        / "The in-app browser's site data (cookies, site storage, cache, form data) is being cleared: now if the browser is open, otherwise the next time it opens. The wallet's files and the connected-site list stay as they are.";
+    /// 2026-12-17 (spec/15 §18 144): the visited sites go too; before, it ended "지갑의 파일과 연결된
+    /// 사이트 목록은 그대로입니다" / "The wallet's files and the connected-site list stay as they are."
+    BROWSER_WIPED = "앱 내 브라우저의 사이트 데이터(쿠키, 사이트 저장소, 캐시, 입력 기록)를 지웁니다. 브라우저가 열려 있으면 지금, 아니면 다음에 열 때 지웁니다. 주소창이 제안하는 방문 기록도 지웁니다(잠겨 있으면 다음 잠금 해제 때). 북마크와 연결된 사이트 목록은 그대로입니다."
+        / "The in-app browser's site data (cookies, site storage, cache, form data) is being cleared: now if the browser is open, otherwise the next time it opens. The visited sites the address bar suggests are cleared too (if the wallet is locked, at the next unlock). Bookmarks and the connected-site list stay as they are.";
+    /// Settings `방문 기록 지우기` (2026-12-17, spec/15 §7.1, §18 144; Android only).
+    BROWSER_HISTORY_CLEARED = "방문 기록을 지웠습니다. 북마크는 그대로입니다." / "Cleared the visited sites. Bookmarks stay.";
     /// A bookmark was added (2026-12-07 A4-11, spec/15 §7.1; Android only).
     BOOKMARK_ADDED = "북마크에 넣었습니다. 설정 → 연결·기타 → 브라우저·정보 → 앱 내 브라우저에서 열거나 지울 수 있습니다."
         / "Bookmarked. You can open or delete it in Settings → Connections & more → Browser · info → In-app browser.";

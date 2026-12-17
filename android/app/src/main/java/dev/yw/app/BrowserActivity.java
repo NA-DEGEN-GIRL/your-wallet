@@ -13,11 +13,13 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -40,6 +42,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * The in-app browser (spec/15 §7.1-§7.6; 2026-12-05 A4-8, before a single tab, A4-6, §18 103). It runs only in
@@ -66,6 +71,13 @@ import java.nio.charset.StandardCharsets;
  *
  * <p>A WebView without document-start scripts, message listeners or a renderer of its own ({@link #supported}) gets no
  * tab: the "update WebView" screen and its close button (fail closed, §7.4 '기능 확인').
+ *
+ * <p>2026-12-17 (spec/15 §7.1, §18 144): while the address edit is open, the sites the person opened before and the
+ * bookmarks that match what is typed ({@link BrowserSuggest}, the wallet's list from CONFIG, matched here: the typed
+ * text never leaves {@code :browser}) float under the address bar, over the page, each a 48 dp row named by its address;
+ * choosing one opens it as a typed address, and a visited site's {@code ✕} asks the wallet to take it off. A tab's
+ * committed https origin goes to the wallet once it stayed {@link BrowserSuggest#VISIT_SETTLE_MS} (each origin once in a
+ * row per tab); the wallet keeps it only while unlocked. {@code :browser} writes none of it anywhere.
  *
  * <p>Nothing is written to the log. A debuggable build turns on WebView's remote debugging (the emulator tests drive
  * pages through it, spec/09 §2.6) and answers {@code dumpsys activity} with the tabs' counters; a release build does
@@ -148,6 +160,13 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
     private int notes;
     private String lastNote = "-";
     private long lastGo;
+    /** The address edit's suggestions over the page (2026-12-17), made on first use. */
+    private ScrollView suggestBox;
+    private LinearLayout suggestRows;
+    /** Per tab, the origin last sent as a visit, and the visit waiting to settle (2026-12-17). */
+    private final Map<BrowserTab, String> visitSent = new HashMap<>();
+    private final Map<BrowserTab, Runnable> visitWait = new HashMap<>();
+    private int visitsSent;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -237,6 +256,8 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
             buildFrame();
         }
         label();
+        // 2026-12-17: a CONFIG may bring new suggestions (none after a lock).
+        suggest();
         for (BrowserTab tab : tabs.all()) {
             tab.toggleChanged();
         }
@@ -357,6 +378,19 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
                 return true;
             }
             return false;
+        });
+        // 2026-12-17 (spec/15 §7.1, §18 144): the suggestions follow what is typed.
+        edit.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence text, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable text) {
+                suggest();
+            }
         });
         editRow.addView(edit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         go = button("");
@@ -526,6 +560,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         updateBack();
         edit.requestFocus();
         edit.selectAll();
+        suggest();
         android.view.inputmethod.InputMethodManager keyboard = getSystemService(
                 android.view.inputmethod.InputMethodManager.class);
         if (keyboard != null) {
@@ -553,9 +588,103 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
             keyboard.hideSoftInputFromWindow(edit.getWindowToken(), 0);
         }
         edit.setText("");
+        hideSuggestions();
         editRow.setVisibility(View.GONE);
         address.setVisibility(View.VISIBLE);
         updateBack();
+    }
+
+    /**
+     * The suggestions for what the address edit holds (2026-12-17, spec/15 §7.1, §18 144), floating under the address
+     * bar over the page; none while the edit is closed or nothing matches. Every row is the address itself (its
+     * accessibility name too); a bookmark's has the bookmark sign, a visited site's its {@code ✕}.
+     */
+    private void suggest() {
+        if (page == null || edit == null) {
+            return;
+        }
+        List<BrowserSuggest.Entry> rows = editing() ? link.suggestions().match(edit.getText().toString()) : null;
+        if (rows == null || rows.isEmpty() || texts.empty()) {
+            hideSuggestions();
+            return;
+        }
+        if (suggestBox == null) {
+            suggestRows = new LinearLayout(this);
+            suggestRows.setOrientation(LinearLayout.VERTICAL);
+            suggestRows.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+            suggestBox = new ScrollView(this);
+            suggestBox.setBackground(box(CARD, INK_SOFT));
+            suggestBox.setElevation(dp(6));
+            suggestBox.addView(suggestRows);
+        }
+        suggestRows.removeAllViews();
+        for (BrowserSuggest.Entry entry : rows) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(48));
+            if (!entry.history) {
+                TextView mark = text(texts.get("BOOKMARK_ICON"), 16, INK_SOFT);
+                mark.setContentDescription(texts.get("BOOKMARK"));
+                mark.setPadding(dp(12), 0, 0, 0);
+                row.addView(mark);
+            }
+            TextView label = text(entry.text, 15, INK);
+            label.setTextDirection(View.TEXT_DIRECTION_LTR);
+            label.setMinHeight(dp(48));
+            label.setGravity(Gravity.CENTER_VERTICAL);
+            label.setPadding(dp(12), dp(4), dp(8), dp(4));
+            label.setContentDescription(entry.text);
+            label.setOnClickListener(view -> openSuggested(entry.text));
+            row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (entry.history) {
+                Button remove = button(texts.get("HISTORY_REMOVE_ICON"));
+                remove.setMinWidth(0);
+                remove.setMinimumWidth(0);
+                remove.setPadding(0, 0, 0, 0);
+                String name = texts.fill("HISTORY_REMOVE", entry.text);
+                remove.setContentDescription(name);
+                remove.setTooltipText(name);
+                remove.setOnClickListener(view -> forgetSuggested(entry.text));
+                row.addView(remove, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            }
+            suggestRows.addView(row);
+        }
+        if (suggestBox.getParent() == null) {
+            FrameLayout.LayoutParams place = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+            int margin = dp(4);
+            place.setMargins(margin, 0, margin, margin);
+            page.addView(suggestBox, place);
+        } else {
+            suggestBox.bringToFront();
+        }
+    }
+
+    private void hideSuggestions() {
+        if (suggestBox != null && suggestBox.getParent() != null) {
+            page.removeView(suggestBox);
+        }
+    }
+
+    /** A suggestion chosen: opened as a typed address ({@link #go}'s checks). */
+    private void openSuggested(String text) {
+        edit.setText(text);
+        edit.setSelection(edit.length());
+        go();
+    }
+
+    /** A visited site's {@code ✕}: sent to the wallet, its row gone at once (the next CONFIG says what was kept). */
+    private void forgetSuggested(String origin) {
+        byte[] bytes = BrowserSuggest.originBytes(origin);
+        if (bytes == null || !link.forget(bytes)) {
+            showNote("HISTORY_FORGET_FAILED");
+            return;
+        }
+        link.forgotten(origin);
+        // A visit of this origin may be sent again.
+        visitSent.values().removeIf(origin::equals);
+        suggest();
     }
 
     private void go() {
@@ -644,6 +773,7 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         if (tab.view() != null) {
             page.removeView(tab.view());
         }
+        forgetVisits(tab);
         BrowserTab next = tabs.remove(tab);
         tab.close();
         if (next == null) {
@@ -1013,6 +1143,43 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         }
     }
 
+    /**
+     * A tab committed a document (2026-12-17, spec/15 §7.1, §18 144): its https origin goes to the wallet's visited
+     * sites once it stayed {@link BrowserSuggest#VISIT_SETTLE_MS} and was not the last one this tab sent.
+     */
+    @Override
+    public void visited(BrowserTab tab) {
+        Runnable waiting = visitWait.remove(tab);
+        if (waiting != null) {
+            main.removeCallbacks(waiting);
+        }
+        String origin = BrowserSuggest.visitOrigin(tab.url());
+        if (origin == null || origin.equals(visitSent.get(tab))) {
+            return;
+        }
+        Runnable send = () -> {
+            visitWait.remove(tab);
+            if (tab.closed() || isDestroyed() || !origin.equals(BrowserSuggest.visitOrigin(tab.url()))) {
+                return;
+            }
+            byte[] bytes = BrowserSuggest.originBytes(origin);
+            if (bytes != null && link.visit(bytes)) {
+                visitSent.put(tab, origin);
+                visitsSent++;
+            }
+        };
+        visitWait.put(tab, send);
+        main.postDelayed(send, BrowserSuggest.VISIT_SETTLE_MS);
+    }
+
+    private void forgetVisits(BrowserTab tab) {
+        Runnable waiting = visitWait.remove(tab);
+        if (waiting != null) {
+            main.removeCallbacks(waiting);
+        }
+        visitSent.remove(tab);
+    }
+
     @Override
     public void remade(BrowserTab tab) {
         if (tab != tabs.current()) {
@@ -1148,6 +1315,11 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
         if (link != null) {
             link.unlisten(configured);
         }
+        for (Runnable waiting : visitWait.values()) {
+            main.removeCallbacks(waiting);
+        }
+        visitWait.clear();
+        visitSent.clear();
         for (BrowserTab tab : tabs.all()) {
             tabs.remove(tab);
             tab.close();
@@ -1172,7 +1344,8 @@ public final class BrowserActivity extends Activity implements BrowserTab.Host {
                 + " note=" + (note != null && note.getVisibility() == View.VISIBLE));
         writer.println("browser dialogs shown=" + dialogsShown + " cancelled=" + dialogsCancelled + " downloads asked="
                 + downloadsAsked + " refused=" + downloadsRefused + " done=" + downloadsDone + " failed=" + downloadsFailed
-                + " busy=" + downloading + " tabs_refused=" + tabsRefused + " notes=" + notes + " last_note=" + lastNote);
+                + " busy=" + downloading + " tabs_refused=" + tabsRefused + " notes=" + notes + " last_note=" + lastNote
+                + " visits_sent=" + visitsSent + " suggestions=" + (link == null ? 0 : link.suggestions().all().size()));
         for (BrowserTab tab : tabs.all()) {
             tab.dump(writer);
         }

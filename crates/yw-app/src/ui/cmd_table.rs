@@ -536,6 +536,8 @@ mod tests {
         // export.
         .chain((0..=255_u8).map(CorePress::BackgroundLock))
         .chain([CorePress::ExportLog])
+        // 2026-12-17 (spec/15 §18 144): the in-app browser's `방문 기록 지우기`.
+        .chain([CorePress::BrowserHistoryClear])
         // 2026-12-12 (A7-7): the account cards' `다른 기기에서도 씀`.
         .chain([None, Some(false), Some(true)].map(|on| CorePress::OtherDevice(on, 0)))
         {
@@ -581,6 +583,7 @@ mod tests {
                             | CorePress::BackgroundLock(_)
                             | CorePress::ExportLog
                             | CorePress::OtherDevice(..)
+                            | CorePress::BrowserHistoryClear
                     ))
                 ),
                 "{id}"

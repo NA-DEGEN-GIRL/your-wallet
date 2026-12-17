@@ -165,6 +165,27 @@ final class UiWire {
     }
 
     /**
+     * {@code {"t":"b_visit","origin":"…"}}: a visited site {@code :browser} sent (2026-12-17, spec/15 §7.1, §18 144),
+     * or null when {@code origin} is not an https origin's printable ASCII ({@link RelayFrame#originShape}).
+     */
+    static byte[] visit(byte[] origin) {
+        return siteInput("b_visit", origin);
+    }
+
+    /** {@code {"t":"b_forget","origin":"…"}}: the address bar's {@code ✕} on a visited site (2026-12-17), or null. */
+    static byte[] forget(byte[] origin) {
+        return siteInput("b_forget", origin);
+    }
+
+    private static byte[] siteInput(String kind, byte[] origin) {
+        if (!RelayFrame.originShape(origin)) {
+            return null;
+        }
+        return utf8("{\"t\":\"" + kind + "\",\"origin\":"
+                + Json.quote(new String(origin, StandardCharsets.US_ASCII)) + "}");
+    }
+
+    /**
      * {@code {"t":"wc_offer","from":"app"|"browser"}} (2026-12-11 A7-3, yw-android pairing): Java holds a pairing link
      * ({@link PairLink}); the link itself is never in it. Null for any other {@code from}.
      */

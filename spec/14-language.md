@@ -1532,6 +1532,9 @@
 | BOOKMARK_NONE | https 주소의 페이지만 북마크에 넣을 수 있습니다. | Only a page with an https address can be bookmarked. |
 | BOOKMARK_FAILED | 지갑에 보내지 못했습니다. 잠시 뒤 다시 하세요. | Could not send it to the wallet. Try again in a moment. |
 | WC_SENT | WalletConnect 연결 주소를 지갑에 보냈습니다. 지갑 화면에서 확인하고 '연결'을 눌러야 연결됩니다. | Sent the WalletConnect link to the wallet. Check it on the wallet's screen; nothing connects until you press 'Connect'. |
+| HISTORY_REMOVE | {0} 방문 기록에서 지우기 | Remove {0} from the visited sites |
+| HISTORY_REMOVE_ICON | ✕ | ✕ |
+| HISTORY_FORGET_FAILED | 지갑에 보내지 못해 지우지 못했습니다. 잠시 뒤 다시 하세요. | Could not reach the wallet, so nothing was removed. Try again in a moment. |
 | WC_FAILED | WalletConnect 연결 주소를 지갑에 보내지 못했습니다. | Could not send the WalletConnect link to the wallet. |
 
 <!-- catalogue: yw_engine::btc::text -->
@@ -2329,7 +2332,13 @@
 | SAFE_BROWSING | Safe Browsing (위험한 사이트 경고) | Safe Browsing (warn about dangerous sites) |
 | SAFE_BROWSING_HELP | 켜 두기를 권합니다. 여는 주소를 Google의 위험한 사이트 목록과 대조해 피싱·악성 사이트면 경고 화면을 먼저 보입니다. 대조하려고 주소의 해시 일부가 Google로 갑니다. 끄면 이 경고가 없습니다. 바꾸면 열린 탭에도 곧바로 적용됩니다. | Keeping this on is recommended. Addresses you open are checked against Google's list of dangerous sites, and a phishing or malware site shows a warning page first. For the check, part of a hash of the address goes to Google. When off, there is no such warning. A change applies to open tabs at once. |
 | BROWSER_WIPE | 사이트 데이터 지우기 | Clear site data |
-| BROWSER_WIPE_HELP | 이 브라우저의 쿠키·사이트 저장소·캐시·입력 기록을 모두 지웁니다(사이트의 로그인이 풀립니다). 지갑과 연결된 사이트 목록은 그대로입니다. | Clears all cookies, site storage, cache and form data of this browser (sites log you out). The wallet and the connected-site list stay as they are. |
+| BROWSER_WIPE_HELP | 이 브라우저의 쿠키·사이트 저장소·캐시·입력 기록과 주소창이 제안하는 방문 기록을 모두 지웁니다(사이트의 로그인이 풀립니다). 북마크와 지갑에 연결된 사이트 목록은 그대로입니다. | Clears all cookies, site storage, cache and form data of this browser and the visited sites the address bar suggests (sites log you out). Bookmarks and the connected-site list stay as they are. |
+| HISTORY_TITLE | 방문 기록 | Visited sites |
+| HISTORY_HELP | 앱 내 브라우저에서 연 https 사이트의 출처(주소의 경로 없이 사이트까지만)를 최근 것부터 100개까지 지갑의 잠긴 데이터에 저장하고, 주소창에 입력할 때 제안합니다. 잘못 들어간 사이트는 주소창 제안의 ✕로 하나씩 지울 수 있습니다. | The https sites you open in the in-app browser (the site only, without the path) are kept in the wallet's locked data, newest first, up to 100, and suggested while you type in the address bar. Remove a wrong one with ✕ in the address bar's suggestions. |
+| HISTORY_COUNT | 저장된 방문 기록: {0}개 | Visited sites kept: {0} |
+| HISTORY_LOCKED | 잠금을 해제하면 방문 기록이 보입니다. 다른 passphrase로 연 세션에서는 기록하지도 보이지도 않습니다. | Unlock the wallet to see the visited sites. A session opened with another passphrase neither records nor shows them. |
+| HISTORY_UNREADABLE | 저장된 방문 기록을 이 버전이 읽을 수 없습니다. '방문 기록 지우기'를 누르기 전까지 그대로 두고, 새 방문은 기록하지 않습니다. | This version cannot read the saved visited sites. They are kept as they are until you press 'Clear visited sites', and new visits are not recorded. |
+| HISTORY_CLEAR | 방문 기록 지우기 | Clear visited sites |
 | DIAGNOSTICS_TITLE | 진단 | Diagnostics |
 | DIAGNOSTICS_HELP | 로그에는 비밀번호·복구 단어·개인키·API 키·RPC 주소이 없습니다. 주소와 거래 해시는 있을 수 있습니다. | Logs contain no passwords, mnemonics, private keys, API keys or RPC URLs. They may contain addresses and transaction hashes. |
 | OPEN_LOG_FOLDER | 로그 폴더 열기 | Open log folder |
@@ -4325,7 +4334,8 @@
 | TIMEOUT_YK_WORDS | (닫히면 이 단어는 지워집니다) | (when it closes, these words are erased) |
 | TIMEOUT_MNEMONICS | (설정 → 복구 단어에서 다시 볼 수 있습니다) | (Settings → Recovery shows them again) |
 | IDLE_WIPED | 오래 입력이 없어 입력하던 비밀번호·복구 단어·개인키를 지웠습니다. 처음부터 다시 진행하세요. | Nothing was typed for a long time, so the password, recovery words and private key being entered were erased. Start again from the beginning. |
-| BROWSER_WIPED | 앱 내 브라우저의 사이트 데이터(쿠키, 사이트 저장소, 캐시, 입력 기록)를 지웁니다. 브라우저가 열려 있으면 지금, 아니면 다음에 열 때 지웁니다. 지갑의 파일과 연결된 사이트 목록은 그대로입니다. | The in-app browser's site data (cookies, site storage, cache, form data) is being cleared: now if the browser is open, otherwise the next time it opens. The wallet's files and the connected-site list stay as they are. |
+| BROWSER_WIPED | 앱 내 브라우저의 사이트 데이터(쿠키, 사이트 저장소, 캐시, 입력 기록)를 지웁니다. 브라우저가 열려 있으면 지금, 아니면 다음에 열 때 지웁니다. 주소창이 제안하는 방문 기록도 지웁니다(잠겨 있으면 다음 잠금 해제 때). 북마크와 연결된 사이트 목록은 그대로입니다. | The in-app browser's site data (cookies, site storage, cache, form data) is being cleared: now if the browser is open, otherwise the next time it opens. The visited sites the address bar suggests are cleared too (if the wallet is locked, at the next unlock). Bookmarks and the connected-site list stay as they are. |
+| BROWSER_HISTORY_CLEARED | 방문 기록을 지웠습니다. 북마크는 그대로입니다. | Cleared the visited sites. Bookmarks stay. |
 | BOOKMARK_ADDED | 북마크에 넣었습니다. 설정 → 연결·기타 → 브라우저·정보 → 앱 내 브라우저에서 열거나 지울 수 있습니다. | Bookmarked. You can open or delete it in Settings → Connections & more → Browser · info → In-app browser. |
 | BOOKMARK_EXISTS | 이미 북마크에 있는 주소입니다. | This address is already bookmarked. |
 | BOOKMARK_FULL | 북마크는 {0}개까지입니다. 하나를 지운 뒤 다시 넣으세요. | There can be at most {0} bookmarks. Delete one, then add it again. |

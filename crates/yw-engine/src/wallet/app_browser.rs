@@ -35,6 +35,25 @@ use crate::wallet::app_evm::QueuedItem;
 use crate::wallet::{AppMode, Wallet};
 use yw_core::policy::Family;
 
+/// The visited sites' meta saves are coalesced (2026-12-17, spec/15 §7.1, §18 144): a visit
+/// that changed the list is sealed at once when no visit was saved within this interval, else by
+/// the main timer once it has passed, by the lock or by the shutdown — browsing never seals the
+/// meta once per page.
+pub const HISTORY_SAVE_MS: u64 = 60_000;
+
+/// The visited sites' save state (2026-12-17, spec/15 §7.1, §18 144; Android only). Holds no
+/// origin: the list itself is the meta's.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HistoryUi {
+    /// A visit changed the unlocked meta and no meta save carried it yet.
+    pub(crate) dirty: bool,
+    /// When a meta save last went (monotonic ms; `None`: none in this process).
+    pub(crate) saved_at: Option<u64>,
+    /// The site-data wipe ran while no meta could be changed: the next one loaded loses its
+    /// visited sites ([`Wallet::browser_history_meta_loaded`]). Lost if the process ends first.
+    pub(crate) clear_pending: bool,
+}
+
 /// Chain-switch grant writes are coalesced: at most one meta write per this interval (a page
 /// switching chains in a loop must not turn into a stream of vault writes).
 pub const GRANT_WRITE_INTERVAL_MS: u64 = 2_000;
@@ -542,7 +561,9 @@ impl Wallet {
     }
 
     /// Main-timer part of the bridge: a coalesced chain-switch grant write that came due.
+    /// 2026-12-17 (spec/15 §7.1, §18 144): and the visited sites whose coalesced save came due.
     pub(crate) fn browser_tick(&mut self, now: u64) {
+        self.browser_history_flush(now, false);
         if self
             .browser
             .as_ref()
@@ -1195,8 +1216,14 @@ impl Wallet {
     /// wipe for the shell to send `:browser` ([`Self::browser_wipes`]); a notice says so. No
     /// wallet file is touched: `:browser` clears only `WebView`'s own storage (cookies, page
     /// storage, cache, form and HTTP-auth data).
+    /// 2026-12-17 (spec/15 §7.1, §18 144): the wipe also empties the visited sites the address
+    /// bar suggests (now, or at the next meta loaded when there is none to change now); the
+    /// bookmarks stay (they have their own `삭제`). Before, only `WebView`'s storage.
     pub(crate) fn browser_wipe(&mut self) {
         self.browser_wipes = self.browser_wipes.saturating_add(1);
+        if !self.browser_history_clear_now() {
+            self.browser_history.clear_pending = true;
+        }
         let text = crate::wallet::text::BROWSER_WIPED
             .get(self.settings.language)
             .to_owned();
@@ -1795,6 +1822,8 @@ impl Wallet {
         match step {
             crate::cmd::BrowserStep::Open => self.open_in_browser(BrowserOpen::Front),
             crate::cmd::BrowserStep::Bookmark(url) => self.bookmark_from_browser(&url),
+            crate::cmd::BrowserStep::Visit(origin) => self.visit_from_browser(&origin),
+            crate::cmd::BrowserStep::Forget(origin) => self.visit_forget(&origin),
         }
     }
 
@@ -1889,6 +1918,160 @@ impl Wallet {
             self.notice(text, crate::screen::Tone::Info);
         }
         self.refresh();
+    }
+}
+
+/// The in-app browser's visited sites (2026-12-17, spec/15 §7.1, §18 144; Android only: nothing
+/// here does anything without `Services::in_app_browser`). Recorded, suggested and counted only
+/// while the wallet is unlocked with its own passphrase (`Unlocked { alt_passphrase: false }`),
+/// its meta read and writable: the record is the meta's, and a session of another passphrase
+/// (spec/02 §7.5) neither adds to nor shows the main wallet's browsing.
+impl Wallet {
+    /// Whether the visited sites are recorded and shown now ([`Self`]'s block doc).
+    #[must_use]
+    pub(crate) fn browser_history_on(&self) -> bool {
+        self.services.in_app_browser
+            && matches!(
+                self.mode,
+                AppMode::Unlocked {
+                    alt_passphrase: false
+                }
+            )
+            && self.wait.meta_failed.is_none()
+            && self.meta.is_some()
+    }
+
+    /// What the address bar of `:browser` suggests (yw-android `ui_host` sends it in `b_config`):
+    /// the visited origins, newest first, and the bookmark URLs; both empty while
+    /// [`Self::browser_history_on`] is false (locked, another passphrase), so a lock empties
+    /// `:browser`'s list.
+    #[must_use]
+    pub fn browser_suggestions(&self) -> (Vec<&str>, Vec<&str>) {
+        let Some(meta) = self.meta.as_ref().filter(|_| self.browser_history_on()) else {
+            return (Vec::new(), Vec::new());
+        };
+        (
+            meta.browser_history
+                .iter()
+                .map(crate::browser::history::Visit::origin)
+                .collect(),
+            meta.bookmarks
+                .iter()
+                .map(crate::browser::bookmark::Bookmark::url)
+                .collect(),
+        )
+    }
+
+    /// `:browser` committed a top-level page of `origin`: checked again and put at the top of the
+    /// unlocked meta's list (nothing while locked); the meta save is coalesced
+    /// ([`HISTORY_SAVE_MS`]). No log line names it.
+    fn visit_from_browser(&mut self, origin: &str) {
+        if !self.browser_history_on() {
+            return;
+        }
+        let Some(visit) = crate::browser::history::check_origin(origin) else {
+            logging::info("app", "browser.visit_refused", &[]);
+            return;
+        };
+        let changed = self.meta.as_mut().is_some_and(|meta| {
+            meta.browser_history.record(visit) == crate::browser::history::RecordOutcome::Changed
+        });
+        if changed {
+            self.browser_history.dirty = true;
+            self.browser_history_flush(self.clock.now_ms(), false);
+            if matches!(self.screen, crate::wallet::Screen::Settings(_)) {
+                self.refresh();
+            }
+        }
+    }
+
+    /// `:browser`'s `✕` on a suggested site: off the list, sealed at once (a person's choice).
+    fn visit_forget(&mut self, origin: &str) {
+        if !self.browser_history_on() {
+            return;
+        }
+        let removed = self
+            .meta
+            .as_mut()
+            .is_some_and(|meta| meta.browser_history.remove(origin));
+        if removed {
+            logging::info("app", "browser.visit_forgotten", &[]);
+            self.save_meta();
+            self.refresh();
+        }
+    }
+
+    /// Settings `방문 기록 지우기`: the whole list, a kept value this build cannot read included,
+    /// sealed at once; a notice says so.
+    pub(crate) fn browser_history_clear(&mut self) {
+        if !self.browser_history_on() {
+            self.refresh();
+            return;
+        }
+        self.browser_history_clear_now();
+        let text = crate::wallet::text::BROWSER_HISTORY_CLEARED
+            .get(self.settings.language)
+            .to_owned();
+        self.notice(text, crate::screen::Tone::Info);
+        self.refresh();
+    }
+
+    /// Empties the meta's visited sites now if a meta can be changed (unlocked, read, writable;
+    /// any passphrase): whether it could. Sealed when anything was there.
+    fn browser_history_clear_now(&mut self) -> bool {
+        if !self.services.in_app_browser
+            || !matches!(self.mode, AppMode::Unlocked { .. })
+            || self.wait.meta_failed.is_some()
+        {
+            return !self.services.in_app_browser;
+        }
+        let Some(meta) = self.meta.as_mut() else {
+            return false;
+        };
+        if meta.browser_history.clear() {
+            logging::info("app", "browser.history_cleared", &[]);
+            self.save_meta();
+        }
+        self.browser_history.dirty = false;
+        true
+    }
+
+    /// Seals the visits not yet saved: when `force` (the lock, the shutdown) or once
+    /// [`HISTORY_SAVE_MS`] passed since the last meta save (the main timer, a visit). A forced
+    /// flush that cannot save forgets the mark (the lock drops the meta).
+    pub(crate) fn browser_history_flush(&mut self, now: u64, force: bool) {
+        if !self.browser_history.dirty {
+            return;
+        }
+        let due = force
+            || self
+                .browser_history
+                .saved_at
+                .is_none_or(|at| now.saturating_sub(at) >= HISTORY_SAVE_MS);
+        if due && self.browser_history_on() {
+            self.save_meta();
+        }
+        if force {
+            self.browser_history.dirty = false;
+        }
+    }
+
+    /// A meta was loaded: a site-data wipe asked while none could be changed empties its
+    /// visited sites now.
+    pub(crate) fn browser_history_meta_loaded(&mut self) {
+        if self.browser_history.clear_pending && self.browser_history_clear_now() {
+            self.browser_history.clear_pending = false;
+        }
+    }
+
+    /// How many visited sites the settings card counts (`None`: not shown now; the second value
+    /// says a list this build cannot read is kept).
+    #[must_use]
+    pub(crate) fn browser_history_count(&self) -> Option<(usize, bool)> {
+        self.meta
+            .as_ref()
+            .filter(|_| self.browser_history_on())
+            .map(|meta| (meta.browser_history.len(), meta.browser_history.is_unread()))
     }
 }
 

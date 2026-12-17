@@ -72,6 +72,9 @@ pub enum CorePress {
     BookmarkOpen(Row),
     /// A bookmark's `삭제` (Android only).
     BookmarkRemove(Row),
+    /// Settings → 기타 `앱 내 브라우저` `방문 기록 지우기` (2026-12-17, spec/15 §7.1, §18 144;
+    /// Android only, as the presses above): empties the visited sites the address bar suggests.
+    BrowserHistoryClear,
     /// Settings → 보안 `앱을 떠난 뒤 잠금`, one of its choices in minutes (2026-12-11 A7-4, spec/15
     /// §5.4; Android only, as the presses above): 0, 1, 2, 5 or 10; another value does nothing.
     BackgroundLock(u8),

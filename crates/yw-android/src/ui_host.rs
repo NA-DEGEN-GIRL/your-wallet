@@ -108,6 +108,11 @@
 //! language: Java keeps it, draws the main screen's browser button from its texts
 //! and sends it to `:browser` as `CONFIG` (before, `WalletService` sent fixed defaults: toggle off,
 //! no text).
+//!
+//! 2026-12-17 (spec/15 §7.1, §18 144): `b_config` also carries the address bar's suggestions (the
+//! visited sites and the bookmarks, none while locked), and `:browser`'s inputs `b_visit` (a
+//! committed page's origin) and `b_forget` (a suggestion's `✕`) reach the wallet as
+//! `Cmd::Browser`, after the idle part of the tick, like `b_mark`.
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -187,6 +192,18 @@ const BOOKMARK_HEAD: &[u8] = br#"{"t":"b_mark","#;
 /// The largest bookmark input: a URL of `yw_engine::browser::bookmark::URL_MAX` bytes, each
 /// escaped at most 6 bytes (`\u00XX`), and the members.
 const BOOKMARK_INPUT_MAX: usize = 6 * yw_engine::browser::bookmark::URL_MAX + 64;
+
+/// The head of `:browser`'s visit input `{"t":"b_visit","origin":"…"}` (2026-12-17, spec/15
+/// §7.1, §18 144; [`decode_origin_input`]): a committed top-level page's origin.
+const VISIT_HEAD: &[u8] = br#"{"t":"b_visit","#;
+
+/// The head of `:browser`'s forget input `{"t":"b_forget","origin":"…"}` (2026-12-17): the
+/// address bar's `✕` on a suggested site.
+const FORGET_HEAD: &[u8] = br#"{"t":"b_forget","#;
+
+/// The largest visit or forget input: an origin of `MAX_ORIGIN_BYTES`, each byte escaped at most
+/// 6 bytes, and the members.
+const ORIGIN_INPUT_MAX: usize = 6 * yw_core::policy::MAX_ORIGIN_BYTES + 64;
 
 /// Java's answers to the log export's frame `{"t":"log_export",…}` (2026-12-11 A7-4, spec/15
 /// §5.1), matched byte for byte: the person picked a place (Java keeps it and waits for
@@ -577,19 +594,25 @@ impl UiHost {
     /// last one taken (the first call always gives one, and so does the first after a resync).
     /// `crate::shell` posts it after each entry's frames; Java keeps it and hands it to
     /// `:browser` (`WalletService`), which makes no `WebView` before it has one.
+    ///
+    /// 2026-12-17 (spec/15 §7.1, §18 144): also when the address bar's suggestions
+    /// (`Wallet::browser_suggestions`: the visited sites and the bookmarks, none while locked)
+    /// changed, compared by [`suggestions_digest`] so an entry allocates nothing while they stay.
     pub fn take_browser_config(&mut self) -> Option<Vec<u8>> {
+        let (history, marks) = self.wallet.browser_suggestions();
         let now = BrowserConfig {
             localhost: self.wallet.settings.allow_localhost_dapps,
             lang: self.wallet.settings.language,
             prefs: self.wallet.settings.browser,
             wipes: self.wallet.browser_wipes(),
             notice: self.wallet.browser_notice_acked(),
+            sites: suggestions_digest(&history, &marks),
         };
         if self.browser_sent == Some(now) {
             return None;
         }
         self.browser_sent = Some(now);
-        Some(browser_config_frame(&now))
+        Some(browser_config_frame(&now, &history, &marks))
     }
 
     /// A `card_wait` frame when whether a one-tap card job waits for the card
@@ -737,6 +760,27 @@ impl UiHost {
             });
             self.drain();
             self.wallet.on_cmd(Cmd::Browser(BrowserStep::Bookmark(url)));
+            self.drain();
+            return Ok((InputOutcome::Done, self.take_frames()));
+        }
+        // 2026-12-17 (spec/15 §7.1, §18 144): a committed page's origin and a suggestion's `✕`
+        // from `:browser`, as the bookmark: the idle lock first (a visit after the idle time
+        // finds the wallet locked and is not recorded), never the user's input in the wallet.
+        if bytes.starts_with(VISIT_HEAD) || bytes.starts_with(FORGET_HEAD) {
+            let visit = bytes.starts_with(VISIT_HEAD);
+            let origin = decode_origin_input(bytes, if visit { "b_visit" } else { "b_forget" })
+                .ok_or(WireError::Shape)?;
+            let now_ms = self.wallet.clock.now_ms();
+            self.wallet.on_cmd(Cmd::Tick {
+                now_ms,
+                part: TickPart::Idle,
+            });
+            self.drain();
+            self.wallet.on_cmd(Cmd::Browser(if visit {
+                BrowserStep::Visit(origin)
+            } else {
+                BrowserStep::Forget(origin)
+            }));
             self.drain();
             return Ok((InputOutcome::Done, self.take_frames()));
         }
@@ -1716,15 +1760,45 @@ pub struct BrowserConfig {
     /// `Wallet::browser_notice_acked`): without it `:browser` opens no first tab (a browser the
     /// system restores from the recent apps closes), so no page shows before the notice.
     pub notice: bool,
+    /// The address bar's suggestions as sent ([`suggestions_digest`]; 2026-12-17, spec/15 §18
+    /// 144): a new frame goes when they change.
+    pub sites: u64,
+}
+
+/// A 64-bit FNV-1a digest of the address bar's suggestions (2026-12-17): the visited origins
+/// and the bookmark URLs, each list's entries in order and told apart. Only tells whether the
+/// list changed since the last `b_config` (a digest that meets an older one by chance leaves
+/// `:browser` one change behind until the next); never sent or logged.
+#[must_use]
+pub fn suggestions_digest(history: &[&str], marks: &[&str]) -> u64 {
+    let mut digest: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |byte: u8| {
+        digest ^= u64::from(byte);
+        digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for (tag, list) in [(b'h', history), (b'b', marks)] {
+        eat(tag);
+        for entry in list {
+            for byte in entry.bytes() {
+                eat(byte);
+            }
+            eat(b'\n');
+        }
+    }
+    digest
 }
 
 /// `{"t":"b_config","localhost":B,"modes":"…","sb":B,"wipe":N,"texts":{NAME:"…",…}}` (2026-12-05
 /// A4-8, spec/15 §7.4 `CONFIG`): the wallet's localhost toggle, the compatibility modes and every
 /// text of `yw_engine::browser::tab::text` in `lang`, by the constant's name; since 2026-12-06
 /// (A4-8b) the modes are the settings' (before, always `off,off,off`), `sb` is Safe Browsing and
-/// `wipe` the site-data wipe count. No page or wallet data.
+/// `wipe` the site-data wipe count. No page or wallet data. 2026-12-17 (spec/15 §7.1, §18 144):
+/// and the address bar's suggestions, `"history":["https://…",…]` (the visited origins, newest
+/// first) and `"marks":["https://…",…]` (the bookmark URLs), both empty while the wallet is locked
+/// (`Wallet::browser_suggestions`); `:browser` keeps them in memory only and matches what is typed
+/// against them there.
 #[must_use]
-pub fn browser_config_frame(config: &BrowserConfig) -> Vec<u8> {
+pub fn browser_config_frame(config: &BrowserConfig, history: &[&str], marks: &[&str]) -> Vec<u8> {
     let lang = config.lang;
     let texts = Object::from_pairs(
         yw_engine::browser::tab::text::ALL
@@ -1741,6 +1815,14 @@ pub fn browser_config_frame(config: &BrowserConfig) -> Vec<u8> {
         ("wipe", number(u64::from(config.wipes))),
         ("notice", Value::Bool(config.notice)),
         ("texts", texts),
+        (
+            "history",
+            Value::Array(history.iter().copied().map(text).collect()),
+        ),
+        (
+            "marks",
+            Value::Array(marks.iter().copied().map(text).collect()),
+        ),
     ])
 }
 
@@ -1784,6 +1866,34 @@ pub fn decode_bookmark(bytes: &[u8]) -> Option<String> {
     let url = object.get("url").and_then(Value::as_str)?;
     (!url.is_empty() && url.len() <= URL_MAX && url.bytes().all(|byte| byte.is_ascii_graphic()))
         .then(|| url.to_owned())
+}
+
+/// The origin of `:browser`'s visit or forget input `{"t":kind,"origin":"…"}` (2026-12-17,
+/// spec/15 §7.1, §18 144): exactly these two members, the origin 1–`MAX_ORIGIN_BYTES` bytes of
+/// graphic ASCII (the wallet checks the rest, `yw_engine::browser::history::check_origin`);
+/// `None` for anything else.
+#[must_use]
+pub fn decode_origin_input(bytes: &[u8], kind: &str) -> Option<String> {
+    use yw_core::policy::MAX_ORIGIN_BYTES;
+    if bytes.len() > ORIGIN_INPUT_MAX {
+        return None;
+    }
+    let limits = yw_json::Limits {
+        max_bytes: ORIGIN_INPUT_MAX,
+        max_depth: 2,
+        max_nodes: 8,
+        max_items: 4,
+    };
+    let value = yw_json::parse(bytes, &limits).ok()?;
+    let object = value.as_object()?;
+    if object.len() != 2 || object.get("t").and_then(Value::as_str) != Some(kind) {
+        return None;
+    }
+    let origin = object.get("origin").and_then(Value::as_str)?;
+    (!origin.is_empty()
+        && origin.len() <= MAX_ORIGIN_BYTES
+        && origin.bytes().all(|byte| byte.is_ascii_graphic()))
+    .then(|| origin.to_owned())
 }
 
 /// `{"t":"wc_service","on":B,"title":"…","text":"…"}` (2026-12-11 A7-2, spec/15 §12.1): Java

@@ -123,6 +123,14 @@ pub mod text {
         /// A7-3, spec/15 §12.2 ③): it only fills in the wallet's `WalletConnect` panel.
         WC_SENT = "WalletConnect 연결 주소를 지갑에 보냈습니다. 지갑 화면에서 확인하고 '연결'을 눌러야 연결됩니다."
             / "Sent the WalletConnect link to the wallet. Check it on the wallet's screen; nothing connects until you press 'Connect'.";
+        /// The accessibility name and tooltip of a suggested visited site's `✕` (2026-12-17,
+        /// spec/15 §7.1, §18 144): the site's origin.
+        HISTORY_REMOVE(1) = "{0} 방문 기록에서 지우기" / "Remove {0} from the visited sites";
+        /// The `✕` drawn on a suggested visited site (its name is [`HISTORY_REMOVE`]).
+        HISTORY_REMOVE_ICON = "✕" / "✕";
+        /// The note when the `✕` could not reach the wallet (nothing was removed).
+        HISTORY_FORGET_FAILED = "지갑에 보내지 못해 지우지 못했습니다. 잠시 뒤 다시 하세요."
+            / "Could not reach the wallet, so nothing was removed. Try again in a moment.";
         /// The note when it could not go.
         WC_FAILED = "WalletConnect 연결 주소를 지갑에 보내지 못했습니다."
             / "Could not send the WalletConnect link to the wallet.";

@@ -395,3 +395,176 @@ fn without_the_in_app_browser_nothing_changes() {
     assert!(meta.bookmarks.is_empty() && !meta.browser_notice);
     assert!(wallet.banners.is_empty());
 }
+
+/// An unlocked Android wallet (the in-app browser on) with an empty meta and its clock
+/// (2026-12-17).
+fn browser_wallet() -> (Wallet, Arc<TestClock>) {
+    let clock = Arc::new(TestClock(AtomicU64::new(1_000_000)));
+    let mut wallet = Wallet::new(
+        Box::new(NoFiles),
+        Services {
+            llm: Arc::new(|_endpoint| None),
+            walletconnect: None,
+            ua_platform: "android",
+            touch_approval: true,
+            biometrics: false,
+            session_localhost: true,
+            in_app_browser: true,
+            card_tap: false,
+            card_nfc: None,
+            loopback_ai: false,
+        },
+        false,
+        Settings::default(),
+        ApiKeys::default(),
+        Arc::clone(&clock) as Arc<dyn yw_platform::clock::Clock>,
+        1_000_000,
+    );
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    wallet.screen = Screen::Main;
+    wallet.meta = Some(yw_engine::meta::Meta::default());
+    (wallet, clock)
+}
+
+/// The meta saves queued since the last call (2026-12-17).
+fn saves(wallet: &Wallet) -> usize {
+    wallet.key_queue.take_saves_before(u64::MAX).len()
+}
+
+fn visited(wallet: &Wallet) -> Vec<String> {
+    wallet
+        .meta
+        .as_ref()
+        .map(|meta| {
+            meta.browser_history
+                .iter()
+                .map(|visit| visit.origin().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 2026-12-17 (spec/15 §7.1, §18 144): a visit that changes the list is sealed at once when no
+/// meta save went within a minute, else by the main timer once the minute has passed, or by the
+/// lock; a visit of the newest origin seals nothing; a removal and `방문 기록 지우기` seal at once.
+#[test]
+fn visited_sites_are_sealed_at_most_once_a_minute_and_at_the_lock() {
+    use yw_engine::cmd::{BrowserStep, CorePress, TickPart};
+    let (mut wallet, clock) = browser_wallet();
+    let visit = |wallet: &mut Wallet, origin: &str| {
+        wallet.on_cmd(Cmd::Browser(BrowserStep::Visit(origin.to_owned())));
+    };
+    let tick = |wallet: &mut Wallet, now_ms: u64| {
+        wallet.on_cmd(Cmd::Tick {
+            now_ms,
+            part: TickPart::Evm,
+        });
+    };
+    visit(&mut wallet, "https://a.example");
+    assert_eq!(saves(&wallet), 1, "the first visit of the process");
+    clock.0.store(1_001_000, Ordering::SeqCst);
+    visit(&mut wallet, "https://b.example");
+    visit(&mut wallet, "https://b.example");
+    visit(&mut wallet, "https://c.example");
+    assert_eq!(saves(&wallet), 0, "within the minute");
+    tick(&mut wallet, 1_030_000);
+    assert_eq!(saves(&wallet), 0);
+    tick(&mut wallet, 1_060_000);
+    assert_eq!(saves(&wallet), 1, "the minute has passed");
+    tick(&mut wallet, 1_200_000);
+    assert_eq!(saves(&wallet), 0, "nothing new");
+    assert_eq!(
+        visited(&wallet),
+        [
+            "https://c.example",
+            "https://b.example",
+            "https://a.example"
+        ]
+    );
+    // The newest again: nothing to seal, even after the minute.
+    clock.0.store(1_300_000, Ordering::SeqCst);
+    visit(&mut wallet, "https://c.example");
+    assert_eq!(saves(&wallet), 0);
+    // A removal seals at once.
+    wallet.on_cmd(Cmd::Browser(BrowserStep::Forget(
+        "https://b.example".to_owned(),
+    )));
+    assert_eq!(saves(&wallet), 1);
+    wallet.on_cmd(Cmd::Browser(BrowserStep::Forget(
+        "https://b.example".to_owned(),
+    )));
+    assert_eq!(saves(&wallet), 0, "not there");
+    // Within the minute again; the lock seals it before the meta goes.
+    clock.0.store(1_310_000, Ordering::SeqCst);
+    visit(&mut wallet, "https://d.example");
+    assert_eq!(saves(&wallet), 0);
+    let _ = wallet.lock_steps(yw_engine::wallet::lock::LockReason::Manual);
+    assert_eq!(saves(&wallet), 1, "the lock's own save");
+    assert!(wallet.meta.is_none());
+    // `방문 기록 지우기` seals at once.
+    let (mut wallet, _clock) = browser_wallet();
+    visit(&mut wallet, "https://a.example");
+    let _ = saves(&wallet);
+    press(&mut wallet, Press::Core(CorePress::BrowserHistoryClear));
+    assert_eq!(saves(&wallet), 1);
+    assert!(visited(&wallet).is_empty());
+    assert!(
+        wallet
+            .banners
+            .iter()
+            .any(|b| b.text == yw_engine::wallet::text::BROWSER_HISTORY_CLEARED.ko)
+    );
+}
+
+/// 2026-12-17 (spec/15 §7.1, §18 144): the site-data wipe asked while locked empties the visited
+/// sites of the next meta loaded; without the in-app browser (Windows) no visit is recorded and
+/// a meta's list stays as it was.
+#[test]
+fn a_locked_wipe_reaches_the_next_meta_and_windows_records_nothing() {
+    use yw_engine::browser::history::{History, check_origin};
+    use yw_engine::cmd::{BrowserStep, CorePress};
+    use yw_engine::events::{KeyOutcome, KeyResult, MetaLoaded, UiEvent};
+    let with_history = || {
+        let mut browser_history = History::default();
+        let _ = browser_history.record(check_origin("https://a.example").unwrap());
+        yw_engine::meta::Meta {
+            browser_history,
+            ..yw_engine::meta::Meta::default()
+        }
+    };
+    let (mut wallet, _clock) = browser_wallet();
+    wallet.mode = AppMode::Locked;
+    wallet.meta = None;
+    press(&mut wallet, Press::Core(CorePress::BrowserWipe));
+    assert_eq!(wallet.browser_wipes(), 1);
+    wallet.mode = AppMode::Unlocked {
+        alt_passphrase: false,
+    };
+    let epoch = yw_engine::testkit::WalletTestExt::lock_epoch(&wallet);
+    wallet.worker_event(UiEvent::Key(Box::new(KeyResult {
+        epoch,
+        outcome: KeyOutcome::Meta(Ok(MetaLoaded {
+            meta: Box::new(with_history()),
+            mismatch: false,
+            prefs_reset: false,
+            has_mnemonic: true,
+            zec_keys: Vec::new(),
+            mnemonics: Vec::new(),
+        })),
+    })));
+    assert!(visited(&wallet).is_empty(), "the pending wipe took it");
+    // Windows: nothing recorded, suggested, cleared.
+    let mut wallet = unlocked(Lang::Ko);
+    wallet.meta = Some(with_history());
+    wallet.on_cmd(Cmd::Browser(BrowserStep::Visit(
+        "https://b.example".to_owned(),
+    )));
+    wallet.on_cmd(Cmd::Browser(BrowserStep::Forget(
+        "https://a.example".to_owned(),
+    )));
+    press(&mut wallet, Press::Core(CorePress::BrowserHistoryClear));
+    assert_eq!(visited(&wallet), ["https://a.example"]);
+    assert_eq!(wallet.browser_suggestions(), (Vec::new(), Vec::new()));
+}

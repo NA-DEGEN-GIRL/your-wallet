@@ -340,4 +340,94 @@ final class BrowserTests {
         check(!RelayFrame.bookmarkDue(1_000, 1_999) && RelayFrame.bookmarkDue(1_000, 2_000), "one a second");
         check(!RelayFrame.bookmarkDue(5_000, 4_000), "a clock that went back");
     }
+
+    /**
+     * 2026-12-17 (spec/15 §7.1, §18 144): the address bar's suggestions — b_config's history and marks to CONFIG bytes
+     * and back, their bounds, the matching (local, prefix first, never the typed address itself, at most SHOWN_MAX), a
+     * visited site's removal, which origin a committed page records, and the visit and forget inputs Rust decodes.
+     */
+    static void suggestions() {
+        String texts = ",\"modes\":\"off,off,off\",\"texts\":{\"OK\":\"OK\"}";
+        RelayFrame config = BrowserTexts.configFrame(Json.parse(utf8("{\"localhost\":false" + texts
+                + ",\"history\":[\"https://app.uniswap.org\",\"https://www.example.com:8443\",\"https://swap.example\"],"
+                + "\"marks\":[\"https://app.uniswap.org/swap?x=1\",\"https://docs.example/a\"]}")));
+        check(config != null, "a CONFIG with suggestions");
+        BrowserSuggest sites = BrowserSuggest.parse(config.sites);
+        check(sites != null && sites.all().size() == 5, "five suggestions");
+        check(sites.all().get(0).history && "https://app.uniswap.org".equals(sites.all().get(0).text)
+                && "app.uniswap.org".equals(sites.all().get(0).host), "the newest visited site first, its host");
+        check(!sites.all().get(3).history && "docs.example".equals(sites.all().get(4).host), "the bookmarks after");
+        // Nothing typed: the newest visited sites only.
+        List<BrowserSuggest.Entry> empty = sites.match("  ");
+        check(empty.size() == 3 && empty.get(0).history && empty.get(2).history, "nothing typed");
+        // A prefix first (www. and the scheme not counted), then a host that holds it; never the address as typed.
+        List<BrowserSuggest.Entry> app = sites.match("APP");
+        check(app.size() == 2 && "https://app.uniswap.org".equals(app.get(0).text)
+                && "https://app.uniswap.org/swap?x=1".equals(app.get(1).text), "a prefix, the bookmark too");
+        check(sites.match("example").size() == 3, "inside a host");
+        List<BrowserSuggest.Entry> swap = sites.match("swap");
+        check(swap.size() == 3 && "https://swap.example".equals(swap.get(0).text)
+                && "https://app.uniswap.org".equals(swap.get(1).text), "a prefix before the hosts holding it");
+        check("https://www.example.com:8443".equals(sites.match("https://exam").get(0).text), "www. and the scheme");
+        check(sites.match("app.uniswap.org").size() == 1
+                && "https://app.uniswap.org/swap?x=1".equals(sites.match("app.uniswap.org").get(0).text),
+                "not the address exactly as typed");
+        check(sites.match("uniswap.org/sw").size() == 0, "a path is matched from the start only");
+        check(sites.match("nothing").isEmpty(), "no match");
+        // A visited site's ✕ takes only that one off.
+        BrowserSuggest less = sites.without("https://swap.example");
+        check(less.all().size() == 4 && sites.all().size() == 5, "without one");
+        check(sites.without("https://app.uniswap.org/swap?x=1") == sites, "a bookmark is not taken off here");
+        StringBuilder many = new StringBuilder("[");
+        for (int index = 0; index < 20; index++) {
+            many.append(index == 0 ? "" : ",").append("\"https://s").append(index).append(".example\"");
+        }
+        BrowserSuggest twenty = BrowserSuggest.parse(BrowserTexts.configFrame(Json.parse(utf8("{\"localhost\":false"
+                + texts + ",\"history\":" + many + "]}"))).sites);
+        check(twenty.match("s").size() == BrowserSuggest.SHOWN_MAX, "at most SHOWN_MAX rows");
+        check(twenty.match("").size() == BrowserSuggest.SHOWN_MAX, "at most SHOWN_MAX recent");
+        // Missing members: none; members that do not read: none, the CONFIG still goes.
+        RelayFrame none = BrowserTexts.configFrame(Json.parse(utf8("{\"localhost\":false" + texts + "}")));
+        check(none != null && none.sites.length == 0 && BrowserSuggest.parse(none.sites).empty(), "no suggestions");
+        String[] odd = {
+            "\"history\":[\"http://localhost:5173\"]", "\"history\":[\"https://a.example/path\"]",
+            "\"history\":[\"https://a.example:443\"]", "\"history\":[1]", "\"history\":\"https://a.example\"",
+            "\"marks\":[\"http://a.example/\"]", "\"marks\":[\"https://a.example/ x\"]", "\"history\":[\"https://é.example\"]",
+        };
+        for (String member : odd) {
+            RelayFrame frame = BrowserTexts.configFrame(Json.parse(utf8("{\"localhost\":false" + texts + "," + member
+                    + "}")));
+            check(frame != null && frame.sites.length == 0, "none for: " + member);
+        }
+        StringBuilder over = new StringBuilder("[");
+        for (int index = 0; index <= BrowserSuggest.HISTORY_MAX; index++) {
+            over.append(index == 0 ? "" : ",").append("\"https://s").append(index).append(".example\"");
+        }
+        check(BrowserTexts.configFrame(Json.parse(utf8("{\"localhost\":false" + texts + ",\"history\":" + over
+                + "]}"))).sites.length == 0, "more than HISTORY_MAX");
+        for (String bytes : new String[] {"x", "hhttps://a.example\n", "\nhhttps://a.example", "h", "bhttps://a.example/\r",
+                "hhttps://a.example\nhhttps://b.example/x"}) {
+            check(BrowserSuggest.parse(utf8(bytes)) == null, "CONFIG bytes refused: " + bytes.length());
+        }
+        // Which origin a committed page records.
+        check("https://app.example".equals(BrowserSuggest.visitOrigin("https://app.example/a?b#c")), "an https page");
+        check("https://app.example:8443".equals(BrowserSuggest.visitOrigin("https://app.example:8443/")), "its port");
+        for (String url : new String[] {null, "about:blank", "http://localhost:5173/", "http://127.0.0.1/", "data:,x",
+                "https://u@app.example/"}) {
+            check(BrowserSuggest.visitOrigin(url) == null, "not recorded: " + url);
+        }
+        // The inputs Rust decodes, and the main process's rate.
+        check("{\"t\":\"b_visit\",\"origin\":\"https://app.example\"}".equals(new String(
+                UiWire.visit(utf8("https://app.example")), StandardCharsets.UTF_8)), "b_visit");
+        check("{\"t\":\"b_forget\",\"origin\":\"https://app.example:8443\"}".equals(new String(
+                UiWire.forget(utf8("https://app.example:8443")), StandardCharsets.UTF_8)), "b_forget");
+        for (String bad : new String[] {"", "https://", "http://localhost", "https://a.example/", "https://a b.example",
+                "https://A.example"}) {
+            check(UiWire.visit(utf8(bad)) == null && UiWire.forget(utf8(bad)) == null, "refused input: " + bad);
+        }
+        check(UiWire.visit(null) == null, "no origin");
+        check(RelayFrame.visitDue(-1, 0) && !RelayFrame.visitDue(1_000, 1_249) && RelayFrame.visitDue(1_000, 1_250),
+                "four a second");
+        check(!RelayFrame.visitDue(5_000, 4_000), "a clock that went back");
+    }
 }

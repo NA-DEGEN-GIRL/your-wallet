@@ -64,6 +64,12 @@ final class BrowserTab implements BrowserLink.Tab {
         /** The tab's address, history or loading changed. */
         void changed(BrowserTab tab);
 
+        /**
+         * The tab committed a top-level document ({@link #url} changed; 2026-12-17, spec/15 §7.1, §18 144): its https
+         * origin may go to the wallet's visited sites.
+         */
+        void visited(BrowserTab tab);
+
         /** The tab's WebView was made again (its renderer ended). */
         void remade(BrowserTab tab);
 
@@ -501,6 +507,7 @@ final class BrowserTab implements BrowserLink.Tab {
             if (view == web) {
                 committed = url;
                 host.changed(BrowserTab.this);
+                host.visited(BrowserTab.this);
             }
         }
 

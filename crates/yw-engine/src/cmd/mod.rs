@@ -304,7 +304,8 @@ pub enum Cmd {
     Wc(WcNote),
 }
 
-/// An in-app browser step of the shell (2026-12-07 A4-11). `Debug` prints the URL's length only.
+/// An in-app browser step of the shell (2026-12-07 A4-11). `Debug` prints the URL's length only
+/// (2026-12-17: and the origin's).
 #[derive(Clone, PartialEq, Eq)]
 pub enum BrowserStep {
     /// The main screen's browser button: open the browser, behind its first-run notice.
@@ -312,6 +313,12 @@ pub enum BrowserStep {
     /// `:browser`'s `북마크` button sent its tab's committed URL (checked again by
     /// `crate::browser::bookmark::check_url` before it is kept).
     Bookmark(String),
+    /// `:browser` committed a top-level page of this origin (2026-12-17, spec/15 §7.1, §18 144;
+    /// checked again by `crate::browser::history::check_origin`, kept only while unlocked).
+    Visit(String),
+    /// `:browser`'s address-bar suggestion `✕`: take this origin off the visited sites
+    /// (2026-12-17).
+    Forget(String),
 }
 
 impl fmt::Debug for BrowserStep {
@@ -321,6 +328,14 @@ impl fmt::Debug for BrowserStep {
             Self::Bookmark(url) => formatter
                 .debug_struct("Bookmark")
                 .field("len", &url.len())
+                .finish(),
+            Self::Visit(origin) => formatter
+                .debug_struct("Visit")
+                .field("len", &origin.len())
+                .finish(),
+            Self::Forget(origin) => formatter
+                .debug_struct("Forget")
+                .field("len", &origin.len())
                 .finish(),
         }
     }

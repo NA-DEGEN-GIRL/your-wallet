@@ -22,6 +22,11 @@ import java.nio.charset.StandardCharsets;
  * {@link #CONFIG} (the localhost toggle, the compatibility modes and the texts the browser draws: main pushes them,
  * {@code :browser} holds no text of its own) and {@link #REPLY} (a text for one document).
  *
+ * <p>2026-12-17 (spec/15 §7.1, §18 144): {@code :browser} → main also {@link #VISIT} (the origin of a tab's committed
+ * page, for the wallet's visited sites) and {@link #FORGET} (the address bar's {@code ✕} on a suggested site); CONFIG
+ * also carries the address bar's suggestions ({@link #sites}, {@link BrowserSuggest}'s form, in a text's form: inline
+ * up to {@link #INLINE_MAX}, shared above).
+ *
  * <p>A text larger than {@link #INLINE_MAX} goes in a read-only {@code SharedMemory} region (the Binder buffer is about
  * 1 MB for the whole process, and one oneway call failed at 0.5 MB, P0-9 F9-4): its size must be the stated length
  * exactly, and the reader copies it once — what is read after the copy is the copy, so a later change of the region
@@ -48,6 +53,13 @@ final class RelayFrame {
      * ({@link PairLink}), which only prefills the panel with it.
      */
     static final int WC_LINK = 9;
+    /**
+     * A visited site (2026-12-17, spec/15 §7.1, §18 144): the {@code https} origin of a tab's committed top-level page,
+     * printable ASCII of at most {@link #ORIGIN_MAX} bytes; Rust checks it again and keeps it only while unlocked.
+     */
+    static final int VISIT = 10;
+    /** The address bar's {@code ✕} on a suggested visited site (2026-12-17): its origin, as {@link #VISIT}'s. */
+    static final int FORGET = 11;
     /** {@code :browser}'s binder's frames from the main process. */
     static final int CONFIG = 21;
     static final int REPLY = 22;
@@ -77,6 +89,12 @@ final class RelayFrame {
      * §18 111 (6)): a person presses the button; anything faster is dropped before it is read.
      */
     static final long BOOKMARK_GAP_MS = 1_000;
+    /**
+     * The shortest time between two {@link #VISIT} frames, and between two {@link #FORGET} frames, the main process
+     * takes (2026-12-17): {@code :browser} sends a tab's origin only after it stayed {@link
+     * BrowserSuggest#VISIT_SETTLE_MS}; anything faster is dropped before it is read.
+     */
+    static final long VISIT_GAP_MS = 250;
     /** The most started browser Activities a count may name. */
     static final int COUNT_MAX = 64;
     /** {@link #CONFIG} flag: the localhost toggle (spec/05 §4.6) is on. */
@@ -135,9 +153,11 @@ final class RelayFrame {
     final byte[] modes;
     /** {@link #CONFIG}: the browser's texts, strict UTF-8. */
     final byte[] texts;
+    /** {@link #CONFIG}: the address bar's suggestions ({@link BrowserSuggest}'s form; empty: none; 2026-12-17). */
+    final byte[] sites;
 
     private RelayFrame(int kind, int tab, int gen, int count, int flags, byte[] origin, byte[] text, byte[] modes,
-            byte[] texts) {
+            byte[] texts, byte[] sites) {
         this.kind = kind;
         this.tab = tab;
         this.gen = gen;
@@ -147,31 +167,32 @@ final class RelayFrame {
         this.text = text;
         this.modes = modes;
         this.texts = texts;
+        this.sites = sites;
     }
 
     static RelayFrame count(int count) {
-        return new RelayFrame(COUNT, 0, 0, count, 0, null, null, null, null);
+        return new RelayFrame(COUNT, 0, 0, count, 0, null, null, null, null, null);
     }
 
     static RelayFrame tab(int kind, int tab) {
-        return new RelayFrame(kind, tab, 0, 0, 0, null, null, null, null);
+        return new RelayFrame(kind, tab, 0, 0, 0, null, null, null, null, null);
     }
 
     static RelayFrame generation(int kind, int tab, int gen) {
-        return new RelayFrame(kind, tab, gen, 0, 0, null, null, null, null);
+        return new RelayFrame(kind, tab, gen, 0, 0, null, null, null, null, null);
     }
 
     static RelayFrame message(int tab, int gen, byte[] origin, byte[] text) {
-        return new RelayFrame(MESSAGE, tab, gen, 0, 0, origin, text, null, null);
+        return new RelayFrame(MESSAGE, tab, gen, 0, 0, origin, text, null, null, null);
     }
 
     static RelayFrame reply(int tab, int gen, byte[] text) {
-        return new RelayFrame(REPLY, tab, gen, 0, 0, null, text, null, null);
+        return new RelayFrame(REPLY, tab, gen, 0, 0, null, text, null, null, null);
     }
 
     /** A bookmark: {@code url} in {@link #text} (2026-12-07 A4-11). */
     static RelayFrame bookmark(byte[] url) {
-        return new RelayFrame(BOOKMARK, 0, 0, 0, 0, null, url, null, null);
+        return new RelayFrame(BOOKMARK, 0, 0, 0, 0, null, url, null, null, null);
     }
 
     /**
@@ -189,7 +210,7 @@ final class RelayFrame {
 
     /** A pairing link: {@code link} in {@link #text} (2026-12-11 A7-3). */
     static RelayFrame wcLink(byte[] link) {
-        return new RelayFrame(WC_LINK, 0, 0, 0, 0, null, link, null, null);
+        return new RelayFrame(WC_LINK, 0, 0, 0, 0, null, link, null, null, null);
     }
 
     /** Whether {@code link} can go in a {@link #WC_LINK}: a {@code wc:} link of {@link PairLink#shape}'s form. */
@@ -204,12 +225,43 @@ final class RelayFrame {
     }
 
     static RelayFrame config(int flags, byte[] modes, byte[] texts) {
-        return new RelayFrame(CONFIG, 0, 0, 0, flags, null, null, modes, texts);
+        return config(flags, modes, texts, new byte[0]);
+    }
+
+    /** A CONFIG with the address bar's suggestions {@code sites} (2026-12-17; {@link BrowserSuggest}'s form). */
+    static RelayFrame config(int flags, byte[] modes, byte[] texts, byte[] sites) {
+        return new RelayFrame(CONFIG, 0, 0, 0, flags, null, null, modes, texts, sites);
     }
 
     /** This CONFIG with {@code set} flags (2026-12-06 A4-8b: {@link #FLAG_WIPE} on one, off on the kept copy). */
     RelayFrame withFlags(int set) {
-        return config(set, modes, texts);
+        return config(set, modes, texts, sites);
+    }
+
+    /** A visited site (2026-12-17): {@code origin} in {@link #text}. */
+    static RelayFrame visit(byte[] origin) {
+        return new RelayFrame(VISIT, 0, 0, 0, 0, null, origin, null, null, null);
+    }
+
+    /** The address bar's {@code ✕} on a visited site (2026-12-17): {@code origin} in {@link #text}. */
+    static RelayFrame forget(byte[] origin) {
+        return new RelayFrame(FORGET, 0, 0, 0, 0, null, origin, null, null, null);
+    }
+
+    /**
+     * Whether a {@link #VISIT} or {@link #FORGET} frame at {@code nowMs} is taken when the last of its kind was taken at
+     * {@code lastMs} (-1: none): {@link #VISIT_GAP_MS} or more after it (an uptime clock; a clock that went back takes
+     * none).
+     */
+    static boolean visitDue(long lastMs, long nowMs) {
+        return lastMs < 0 || (nowMs >= lastMs && nowMs - lastMs >= VISIT_GAP_MS);
+    }
+
+    /** Whether {@code origin} can go in a {@link #VISIT} or {@link #FORGET}: an https origin's printable ASCII. */
+    static boolean originShape(byte[] origin) {
+        return origin != null && origin.length > "https://".length() && origin.length <= ORIGIN_MAX
+                && printableAscii(origin)
+                && BrowserSuggest.originBytes(new String(origin, StandardCharsets.US_ASCII)) != null;
     }
 
     /**
@@ -233,7 +285,7 @@ final class RelayFrame {
 
     /** Whether {@code kind} is a frame {@code :browser} sends to the main process (HELLO is the service's own). */
     static boolean toMain(int kind) {
-        return kind >= COUNT && kind <= WC_LINK;
+        return kind >= COUNT && kind <= FORGET;
     }
 
     /** Whether {@code kind} is a frame the main process sends to {@code :browser}. */
@@ -313,6 +365,18 @@ final class RelayFrame {
                 ClipText.wipe(link);
                 return null;
             }
+            case VISIT:
+            case FORGET: {
+                int length = in.i32();
+                if (length < 1 || length > ORIGIN_MAX) {
+                    return null;
+                }
+                byte[] origin = in.inline(length);
+                if (!originShape(origin)) {
+                    return null;
+                }
+                return kind == VISIT ? visit(origin) : forget(origin);
+            }
             case CONFIG: {
                 int flags = in.i32();
                 if ((flags & ~CONFIG_FLAGS) != 0) {
@@ -331,7 +395,12 @@ final class RelayFrame {
                     return null;
                 }
                 byte[] texts = in.inline(textsLength);
-                return texts != null && utf8(texts) ? config(flags, modes, texts) : null;
+                if (texts == null || !utf8(texts)) {
+                    return null;
+                }
+                // 2026-12-17: the address bar's suggestions, in a text's form.
+                byte[] sites = text(in, BrowserSuggest.SITES_MAX);
+                return sites != null && BrowserSuggest.parse(sites) != null ? config(flags, modes, texts, sites) : null;
             }
             default:
                 return null;
@@ -380,6 +449,8 @@ final class RelayFrame {
                 return writeText(out, text);
             case BOOKMARK:
             case WC_LINK:
+            case VISIT:
+            case FORGET:
                 out.i32(text.length);
                 out.inline(text);
                 return true;
@@ -389,7 +460,7 @@ final class RelayFrame {
                 out.inline(modes);
                 out.i32(texts.length);
                 out.inline(texts);
-                return true;
+                return writeText(out, sites);
             default:
                 return false;
         }
