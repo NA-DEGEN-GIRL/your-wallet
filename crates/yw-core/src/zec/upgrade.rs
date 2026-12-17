@@ -57,7 +57,7 @@ impl Upgrade {
 
 /// The upgrades from NU5 (the first with v5 transactions), in activation order (spec/12 §4.1
 /// with sources).
-pub const KNOWN_UPGRADES: [Upgrade; 6] = [
+pub const KNOWN_UPGRADES: [Upgrade; 7] = [
     Upgrade {
         name: "NU5",
         branch_id: 0xC2D6_D0B4,
@@ -110,6 +110,19 @@ pub const KNOWN_UPGRADES: [Upgrade; 6] = [
         branch_id: 0x7719_0AD9,
         mainnet: Some(3_543_405),
         testnet: Some(4_465_026),
+        v5: true,
+        expiry_delta: ZEC_EXPIRY_DELTA_NU7,
+        block_secs: 25,
+    },
+    // NU8 (ZIP 280, 2026-12-17): v5, v6 and the new v7 (ZIP 248) are valid; existing transparent
+    // ECDSA spends unchanged (Bonsai post-quantum inputs, ZIP 274, are v7 only and not made by
+    // this wallet); blocks stay 25 s. Before 2026-12-17 the table ended at NU7, so a node past
+    // NU8 got `UnknownBranch` and nothing was sent.
+    Upgrade {
+        name: "NU8",
+        branch_id: 0x42E1_3092,
+        mainnet: Some(3_685_000),
+        testnet: Some(4_726_000),
         v5: true,
         expiry_delta: ZEC_EXPIRY_DELTA_NU7,
         block_secs: 25,

@@ -112,7 +112,7 @@ yw-engine/tests/approval_golden.rs fn golden_name 69643e2810e6e66f fixed
 yw-engine/tests/approval_golden.rs fn independent_kind_digest 1c1f09ff5051c790 fixed
 yw-engine/tests/approval_golden.rs fn has_no_hangul ebd3af85ea978118 fixed
 yw-engine/tests/approval_golden.rs type KindGolden c7363bfecee2b41f fixed
-yw-engine/tests/approval_golden.rs const KIND_GOLDENS 53549d8a6e82f3c0 fixed
+yw-engine/tests/approval_golden.rs const KIND_GOLDENS 1bb48b09eb258b9c fixed
 yw-engine/tests/approval_golden.rs fn kind_golden a6695f43954291a5 fixed
 yw-engine/tests/approval_golden.rs const ALL_KINDS 8330d2bbca0640ec fixed
 yw-engine/tests/approval_golden.rs const APPROVAL_SOURCE 4fcd24f431f0d7c6 fixed

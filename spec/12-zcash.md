@@ -112,8 +112,11 @@ ZIP 316 그대로: `ℓ_L = min(64, ⌊ℓ_M/2⌋)`, `ℓ_R = ℓ_M − ℓ_L`, 
 | NU6.2 | `0x5437F330` | 3,364,600 | 4,052,000 | 유효 | 40 | 75초 |
 | NU6.3 | `0x37A5165B` | 3,428,143 | 4,134,000 | 유효(v6 도입, ZIP 229) | 40 | 75초 |
 | NU7 | `0x77190AD9` | 3,543,405 | 4,465,026 | 유효(ZIP 259: v5·v6 유효, v4 무효) | 120 | 25초 |
+| NU8 | `0x42E13092` | 3,685,000 | 4,726,000 | 유효(ZIP 280: v5·v6·v7 유효) | 120 | 25초 |
 
-NU7 값은 Zebra `constants.rs`와 ZIP 259(상태 "Proposed")에서 왔고, mainnet 활성화는 블록 3,543,405의 v6 coinbase 헤더(`06000080 98b684d8 d90a1977`)로 확인했다(제3자 탐색기 자료, §16 #8). 그래서 표만 믿지 않고 **노드와 대조한다**(`upgrade::tx_consensus`):
+NU7 값은 Zebra `constants.rs`와 ZIP 259(상태 "Proposed")에서 왔고, mainnet 활성화는 블록 3,543,405의 v6 coinbase 헤더(`06000080 98b684d8 d90a1977`)로 확인했다(제3자 탐색기 자료, §16 #8). NU8 값(2026-12-17)은 ZIP 280(상태 "Draft")과 Zebra 8.0.0 릴리스 노트(2026-12-15, 안정판: mainnet 3,685,000, "around 03:22 UTC on 17 December 2026", branch id `0x42e13092` "for transactions targeting NU8, including V5 and V6")에서 왔다. ZIP 280: "The existing v5 and v6 transaction formats remain valid after NU8 activation." NU8은 v7 형식(ZIP 248)과 양자 내성 일반 입력 Bonsai(ZIP 274, 해시 기반 서명, 초안·감사 진행 중)를 더하지만 기존 일반(ECDSA secp256k1) 입력의 사용에 기한이나 동결을 두지 않는다. 이 지갑은 v5와 ECDSA만 만들고 Bonsai·v7은 만들지 않는다(YubiKey OpenPGP는 해시 기반 서명을 못 하므로 카드 계정은 앞으로도 ECDSA다). mainnet 활성화 블록의 헤더는 아직 직접 확인하지 못했다 — 표만 믿지 않는 아래 대조가 틀린 값을 막는다. 2026-12-17 전에는 표가 NU7에서 끝나, NU8 뒤의 노드에는 `UnknownBranch`로 보내기가 막혔다(아무것도 서명·전송하지 않음). 표가 NU8 높이를 알게 되어 testnet 4,726,000 전의 보내기 승인 창에는 `다음 업그레이드 활성화 높이`가 보인다(표시 digest가 바뀐다).
+
+그래서 표만 믿지 않고 **노드와 대조한다**(`upgrade::tx_consensus`):
 
 1. 노드의 `consensus.nextblock`이 표에 있어야 한다(없으면 `UnknownBranch` "노드가 이 지갑이 모르는 네트워크 업그레이드(branch id …)를 알려 주었습니다. 지갑을 업데이트하기 전에는 보낼 수 없습니다." / "The node reported a network upgrade this wallet does not know (branch id …). You cannot send until the wallet is updated.").
 2. 그 업그레이드에서 v5가 유효해야 한다(`NotV5`).
@@ -307,8 +310,8 @@ v5(ZIP 225), 일반 부분만. 모든 정수는 little-endian:
 | 4 | UA | R0 HRP `u`/`utest`, F4Jumble, 16바이트 HRP 채움, typecode 오름차순, 비공개 수신자 1개 이상, 메타데이터 0xC0–0xFC(0xE0–0xFC MUST-understand), `38 ≤ ℓ_M ≤ 4,194,368`; R1 철회, R2 초안 `zu`/`tu` | https://zips.z.cash/zip-0316 |
 | 5 | v5 형식 | `0x80000005`, `0x26A7270A`, 빈 Sapling·Orchard 카운트 `00 00 00` | https://zips.z.cash/zip-0225 |
 | 6 | 서명 해시·txid | §5·§6의 personalisation과 순서, 빈 요약 | https://zips.z.cash/zip-0244 |
-| 7 | 수수료 | 5,000 × max(2, actions), 150/34바이트; ZIP 2009 인하 제안(Proposed) | https://zips.z.cash/zip-0317, https://zips.z.cash/zip-2009 |
-| 8 | 업그레이드 | §4.2 표 | ZIP 252(NU5), 253(NU6), 255(NU6.1), 257(NU6.2), 258(NU6.3), 259(NU7, Proposed), 229(v6), 2003(v4 무효), Zebra `zebra-chain/src/parameters/network_upgrade.rs`·`constants.rs`; NU7 mainnet 활성화 블록 헤더는 제3자 탐색기(Blockchair) 자료 |
+| 7 | 수수료 | 5,000 × max(2, actions), 150/34바이트; ZIP 2009 인하 제안(Proposed). (2026-12-17) NU8부터 ZIP 317 개정 3은 일반 입력 크기를 160바이트로 나눈다 — 150으로 나누는 이 지갑의 수수료는 그보다 작지 않으므로 바꾸지 않는다 | https://zips.z.cash/zip-0317, https://zips.z.cash/zip-2009, Zebra 8.0.0-rc.1 릴리스 노트 |
+| 8 | 업그레이드 | §4.2 표 | ZIP 252(NU5), 253(NU6), 255(NU6.1), 257(NU6.2), 258(NU6.3), 259(NU7, Proposed), 280(NU8, Draft; 2026-12-17), 248(v7), 274(Bonsai), 229(v6), 2003(v4 무효), Zebra 8.0.0·8.0.1 릴리스 노트(https://github.com/ZcashFoundation/zebra/releases), Zebra `zebra-chain/src/parameters/network_upgrade.rs`·`constants.rs`; NU7 mainnet 활성화 블록 헤더는 제3자 탐색기(Blockchair) 자료 |
 | 9 | 만료 | 기본 간격 20(Blossom 전) / 40(Blossom 후) / 120(NU7부터), 업그레이드 전 활성화 − 1로 제한, `TX_EXPIRING_SOON_THRESHOLD` 3 | https://zips.z.cash/zip-0203, zcashd `main.cpp`, https://zips.z.cash/zip-0218 |
 | 10 | 블록 간격 | 75초 → NU7부터 25초 | ZIP 218, Zebra `POST_NU7_POW_TARGET_SPACING` |
 | 11 | 먼지 | P2PKH 54 zatoshi (`ONE_THIRD_DUST_THRESHOLD_RATE` 100) | zcashd `primitives/transaction.cpp`, Zebra mempool |

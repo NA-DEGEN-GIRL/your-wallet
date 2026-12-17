@@ -473,6 +473,54 @@ fn consensus_table_and_expiry() {
     );
 }
 
+#[test]
+fn consensus_table_knows_nu8() {
+    // 2026-12-17: NU8 (ZIP 280, Zebra 8.0.0) — branch 0x42E13092, mainnet 3,685,000, testnet
+    // 4,726,000; v5 stays valid, expiry delta 120.
+    let nu7 = 0x7719_0AD9;
+    let nu8 = 0x42E1_3092;
+    let after = ConsensusObservation {
+        tip: 3_685_010,
+        next_branch: nu8,
+        upgrades: vec![(nu7, 3_543_405), (nu8, 3_685_000)],
+    };
+    let consensus = tx_consensus(ZecNetwork::Mainnet, &after).unwrap();
+    assert_eq!(consensus.branch_id, nu8);
+    assert_eq!(consensus.upgrade_name, "NU8");
+    assert_eq!(consensus.expiry_height, 3_685_011 + 120);
+    // A node still on NU7 rules past the NU8 height: mismatch, nothing signed.
+    let stale = ConsensusObservation {
+        next_branch: nu7,
+        ..after.clone()
+    };
+    assert!(matches!(
+        tx_consensus(ZecNetwork::Mainnet, &stale),
+        Err(UpgradeError::BranchMismatch { .. })
+    ));
+    // The block before the activation is NU7's; its expiry stops below NU8 even when the node
+    // lists no pending upgrade (the table knows the height).
+    let last_nu7 = ConsensusObservation {
+        tip: 3_684_900,
+        next_branch: nu7,
+        upgrades: vec![(nu7, 3_543_405)],
+    };
+    let capped = tx_consensus(ZecNetwork::Mainnet, &last_nu7).unwrap();
+    assert_eq!(capped.branch_id, nu7);
+    assert_eq!(capped.expiry_height, 3_684_999);
+    // Testnet after its NU8 height.
+    let testnet = ConsensusObservation {
+        tip: 4_726_500,
+        next_branch: nu8,
+        upgrades: vec![(nu8, 4_726_000)],
+    };
+    assert_eq!(
+        tx_consensus(ZecNetwork::Testnet, &testnet)
+            .unwrap()
+            .branch_id,
+        nu8
+    );
+}
+
 // ----- mocked end-to-end send ------------------------------------------------------------
 
 const ABOUT: &str =
@@ -755,8 +803,11 @@ fn signed_send(
 /// `m/44'/1'/0'/0/0`) as encoded by main `0834dfb`: the version 1 layout is unchanged.
 /// (2026-11-14: re-pinned — the body stores the consumed approval digest, which changed with the
 /// display bytes `YWDSP004` (language byte, spec/03 §11.3); before: `d4f8fe88…0221e8`.)
+/// (2026-12-17: re-pinned — the table knows NU8's testnet height 4,726,000, so this send's
+/// approval shows the next upgrade's height and its digest changed; the layout is unchanged;
+/// before: `ca38b986…36f89`.)
 const PRIMARY_RECORD_SHA256: &str =
-    "ca38b986f21334d740f16f5d71ca9f3001284eb5d62690011f52e6de84f36f89";
+    "c0212daeb6bfd355590dc4b2447d088dd243803db96343ebd627b5818ad979ef";
 
 #[test]
 fn primary_record_bytes_are_unchanged() {

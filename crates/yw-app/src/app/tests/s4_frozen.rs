@@ -932,7 +932,15 @@ const ENDED: [&str; 69] = [
 /// line of `input.txt`, and `reentry.txt`, byte-equal). No frozen test body and no line of
 /// `frozen-tests.txt` or `frozen-helpers.txt` changed, so [`CLOSED_DIGEST`] stays. No rule
 /// names the word.
-const PLANNED: [&str; 4] = ["A3-0c", "A3-6", "A4-4", "R2-14"];
+/// 2026-12-17 (ZEC-NU8; spec/12 §4.2, §16, 주인 위임 결정(2026-11-23)): 4 → 5, `ZEC-NU8`, the
+/// Zcash upgrade table's NU8 row (ZIP 280: mainnet 3,685,000, testnet 4,726,000, branch
+/// `0x42E13092`, activated on mainnet that day). Without it every Zcash send stopped at
+/// `UnknownBranch`. The table now knows a pending testnet height above the frozen `zec_case`'s
+/// tip 4,470,000, so its approval shows the next upgrade's height: the `ZEC_SEND` and
+/// `EN_ZEC_SEND` rows of the `fixed` line `const KIND_GOLDENS` of `approval_golden.rs` were
+/// re-recorded with `print_v14_goldens` (every other row byte-equal; no test body or driver
+/// changed) and its hash in `frozen-helpers.txt` with [`CLOSED_DIGEST`]. No rule names the word.
+const PLANNED: [&str; 5] = ["A3-0c", "A3-6", "A4-4", "R2-14", "ZEC-NU8"];
 
 /// The commit-list rules of `frozen-helpers.txt` at S5's end (the source checks S1–S3,
 /// [`SOURCE_CHECKS`]): the only rules that may name a word of [`ENDED`] (2026-11-24, S5 final
@@ -953,7 +961,9 @@ const ENDED_LISTS: [&str; 3] = [
 /// in the same owner-approved commit that adds its word to [`PLANNED`].
 /// 2026-11-26 (A3-0c, 주인 위임 결정(2026-11-26)): `bca0a2e19fba4c8f` → this, the re-recorded
 /// `impl Harness` line of `btc_app_flow.rs` (see [`PLANNED`]).
-const CLOSED_DIGEST: &str = "6816a4dafd10c93b";
+/// 2026-12-17 (ZEC-NU8, 주인 위임 결정(2026-11-23)): `6816a4dafd10c93b` → this, the re-recorded
+/// `const KIND_GOLDENS` line of `approval_golden.rs` (see [`PLANNED`]).
+const CLOSED_DIGEST: &str = "55a9e5a45685d0dd";
 
 /// A frozen test file whose non-test items are pinned: its F-A path, the name prefix of the
 /// pinned items (`tests::` = only the inline test module), the drivers (the code that runs a

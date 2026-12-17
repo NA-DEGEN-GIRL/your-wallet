@@ -56,10 +56,11 @@ export const BTC = {
   testnet4: { chain: "testnet4", genesis: "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043", height: 120_000 },
 };
 export const ZEC = {
-  mainnet: { chain: "main", genesis: "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08", height: 3_600_000, upgrades: [1_687_104, 2_726_400, 3_146_400, 3_364_600, 3_428_143, 3_543_405] },
-  testnet: { chain: "test", genesis: "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38", height: 4_500_000, upgrades: [1_842_420, 2_976_000, 3_536_500, 4_052_000, 4_134_000, 4_465_026] },
+  mainnet: { chain: "main", genesis: "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08", height: 3_700_000, upgrades: [1_687_104, 2_726_400, 3_146_400, 3_364_600, 3_428_143, 3_543_405, 3_685_000] },
+  testnet: { chain: "test", genesis: "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38", height: 4_750_000, upgrades: [1_842_420, 2_976_000, 3_536_500, 4_052_000, 4_134_000, 4_465_026, 4_726_000] },
 };
-const ZEC_BRANCHES = ["c2d6d0b4", "c8e71055", "4dec4df0", "5437f330", "37a5165b", "77190ad9"];
+// 2026-12-17: NU8 (`42e13092`, ZIP 280) added with the wallet's table; before, NU7 was the newest and the tips 3,600,000 / 4,500,000.
+const ZEC_BRANCHES = ["c2d6d0b4", "c8e71055", "4dec4df0", "5437f330", "37a5165b", "77190ad9", "42e13092"];
 // The first receive address of the public test mnemonic (BIP84 vector and its testnet twin): the only Bitcoin addresses with
 // coins, so that a gap-limit scan ends.
 export const BTC_FUNDED = ["bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu", "tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl"];

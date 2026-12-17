@@ -562,7 +562,7 @@ test("Zcash: identity, upgrades, coins and the ZIP 244 txid of a send", async ()
     for (const [name, info] of Object.entries(ZEC)) {
       assert.equal(await result(port, `/zec/${name}`, "getblockhash", [0]), info.genesis);
       const chain = await result(port, `/zec/${name}`, "getblockchaininfo");
-      assert.deepEqual([chain.chain, chain.consensus.nextblock, Object.keys(chain.upgrades).length], [info.chain, "77190ad9", 6]);
+      assert.deepEqual([chain.chain, chain.consensus.nextblock, Object.keys(chain.upgrades).length], [info.chain, "42e13092", 7]);
     }
     const address = "t1UYsZVJkLPeMjxEtACvSxfWuNmddpWfxzs";   // secret 1 (spec/12 §6)
     const [coin] = await result(port, "/zec/mainnet", "getaddressutxos", [{ addresses: [address] }]);
