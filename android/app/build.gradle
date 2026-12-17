@@ -24,8 +24,10 @@ android {
         // not to be signed), so no file of the old code stands at or above the new one's code. 2026-12-16 (spec/15 §14.2,
         // §18 142): the build after the Fold8 field fixes, the external cancel, the key card and the UX rework is
         // 2026121601, above 2026121501, which the owner signed and installed on 2026-12-15: the same key's higher
-        // versionCode updates it in place, keeping the app's data.
-        versionCode = 2026121601
+        // versionCode updates it in place, keeping the app's data. 2026-12-17 (spec/15 §14.2, §18 143): the build after
+        // the kept received history, the folded lists and the floating pickers is 2026121701, above 2026121601, which the
+        // owner signed and installed on 2026-12-16: the same key's higher versionCode updates it in place.
+        versionCode = 2026121701
         versionName = '0.3.0'
     }
     buildTypes {
